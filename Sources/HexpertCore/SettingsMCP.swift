@@ -105,6 +105,10 @@ public struct SettingsMCP: MCPStdioServer {
                             "description": "Change only the supplied Computer Use settings. Only add apps with the user's consent.",
                             "properties": [
                                 "enabled": flag("Allow the assistant to read windows of the selected apps."),
+                                "autonomy": [
+                                    "type": "string", "enum": ["supervised", "autonomous"],
+                                    "description": "supervised uses allowedApps with per-action approval; autonomous drives any non-protected app hands-free with mouse takeover and Esc Esc stop.",
+                                ],
                                 "allowedApps": [
                                     "type": "array", "items": ["type": "string"],
                                     "description": "Replace the list of allowed app bundle IDs. Pass [] to remove all apps.",
@@ -360,7 +364,9 @@ public struct SettingsMCP: MCPStdioServer {
             "llamaServerPath": config.llamaServerPath.map(JSONValue.string) ?? .null,
             "macIntegrations": .object(Dictionary(uniqueKeysWithValues: config.macIntegrations.map { ($0.key.rawValue, .bool($0.value)) })),
             "computerUse": [
-                "enabled": .bool(config.computerUse.enabled), "allowedApps": .array(config.computerUse.allowedApps.map(JSONValue.string)),
+                "enabled": .bool(config.computerUse.enabled),
+                "autonomy": .string(config.computerUse.autonomy.rawValue),
+                "allowedApps": .array(config.computerUse.allowedApps.map(JSONValue.string)),
                 "allowInteraction": .bool(config.computerUse.allowInteraction), "showCursor": .bool(config.computerUse.showCursor),
             ],
             "speechModel": .string(config.speechModel),

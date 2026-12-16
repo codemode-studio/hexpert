@@ -34,6 +34,17 @@ enum ComputerAccess: String, CaseIterable, LocalizedError {
         }
     }
 
+    static func focused(for settings: ComputerUseSettings) -> Task<ComputerWindow?, Never>? {
+        guard let app = NSWorkspace.shared.frontmostApplication, let id = app.bundleIdentifier,
+            settings.allows(id) else { return nil }
+        let pid = app.processIdentifier
+        return Task {
+            let window = try? await windows(in: [id], screenshot: false).first { $0.pid == pid }
+            guard !Task.isCancelled, NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return nil }
+            return window
+        }
+    }
+
     static func focused(in allowed: [String]) -> Task<ComputerWindow?, Never>? {
         guard let app = NSWorkspace.shared.frontmostApplication, let id = app.bundleIdentifier,
             allowed.contains(id), ComputerUseSettings.canAdd(id) else { return nil }
@@ -45,13 +56,21 @@ enum ComputerAccess: String, CaseIterable, LocalizedError {
         }
     }
 
+    @concurrent static func windows(for settings: ComputerUseSettings, screenshot: Bool) async throws -> [ComputerWindow] {
+        try await listWindows(screenshot: screenshot) { settings.allows($0) }
+    }
+
     @concurrent static func windows(in allowed: [String], screenshot: Bool) async throws -> [ComputerWindow] {
+        let ids = Set(allowed.filter(ComputerUseSettings.canAdd))
+        return try await listWindows(screenshot: screenshot) { ids.contains($0) }
+    }
+
+    @concurrent private static func listWindows(screenshot: Bool, allow: @Sendable (String) -> Bool) async throws -> [ComputerWindow] {
         guard AXIsProcessTrusted() else { throw Self.accessibility }
         if screenshot, !CGPreflightScreenCaptureAccess() { throw Self.recording }
-        let ids = Set(allowed.filter(ComputerUseSettings.canAdd))
         var apps: [pid_t: NSRunningApplication] = [:]
         for app in NSWorkspace.shared.runningApplications {
-            guard let id = app.bundleIdentifier, ids.contains(id), id != Bundle.main.bundleIdentifier,
+            guard let id = app.bundleIdentifier, allow(id), id != Bundle.main.bundleIdentifier,
                 app.activationPolicy == .regular, !app.isTerminated, app.processIdentifier != getpid()
             else { continue }
             apps[app.processIdentifier] = app

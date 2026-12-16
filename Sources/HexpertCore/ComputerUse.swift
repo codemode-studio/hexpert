@@ -38,6 +38,7 @@ package struct ComputerWindow: Equatable, Sendable {
     private let limitedProviders: Set<String>
     private let windows: (_ screenshot: Bool) async throws -> [ComputerWindow]
     private let approve: (ApprovalRequest) async -> Bool
+    private let openApp: ((String) async throws -> Void)?
     package var highlight: ((ComputerWindow, CGRect) throws -> Void)?
     package var inputActive: (Bool) -> Void = { _ in }
     package private(set) var outputBytes = 0
@@ -49,19 +50,31 @@ package struct ComputerWindow: Equatable, Sendable {
     private var focused: Task<ComputerWindow?, Never>?
     private var busy = false
     private var reader: ComputerWindow?
+    private var driverAutonomous = false
     private var listed: [ComputerWindow] = []
     private var snapshot: WindowSnapshot?
+    private var lastCaptureID: [UInt32: String] = [:]
+
+    private static let autonomousInputs = [
+        "click", "type_text", "set_value", "scroll", "press_key", "hotkey", "drag", "bring_to_front",
+    ]
 
     package convenience init(
-        config: OverlayConfig, limitedProviders: Set<String>, executable: URL, windows: @escaping (Bool) async throws -> [ComputerWindow],
+        config: OverlayConfig, limitedProviders: Set<String>, executable: URL,
+        windows: @escaping (Bool) async throws -> [ComputerWindow],
+        openApp: ((String) async throws -> Void)? = nil,
         approve: @escaping (ApprovalRequest) async -> Bool
     ) throws {
-        try self.init(store: .standard, config: config, limitedProviders: limitedProviders, driver: CuaDriver(executable: executable), windows: windows, approve: approve)
+        try self.init(
+            store: .standard, config: config, limitedProviders: limitedProviders, driver: CuaDriver(executable: executable),
+            windows: windows, openApp: openApp, approve: approve)
     }
 
     init(
         store: ConfigStore, config: OverlayConfig, limitedProviders: Set<String> = [], driver: any WindowDriver,
-        windows: @escaping (Bool) async throws -> [ComputerWindow], approve: @escaping (ApprovalRequest) async -> Bool
+        windows: @escaping (Bool) async throws -> [ComputerWindow],
+        openApp: ((String) async throws -> Void)? = nil,
+        approve: @escaping (ApprovalRequest) async -> Bool
     ) throws {
         guard let provider = config.assistantAgent(skipping: limitedProviders) else { throw ToolError("Choose a provider to use Computer Use.") }
         self.store = store
@@ -70,6 +83,7 @@ package struct ComputerWindow: Equatable, Sendable {
         settings = config.computerUse
         self.driver = driver
         self.windows = windows
+        self.openApp = openApp
         self.approve = approve
         let path = FileManager.default.temporaryDirectory.appending(path: "hc-\(UUID().uuidString.prefix(12)).sock").path
         listener = try LocalListener(path: path) { [weak self, token] line in
@@ -100,11 +114,13 @@ package struct ComputerWindow: Equatable, Sendable {
         busy = false
         listed = []
         snapshot = nil
+        lastCaptureID = [:]
         stopDriver()
     }
 
     private func stopDriver() {
         reader = nil
+        driverAutonomous = false
         driver.stop()
     }
 
@@ -127,7 +143,7 @@ package struct ComputerWindow: Equatable, Sendable {
     private func allowedWindows(turn: UUID, screenshot: Bool = false) async throws -> (windows: [ComputerWindow], config: OverlayConfig) {
         let candidates = try await windows(screenshot)
         let config = try await check(turn)
-        let allowed = candidates.filter { settings.allowedApps.contains($0.bundleID) && ComputerUseSettings.canAdd($0.bundleID) }
+        let allowed = candidates.filter { settings.allows($0.bundleID) }
         return (allowed, config)
     }
 
@@ -153,12 +169,43 @@ package struct ComputerWindow: Equatable, Sendable {
         return window
     }
 
+    private var isAutonomous: Bool { settings.autonomy == .autonomous }
+
+    private func confirm(_ request: ApprovalRequest) async -> Bool {
+        if isAutonomous { return true }
+        return await approve(request)
+    }
+
     private func startReader(_ window: ComputerWindow, turn: UUID) async throws {
-        guard reader != window || !driver.isRunning else { return }
+        if isAutonomous, settings.allowInteraction {
+            if reader == window, driver.isRunning, driverAutonomous { return }
+            stopDriver()
+            let config = try await validate(window, turn: turn)
+            let showCursor = settings.showCursor && !config.hideFromSharing
+            try await driver.start(window: window, inputs: Self.autonomousInputs, showCursor: showCursor)
+            try await validate(window, turn: turn)
+            reader = window
+            driverAutonomous = true
+            return
+        }
+        guard reader != window || !driver.isRunning || driverAutonomous else { return }
         stopDriver()
         try await driver.start(window: window, input: nil, showCursor: false)
         try await validate(window, turn: turn)
         reader = window
+        driverAutonomous = false
+    }
+
+    private func startInputDriver(_ window: ComputerWindow, tool: String, config: OverlayConfig, turn: UUID) async throws {
+        if isAutonomous {
+            try await startReader(window, turn: turn)
+            return
+        }
+        stopDriver()
+        // Cua's cursor window uses NSWindowSharingReadOnly, even when its host hides from sharing.
+        let showCursor = settings.showCursor && !config.hideFromSharing
+        try await driver.start(window: window, input: tool, showCursor: showCursor)
+        try await validate(window, turn: turn)
     }
 
     private func call(_ tool: ComputerMCP.Tool, arguments: JSONValue) async throws -> JSONValue {
@@ -179,20 +226,40 @@ package struct ComputerWindow: Equatable, Sendable {
             listed = try await allowedWindows(turn: turn).windows
             if let reader { keepReader = listed.contains(reader) }
             return .array(listed.map(\.summary))
+        case .focus:
+            if let appName = arguments["app"]?.stringValue, !appName.isEmpty, arguments["window_id"] == nil {
+                guard let openApp else { throw ToolError("App launching isn't available here.") }
+                let request = ApprovalRequest(summary: "Open or focus \(appName)?", verb: "Open", requestID: requestID)
+                guard await confirm(request) else { throw ToolError("Action declined. Stop here.") }
+                try await openApp(appName)
+                listed = try await allowedWindows(turn: turn).windows
+                return ["focused": .string(appName), "windows": .array(listed.map(\.summary))]
+            }
+            let window = try await target(arguments["window_id"], turn: turn, screenshot: false)
+            let request = ApprovalRequest(summary: "Bring \(window.displayName) to the front?", verb: "Focus", requestID: requestID)
+            guard await confirm(request) else { throw ToolError("Action declined. Stop here.") }
+            let config = try await validate(window, turn: turn)
+            try await startInputDriver(window, tool: "bring_to_front", config: config, turn: turn)
+            inputActive(true)
+            defer { if self.turn == turn { inputActive(false) } }
+            _ = try await driver.call("bring_to_front", arguments: window.target)
+            keepReader = isAutonomous
+            return ["focused": window.summary]
         case .read, .screenshot:
             let window = try await target(arguments["window_id"], turn: turn, screenshot: tool == .screenshot)
             snapshot = nil
             if tool == .screenshot {
-                stopDriver()
+                if !isAutonomous { stopDriver() }
                 let request = ApprovalRequest(
                     summary: "Share a screenshot of \(window.displayName) with your assistant provider?", verb: "Share", requestID: requestID)
-                guard await approve(request) else { throw ToolError("Screenshot declined. Stop here.") }
+                guard await confirm(request) else { throw ToolError("Screenshot declined. Stop here.") }
                 try await validate(window, turn: turn, screenshot: true)
-                try await driver.start(window: window, input: nil, showCursor: false)
+                try await startReader(window, turn: turn)
                 try await validate(window, turn: turn, screenshot: true)
                 let image = try await screenshot(of: window)
                 try await validate(window, turn: turn, screenshot: true)
                 outputBytes += image["data"]?.stringValue?.utf8.count ?? 0
+                keepReader = isAutonomous
                 return image
             }
             let query = arguments["query"]?.stringValue
@@ -217,19 +284,16 @@ package struct ComputerWindow: Equatable, Sendable {
             keepReader = true
             return "Highlighted."
         case .click, .type, .scroll:
-            stopDriver()
+            if !isAutonomous { stopDriver() }
             guard let snapshot, arguments["snapshot"]?.stringValue == snapshot.id else { throw WindowSnapshot.stale }
             self.snapshot = nil
-            let action = try snapshot.action(tool, arguments: arguments)
+            let action = try snapshot.action(tool, arguments: arguments, autonomous: isAutonomous)
             try await validate(snapshot.window, turn: turn)
             let request = ApprovalRequest(summary: action.approval.summary, verb: action.approval.verb, requestID: requestID)
-            guard await approve(request) else { throw ToolError("Action declined. Stop here.") }
+            guard await confirm(request) else { throw ToolError("Action declined. Stop here.") }
             try await check(turn)
             let config = try await validate(snapshot.window, turn: turn)
-            // Cua's cursor window uses NSWindowSharingReadOnly, even when its host hides from sharing.
-            let showCursor = settings.showCursor && !config.hideFromSharing
-            try await driver.start(window: snapshot.window, input: action.tool, showCursor: showCursor)
-            try await validate(snapshot.window, turn: turn)
+            try await startInputDriver(snapshot.window, tool: action.tool, config: config, turn: turn)
             let fresh = try await read(snapshot.window, query: snapshot.query)
             let input = try action.input(in: fresh)
             try await validate(snapshot.window, turn: turn)
@@ -238,10 +302,82 @@ package struct ComputerWindow: Equatable, Sendable {
             defer { if self.turn == turn { inputActive(false) } }
             let result = try await driver.call(action.tool, arguments: input)
             try await check(turn)
+            keepReader = isAutonomous
             return [
                 "effect": result["structuredContent"]?["effect"] ?? "unverifiable",
                 "next": "Read the window again to verify the result. Do not blindly repeat an action.",
             ]
+        case .clickPoint:
+            let window = try await target(arguments["window_id"], turn: turn, screenshot: false)
+            guard case .number(let x) = arguments["x"], case .number(let y) = arguments["y"], x >= 0, y >= 0 else {
+                throw ToolError("Pass non-negative x and y pixel coordinates from the window screenshot.")
+            }
+            let button = arguments["button"]?.stringValue ?? "left"
+            let count: Int = if case .number(let n) = arguments["count"], let i = Int(exactly: n), (1...3).contains(i) { i } else { 1 }
+            let request = ApprovalRequest(summary: "Click (\(Int(x)), \(Int(y))) in \(window.displayName)?", verb: "Click", requestID: requestID)
+            guard await confirm(request) else { throw ToolError("Action declined. Stop here.") }
+            let config = try await validate(window, turn: turn)
+            try await startInputDriver(window, tool: "click", config: config, turn: turn)
+            var input = window.target
+            input["x"] = .number(x)
+            input["y"] = .number(y)
+            input["button"] = .string(button)
+            input["count"] = .number(Double(count))
+            input["post_action_wait"] = "none"
+            if let captureID = lastCaptureID[window.id] { input["capture_id"] = .string(captureID) }
+            inputActive(true)
+            defer { if self.turn == turn { inputActive(false) } }
+            let result = try await driver.call("click", arguments: input)
+            try await check(turn)
+            keepReader = isAutonomous
+            return ["effect": result["structuredContent"]?["effect"] ?? "unverifiable"]
+        case .key:
+            let window = try await target(arguments["window_id"], turn: turn, screenshot: false)
+            guard let key = arguments["key"]?.stringValue.map({ $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }),
+                !key.isEmpty, key.count <= 24
+            else { throw ToolError("Pass a key name such as return, escape, tab or a letter.") }
+            let modifiers = (arguments["modifiers"]?.arrayValue ?? []).compactMap(\.stringValue)
+            let summary = modifiers.isEmpty ? "Press \(key) in \(window.displayName)?" : "Press \((modifiers + [key]).joined(separator: "+")) in \(window.displayName)?"
+            let request = ApprovalRequest(summary: summary, verb: "Press", requestID: requestID)
+            guard await confirm(request) else { throw ToolError("Action declined. Stop here.") }
+            let config = try await validate(window, turn: turn)
+            let driverTool = modifiers.isEmpty ? "press_key" : "hotkey"
+            try await startInputDriver(window, tool: driverTool, config: config, turn: turn)
+            var input = window.target
+            input["delivery_mode"] = isAutonomous ? "foreground" : "background"
+            input["post_action_wait"] = "none"
+            if modifiers.isEmpty {
+                input["key"] = .string(key)
+            } else {
+                input["keys"] = .array((modifiers + [key]).map(JSONValue.string))
+            }
+            inputActive(true)
+            defer { if self.turn == turn { inputActive(false) } }
+            let result = try await driver.call(driverTool, arguments: input)
+            try await check(turn)
+            keepReader = isAutonomous
+            return ["effect": result["structuredContent"]?["effect"] ?? "unverifiable"]
+        case .drag:
+            let window = try await target(arguments["window_id"], turn: turn, screenshot: false)
+            guard case .number(let fx) = arguments["from_x"], case .number(let fy) = arguments["from_y"],
+                case .number(let tx) = arguments["to_x"], case .number(let ty) = arguments["to_y"]
+            else { throw ToolError("Pass from_x, from_y, to_x and to_y pixel coordinates.") }
+            let request = ApprovalRequest(summary: "Drag in \(window.displayName)?", verb: "Drag", requestID: requestID)
+            guard await confirm(request) else { throw ToolError("Action declined. Stop here.") }
+            let config = try await validate(window, turn: turn)
+            try await startInputDriver(window, tool: "drag", config: config, turn: turn)
+            var input = window.target
+            input["from_x"] = .number(fx)
+            input["from_y"] = .number(fy)
+            input["to_x"] = .number(tx)
+            input["to_y"] = .number(ty)
+            input["delivery_mode"] = isAutonomous ? "foreground" : "background"
+            inputActive(true)
+            defer { if self.turn == turn { inputActive(false) } }
+            let result = try await driver.call("drag", arguments: input)
+            try await check(turn)
+            keepReader = isAutonomous
+            return ["effect": result["structuredContent"]?["effect"] ?? "unverifiable"]
         }
     }
 
@@ -269,6 +405,9 @@ package struct ComputerWindow: Equatable, Sendable {
             let image = result["content"]?.arrayValue?.first(where: { $0["type"] == "image" }),
             image["mimeType"] == "image/jpeg", let data = image["data"]?.stringValue, !data.isEmpty, data.utf8.count < 4_000_000
         else { throw ToolError("Couldn't capture that window. Check Screen Recording in Settings › Computer Use.") }
+        if let cid = state?["capture_id"]?.stringValue, !cid.isEmpty {
+            lastCaptureID[window.id] = cid
+        }
         return ["type": "image", "mimeType": "image/jpeg", "data": .string(data)]
     }
 }

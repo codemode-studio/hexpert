@@ -19,7 +19,7 @@ Hold **⌃⌥D** and speak naturally: **“Open T3 Code in the Unblock thread”
 - **100% on-device speech & dictation:** Parakeet and Whisper run locally through the bundled [Hex](https://anoma.ly/hex/) speech engine. Your voice audio never leaves your Mac, and local dictation (**⌃⌥V**) never touches History or any cloud provider.
 - **100% offline fast local actions (`d1-2B`):** Opening/stopping apps, switching threads, clicking buttons, scrolling windows, and controlling recordings run locally on Apple silicon through Hexpert's bundled Rust router (`hexpert-decide`) and Liquid AI's local `d1-2B` decision model—zero cloud tokens, zero telemetry, zero extra accounts.
 - **Your accounts stay yours:** Cloud providers use your own local sign-ins, API keys are filtered out of agent environments, and all settings, notes, transcripts, and history stay on your Mac.
-- **Explicit guardrails:** Computer Use is opt-in per app with confirmation before clicks, scrolls, text entry, and screenshots. Password fields are always excluded, and Hide from screen sharing is on by default (using macOS's `sharingType = .none` where honored).
+- **Explicit guardrails:** Computer Use is opt-in with two modes: **Supervised** (per-app allowlist + confirmation before each action) and **Autonomous** (hands-free multi-step desktop control across non-protected apps; move your mouse or press **Esc twice** to stop immediately). Password fields and security apps (Passwords, Keychain, Terminal, System Settings) are always excluded, and Hide from screen sharing is on by default (using macOS's `sharingType = .none` where honored).
 
 [Get started](#get-started) · [Shortcuts](#shortcuts) · [Providers](#providers) · [Mac integrations](#mac-integrations) · [Computer Use](#computer-use) · [MCP and CLI](#mcp-and-cli)
 
@@ -108,15 +108,16 @@ Finder, Spotlight, Contacts, Mail, Messages and Shortcuts start enabled. Turn an
 
 ## Computer Use
 
-Computer Use starts off with no apps allowed. To try it, enable **Settings → Computer Use**, choose **Add Apps…**, add TextEdit and grant Accessibility access. Open a draft and ask “What's the main point of this draft?”
+Computer Use starts off. Enable **Settings → Computer Use**, grant Accessibility (and Screen Recording for screenshots), and pick a **Control Mode**:
 
-When you start a request, Hexpert remembers which allowed window was frontmost. The assistant can read accessible text in the apps you allow. Ask “Where do I click?” to have it briefly outline a control. You can click through the outline. Remove an app with the minus button to revoke access. Apps covered by Mac Integrations stay under their own switches.
+- **Supervised (default):** Add specific apps with **Add Apps…**. The assistant can read accessible text in allowed apps, and the island asks before each click, text entry, key press, drag, scroll or screenshot.
+- **Autonomous (Hands-Free):** Lets your local decision model and assistant drive any open non-protected app end-to-end (switching apps, clicking by accessibility control or screenshot coordinates, typing, pressing hotkeys, dragging, and verifying results) with no per-action popups. **Move your mouse** or press **Esc twice** at any moment to stop immediately. Password fields and security apps (Passwords, Keychain, Terminal, System Settings) remain strictly off-limits in both modes.
 
-The island asks before each click, text insertion, scroll or screenshot. Turn off **Allow Interaction** to keep only reading and approved screenshots. **Show Assistant Cursor** is available when **Hide from screen sharing** is off.
+When you start a request, Hexpert remembers which allowed window was frontmost. Ask “Where do I click?” to have it briefly outline a control. Turn off **Allow Interaction** to keep only reading and screenshots. **Show Assistant Cursor** displays the animated cursor overlay when **Hide from screen sharing** is off.
 
-Screen access is on demand. For a screenshot, you need **Screen Recording** permission and a provider that accepts images. Hexpert sends a single image of the selected window after you approve it. It leaves the image out of History. Your provider may retain it.
+Screen access is on demand. For a screenshot, you need **Screen Recording** permission and a provider that accepts images. Hexpert leaves screenshots out of History; your provider may retain them.
 
-Hexpert bundles [Cua Driver](https://cua.ai/docs/cua-driver/guides/use-the-sdk) and runs it locally for one window at a time. It uses background controls exposed by the app. Some apps and custom controls don’t support them. In Electron apps such as T3 Code, the assistant can fill an empty web editor after approval. It leaves existing drafts alone.
+Hexpert bundles [Cua Driver](https://cua.ai/docs/cua-driver/guides/use-the-sdk) and runs it locally for one window at a time, keeping the driver warm across steps in Autonomous mode.
 
 ## Meetings
 
@@ -177,7 +178,7 @@ Use distinct shortcuts for `talkKey`, `dictationKey`, `overlayKey`, `suggestKey`
 
 The `macIntegrations` keys are `finder`, `spotlight`, `contacts`, `mail`, `messages` and `shortcuts`. Each takes `true` or `false`. Keys missing from `config.json` default to `true`.
 
-For example, `{"computerUse":{"enabled":true,"allowedApps":["com.apple.TextEdit"],"allowInteraction":false}}` enables read-only access to TextEdit. `allowedApps` replaces the list of exact bundle IDs. Pass `[]` to clear it. `enabled` defaults to `false`, `allowedApps` to `[]` and both `allowInteraction` and `showCursor` to `true`.
+For example, `{"computerUse":{"enabled":true,"autonomy":"autonomous","allowInteraction":true}}` enables hands-free Autonomous desktop control across non-protected apps, while `{"computerUse":{"enabled":true,"autonomy":"supervised","allowedApps":["com.apple.TextEdit"],"allowInteraction":false}}` enables supervised read-only access to TextEdit. `allowedApps` replaces the list of exact bundle IDs. Pass `[]` to clear it. `enabled` defaults to `false`, `autonomy` to `"supervised"`, `allowedApps` to `[]` and both `allowInteraction` and `showCursor` to `true`.
 
 ### Assistant tools
 
@@ -186,10 +187,12 @@ Only the active assistant gets the `hexpert-computer` server. Assistant tools re
 | Tool | What it does |
 | --- | --- |
 | `computer_windows` | Lists allowed windows |
+| `computer_focus` | Brings a window to the front or opens/focuses an allowed app by name |
 | `computer_read` | Reads a window by ID or uses the window that was active when you asked |
 | `computer_highlight` | Outlines a control from the latest read |
-| `computer_screenshot` | Requests an image of the window |
+| `computer_screenshot` | Captures an image of the window |
 | `computer_click`, `computer_type`, `computer_scroll` | Interact with a control from the latest read when interaction is enabled |
+| `computer_click_point`, `computer_key`, `computer_drag` | Click screenshot coordinates, press keys/hotkeys, or drag inside a window when interaction is enabled |
 
 `Hexpert actions` exposes Mac integrations over stdio. The assistant gets the enabled tools automatically. Another agent can use this server too, but only the running Hexpert can ask you to approve a message, moving files to the Trash or running a shortcut.
 

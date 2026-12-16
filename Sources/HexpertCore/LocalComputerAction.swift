@@ -37,12 +37,12 @@ package enum LocalClickOutcome: Sendable, Equatable {
         approve: (ApprovalRequest) async -> Bool,
         inputActive: (Bool) -> Void = { _ in }
     ) async throws -> LocalClickOutcome {
-        guard settings.enabled, settings.allowInteraction, settings.allowedApps.contains(window.bundleID),
-            ComputerUseSettings.canAdd(window.bundleID)
-        else { return .notAllowed }
+        guard settings.allows(window.bundleID), settings.allowInteraction else { return .notAllowed }
 
+        let autonomous = settings.autonomy == .autonomous
+        let showCursor = settings.showCursor && !hideFromSharing
         defer { driver.stop() }
-        try await driver.start(window: window, input: nil, showCursor: false)
+        try await driver.start(window: window, inputs: autonomous ? ["click"] : [], showCursor: autonomous && showCursor)
         guard try await windows().contains(window) else { return .noMatch }
 
         // Natural sentences from the decision model won't match cua-driver's literal query filter, so read the full tree directly.
@@ -62,17 +62,21 @@ package enum LocalClickOutcome: Sendable, Equatable {
 
         let action = try snapshot.action(.click, arguments: ["element": .number(Double(index))])
         let label = WindowSnapshot.displayLabel(of: action.element) ?? chosen.label ?? query
-        driver.stop()
 
-        guard try await windows().contains(window) else { return .noMatch }
-        guard await approve(action.approval) else { return .declined }
-        guard try await windows().contains(window) else { return .noMatch }
-
-        let showCursor = settings.showCursor && !hideFromSharing
-        try await driver.start(window: window, input: action.tool, showCursor: showCursor)
-        guard try await windows().contains(window) else { return .noMatch }
-        let fresh = try await read(driver: driver, window: window, query: usedQuery)
-        let input = try action.input(in: fresh)
+        let input: [String: JSONValue]
+        if autonomous {
+            guard try await windows().contains(window) else { return .noMatch }
+            input = try action.input(in: snapshot)
+        } else {
+            driver.stop()
+            guard try await windows().contains(window) else { return .noMatch }
+            guard await approve(action.approval) else { return .declined }
+            guard try await windows().contains(window) else { return .noMatch }
+            try await driver.start(window: window, input: action.tool, showCursor: showCursor)
+            guard try await windows().contains(window) else { return .noMatch }
+            let fresh = try await read(driver: driver, window: window, query: usedQuery)
+            input = try action.input(in: fresh)
+        }
 
         inputActive(true)
         defer { inputActive(false) }
@@ -105,28 +109,31 @@ package enum LocalClickOutcome: Sendable, Equatable {
         approve: (ApprovalRequest) async -> Bool,
         inputActive: (Bool) -> Void = { _ in }
     ) async throws -> LocalClickOutcome {
-        guard settings.enabled, settings.allowInteraction, settings.allowedApps.contains(window.bundleID),
-            ComputerUseSettings.canAdd(window.bundleID)
-        else { return .notAllowed }
+        guard settings.allows(window.bundleID), settings.allowInteraction else { return .notAllowed }
 
+        let autonomous = settings.autonomy == .autonomous
+        let showCursor = settings.showCursor && !hideFromSharing
         defer { driver.stop() }
-        try await driver.start(window: window, input: nil, showCursor: false)
+        try await driver.start(window: window, inputs: autonomous ? ["scroll"] : [], showCursor: autonomous && showCursor)
         guard try await windows().contains(window) else { return .noMatch }
         let snapshot = try await read(driver: driver, window: window, query: nil)
         guard let index = snapshot.scrollableElementIndex() else { return .noMatch }
 
         let action = try snapshot.action(.scroll, arguments: ["element": .number(Double(index)), "direction": .string(direction)])
-        driver.stop()
-
-        guard try await windows().contains(window) else { return .noMatch }
-        guard await approve(action.approval) else { return .declined }
-        guard try await windows().contains(window) else { return .noMatch }
-
-        let showCursor = settings.showCursor && !hideFromSharing
-        try await driver.start(window: window, input: action.tool, showCursor: showCursor)
-        guard try await windows().contains(window) else { return .noMatch }
-        let fresh = try await read(driver: driver, window: window, query: nil)
-        let input = try action.input(in: fresh)
+        let input: [String: JSONValue]
+        if autonomous {
+            guard try await windows().contains(window) else { return .noMatch }
+            input = try action.input(in: snapshot)
+        } else {
+            driver.stop()
+            guard try await windows().contains(window) else { return .noMatch }
+            guard await approve(action.approval) else { return .declined }
+            guard try await windows().contains(window) else { return .noMatch }
+            try await driver.start(window: window, input: action.tool, showCursor: showCursor)
+            guard try await windows().contains(window) else { return .noMatch }
+            let fresh = try await read(driver: driver, window: window, query: nil)
+            input = try action.input(in: fresh)
+        }
 
         inputActive(true)
         defer { inputActive(false) }

@@ -11,16 +11,25 @@ import Testing
 
     deinit { try? FileManager.default.removeItem(at: folder) }
 
-    private func session(interactive: Bool = true, approve: @escaping (ApprovalRequest) -> Bool) throws -> (ComputerUse, ComputerMCP) {
+    private func session(
+        interactive: Bool = true, autonomy: ComputerUseSettings.Autonomy = .supervised,
+        openApp: ((String) async throws -> Void)? = nil,
+        approve: @escaping (ApprovalRequest) -> Bool
+    ) throws -> (ComputerUse, ComputerMCP) {
         var config = OverlayConfig.defaults(name: "Test")
         config.setupComplete = true
         config.computerUse.enabled = true
+        config.computerUse.autonomy = autonomy
         config.computerUse.allowInteraction = interactive
-        config.computerUse.allowedApps = [window.bundleID]
+        config.computerUse.allowedApps = autonomy == .supervised ? [window.bundleID] : []
         try store.save(config)
         let other = ComputerWindow(id: 27, pid: 99, bundleID: "example.Private", app: "Private", title: "Confidential")
+        let passwords = ComputerWindow(id: 33, pid: 105, bundleID: "com.apple.Passwords", app: "Passwords", title: "Vault")
         let host = try ComputerUse(
-            store: store, config: config, driver: driver, windows: { [window] _ in [other, window] }, approve: approve)
+            store: store, config: config, driver: driver,
+            windows: { [window] _ in [other, window, passwords] },
+            openApp: openApp,
+            approve: approve)
         let server = ComputerMCP(version: "test", store: store, environment: host.environment)
         return (host, server)
     }
@@ -237,6 +246,57 @@ import Testing
         #expect(driver.captures == 1)
         #expect(host.outputBytes == 256_000)
     }
+
+    @Test func `autonomous mode drives non-protected apps hands-free on one warm driver while blocking passwords and security apps`() async throws {
+        var openedApps: [String] = []
+        let (host, server) = try session(
+            interactive: true, autonomy: .autonomous,
+            openApp: { openedApps.append($0) }
+        ) { _ in
+            Issue.record("Autonomous mode must not prompt for approval")
+            return false
+        }
+        defer { host.stop() }
+        host.beginTurn()
+
+        // Lists all non-protected windows (even with allowedApps empty), still excluding Passwords.
+        let windows = try await server.call("computer_windows", arguments: [:])?.arrayValue
+        #expect(windows?.count == 2)
+        #expect(windows?.contains(where: { $0["app"] == "Passwords" }) == false)
+
+        // App launching via computer_focus works hands-free.
+        _ = try await server.call("computer_focus", arguments: ["app": "Chrome"])
+        #expect(openedApps == ["Chrome"])
+
+        // Multi-step sequence on window 16 reuses ONE warm driver across screenshot, clickPoint, key, hotkey, drag, and read+click.
+        _ = try await server.result(for: "tools/call", params: ["name": "computer_screenshot", "arguments": ["window_id": 16]])
+        _ = try await server.call("computer_click_point", arguments: ["window_id": 16, "x": 140, "y": 220])
+        _ = try await server.call("computer_key", arguments: ["window_id": 16, "key": "return"])
+        _ = try await server.call("computer_key", arguments: ["window_id": 16, "key": "enter", "modifiers": ["cmd"]])
+        _ = try await server.call("computer_drag", arguments: ["window_id": 16, "from_x": 10, "from_y": 20, "to_x": 100, "to_y": 120])
+        let read = try await server.call("computer_read", arguments: ["window_id": 16])
+        let snapshot = try #require(read?["snapshot"])
+        _ = try await server.call("computer_click", arguments: ["snapshot": snapshot, "element": 4])
+
+        #expect(driver.starts == 1)
+        #expect(driver.isRunning)
+        #expect(driver.captures == 1)
+        #expect(driver.inputs.count == 5)
+        #expect(driver.inputs[0]["capture_id"] == "cap-1")
+        #expect(driver.inputs[1]["key"] == "return")
+        #expect(driver.inputs[2]["keys"] == ["cmd", "enter"])
+        #expect(driver.inputs[3]["to_x"] == 100)
+        #expect(driver.inputs[4]["delivery_mode"] == "foreground")
+
+        // Password fields are STILL strictly blocked even in autonomous mode.
+        let secureRead = try await server.call("computer_read", arguments: ["window_id": 16])
+        let secureSnapshot = try #require(secureRead?["snapshot"])
+        await #expect(throws: ToolError.self) {
+            try await server.call("computer_type", arguments: ["snapshot": secureSnapshot, "element": 5, "text": "secret"])
+        }
+        host.endTurn()
+        #expect(!driver.isRunning)
+    }
 }
 
 @MainActor private final class TestDriver: WindowDriver {
@@ -250,15 +310,15 @@ import Testing
     var cursor: Bool?
     var inputs: [JSONValue] = []
     var captures = 0
-    private var input: String?
+    private var allowedInputs: Set<String> = []
 
-    func start(window: ComputerWindow, input: String?, showCursor: Bool) {
+    func start(window: ComputerWindow, inputs: [String], showCursor: Bool) {
         #expect(window.id == 16 && window.pid == 72)
         #expect(!isRunning)
         isRunning = true
         starts += 1
-        self.input = input
-        if input != nil { cursor = showCursor }
+        self.allowedInputs = Set(inputs)
+        if !inputs.isEmpty { cursor = showCursor }
     }
 
     func call(_ tool: String, arguments: [String: JSONValue]) async throws -> JSONValue {
@@ -268,7 +328,7 @@ import Testing
             await beforeRead()
         }
         if tool != "get_window_state" {
-            #expect(tool == input)
+            #expect(allowedInputs.contains(tool))
             lastTool = tool
             inputs.append(.object(arguments))
             return ["structuredContent": ["effect": "confirmed"]]
@@ -276,14 +336,14 @@ import Testing
         if arguments["include_screenshot"] == true {
             captures += 1
             return [
-                "structuredContent": ["pid": 72, "window_id": 16, "screenshot_frame_valid": true],
+                "structuredContent": ["pid": 72, "window_id": 16, "screenshot_frame_valid": true, "capture_id": "cap-1"],
                 "content": [["type": "image", "mimeType": "image/jpeg", "data": .string(String(repeating: "A", count: 256_000))]],
             ]
         }
         #expect(arguments["include_screenshot"] == false)
         var editor: [String: JSONValue] = [
             "element_index": 8, "role": "AXTextArea", "in_web_content": true, "description": "Message",
-            "placeholder": "Write a message", "element_token": input == nil ? "old:8" : "fresh:8",
+            "placeholder": "Write a message", "element_token": allowedInputs.isEmpty ? "old:8" : "fresh:8",
         ]
         editor["value"] = draft.map(JSONValue.string)
         return [
@@ -291,7 +351,7 @@ import Testing
                 "pid": 72, "window_id": 16, "tree_markdown": "- [4] Save",
                 "elements": [
                     [
-                        "element_index": 4, "role": "AXButton", "label": .string(label), "element_token": input == nil ? "old:4" : "fresh:4",
+                        "element_index": 4, "role": "AXButton", "label": .string(label), "element_token": allowedInputs.isEmpty ? "old:4" : "fresh:4",
                         "frame": ["x": -90, "y": 84, "w": 72, "h": 24],
                     ],
                     ["element_index": 5, "role": "AXTextField", "subrole": "AXSecureTextField"],
@@ -305,6 +365,6 @@ import Testing
 
     func stop() {
         isRunning = false
-        input = nil
+        allowedInputs = []
     }
 }

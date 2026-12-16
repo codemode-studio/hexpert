@@ -68,12 +68,18 @@ final class SettingsMCPTests {
         #expect(saved["macIntegrations"]?["mail"] == false)
         #expect(saved["macIntegrations"]?["contacts"] == false)
         #expect(saved["macIntegrations"]?["messages"] == true)
-        #expect(saved["computerUse"] == ["enabled": true, "allowedApps": ["com.apple.TextEdit"], "allowInteraction": false, "showCursor": false])
+        #expect(saved["computerUse"] == [
+            "enabled": true, "autonomy": "supervised", "allowedApps": ["com.apple.TextEdit"], "allowInteraction": false, "showCursor": false,
+        ])
         #expect(saved["meetingReminders"] == true)
         #expect(saved["meetingsEnabled"] == false)
         #expect(saved["followHexMeetings"] == true)
         #expect(saved["dictationKey"] == ["key": "D", "modifiers": ["control", "option"]])
         #expect(try store.load() == expected)
+
+        let autoResult = try await call("update_settings", ["computerUse": ["autonomy": "autonomous"]])
+        #expect(autoResult["isError"] == nil)
+        #expect(try store.load().computerUse.autonomy == .autonomous)
 
         let functionKey = try await call("update_settings", ["talkKey": ["key": "F6"]])
         #expect(functionKey["isError"] == nil)
@@ -115,6 +121,7 @@ final class SettingsMCPTests {
             ["computerUse": ["enabled": true, "allowedApps": ["com.apple.MobileSMS"]]],
             ["computerUse": ["allowedApps": ["com.apple.*"]]],
             ["computerUse": ["allowInteraction": "yes"]],
+            ["computerUse": ["autonomy": "yolo"]],
             ["computerUse": ["unrestricted": true]],
             ["facts": "Rate: $120/h", "meetingReminders": "yes"],
         ]

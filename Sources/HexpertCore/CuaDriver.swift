@@ -2,9 +2,15 @@ import Foundation
 
 @MainActor protocol WindowDriver {
     var isRunning: Bool { get }
-    func start(window: ComputerWindow, input: String?, showCursor: Bool) async throws
+    func start(window: ComputerWindow, inputs: [String], showCursor: Bool) async throws
     func call(_ tool: String, arguments: [String: JSONValue]) async throws -> JSONValue
     func stop()
+}
+
+extension WindowDriver {
+    func start(window: ComputerWindow, input: String?, showCursor: Bool) async throws {
+        try await start(window: window, inputs: [input].compactMap { $0 }, showCursor: showCursor)
+    }
 }
 
 /// An embedded Cua process restricted to one window and at most one approved input.
@@ -18,7 +24,7 @@ import Foundation
 
     var isRunning: Bool { process?.isRunning == true }
 
-    func start(window: ComputerWindow, input: String?, showCursor: Bool) async throws {
+    func start(window: ComputerWindow, inputs: [String], showCursor: Bool) async throws {
         let files = FileManager.default
         guard files.isExecutableFile(atPath: executable.path) else {
             throw ToolError("The Computer Use helper is missing. Reinstall Hexpert.")
@@ -26,7 +32,7 @@ import Foundation
         let folder = files.temporaryDirectory.appending(path: "cua-\(UUID().uuidString.prefix(12))")
         let path = folder.appending(path: "driver.sock").path
         let manifest = folder.appending(path: "access.json")
-        let tools = ["get_window_state"] + [input].compactMap { $0 }
+        let tools = ["get_window_state"] + inputs
         let policy: JSONValue = [
             "version": 3, "expires_after": "2m", "idle_timeout": "1m",
             "allow": ["tools": .array(tools.map(JSONValue.string))],
@@ -41,7 +47,7 @@ import Foundation
             "serve", "--embedded", "--socket", path, "--pid-file", folder.appending(path: "driver.pid").path,
             "--permission-mode", "bounded", "--capability-manifest", manifest.path, "--approve-capability-manifest",
             "--no-automation-prompts",
-        ] + (showCursor && input != nil ? [] : ["--no-overlay"])
+        ] + (showCursor && !inputs.isEmpty ? [] : ["--no-overlay"])
         child.environment = [
             "HOME": folder.path, "CFFIXED_USER_HOME": folder.path, "TMPDIR": folder.path, "PATH": "/usr/bin:/bin",
             "CUA_DRIVER_RS_HOME": folder.path, "CUA_DRIVER_EMBEDDED": "1", "CUA_DRIVER_PARENT_LIVENESS_STDIN": "1",

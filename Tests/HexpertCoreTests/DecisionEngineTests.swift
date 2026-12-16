@@ -208,6 +208,24 @@ struct DecisionEngineTests {
         #expect(scrolled == .clicked(label: "Scrolled down", windowName: "T3 Code (Nightly)", source: "systemone"))
         #expect(scrollApproval == "Scroll down in T3 Code (Nightly)?")
         #expect(scrollDriver.calls.filter { $0.tool == "scroll" }.count == 1)
+
+        // Autonomous mode skips approval and clicks in a single read across any non-protected app.
+        var autonomous = ComputerUseSettings()
+        autonomous.enabled = true
+        autonomous.autonomy = .autonomous
+        autonomous.allowInteraction = true
+        let autoDriver = FakeLocalDriver(window: window)
+        let autoClick = try await LocalComputerAction.click(
+            window: window, query: "unblock", settings: autonomous, hideFromSharing: true, driver: autoDriver,
+            pick: { _, _ in ControlPickResult(index: 21, label: "Unblock, Working, ade", source: "systemone", confidence: 0.96, latencyMs: 0.1) },
+            windows: { [window] },
+            approve: { _ in
+                Issue.record("Autonomous local click must not prompt")
+                return false
+            })
+        #expect(autoClick == .clicked(label: "Unblock, Working, ade", windowName: "T3 Code (Nightly)", source: "systemone"))
+        #expect(autoDriver.calls.filter { $0.tool == "get_window_state" }.count == 1)
+        #expect(autoDriver.calls.filter { $0.tool == "click" }.count == 1)
     }
 
     private func sha256Hex(_ data: Data) -> String {
@@ -324,7 +342,7 @@ private final class LocalHTTPFixture: @unchecked Sendable {
 
     init(window: ComputerWindow) { self.window = window }
 
-    func start(window: ComputerWindow, input: String?, showCursor: Bool) async throws {
+    func start(window: ComputerWindow, inputs: [String], showCursor: Bool) async throws {
         isRunning = true
     }
 

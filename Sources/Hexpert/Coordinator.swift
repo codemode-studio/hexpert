@@ -673,10 +673,11 @@ final class Coordinator {
         let computerTools = ComputerMCP.toolNames(for: config.computerUse)
         if !computerTools.isEmpty {
             do {
-                let apps = config.computerUse.allowedApps
+                let computerSettings = config.computerUse
                 computer = try ComputerUse(
                     config: config, limitedProviders: activeLimitedProviders, executable: ComputerAccess.helper,
-                    windows: { try await ComputerAccess.windows(in: apps, screenshot: $0) },
+                    windows: { try await ComputerAccess.windows(for: computerSettings, screenshot: $0) },
+                    openApp: { name in try await MacApps.open(named: name, allows: { computerSettings.allows($0) }) },
                     approve: { [weak self] request in await self?.requestApproval(request, fromAssistant: true) ?? false })
                 computer?.inputActive = { [weak self] active in self?.control.watchPointer(active) }
                 computer?.highlight = { [weak self] window, frame in
@@ -699,7 +700,9 @@ final class Coordinator {
                 await knowledgeLoad?.value
                 guard !Task.isCancelled, assistant === session else { return }
                 let knowledge = config.knowledge.filter(\.enabled).flatMap { knowledgeDocuments[$0.id] ?? [] }
-                let primer = Prompts.assistantPrimer(name: config.name, about: config.about, knowledge: knowledge, facts: config.facts, tools: tools)
+                let primer = Prompts.assistantPrimer(
+                    name: config.name, about: config.about, knowledge: knowledge, facts: config.facts, tools: tools,
+                    autonomous: config.computerUse.enabled && config.computerUse.autonomy == .autonomous)
                 try await session.prime(primer)
                 guard assistant === session else { return }
                 assistantState = .ready
@@ -720,8 +723,8 @@ final class Coordinator {
     }
 
     private func focusedWindow() -> Task<ComputerWindow?, Never>? {
-        guard config.computerUse.enabled, !config.computerUse.allowedApps.isEmpty else { return nil }
-        return ComputerAccess.focused(in: config.computerUse.allowedApps)
+        guard config.computerUse.hasAccess else { return nil }
+        return ComputerAccess.focused(for: config.computerUse)
     }
 
     func askAssistant(_ text: String) {
@@ -735,7 +738,7 @@ final class Coordinator {
             let started = ContinuousClock.now
             let apps = MacApps.list()
             let focusedApp = NSWorkspace.shared.frontmostApplication?.localizedName
-            let computerUseAllowed = config.computerUse.enabled && config.computerUse.allowInteraction && !config.computerUse.allowedApps.isEmpty
+            let computerUseAllowed = config.computerUse.hasAccess && config.computerUse.allowInteraction
             let recordingActive = recordingPhase == .recording
             let meetingsEnabled = config.meetingsEnabled
             Task {
@@ -787,9 +790,7 @@ final class Coordinator {
             }
             return true
         case .openInApp(let id, let name, let target):
-            guard config.computerUse.enabled, config.computerUse.allowInteraction,
-                config.computerUse.allowedApps.contains(id), ComputerUseSettings.canAdd(id)
-            else { return false }
+            guard config.computerUse.allows(id), config.computerUse.allowInteraction else { return false }
             do {
                 try await MacApps.open(bundleID: id)
                 var window: ComputerWindow?
@@ -829,7 +830,7 @@ final class Coordinator {
             if let captured = await focused?.value {
                 window = captured
             } else {
-                window = await ComputerAccess.focused(in: config.computerUse.allowedApps)?.value
+                window = await ComputerAccess.focused(for: config.computerUse)?.value
             }
             guard let window else { return false }
             do {
@@ -858,13 +859,13 @@ final class Coordinator {
             guard config.computerUse.enabled, config.computerUse.allowInteraction else { return false }
             do {
                 let window: ComputerWindow?
-                if let appID, config.computerUse.allowedApps.contains(appID), ComputerUseSettings.canAdd(appID) {
+                if let appID, config.computerUse.allows(appID) {
                     try await MacApps.open(bundleID: appID)
                     window = try await ComputerAccess.windows(in: [appID], screenshot: false).first
                 } else if let captured = await focused?.value {
                     window = captured
                 } else {
-                    window = await ComputerAccess.focused(in: config.computerUse.allowedApps)?.value
+                    window = await ComputerAccess.focused(for: config.computerUse)?.value
                 }
                 guard let window else { return false }
                 let scrollOutcome = try await LocalComputerAction.scroll(

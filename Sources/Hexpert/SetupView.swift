@@ -44,7 +44,7 @@ struct SetupView: View {
             } header: {
                 Text("Permissions for Full Mac Control")
             } footer: {
-                Text("Permissions stay on your Mac. Hexpert asks before clicking, scrolling, or taking screenshots, and skips password fields.")
+                Text("Permissions stay on your Mac. Choose Supervised (confirm each action) or Autonomous (hands-free; move your mouse or press Esc twice to stop). Password fields and security apps are always excluded.")
             }
             Section("Providers & Profile") {
                 providersRow
@@ -202,23 +202,36 @@ struct SetupView: View {
 
     private var computerUseRow: some View {
         let settings = coordinator.config.computerUse
-        let status: StepStatus = settings.enabled && !settings.allowedApps.isEmpty ? .done : .todo
-        return StepRow(
-            status: status,
-            title: "Computer Use Apps",
-            detail: settings.allowedApps.isEmpty
-                ? "Opt in and choose apps Hexpert can navigate and click inside (such as T3 Code, Chrome, or Slack)."
-                : "\(settings.allowedApps.count) app\(settings.allowedApps.count == 1 ? "" : "s") allowed."
-        ) {
-            HStack(spacing: 8) {
-                if settings.enabled {
-                    Button("Choose Apps…", action: chooseApps)
-                }
-                Toggle("Enable Computer Use", isOn: coordinator.binding(\.computerUse.enabled))
-                    .toggleStyle(.switch)
-                    .labelsHidden()
+        let status: StepStatus = settings.hasAccess ? .done : .todo
+        let detail: String =
+            if !settings.enabled {
+                "Opt in to let Hexpert navigate, click, scroll, and drive apps across your Mac."
+            } else if settings.autonomy == .autonomous {
+                "Autonomous mode: hands-free control across all non-protected apps. Move your mouse or press Esc twice to stop."
+            } else if settings.allowedApps.isEmpty {
+                "Supervised mode: choose apps Hexpert can control (or switch to Autonomous for full desktop control)."
+            } else {
+                "Supervised mode: \(settings.allowedApps.count) app\(settings.allowedApps.count == 1 ? "" : "s") allowed."
             }
+        return StepRow(status: status, title: "Computer Use", detail: detail) {
+            Toggle("Enable Computer Use", isOn: coordinator.binding(\.computerUse.enabled))
+                .toggleStyle(.switch)
+                .labelsHidden()
         } below: {
+            if settings.enabled {
+                HStack(spacing: 10) {
+                    Picker("Mode", selection: coordinator.binding(\.computerUse.autonomy)) {
+                        Text("Supervised").tag(ComputerUseSettings.Autonomy.supervised)
+                        Text("Autonomous").tag(ComputerUseSettings.Autonomy.autonomous)
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .frame(width: 210)
+                    if settings.autonomy == .supervised {
+                        Button("Choose Apps…", action: chooseApps)
+                    }
+                }
+            }
             if let appsIssue {
                 Text(appsIssue).font(.callout).foregroundStyle(.secondary)
             }

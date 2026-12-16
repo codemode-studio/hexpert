@@ -55,15 +55,19 @@ public struct ComputerMCP: MCPStdioServer {
 
     enum Tool: String, CaseIterable, Codable {
         case windows = "computer_windows"
+        case focus = "computer_focus"
         case read = "computer_read"
         case highlight = "computer_highlight"
         case screenshot = "computer_screenshot"
         case click = "computer_click"
+        case clickPoint = "computer_click_point"
         case type = "computer_type"
+        case key = "computer_key"
         case scroll = "computer_scroll"
+        case drag = "computer_drag"
 
         static func enabled(in settings: ComputerUseSettings) -> [Self] {
-            guard settings.enabled, settings.allowedApps.contains(where: ComputerUseSettings.canAdd) else { return [] }
+            guard settings.hasAccess else { return [] }
             return settings.allowInteraction ? allCases : [.windows, .read, .highlight, .screenshot]
         }
 
@@ -73,29 +77,66 @@ public struct ComputerMCP: MCPStdioServer {
                 "snapshot": ["type": "string", "description": "The latest computer_read snapshot."],
                 "element": ["type": "integer", "description": "The number in brackets beside the control.", "minimum": 0],
             ]
+            var requiredOverride: [String]? = nil
             let description: String
             switch self {
             case .windows:
-                description = "List open windows in apps the user allows. Never opens or activates an app."
+                description = "List open windows Hexpert can access. Never opens or activates an app."
                 fields = [:]
+            case .focus:
+                description = "Bring a window from computer_windows to the front, or open/focus an allowed app by name."
+                fields = [
+                    "window_id": window,
+                    "app": ["type": "string", "description": "Optional app name to launch or bring to the front when no window_id is given."],
+                ]
+                requiredOverride = []
             case .read:
                 description = "Read the allowed window in focus when the user asked. To read another window, pass a listed window_id."
                 fields = ["window_id": window, "query": ["type": "string", "description": "Optional text to find in a large window."]]
+                requiredOverride = []
             case .highlight:
                 description = "Briefly outline a visible control from the latest read. Does not click or take focus."
             case .screenshot:
-                description = "Ask to share an image of this one window when its accessibility tree isn't enough."
+                description = "Capture a JPEG image of this window (with pixel dimensions) when its accessibility tree isn't enough."
                 fields = ["window_id": window]
             case .click:
-                description = "Ask to click a named control in the background."
+                description = "Click a named control from the latest computer_read."
+            case .clickPoint:
+                description = "Click pixel coordinates (x, y) from the latest computer_screenshot of this window (use for canvas apps, dropdowns, or controls missing from the accessibility tree)."
+                fields = [
+                    "window_id": window,
+                    "x": ["type": "number", "description": "X coordinate in window-local screenshot pixels."],
+                    "y": ["type": "number", "description": "Y coordinate in window-local screenshot pixels."],
+                    "button": ["type": "string", "enum": ["left", "right", "middle"]],
+                    "count": ["type": "integer", "minimum": 1, "maximum": 3],
+                ]
+                requiredOverride = ["window_id", "x", "y"]
             case .type:
-                description = "Ask to insert one line of literal text. Electron editors must be empty. Never overwrite a draft or enter passwords."
-                fields["text"] = ["type": "string", "minLength": 1, "maxLength": 240]
+                description = "Insert literal text into a text field (or the focused editor in autonomous mode). Never enter passwords."
+                fields["text"] = ["type": "string", "minLength": 1, "maxLength": 1000]
+            case .key:
+                description = "Press a key (return, escape, tab, delete, space, up, down, left, right) or shortcut combo (such as [\"cmd\", \"l\"] or [\"cmd\", \"return\"]) in a window."
+                fields = [
+                    "window_id": window,
+                    "key": ["type": "string", "description": "Single key name such as return, escape, tab, space, delete, up, down, left, right, or a letter."],
+                    "modifiers": ["type": "array", "items": ["type": "string", "enum": ["cmd", "shift", "option", "ctrl"]]],
+                ]
+                requiredOverride = ["window_id", "key"]
             case .scroll:
-                description = "Ask to scroll over the specified control in the background."
+                description = "Scroll over the specified control."
                 fields["direction"] = ["type": "string", "enum": ["up", "down", "left", "right"]]
+            case .drag:
+                description = "Press-drag-release between window-local screenshot pixel coordinates (for canvas selections, sliders, or drag-and-drop)."
+                fields = [
+                    "window_id": window,
+                    "from_x": ["type": "number"],
+                    "from_y": ["type": "number"],
+                    "to_x": ["type": "number"],
+                    "to_y": ["type": "number"],
+                ]
+                requiredOverride = ["window_id", "from_x", "from_y", "to_x", "to_y"]
             }
-            let required = self == .read ? [] : fields.keys.sorted().map(JSONValue.string)
+            let required = (requiredOverride ?? fields.keys.sorted()).map(JSONValue.string)
             return [
                 "name": .string(rawValue), "description": .string(description),
                 "inputSchema": ["type": "object", "properties": .object(fields), "required": .array(required), "additionalProperties": false],

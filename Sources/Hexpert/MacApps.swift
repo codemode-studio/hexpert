@@ -62,6 +62,36 @@ enum MacApps {
         _ = try await NSWorkspace.shared.openApplication(at: url, configuration: configuration)
     }
 
+    static func open(named query: String, allows: (String) -> Bool) async throws {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { throw HexEngineError(message: "Pass an app name to focus or open.") }
+        let normalized = normalize(trimmed)
+        let apps = list()
+        let match = apps.first(where: { $0.id.caseInsensitiveCompare(trimmed) == .orderedSame })
+            ?? apps.first(where: { $0.name.caseInsensitiveCompare(trimmed) == .orderedSame })
+            ?? apps.first(where: { normalize($0.name) == normalized })
+            ?? apps.filter { normalize($0.name).contains(normalized) || normalized.contains(normalize($0.name)) }
+                .sorted { ($0.running ? 0 : 1, $0.name.count) < ($1.running ? 0 : 1, $1.name.count) }
+                .first
+        guard let match else {
+            throw HexEngineError(message: "Couldn’t find an app named “\(trimmed)” on this Mac.")
+        }
+        guard allows(match.id) else {
+            throw HexEngineError(message: "\(match.name) isn’t allowed for Computer Use.")
+        }
+        try await open(bundleID: match.id)
+        for _ in 0..<6 {
+            if let list = try? await ComputerAccess.windows(in: [match.id], screenshot: false), !list.isEmpty {
+                return
+            }
+            try? await Task.sleep(for: .milliseconds(150))
+        }
+    }
+
+    private static func normalize(_ text: String) -> String {
+        text.lowercased().filter { $0.isLetter || $0.isNumber }
+    }
+
     /// Terminates all running instances of `bundleID`, escalating to force-terminate if a background app ignores polite quit.
     static func quit(bundleID: String, force: Bool) async throws -> Bool {
         let targets = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).filter { !$0.isTerminated }

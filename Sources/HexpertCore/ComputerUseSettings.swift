@@ -1,7 +1,13 @@
 import Foundation
 
 public struct ComputerUseSettings: Codable, Equatable, Sendable {
+    public enum Autonomy: String, Codable, Equatable, Sendable, CaseIterable {
+        case supervised
+        case autonomous
+    }
+
     public var enabled = false
+    public var autonomy: Autonomy = .supervised
     public var allowedApps: [String] = []
     public var allowInteraction = true
     public var showCursor = true
@@ -11,10 +17,21 @@ public struct ComputerUseSettings: Codable, Equatable, Sendable {
     public init(from decoder: any Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         enabled = try values.decodeIfPresent(Bool.self, forKey: .enabled) ?? enabled
+        autonomy = (try? values.decodeIfPresent(Autonomy.self, forKey: .autonomy)) ?? autonomy
         allowInteraction = try values.decodeIfPresent(Bool.self, forKey: .allowInteraction) ?? allowInteraction
         showCursor = try values.decodeIfPresent(Bool.self, forKey: .showCursor) ?? showCursor
         let saved = try values.decodeIfPresent([String].self, forKey: .allowedApps) ?? []
         for app in saved where Self.canAdd(app) && !allowedApps.contains(app) { allowedApps.append(app) }
+    }
+
+    /// Whether Computer Use may access `bundleID` under the current mode while keeping protected security apps blocked.
+    public func allows(_ bundleID: String) -> Bool {
+        guard enabled, Self.canAdd(bundleID) else { return false }
+        return autonomy == .autonomous || allowedApps.contains(bundleID)
+    }
+
+    public var hasAccess: Bool {
+        enabled && (autonomy == .autonomous || allowedApps.contains(where: Self.canAdd))
     }
 
     public static func canAdd(_ id: String) -> Bool {
@@ -34,6 +51,11 @@ public struct ComputerUseSettings: Codable, Equatable, Sendable {
         for (key, value) in changes {
             switch (key, value) {
             case ("enabled", .bool(let enabled)): self.enabled = enabled
+            case ("autonomy", .string(let raw)):
+                guard let parsed = Autonomy(rawValue: raw) else {
+                    throw ToolError("autonomy takes supervised or autonomous.")
+                }
+                autonomy = parsed
             case ("allowInteraction", .bool(let allow)): allowInteraction = allow
             case ("showCursor", .bool(let show)): showCursor = show
             case ("allowedApps", .array(let apps)):

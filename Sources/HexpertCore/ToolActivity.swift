@@ -38,12 +38,15 @@ struct ToolActivity {
         if let action = ComputerMCP.Tool(rawValue: name) {
             return switch action {
             case .windows: "Finding windows…"
+            case .focus: "Switching window…"
             case .read: "Reading a window…"
             case .highlight: "Highlighting a control…"
-            case .screenshot: "Capturing a window…"
-            case .click: "Clicking…"
-            case .type: "Entering text…"
+            case .screenshot: "Looking at a window…"
+            case .click, .clickPoint: "Clicking…"
+            case .type: "Typing…"
+            case .key: "Pressing keys…"
             case .scroll: "Scrolling…"
+            case .drag: "Dragging…"
             }
         }
         return switch name {

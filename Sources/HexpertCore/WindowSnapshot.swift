@@ -88,25 +88,46 @@ struct WindowSnapshot {
         return token
     }
 
-    func action(_ tool: ComputerMCP.Tool, arguments: JSONValue) throws -> Action {
+    func action(_ tool: ComputerMCP.Tool, arguments: JSONValue, autonomous: Bool = false) throws -> Action {
         let element = try control(arguments)
         guard let role = element["role"]?.stringValue else { throw Self.stale }
         let label = Self.displayLabel(of: element)
         let target = window.displayName
         switch tool {
         case .click:
-            guard let label, !label.isEmpty, label.count <= 120, role != "AXWindow" else {
+            guard role != "AXWindow" else {
+                throw ToolError("Choose a control inside the window.")
+            }
+            let display: String
+            if let label, !label.isEmpty, label.count <= 120 {
+                display = label
+            } else if autonomous {
+                display = label.map { String($0.prefix(120)) } ?? role
+            } else {
                 throw ToolError("Choose a named control that Hexpert can show for approval.")
             }
-            return Action(tool: "click", element: element, approval: ApprovalRequest(summary: "Click “\(label)” in \(target)?", verb: "Click"))
+            return Action(
+                tool: "click", element: element,
+                approval: ApprovalRequest(summary: "Click “\(display)” in \(target)?", verb: "Click"),
+                deliveryMode: autonomous ? "foreground" : "background")
         case .type:
-            guard ["AXTextField", "AXTextArea", "AXComboBox"].contains(role), let text = arguments["text"]?.stringValue,
-                !text.isEmpty, text.count <= 240, text.utf8.count <= 960,
-                text.rangeOfCharacter(from: .controlCharacters.union(.newlines)) == nil
-            else { throw ToolError("Choose a text field and pass one line of up to 240 characters.") }
+            let maxChars = autonomous ? 1000 : 240
+            let maxBytes = autonomous ? 4000 : 960
+            let forbidden = autonomous
+                ? CharacterSet.controlCharacters.subtracting(CharacterSet(charactersIn: "\n\r\t"))
+                : CharacterSet.controlCharacters.union(.newlines)
+            guard ["AXTextField", "AXTextArea", "AXComboBox"].contains(role) || (autonomous && element["in_web_content"] == true),
+                let text = arguments["text"]?.stringValue,
+                !text.isEmpty, text.count <= maxChars, text.utf8.count <= maxBytes,
+                text.rangeOfCharacter(from: forbidden) == nil
+            else {
+                throw ToolError(autonomous
+                    ? "Choose a text field and pass up to 1000 characters."
+                    : "Choose a text field and pass one line of up to 240 characters.")
+            }
             let field = label.flatMap { $0 == element["value"]?.stringValue ? nil : " into “\($0.prefix(60))”" } ?? ""
-            let approval = ApprovalRequest(summary: "Type “\(text)”\(field) in \(target)?", verb: "Type")
-            if window.isElectron, element["in_web_content"] == true {
+            let approval = ApprovalRequest(summary: "Type “\(text.prefix(120))”\(field) in \(target)?", verb: "Type")
+            if !autonomous, window.isElectron, element["in_web_content"] == true {
                 // Cua refuses background typing in Electron. set_value replaces the whole field.
                 let placeholderOnly = element["value"] == nil && element["placeholder"]?.stringValue?.isEmpty == false
                 guard role != "AXComboBox", element["value"] == "" || placeholderOnly else {
@@ -114,7 +135,10 @@ struct WindowSnapshot {
                 }
                 return Action(tool: "set_value", element: element, approval: approval, parameters: ["value": .string(text)])
             }
-            return Action(tool: "type_text", element: element, approval: approval, parameters: ["text": .string(text), "literal": true])
+            return Action(
+                tool: "type_text", element: element, approval: approval,
+                parameters: ["text": .string(text), "literal": true],
+                deliveryMode: autonomous ? "foreground" : "background")
         case .scroll:
             guard let direction = arguments["direction"]?.stringValue, ["up", "down", "left", "right"].contains(direction) else {
                 throw ToolError("Choose up, down, left or right.")
@@ -131,11 +155,12 @@ struct WindowSnapshot {
         let element: JSONValue
         let approval: ApprovalRequest
         var parameters: [String: JSONValue] = [:]
+        var deliveryMode: String = "background"
 
         func input(in fresh: WindowSnapshot) throws -> [String: JSONValue] {
             let token = try fresh.token(for: element)
             var input = fresh.window.target
-            if tool != "set_value" { input["delivery_mode"] = "background" }
+            if tool != "set_value" { input["delivery_mode"] = .string(deliveryMode) }
             input["element_token"] = .string(token)
             input["ui_tree_revision"] = fresh.revision
             input["post_action_wait"] = "none"

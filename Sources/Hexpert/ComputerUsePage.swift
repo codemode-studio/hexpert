@@ -15,6 +15,13 @@ struct ComputerUsePage: View {
                 Toggle(isOn: coordinator.binding(\.computerUse.enabled)) {
                     RowLabel("Enable Computer Use", symbol: "cursorarrow.motionlines")
                 }
+                Picker(selection: coordinator.binding(\.computerUse.autonomy)) {
+                    Text("Supervised").tag(ComputerUseSettings.Autonomy.supervised)
+                    Text("Autonomous (Hands-Free)").tag(ComputerUseSettings.Autonomy.autonomous)
+                } label: {
+                    RowLabel("Control Mode", symbol: "wand.and.sparkles")
+                }
+                .disabled(!settings.enabled)
                 Toggle(isOn: coordinator.binding(\.computerUse.allowInteraction)) {
                     RowLabel("Allow Interaction", symbol: "hand.tap")
                 }
@@ -26,17 +33,28 @@ struct ComputerUsePage: View {
                     .disabled(!settings.enabled || !settings.allowInteraction)
                 }
             } footer: {
-                if settings.allowInteraction {
+                if settings.autonomy == .autonomous {
+                    Text("Hands-free control across non-protected apps without per-action popups. Move your mouse or press Esc twice to stop immediately. Password fields and security apps stay off-limits.")
+                } else if settings.allowInteraction {
                     Text("Your assistant provider can read text in allowed apps. Hexpert asks before each click, text entry, scroll or screenshot.")
                 } else {
                     Text("Your assistant provider can read text in allowed apps. Hexpert asks before sharing a screenshot.")
                 }
             }
-            Section("Allowed Apps") {
-                ForEach(settings.allowedApps, id: \.self) { appRow($0) }
-                Button(action: chooseApps) { RowLabel("Add Apps…", symbol: "plus") }
-                    .buttonStyle(.borderless)
-                if let issue { Text(issue).foregroundStyle(.secondary) }
+            if settings.autonomy == .supervised {
+                Section("Allowed Apps") {
+                    ForEach(settings.allowedApps, id: \.self) { appRow($0) }
+                    Button(action: chooseApps) { RowLabel("Add Apps…", symbol: "plus") }
+                        .buttonStyle(.borderless)
+                    if let issue { Text(issue).foregroundStyle(.secondary) }
+                }
+            } else {
+                Section("App Scope") {
+                    RowLabel(
+                        "All Non-Protected Apps",
+                        symbol: "macwindow.on.rectangle",
+                        detail: "Password managers, Terminal, and System Settings are always excluded.")
+                }
             }
             Section("Mac Permissions") {
                 ForEach(ComputerAccess.allCases, id: \.self) { permission in
