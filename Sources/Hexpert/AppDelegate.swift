@@ -308,8 +308,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let window = NSWindow()
         window.sharingType = coordinator.config.hideFromSharing ? .none : .readOnly
         window.contentViewController = NSHostingController(rootView: SetupView(coordinator: coordinator) { [weak self] in self?.finishSetup() })
-        window.styleMask = [.titled, .closable, .resizable, .fullSizeContentView]
-        window.titlebarAppearsTransparent = true
+        window.styleMask = [.titled, .closable, .resizable]
         window.title = "Set Up Hexpert"
         window.titleVisibility = .hidden
         window.setContentSize(NSSize(width: 620, height: 660))
