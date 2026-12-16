@@ -1277,7 +1277,17 @@ final class Coordinator {
             guard let engine else { return }
             let model = config.speechModel
             let language = config.speechLanguage
-            while speech == .listening(action) && (autoSubmit || (speechPreview == nil && recordingPhase == .idle && meeting == nil)) {
+            var lastSpeculation = ContinuousClock.now - .milliseconds(450)
+            var speculationTask: Task<Void, Never>?
+            var speculatedAppID: String?
+            var preSwitchedDesktop = false
+            var cachedApps: [DecisionApp]?
+            var lastPartial = ""
+            var stablePartials = 0
+            defer { speculationTask?.cancel() }
+            while speech == .listening(action)
+                && (autoSubmit || action == .assistant || (speechPreview == nil && recordingPhase == .idle && meeting == nil))
+            {
                 do { try await Task.sleep(for: .milliseconds(80)) } catch { return }
                 guard !Task.isCancelled, speech == .listening(action) else { return }
                 let samples = microphone.samples
@@ -1286,8 +1296,60 @@ final class Coordinator {
                         try await engine.transcribe(samples: captured, model: model, language: language)
                     }
                 }
+                if action == .assistant, config.localRouting, recordingPhase == .idle, meeting == nil,
+                    let decider, speculationTask == nil,
+                    samples.count >= (WAV.sampleRate * 3) / 5,
+                    ContinuousClock.now - lastSpeculation >= .milliseconds(450)
+                {
+                    lastSpeculation = .now
+                    let apps = cachedApps ?? MacApps.list()
+                    cachedApps = apps
+                    let cuAllowed = config.computerUse.hasAccess && config.computerUse.allowInteraction
+                    speculationTask = Task {
+                        defer {
+                            speculationTask = nil
+                        }
+                        guard let partial = try? await engine.transcribe(samples: samples, model: model, language: language)
+                            .trimmingCharacters(in: .whitespacesAndNewlines),
+                            !partial.isEmpty, !Task.isCancelled, self.speech == .listening(.assistant)
+                        else { return }
+                        if partial.caseInsensitiveCompare(lastPartial) == .orderedSame {
+                            stablePartials += 1
+                        } else {
+                            lastPartial = partial
+                            stablePartials = 0
+                        }
+                        let hint = await decider.speculate(text: partial, apps: apps, computerUseAllowed: cuAllowed)
+                        guard !Task.isCancelled, self.speech == .listening(.assistant) else { return }
+                        if let appID = hint.appID, appID != speculatedAppID {
+                            speculatedAppID = appID
+                            try? await MacApps.open(bundleID: appID)
+                            guard !Task.isCancelled, self.speech == .listening(.assistant) else { return }
+                            if self.config.computerUse.allows(appID) {
+                                self.speechWindow?.cancel()
+                                self.speechWindow = Task {
+                                    for attempt in 0..<4 {
+                                        if let first = try? await ComputerAccess.windows(in: [appID], screenshot: false).first {
+                                            return first
+                                        }
+                                        if attempt < 3 { try? await Task.sleep(for: .milliseconds(120)) }
+                                    }
+                                    return nil
+                                }
+                            }
+                        }
+                        if hint.needsDesktop, !preSwitchedDesktop,
+                            self.assistantState == .ready, self.assistantRequest == nil,
+                            let session = self.assistant, let spec = self.assistantAgent
+                        {
+                            preSwitchedDesktop = true
+                            await self.applyAssistantOptions(to: session, spec: spec, forDesktop: true)
+                        }
+                    }
+                }
                 if autoSubmit {
-                    switch VoiceEndpointDetector.evaluate(samples: samples) {
+                    let silence = stablePartials >= 1 ? 0.55 : 0.8
+                    switch VoiceEndpointDetector.evaluate(samples: samples, silenceSeconds: silence) {
                     case .ended:
                         finishSpeech(action)
                         return

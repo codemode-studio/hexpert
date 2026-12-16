@@ -365,7 +365,12 @@ public struct SettingsMCP: MCPStdioServer {
             "instructions": .string(config.instructions),
             "knowledge": .array(knowledge),
             "agents": .array(config.agents.map {
-                ["id": .string($0.id), "name": .string($0.name), "enabled": .bool($0.enabled)]
+                [
+                    "id": .string($0.id),
+                    "name": .string($0.name),
+                    "enabled": .bool($0.enabled),
+                    "disabledModels": .array($0.disabledModels.map(JSONValue.string)),
+                ]
             }),
             "assistant": config.assistant.map(JSONValue.string) ?? .null,
             "localRouting": .bool(config.localRouting),

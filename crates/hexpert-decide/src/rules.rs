@@ -1225,6 +1225,96 @@ pub fn resolve_app<'a>(query: &str, apps: &'a [AppInfo], require_running: bool) 
     }
 }
 
+pub fn speculate(req: &DecideRequest) -> (Option<AppInfo>, bool) {
+    let raw = req.text.trim();
+    if raw.is_empty() {
+        return (None, false);
+    }
+    let norm = normalize(raw);
+    if norm.is_empty()
+        || is_explicit_cancel_or_prohibition(&norm)
+        || is_informational_question(&norm)
+        || is_general_negation(&norm)
+    {
+        return (None, false);
+    }
+
+    // Never speculate launching an app if the utterance is asking to stop/quit/close something.
+    const QUIT_PREFIXES: &[&str] = &[
+        "quit ", "close ", "stop ", "kill ", "exit ", "terminate ", "shut down ",
+        "fecha ", "fechar ", "encerra ", "encerrar ", "para ", "parar ",
+    ];
+    let stripped = strip_leading_polite(&norm);
+    if QUIT_PREFIXES.iter().any(|p| stripped.starts_with(p)) {
+        return (None, false);
+    }
+
+    let app = extract_speculative_open_app(stripped, &req.apps);
+    let needs_desktop = req.computer_use_allowed && looks_like_desktop_task(stripped, app.is_some());
+    (app, needs_desktop)
+}
+
+fn extract_speculative_open_app(stripped: &str, apps: &[AppInfo]) -> Option<AppInfo> {
+    const OPEN_PREFIXES: &[&str] = &[
+        "open up ", "open ", "launch ", "start ", "switch to ", "go to ", "focus ", "bring up ", "show ",
+        "abre ", "abrir ", "vai para ", "ir para ", "mostra ", "mostrar ",
+    ];
+    let rest = OPEN_PREFIXES.iter().find_map(|p| stripped.strip_prefix(p))?.trim();
+    let rest = rest
+        .strip_prefix("the ")
+        .or_else(|| rest.strip_prefix("o "))
+        .or_else(|| rest.strip_prefix("a "))
+        .unwrap_or(rest)
+        .trim();
+    if rest.is_empty() {
+        return None;
+    }
+
+    // Stop before clause continuations ("open t3 code and type...", "open t3 code in the...").
+    let head = rest
+        .split(" and ")
+        .next()
+        .unwrap_or(rest)
+        .split(" then ")
+        .next()
+        .unwrap_or(rest)
+        .split(" in ")
+        .next()
+        .unwrap_or(rest)
+        .split(" on ")
+        .next()
+        .unwrap_or(rest)
+        .split(" e ")
+        .next()
+        .unwrap_or(rest)
+        .trim();
+
+    if let Some(app) = resolve_app(head, apps, false) {
+        return Some(app.clone());
+    }
+    // Also probe leading 1..4 word prefixes in case the user is mid-clause without a separator yet.
+    let words: Vec<&str> = head.split_whitespace().collect();
+    for len in (1..=words.len().min(4)).rev() {
+        let candidate = words[..len].join(" ");
+        if let Some(app) = resolve_app(&candidate, apps, false) {
+            return Some(app.clone());
+        }
+    }
+    None
+}
+
+fn looks_like_desktop_task(norm: &str, has_app: bool) -> bool {
+    const HINTS: &[&str] = &[
+        "click", "type", "write", "send", "scroll", "select", "press", "fill", "paste",
+        "thread", "channel", "tab", "window", "screen", "button", "field", "document",
+        "clica", "digita", "escreve", "manda", "envia", "rola", "seleciona",
+    ];
+    if HINTS.iter().any(|h| has_phrase(norm, h)) {
+        return true;
+    }
+    has_app && (has_phrase(norm, "and") || has_phrase(norm, "in") || has_phrase(norm, "to") || has_phrase(norm, "e"))
+}
+
 fn canonicalize_query(query: &str) -> String {
     let norm = normalize(query)
         .replace("t three", "t3")

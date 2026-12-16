@@ -62,39 +62,52 @@ struct ComputerUsePage: View {
                     Text("Your assistant provider can read text in allowed apps. Hexpert asks before sharing a screenshot.")
                 }
             }
-            if modelOption != nil || effortOption != nil || speedOption != nil {
+            if let agent = coordinator.assistantAgent, modelOption != nil || effortOption != nil || speedOption != nil {
                 Section {
-                    if let modelOption {
-                        Picker(selection: coordinator.binding(\.computerUse.model)) {
-                            Text("Same as Assistant").tag(String?.none)
-                            ForEach(modelOption.choices, id: \.value) { choice in
-                                Text(choice.name).tag(String?.some(choice.value))
+                    LabeledContent {
+                        HStack(spacing: 6) {
+                            if let modelOption {
+                                let choices = agent.visibleModelChoices(in: modelOption, preserving: settings.model)
+                                Picker("Model", selection: coordinator.binding(\.computerUse.model)) {
+                                    Text("Same as Assistant").tag(String?.none)
+                                    ForEach(choices, id: \.value) { choice in
+                                        Text(choice.name).tag(String?.some(choice.value))
+                                    }
+                                }
+                                .labelsHidden()
+                                .fixedSize()
+                                .help("Model for Computer Use")
                             }
-                        } label: {
-                            RowLabel("Model", symbol: "cpu")
-                        }
-                    }
-                    if let effortOption {
-                        Picker(selection: coordinator.binding(\.computerUse.effort)) {
-                            Text("Same as Assistant").tag(String?.none)
-                            ForEach(effortOption.choices, id: \.value) { choice in
-                                Text(choice.name).tag(String?.some(choice.value))
+                            if let effortOption {
+                                Picker("Reasoning Effort", selection: coordinator.binding(\.computerUse.effort)) {
+                                    Text("Default").tag(String?.none)
+                                    ForEach(effortOption.choices, id: \.value) { choice in
+                                        Text(choice.name).tag(String?.some(choice.value))
+                                    }
+                                }
+                                .labelsHidden()
+                                .fixedSize()
+                                .help("Reasoning effort")
                             }
-                        } label: {
-                            RowLabel("Reasoning Effort", symbol: "dial.low")
+                            if speedOption != nil {
+                                Picker("Speed", selection: coordinator.binding(\.computerUse.fastMode)) {
+                                    Text("Fast").tag(true)
+                                    Text("Standard").tag(false)
+                                }
+                                .labelsHidden()
+                                .fixedSize()
+                                .help("Speed tier")
+                            }
                         }
-                    }
-                    if speedOption != nil {
-                        Toggle(isOn: coordinator.binding(\.computerUse.fastMode)) {
-                            RowLabel("Fast Mode", symbol: "bolt")
-                        }
+                    } label: {
+                        RowLabel("Model", symbol: "cpu")
                     }
                     if showsSlowSpeedHint {
                         HStack(alignment: .top, spacing: 8) {
                             Image(systemName: "exclamationmark.triangle.fill")
                                 .foregroundStyle(.orange)
                                 .font(.callout)
-                            Text("Higher effort or Fast Mode off can make desktop actions slower.")
+                            Text("Higher effort or Standard speed can make desktop actions slower.")
                                 .font(.callout)
                                 .foregroundStyle(.secondary)
                         }

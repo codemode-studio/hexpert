@@ -9,14 +9,41 @@ public struct AgentSpec: Codable, Sendable, Hashable, Identifiable {
     public var enabled: Bool
     /// Values for the agent's session config options (such as "model"), keyed by option id.
     public var options: [String: String]
+    /// Model option values hidden from model pickers in Assistant and Computer Use.
+    public var disabledModels: [String]
 
-    public init(id: String, name: String, command: String, args: [String] = [], enabled: Bool, options: [String: String] = [:]) {
+    public init(
+        id: String, name: String, command: String, args: [String] = [], enabled: Bool,
+        options: [String: String] = [:], disabledModels: [String] = []
+    ) {
         self.id = id
         self.name = name
         self.command = command
         self.args = args
         self.enabled = enabled
         self.options = options
+        self.disabledModels = disabledModels
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decode(String.self, forKey: .id)
+        name = try values.decode(String.self, forKey: .name)
+        command = try values.decode(String.self, forKey: .command)
+        args = try values.decodeIfPresent([String].self, forKey: .args) ?? []
+        enabled = try values.decode(Bool.self, forKey: .enabled)
+        options = try values.decodeIfPresent([String: String].self, forKey: .options) ?? [:]
+        disabledModels = try values.decodeIfPresent([String].self, forKey: .disabledModels) ?? []
+    }
+
+    public func isModelEnabled(_ value: String) -> Bool {
+        !disabledModels.contains(value)
+    }
+
+    /// Choices visible in model pickers: hides `disabledModels` while preserving `current` so an active selection stays valid.
+    public func visibleModelChoices(in option: SessionOption, preserving current: String? = nil) -> [SessionOption.Choice] {
+        let filtered = option.choices.filter { isModelEnabled($0.value) || $0.value == current }
+        return filtered.isEmpty ? option.choices : filtered
     }
 
     public var commandLine: String { ([command] + args).joined(separator: " ") }

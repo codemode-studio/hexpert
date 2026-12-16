@@ -77,6 +77,25 @@ fn handle_line(line: &str, engine: &mut SystemOneEngine) -> Value {
             let decision = run_pick_control(&pick_req, engine);
             ok_reply(id, decision.to_json())
         }
+        "speculate" => {
+            let Some(params) = params else {
+                return error_reply(id, -32602, "missing params");
+            };
+            let decide_req = match DecideRequest::from_json(params) {
+                Ok(r) => r,
+                Err(err) => return error_reply(id, -32602, &err),
+            };
+            let (app, needs_desktop) = rules::speculate(&decide_req);
+            let result = match app {
+                Some(app) => obj([
+                    ("needsDesktop", Value::Bool(needs_desktop)),
+                    ("appId", Value::String(app.id)),
+                    ("appName", Value::String(app.name)),
+                ]),
+                None => obj([("needsDesktop", Value::Bool(needs_desktop))]),
+            };
+            ok_reply(id, result)
+        }
         other => error_reply(id, -32601, &format!("unknown method {other}")),
     }
 }
@@ -566,5 +585,44 @@ mod tests {
             ],
         });
         assert_eq!(ambiguous, None);
+    }
+
+    #[test]
+    fn speculates_safe_open_app_and_desktop_intent_from_partial_speech() {
+        let apps = sample_apps();
+
+        let (app, desktop) = rules::speculate(&DecideRequest {
+            text: "open t3 code and type in the opened".into(),
+            apps: apps.clone(),
+            focused_app: None,
+            computer_use_allowed: true,
+            recording_active: false,
+            meetings_enabled: false,
+        });
+        assert_eq!(app.as_ref().map(|a| a.id.as_str()), Some("com.t3tools.t3code"));
+        assert!(desktop);
+
+        // Negations and quit commands must never speculate opening an app.
+        let (neg_app, neg_desktop) = rules::speculate(&DecideRequest {
+            text: "don't open t3 code".into(),
+            apps: apps.clone(),
+            focused_app: None,
+            computer_use_allowed: true,
+            recording_active: false,
+            meetings_enabled: false,
+        });
+        assert_eq!(neg_app, None);
+        assert!(!neg_desktop);
+
+        let (quit_app, quit_desktop) = rules::speculate(&DecideRequest {
+            text: "stop opencode".into(),
+            apps,
+            focused_app: None,
+            computer_use_allowed: true,
+            recording_active: false,
+            meetings_enabled: false,
+        });
+        assert_eq!(quit_app, None);
+        assert!(!quit_desktop);
     }
 }

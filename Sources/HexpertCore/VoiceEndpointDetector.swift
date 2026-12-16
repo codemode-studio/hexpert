@@ -12,7 +12,7 @@ public enum VoiceEndpointDetector {
     public static func evaluate(
         samples: [Float],
         sampleRate: Int = WAV.sampleRate,
-        silenceSeconds: Double = 1.1,
+        silenceSeconds: Double = 0.8,
         noSpeechTimeoutSeconds: Double = 8.0
     ) -> VoiceEndpointState {
         let frameSize = max(1, sampleRate / 20) // 50 ms frames
@@ -21,7 +21,6 @@ public enum VoiceEndpointDetector {
 
         var energies: [Float] = []
         energies.reserveCapacity(frameCount)
-        var peak: Float = 0
         for f in 0..<frameCount {
             let start = f * frameSize
             let end = start + frameSize
@@ -29,21 +28,22 @@ public enum VoiceEndpointDetector {
             for i in start..<end {
                 let s = samples[i]
                 sum += s * s
-                let a = abs(s)
-                if a > peak { peak = a }
             }
             energies.append((sum / Float(frameSize)).squareRoot())
         }
 
-        // Estimate ambient floor from the quietest 25% of frames so fans or room hum don't look like speech.
+        // Estimate ambient floor from the quietest 20% of frames without clamping below real room/fan noise.
         let sorted = energies.sorted()
-        let floor = min(0.02, max(0.002, sorted[sorted.count / 4]))
-        let speechThreshold = max(0.015, floor * 2.5)
-        let quietThreshold = max(0.005, min(0.014, max(floor * 1.4, peak * 0.14)))
+        let floor = min(0.08, max(0.0015, sorted[sorted.count / 5]))
+        let speechPeak = sorted[min(sorted.count - 1, (sorted.count * 19) / 20)]
+        let speechThreshold = max(0.012, max(floor * 2.2, floor + 0.008))
+        let adaptiveQuiet = floor + max(0, speechPeak - floor) * 0.22
+        let quietThreshold = max(floor * 1.45, max(floor + 0.004, min(speechThreshold * 0.85, adaptiveQuiet)))
 
         var consecutiveSpeech = 0
         var hasSpoken = false
         var trailingQuiet = 0
+        var consecutiveResume = 0
         for rms in energies {
             if !hasSpoken {
                 if rms >= speechThreshold {
@@ -51,6 +51,7 @@ public enum VoiceEndpointDetector {
                     if consecutiveSpeech >= 3 { // >= 150 ms of speech
                         hasSpoken = true
                         trailingQuiet = 0
+                        consecutiveResume = 0
                     }
                 } else {
                     consecutiveSpeech = 0
@@ -58,8 +59,19 @@ public enum VoiceEndpointDetector {
             } else {
                 if rms < quietThreshold {
                     trailingQuiet += 1
-                } else {
+                    consecutiveResume = 0
+                } else if rms >= speechThreshold * 1.3 {
                     trailingQuiet = 0
+                    consecutiveResume = 0
+                } else {
+                    // Require 2 consecutive active frames (100 ms) so a lone breath or desk click doesn't reset silence.
+                    consecutiveResume += 1
+                    if consecutiveResume >= 2 {
+                        trailingQuiet = 0
+                        consecutiveResume = 0
+                    } else {
+                        trailingQuiet += 1
+                    }
                 }
             }
         }

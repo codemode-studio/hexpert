@@ -92,7 +92,13 @@ struct HexEngineTests {
         #expect(VoiceEndpointDetector.evaluate(samples: quiet) == .waiting)
         #expect(VoiceEndpointDetector.evaluate(samples: quiet + click + quiet + quiet) == .waiting)
         #expect(VoiceEndpointDetector.evaluate(samples: quiet + speech + [Float](repeating: 0.002, count: WAV.sampleRate / 2)) == .speaking)
-        #expect(VoiceEndpointDetector.evaluate(samples: quiet + speech + quiet + [Float](repeating: 0.002, count: WAV.sampleRate / 4)) == .ended)
+        #expect(VoiceEndpointDetector.evaluate(samples: quiet + speech + quiet) == .ended)
         #expect(VoiceEndpointDetector.evaluate(samples: [Float](repeating: 0.002, count: WAV.sampleRate * 9)) == .timedOut)
+
+        // Room/fan ambient noise above 0.014 and a single 50ms breath blip must still end cleanly.
+        let roomFloor = [Float](repeating: 0.024, count: WAV.sampleRate / 2) // 0.5s
+        let loudSpeech = [Float](repeating: 0.14, count: WAV.sampleRate / 2)
+        let breathBlip = [Float](repeating: 0.05, count: WAV.sampleRate / 20) // 50ms single-frame blip
+        #expect(VoiceEndpointDetector.evaluate(samples: roomFloor + loudSpeech + roomFloor + breathBlip + roomFloor) == .ended)
     }
 }

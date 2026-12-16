@@ -71,6 +71,9 @@ struct DecisionEngineTests {
             text: "Explain why this build failed", apps: apps, recordingActive: false, meetingsEnabled: true)
         #expect(miss.decision == .delegate)
 
+        let spec = SpeculationHint.parse(["appId": "dev.t3.code", "appName": "T3 Code", "needsDesktop": true])
+        #expect(spec == SpeculationHint(appID: "dev.t3.code", appName: "T3 Code", needsDesktop: true))
+
         await engine.stop()
         let afterStop = await engine.decide(
             text: "Stop OpenCode", apps: apps, recordingActive: false, meetingsEnabled: true)

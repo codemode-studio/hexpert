@@ -83,6 +83,22 @@ public struct ControlPickResult: Sendable, Equatable {
     }
 }
 
+public struct SpeculationHint: Sendable, Equatable {
+    public let appID: String?
+    public let appName: String?
+    public let needsDesktop: Bool
+
+    public static let empty = Self(appID: nil, appName: nil, needsDesktop: false)
+
+    public static func parse(_ result: JSONValue) -> Self {
+        Self(
+            appID: result["appId"]?.stringValue,
+            appName: result["appName"]?.stringValue,
+            needsDesktop: result["needsDesktop"]?.boolValue == true
+        )
+    }
+}
+
 public struct DecisionResult: Sendable, Equatable {
     public let decision: LocalDecision
     public let source: String
@@ -214,6 +230,25 @@ public actor DecisionEngine {
             return ControlPickResult.parse(result)
         } catch {
             return .none
+        }
+    }
+
+    public func speculate(
+        text: String,
+        apps: [DecisionApp],
+        computerUseAllowed: Bool,
+        timeout: Duration = .milliseconds(250)
+    ) async -> SpeculationHint {
+        guard !stopped, !text.isEmpty else { return .empty }
+        do {
+            let result = try await request("speculate", [
+                "text": .string(text),
+                "apps": .array(apps.map(\.json)),
+                "computerUseAllowed": .bool(computerUseAllowed),
+            ], timeout: timeout)
+            return SpeculationHint.parse(result)
+        } catch {
+            return .empty
         }
     }
 

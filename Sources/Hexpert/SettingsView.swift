@@ -204,6 +204,17 @@ private struct AssistantPage: View {
             set: { id in coordinator.update { $0.assistant = id } })
     }
 
+    private var activeAgent: AgentSpec? { coordinator.assistantAgent }
+
+    private var activeOptions: [SessionOption] {
+        guard let id = activeAgent?.id else { return [] }
+        return coordinator.agentOptions[id] ?? []
+    }
+
+    private var modelOption: SessionOption? { activeOptions.first { $0.category == "model" } }
+    private var effortOption: SessionOption? { activeOptions.first { $0.category == "thought_level" } }
+    private var speedOption: SessionOption? { activeOptions.first { $0.category == "speed" } }
+
     var body: some View {
         Form {
             Section {
@@ -213,6 +224,54 @@ private struct AssistantPage: View {
                 } label: {
                     RowLabel("Provider", symbol: "sparkles",
                              detail: coordinator.assistantState.help(coordinator.assistantAgent?.name ?? "The assistant"))
+                }
+                if let agent = activeAgent, modelOption != nil || effortOption != nil || speedOption != nil {
+                    LabeledContent {
+                        HStack(spacing: 6) {
+                            if let modelOption {
+                                let currentModel = agent.options[modelOption.id] ?? modelOption.currentValue
+                                let choices = agent.visibleModelChoices(in: modelOption, preserving: currentModel)
+                                Picker("Model", selection: Binding(
+                                    get: { currentModel },
+                                    set: { new in coordinator.updateAgent(agent.id) { $0.options[modelOption.id] = new } }
+                                )) {
+                                    ForEach(choices, id: \.value) { Text($0.name).tag($0.value) }
+                                }
+                                .labelsHidden()
+                                .fixedSize()
+                                .help("Default model for \(agent.name)")
+                            }
+                            if let effortOption {
+                                Picker("Reasoning Effort", selection: Binding(
+                                    get: { agent.options[effortOption.id] ?? effortOption.currentValue },
+                                    set: { new in coordinator.updateAgent(agent.id) { $0.options[effortOption.id] = new } }
+                                )) {
+                                    ForEach(effortOption.choices, id: \.value) { Text($0.name).tag($0.value) }
+                                }
+                                .labelsHidden()
+                                .fixedSize()
+                                .help("Reasoning effort")
+                            }
+                            if let speedOption {
+                                Picker("Speed", selection: Binding(
+                                    get: { agent.options[speedOption.id] ?? speedOption.currentValue },
+                                    set: { new in coordinator.updateAgent(agent.id) { $0.options[speedOption.id] = new } }
+                                )) {
+                                    ForEach(speedOption.choices, id: \.value) { choice in
+                                        Text(SpeedChoiceLabel.text(for: choice)).tag(choice.value)
+                                    }
+                                }
+                                .labelsHidden()
+                                .fixedSize()
+                                .help("Speed tier")
+                            }
+                        }
+                    } label: {
+                        RowLabel(
+                            "Default Model",
+                            symbol: "cpu",
+                            detail: provider.wrappedValue == nil ? "Active provider: \(agent.name)" : nil)
+                    }
                 }
                 LabeledContent { KeyCaps(["esc", "esc"]) } label: {
                     RowLabel("Stop Request", symbol: "stop.circle")
@@ -516,10 +575,8 @@ private struct ProviderDetailPane: View {
     ]
 
     private var status: ProviderStatus { ProviderStatus.resolve(for: agent, coordinator: coordinator) }
-    private var options: [SessionOption] {
-        coordinator.agentOptions[agent.id]?.filter {
-            $0.category == "model" || $0.category == "thought_level" || $0.category == "speed"
-        } ?? []
+    private var modelOption: SessionOption? {
+        coordinator.agentOptions[agent.id]?.first { $0.category == "model" }
     }
 
     var body: some View {
@@ -575,20 +632,51 @@ private struct ProviderDetailPane: View {
                 Divider()
 
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("Models")
-                        .font(.subheadline.weight(.semibold))
-                    if !options.isEmpty {
-                        ForEach(options) { option in
-                            LabeledContent(option.name) {
-                                Picker(option.name, selection: Binding(
-                                    get: { agent.options[option.id] ?? option.currentValue },
-                                    set: { new in coordinator.updateAgent(agent.id) { $0.options[option.id] = new } }
-                                )) {
-                                    ForEach(option.choices, id: \.value) { Text($0.name).tag($0.value) }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Models")
+                            .font(.subheadline.weight(.semibold))
+                        if modelOption != nil {
+                            Text("Choose which models appear in Assistant and Computer Use selectors.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    if let modelOption, !modelOption.choices.isEmpty {
+                        VStack(spacing: 0) {
+                            ForEach(Array(modelOption.choices.enumerated()), id: \.element.value) { index, choice in
+                                let enabled = Binding(
+                                    get: { agent.isModelEnabled(choice.value) },
+                                    set: { isOn in
+                                        coordinator.updateAgent(agent.id) { spec in
+                                            if isOn {
+                                                spec.disabledModels.removeAll { $0 == choice.value }
+                                            } else if !spec.disabledModels.contains(choice.value) {
+                                                spec.disabledModels.append(choice.value)
+                                            }
+                                        }
+                                    }
+                                )
+                                HStack {
+                                    Text(choice.name)
+                                        .font(.callout)
+                                        .foregroundStyle(agent.isModelEnabled(choice.value) ? .primary : .secondary)
+                                    Spacer()
+                                    Toggle(choice.name, isOn: enabled)
+                                        .labelsHidden()
+                                        .toggleStyle(.switch)
+                                        .controlSize(.small)
                                 }
-                                .labelsHidden()
-                                .fixedSize()
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
+                                if index < modelOption.choices.count - 1 {
+                                    Divider().padding(.leading, 12)
+                                }
                             }
+                        }
+                        .background(.quaternary.opacity(0.35), in: .rect(cornerRadius: 10))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 10)
+                                .strokeBorder(.primary.opacity(0.07), lineWidth: 0.5)
                         }
                     } else if status.isLoading {
                         Text("Loading available models…")
@@ -599,7 +687,7 @@ private struct ProviderDetailPane: View {
                             .font(.callout)
                             .foregroundStyle(.secondary)
                     } else {
-                        Text("Using the provider's default model.")
+                        Text("No selectable models reported by this provider.")
                             .font(.callout)
                             .foregroundStyle(.secondary)
                     }
@@ -655,17 +743,28 @@ private struct ProviderStatus {
         if let message = coordinator.optionErrors[agent.id] {
             return Self(shortLabel: "Not connected", detail: message, isReady: false, isLoading: false, isError: true)
         }
-        let options = coordinator.agentOptions[agent.id]?.filter { $0.category == "model" || $0.category == "thought_level" } ?? []
-        let modelName = options.first(where: { $0.category == "model" }).flatMap { opt in
-            let current = agent.options[opt.id] ?? opt.currentValue
-            return opt.choices.first(where: { $0.value == current })?.name
-        }
-        if runtimeState == .ready || !options.isEmpty {
-            let short = modelName.map { "Ready · \($0)" } ?? "Ready"
-            let detail = modelName.map { "Connected · \($0)" } ?? "Connected and ready"
+        let modelChoices = coordinator.agentOptions[agent.id]?.first(where: { $0.category == "model" })?.choices ?? []
+        if runtimeState == .ready || !modelChoices.isEmpty {
+            let total = modelChoices.count
+            let active = modelChoices.filter { agent.isModelEnabled($0.value) }.count
+            let short = total > 0 ? "Ready · \(active) \(active == 1 ? "model" : "models")" : "Ready"
+            let detail: String =
+                if total == 0 { "Connected and ready" }
+                else if active == total { "Connected · \(total) \(total == 1 ? "model" : "models") available" }
+                else { "Connected · \(active) of \(total) models enabled" }
             return Self(shortLabel: short, detail: detail, isReady: true, isLoading: false, isError: false)
         }
         return Self(shortLabel: "Enabled", detail: "Enabled · connects automatically when needed", isReady: true, isLoading: false, isError: false)
+    }
+}
+
+enum SpeedChoiceLabel {
+    static func text(for choice: SessionOption.Choice) -> String {
+        switch choice.value.lowercased() {
+        case "off", "false", "standard": "Standard"
+        case "on", "true", "fast": "Fast"
+        default: choice.name
+        }
     }
 }
 

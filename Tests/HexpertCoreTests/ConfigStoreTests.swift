@@ -66,4 +66,25 @@ final class ConfigStoreTests {
         #expect(FileManager.default.fileExists(atPath: store.notesFolder.appending(path: "Acme.md").path))
         #expect(!legacy.exists)
     }
+
+    @Test func `agent disabledModels defaults empty for older configs and filters model pickers`() throws {
+        let legacyJSON = #"{"id":"codex","name":"Codex","command":"npx","args":[],"enabled":true,"options":{"model":"gpt-6-luna"}}"#
+        let decoded = try JSONDecoder().decode(AgentSpec.self, from: Data(legacyJSON.utf8))
+        #expect(decoded.disabledModels.isEmpty)
+
+        var agent = decoded
+        agent.disabledModels = ["gpt-6.2-sol", "gpt-6-luna"]
+        let option = SessionOption(
+            id: "model", name: "Model", category: "model", currentValue: "gpt-6.3-astra",
+            choices: [
+                .init(value: "gpt-6.3-astra", name: "6.3 Astra"),
+                .init(value: "gpt-6.2-sol", name: "6.2 Sol"),
+                .init(value: "gpt-6-luna", name: "6 Luna"),
+            ])
+        // Hides disabled models except the currently selected one so pickers never lose their active tag.
+        let visible = agent.visibleModelChoices(in: option, preserving: "gpt-6-luna").map(\.value)
+        #expect(visible == ["gpt-6.3-astra", "gpt-6-luna"])
+        let filtered = agent.visibleModelChoices(in: option, preserving: "gpt-6.3-astra").map(\.value)
+        #expect(filtered == ["gpt-6.3-astra"])
+    }
 }
