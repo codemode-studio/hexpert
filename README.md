@@ -44,6 +44,8 @@ Hexpert bundles the [Hex](https://anoma.ly/hex/) speech engine. You don't need t
 
 Open **Settings → Speech** from the menu bar to change the voice shortcuts, microphone, model or language. Both shortcuts use the same mode, either **Hold to Talk** or **Press to Start and Stop**. Find Stop Request and Show or Hide Overlay under **Assistant**, and Suggest Now under **Meetings**.
 
+To use **⌃⌘** for dictation, click the shortcut next to **Dictate Text**, hold Control and Command together in either order, then release. In Hold mode, releasing either key ends dictation. In Toggle mode, press the pair again to stop. Allow Accessibility in **Speech** for modifier-only shortcuts in other apps. A single letter or Space assigned globally can interfere with typing.
+
 **Speech → Language** lists languages across speech models. Choose **Auto** for language detection. Hexpert keeps your current model when it supports your choice, otherwise it prefers an installed model and asks before downloading a new one.
 
 ## Ask Hexpert
@@ -165,7 +167,7 @@ The settings server edits `~/.config/hexpert/config.json`. A running Hexpert pic
 
 For language detection, pass a compatible model and language together, for example `{"speechModel":"parakeet_v3","speechLanguage":"auto"}`. Hexpert downloads the specified model if needed.
 
-Use distinct shortcuts for `talkKey` and `dictationKey`, for example `{"dictationKey":{"key":"V","modifiers":["control","option"]},"talkMode":"hold"}`. The mode can be `hold` or `toggle`. If your existing assistant shortcut is ⌃⌥V, dictation defaults to ⌃⌥D.
+Use distinct shortcuts for `talkKey` and `dictationKey`, for example `{"dictationKey":{"key":"V","modifiers":["control","option"]},"talkMode":"hold"}`. For a modifier-only shortcut use `{"dictationKey":{"key":"Modifiers","modifiers":["control","command"]}}`. The mode can be `hold` or `toggle`. If your existing assistant shortcut is ⌃⌥V, dictation defaults to ⌃⌥D.
 
 The `macIntegrations` keys are `finder`, `spotlight`, `contacts`, `mail`, `messages` and `shortcuts`. Each takes `true` or `false`. Keys missing from `config.json` default to `true`.
 

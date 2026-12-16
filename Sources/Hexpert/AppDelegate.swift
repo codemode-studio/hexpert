@@ -12,6 +12,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var overlayHotKey: HotKey?
     private var suggestHotKey: HotKey?
     private var speechHotKeys: [HotKey] = []
+    private var modifierMonitors: [Any] = []
     private var speechKeys: [TalkKey] = []
     private var runTask: Task<Void, Never>?
     private var updateTask: Task<Void, Never>?
@@ -184,16 +185,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard keys != speechKeys else { return }
         speechKeys = keys
         speechHotKeys.removeAll()
+        modifierMonitors.forEach(NSEvent.removeMonitor)
+        modifierMonitors.removeAll()
         for (action, key) in zip(SpeechAction.allCases, keys) {
-            let shortcut = HotKey(
-                keyCode: key.keyCode, modifiers: key.modifiers.reduce(0) { $0 | $1.carbon },
-                action: { [coordinator] in
-                    if coordinator.config.talkMode == .toggle { coordinator.toggleSpeech(action) } else { coordinator.startSpeech(action) }
-                },
-                released: { [coordinator] in
-                    if coordinator.config.talkMode == .hold { coordinator.finishSpeech(action) }
-                })
-            speechHotKeys.append(shortcut)
+            let press = { [coordinator] in
+                if coordinator.config.talkMode == .toggle { coordinator.toggleSpeech(action) } else { coordinator.startSpeech(action) }
+            }
+            let release = { [coordinator] in
+                if coordinator.config.talkMode == .hold { coordinator.finishSpeech(action) }
+            }
+            if let code = key.keyCode {
+                speechHotKeys.append(HotKey(
+                    keyCode: code, modifiers: key.modifiers.reduce(0) { $0 | $1.carbon }, action: press, released: release))
+            } else {
+                var chord = ModifierChord(key.modifiers)
+                let handle = { (event: NSEvent) in
+                    guard !HotKey.suspended else { return }
+                    switch chord.update(TalkKey.Modifier.held(in: event)) {
+                    case .pressed: press()
+                    case .released: release()
+                    case nil: break
+                    }
+                }
+                let local = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { event in
+                    handle(event)
+                    return event
+                }
+                let global = NSEvent.addGlobalMonitorForEvents(matching: .flagsChanged, handler: handle)
+                modifierMonitors += [local, global].compactMap { $0 }
+            }
         }
     }
 
@@ -269,6 +289,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 }
 
 extension TalkKey.Modifier {
+    static func held(in event: NSEvent) -> [Self] {
+        allCases.filter { event.modifierFlags.contains($0.flags) }
+    }
+
     var carbon: Int {
         switch self {
         case .control: controlKey

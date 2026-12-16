@@ -78,6 +78,10 @@ final class SettingsMCPTests {
         let functionKey = try await call("update_settings", ["talkKey": ["key": "F6"]])
         #expect(functionKey["isError"] == nil)
         #expect(try store.load().talkKey.symbols == ["F6"])
+
+        let chord = try await call("update_settings", ["dictationKey": ["key": "Modifiers", "modifiers": ["command", "control"]]])
+        #expect(chord["isError"] == nil)
+        #expect(try store.load().dictationKey.symbols == ["⌃", "⌘"])
     }
 
     @Test func `a bad setting fails the call and saves nothing`() async throws {

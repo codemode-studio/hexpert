@@ -67,7 +67,11 @@ struct SpeechPage: View {
             Section {
                 PermissionRow(permission: .accessibility)
             } footer: {
-                Text("Accessibility lets Hexpert insert dictation into text fields. Otherwise it copies the text to the clipboard.")
+                if coordinator.config.talkKey.keyCode == nil || coordinator.config.dictationKey.keyCode == nil {
+                    Text("Allow Accessibility to use modifier-only shortcuts in other apps and insert dictation into text fields.")
+                } else {
+                    Text("Accessibility lets Hexpert insert dictation into text fields. Otherwise it copies the text to the clipboard.")
+                }
             }
         }
         .onAppear { inputs = AudioInput.all() }
@@ -140,10 +144,20 @@ private struct SpeechShortcuts: View {
     @State private var held: [TalkKey.Modifier] = []
     @State private var monitor: Any?
     @State private var refused: String?
+    @State private var pending: TalkKey?
+    @State private var pendingAction: SpeechAction = .assistant
 
     var body: some View {
         ForEach(SpeechAction.allCases, id: \.self) { action in
             row(action)
+        }
+        .alert("Use \(pending?.symbols.joined() ?? "") as a global shortcut?", isPresented: Binding(
+            get: { pending != nil }, set: { if !$0 { pending = nil } }
+        ), presenting: pending) { shortcut in
+            Button("Cancel", role: .cancel) {}
+            Button("Use Shortcut") { coordinator.update { $0[keyPath: pendingAction.shortcut] = shortcut } }
+        } message: { _ in
+            Text("Hexpert will capture this key even when you’re typing in another app.")
         }
         .onDisappear(perform: stop)
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in stop() }
@@ -185,28 +199,42 @@ private struct SpeechShortcuts: View {
         recording = action
         HotKey.suspendAll()
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged]) { event in
-            let modifiers = TalkKey.Modifier.allCases.filter { event.modifierFlags.contains($0.flags) }
+            let modifiers = TalkKey.Modifier.held(in: event)
             if event.type == .flagsChanged {
-                if modifiers.isEmpty, !held.isEmpty { refused = "Hold ⌃, ⌥ or ⌘ and press a letter, digit, Space or F-key." }
-                held = modifiers
+                if modifiers.count < held.count, let shortcut = TalkKey(key: "Modifiers", modifiers: held) {
+                    save(shortcut, for: action)
+                } else {
+                    held = modifiers
+                }
                 return nil
             }
-            if event.keyCode == 53 {
+            held = []
+            if event.keyCode == 53, modifiers.isEmpty {
                 stop()
                 return nil
             }
             guard let name = TalkKey.key(forCode: Int(event.keyCode)), let typed = TalkKey(key: name, modifiers: modifiers) else {
-                refused = "Hold ⌃, ⌥ or ⌘ and press a letter, digit, Space or F-key."
+                refused = "Unsupported key"
                 return nil
             }
-            let other: SpeechAction = action == .assistant ? .dictation : .assistant
-            guard !TalkKey.taken.contains(typed), coordinator.config[keyPath: other.shortcut] != typed else {
-                refused = "Shortcut in use"
-                return nil
-            }
-            stop()
-            coordinator.update { $0[keyPath: action.shortcut] = typed }
+            save(typed, for: action)
             return nil
+        }
+    }
+
+    private func save(_ shortcut: TalkKey, for action: SpeechAction) {
+        held = []
+        let other: SpeechAction = action == .assistant ? .dictation : .assistant
+        guard !TalkKey.taken.contains(shortcut), coordinator.config[keyPath: other.shortcut] != shortcut else {
+            refused = "Shortcut in use"
+            return
+        }
+        stop()
+        if shortcut.replacesTyping {
+            pendingAction = action
+            pending = shortcut
+        } else {
+            coordinator.update { $0[keyPath: action.shortcut] = shortcut }
         }
     }
 

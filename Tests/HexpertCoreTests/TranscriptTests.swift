@@ -478,7 +478,7 @@ struct OverlayConfigTests {
     }
 
     @Test func `a talk key someone typed into the file that can't work falls back to the standard one`() throws {
-        let edited = #"{"name":"Donald","talkKey":{"key":"D","modifiers":["shift"]},"talkMode":"toggle"}"#
+        let edited = #"{"name":"Donald","talkKey":{"key":"Unknown","modifiers":["shift"]},"talkMode":"toggle"}"#
         let config = try JSONDecoder().decode(OverlayConfig.self, from: Data(edited.utf8))
         #expect(config.talkKey == .standard)
         #expect(config.talkMode == .toggle)

@@ -158,7 +158,7 @@ public struct SettingsMCP: MCPStdioServer {
         private func shortcut(_ action: String) -> JSONValue {
             [
                 "type": "object",
-                "description": .string("\(action) Choose a letter, digit, Space or F1 to F12. Only function keys can omit control, option or command."),
+                "description": .string("\(action) Use a key with optional modifiers, or Modifiers with a nonempty modifier list for a modifier-only shortcut. Bare typing keys are captured globally."),
                 "properties": [
                     "key": ["type": "string"],
                     "modifiers": ["type": "array", "items": ["type": "string", "enum": .array(TalkKey.Modifier.allCases.map { .string($0.rawValue) })]],
@@ -263,7 +263,7 @@ public struct SettingsMCP: MCPStdioServer {
         case "speechLanguage": config.speechLanguage = try text()
         case "talkKey", "dictationKey":
             guard let shortcut = try? JSONDecoder().decode(TalkKey.self, from: value.encoded()) else {
-                throw ToolError("\(key) takes a key (a letter, a digit, Space or F1 to F12) and control, option or command, which F1 to F12 can go without.")
+                throw ToolError("\(key) needs a valid key or Modifiers with at least one modifier.")
             }
             guard !TalkKey.taken.contains(shortcut) else { throw ToolError("\(shortcut.symbols.joined()) already does something else in Hexpert.") }
             if key == "talkKey" { config.talkKey = shortcut } else { config.dictationKey = shortcut }

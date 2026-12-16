@@ -1,4 +1,6 @@
+import AppKit
 import Carbon.HIToolbox
+import HexpertCore
 
 /// A global shortcut through Carbon's hot key API, which needs no Accessibility permission.
 final class HotKey {
@@ -10,6 +12,7 @@ final class HotKey {
         var ref: EventHotKeyRef?
     }
 
+    private(set) static var suspended = false
     private static var registrations: [UInt32: Registration] = [:]
     private static var handlerRef: EventHandlerRef?
     private static var nextID: UInt32 = 1
@@ -31,6 +34,7 @@ final class HotKey {
 
     /// Lets every Hexpert shortcut reach the app as an ordinary key press, so one can be recorded as a new shortcut.
     static func suspendAll() {
+        suspended = true
         for id in registrations.keys {
             if let ref = registrations[id]?.ref { UnregisterEventHotKey(ref) }
             registrations[id]?.ref = nil
@@ -38,6 +42,7 @@ final class HotKey {
     }
 
     static func resumeAll() {
+        suspended = false
         for id in registrations.keys where registrations[id]?.ref == nil { register(id) }
     }
 
