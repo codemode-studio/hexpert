@@ -15,7 +15,18 @@ pub fn decide(req: &DecideRequest) -> Option<Action> {
     }
 
     // Hard safety guards: negations, cancellations, past tense reports, and how/what/why questions.
-    if blocks_normalized(&norm) || is_general_negation(&norm) {
+    if is_explicit_cancel_or_prohibition(&norm) || is_informational_question(&norm) || is_general_negation(&norm) {
+        return None;
+    }
+
+    // Explicit literal type / send-message desktop commands (handled locally in <1s without a cloud round-trip).
+    if req.computer_use_allowed {
+        if let Some(action) = extract_type_in_app(raw, &norm, &req.apps) {
+            return Some(action);
+        }
+    }
+
+    if is_compound_or_compose_request(&norm) {
         return None;
     }
 
@@ -353,6 +364,231 @@ fn strip_leading_polite(mut s: &str) -> &str {
         }
     }
     s
+}
+
+/// Extracts explicit literal type/write/send-message desktop commands so they run locally in <1s
+/// without waking a cloud reasoning model. Leaves open-ended compose tasks ("asking for...",
+/// "explaining why...") for the cloud assistant.
+fn extract_type_in_app(raw: &str, norm: &str, apps: &[AppInfo]) -> Option<Action> {
+    // Reject open-ended compose requests that ask the assistant to invent content.
+    const COMPOSE_MARKERS: &[&str] = &[
+        "asking for",
+        "asking them",
+        "asking him",
+        "asking her",
+        "explaining",
+        "summarizing",
+        "about how",
+        "about why",
+        "a polite",
+        "a message about",
+        "an email",
+        "a reply about",
+        "pedindo para",
+        "explicando",
+    ];
+    if COMPOSE_MARKERS.iter().any(|m| has_phrase(norm, m)) {
+        return None;
+    }
+
+    // 1. Explicit "send ... saying / with the following / :" pattern (submit = true)
+    const SEND_SEPS: &[&str] = &[
+        " with the following ",
+        " with the following: ",
+        " with message ",
+        " saying ",
+        " saying: ",
+        " dizendo ",
+        " com a mensagem ",
+        " escrevendo ",
+    ];
+    for sep in SEND_SEPS {
+        if let Some((prefix_raw, msg_raw)) = split_case_insensitive(raw, sep) {
+            let prefix_norm = normalize(prefix_raw);
+            if !has_phrase(&prefix_norm, "send")
+                && !has_phrase(&prefix_norm, "message")
+                && !has_phrase(&prefix_norm, "manda")
+                && !has_phrase(&prefix_norm, "envia")
+                && !has_phrase(&prefix_norm, "reply")
+            {
+                continue;
+            }
+            let message = clean_literal_text(msg_raw);
+            if message.is_empty() || message.len() > 500 {
+                continue;
+            }
+            let (app, target) = extract_app_and_target_for_send(&prefix_norm, apps);
+            if app.is_some() || target.is_some() {
+                return Some(Action::TypeInApp {
+                    app_id: app.as_ref().map(|a| a.id.clone()),
+                    app_name: app.as_ref().map(|a| a.name.clone()),
+                    target,
+                    text: message,
+                    submit: true,
+                });
+            }
+        }
+    }
+
+    // 2. Explicit "open <app> [in <target>] and type/write/send <literal>" pattern
+    const AND_TYPE_SEPS: &[(&str, bool)] = &[
+        (" and type ", false),
+        (" and write ", false),
+        (" then type ", false),
+        (" then write ", false),
+        (" e digita ", false),
+        (" e escreve ", false),
+        (" and send ", true),
+        (" e manda ", true),
+        (" e envia ", true),
+    ];
+    for (sep, submit) in AND_TYPE_SEPS {
+        if let Some((prefix_raw, msg_raw)) = split_case_insensitive(raw, sep) {
+            let prefix_norm = normalize(prefix_raw);
+            let msg_norm = normalize(msg_raw);
+            // Don't treat "and send a message..." or "and send Ana a message" as literal text.
+            if *submit
+                && (has_phrase(&msg_norm, "a message")
+                    || has_phrase(&msg_norm, "message to")
+                    || has_phrase(&msg_norm, "uma mensagem")
+                    || has_phrase(&msg_norm, "an email")
+                    || msg_norm.starts_with("message ")
+                    || msg_norm.starts_with("it "))
+            {
+                continue;
+            }
+            if !*submit
+                && (msg_norm.starts_with("a ")
+                    || msg_norm.starts_with("an ")
+                    || msg_norm.starts_with("some ")
+                    || msg_norm.starts_with("um ")
+                    || msg_norm.starts_with("uma "))
+            {
+                continue;
+            }
+            let message = clean_literal_text(strip_trailing_document_phrase(msg_raw));
+            if message.is_empty() || message.len() > 500 {
+                continue;
+            }
+            if let Some((app, target)) = extract_open_in_app(&prefix_norm, apps) {
+                return Some(Action::TypeInApp {
+                    app_id: Some(app.id),
+                    app_name: Some(app.name),
+                    target: Some(target),
+                    text: message,
+                    submit: *submit,
+                });
+            }
+            if let Some(app_query) = extract_open_target(&prefix_norm) {
+                if let Some(app) = resolve_app(&app_query, apps, false) {
+                    return Some(Action::TypeInApp {
+                        app_id: Some(app.id.clone()),
+                        app_name: Some(app.name.clone()),
+                        target: None,
+                        text: message,
+                        submit: *submit,
+                    });
+                }
+            }
+        }
+    }
+
+    None
+}
+
+fn extract_app_and_target_for_send(prefix_norm: &str, apps: &[AppInfo]) -> (Option<AppInfo>, Option<String>) {
+    let mut app: Option<AppInfo> = None;
+    let mut target: Option<String> = None;
+
+    // Extract app from "open <app> and send..." if present.
+    for sep in [" and ", " then ", " e "] {
+        if let Some((head, tail)) = prefix_norm.split_once(sep) {
+            if let Some(app_q) = extract_open_target(head) {
+                if let Some(found) = resolve_app(&app_q, apps, false) {
+                    app = Some(found.clone());
+                }
+            } else if let Some((found, t)) = extract_open_in_app(head, apps) {
+                app = Some(found);
+                target = Some(t);
+            }
+            if target.is_none() {
+                target = extract_thread_target(tail);
+            }
+            return (app, target);
+        }
+    }
+
+    target = extract_thread_target(prefix_norm);
+    (app, target)
+}
+
+fn extract_thread_target(s: &str) -> Option<String> {
+    for marker in [" to the ", " to ", " in the ", " in ", " no ", " na ", " pro ", " pra "] {
+        if let Some((_, rest)) = s.rsplit_once(marker) {
+            let cleaned = clean_target_phrase(rest);
+            if !cleaned.is_empty() && cleaned != "open" && cleaned != "current" && cleaned != "document" && cleaned != "chat" {
+                return Some(cleaned);
+            }
+        }
+    }
+    None
+}
+
+fn clean_target_phrase(raw: &str) -> String {
+    let mut s = raw.trim().to_string();
+    for suffix in [" thread", " channel", " chat", " conversation", " tab", " window", " conversa", " canal"] {
+        if let Some(head) = s.strip_suffix(suffix) {
+            s = head.trim().to_string();
+        }
+    }
+    for prefix in ["the ", "o ", "a "] {
+        if let Some(rest) = s.strip_prefix(prefix) {
+            s = rest.trim().to_string();
+        }
+    }
+    s
+}
+
+fn strip_trailing_document_phrase(raw: &str) -> &str {
+    let lower = raw.to_ascii_lowercase();
+    for suffix in [
+        " in the document.",
+        " in the document",
+        " into the document.",
+        " into the document",
+        " in the editor.",
+        " in the editor",
+        " in the note.",
+        " in the note",
+        " no documento.",
+        " no documento",
+    ] {
+        if lower.ends_with(suffix) {
+            return &raw[..raw.len() - suffix.len()];
+        }
+    }
+    raw
+}
+
+fn clean_literal_text(raw: &str) -> String {
+    let mut s = raw.trim().trim_matches(|c| matches!(c, '"' | '\'' | '“' | '”' | '‘' | '’' | ':' | ',')).trim().to_string();
+    // Strip common spoken filler hesitation ("um", "uh") cleanly.
+    for filler in [" um ", " uh ", " uhm "] {
+        while let Some(pos) = s.to_ascii_lowercase().find(filler) {
+            s.replace_range(pos..pos + filler.len(), " ");
+        }
+    }
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn split_case_insensitive<'a>(haystack: &'a str, needle_lower: &str) -> Option<(&'a str, &'a str)> {
+    let lower = haystack.to_ascii_lowercase();
+    let idx = lower.find(needle_lower)?;
+    if haystack.is_char_boundary(idx) && haystack.is_char_boundary(idx + needle_lower.len()) {
+        Some((&haystack[..idx], &haystack[idx + needle_lower.len()..]))
+    } else {
+        None
+    }
 }
 
 fn strip_instead_of(s: &str) -> &str {
@@ -993,6 +1229,8 @@ fn canonicalize_query(query: &str) -> String {
     let norm = normalize(query)
         .replace("t three", "t3")
         .replace("t tres", "t3")
+        .replace("t tri", "t3")
+        .replace("tricode", "t3 code")
         .replace("tea three", "t3")
         .replace("vs code", "visual studio code")
         .replace("vscode", "visual studio code");

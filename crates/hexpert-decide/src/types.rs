@@ -88,6 +88,13 @@ pub enum Action {
         app_name: Option<String>,
         direction: String,
     },
+    TypeInApp {
+        app_id: Option<String>,
+        app_name: Option<String>,
+        target: Option<String>,
+        text: String,
+        submit: bool,
+    },
     QuitApp {
         app_id: String,
         app_name: String,
@@ -224,6 +231,26 @@ impl Decision {
                 }
                 if let Some(name) = app_name {
                     map.insert("appName".into(), Value::String(name.clone()));
+                }
+            }
+            Action::TypeInApp {
+                app_id,
+                app_name,
+                target,
+                text,
+                submit,
+            } => {
+                map.insert("action".into(), Value::String("type_in_app".into()));
+                map.insert("text".into(), Value::String(text.clone()));
+                map.insert("submit".into(), Value::Bool(*submit));
+                if let Some(id) = app_id {
+                    map.insert("appId".into(), Value::String(id.clone()));
+                }
+                if let Some(name) = app_name {
+                    map.insert("appName".into(), Value::String(name.clone()));
+                }
+                if let Some(target) = target {
+                    map.insert("target".into(), Value::String(target.clone()));
                 }
             }
             Action::QuitApp {

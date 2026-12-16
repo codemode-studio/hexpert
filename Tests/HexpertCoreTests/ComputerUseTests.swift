@@ -317,6 +317,18 @@ import Testing
         host.endTurn()
         #expect(!driver.isRunning)
     }
+
+    @Test func textInputFallbackPrefersTextAreaOverToolbarComboBox() throws {
+        let window = ComputerWindow(id: 16, pid: 72, bundleID: "com.apple.TextEdit", app: "TextEdit", title: "Untitled")
+        let snapshot = try WindowSnapshot(window: window, query: nil, state: [
+            "pid": 72, "window_id": 16, "tree_markdown": "- [1] First Text View\n- [26] font size",
+            "elements": [
+                ["element_index": 1, "role": "AXTextArea", "label": "First Text View", "element_token": "t:1", "frame": ["x": 0, "y": 80, "w": 580, "h": 380]],
+                ["element_index": 26, "role": "AXComboBox", "label": "font size", "element_token": "t:26", "frame": ["x": 500, "y": 20, "w": 52, "h": 22]],
+            ],
+        ])
+        #expect(snapshot.findElementIndex(matching: nil, textInputOnly: true) == 1)
+    }
 }
 
 @MainActor private final class TestDriver: WindowDriver {

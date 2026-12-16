@@ -33,6 +33,10 @@ struct DecisionEngineTests {
         #expect(openInApp.decision == .openInApp(id: "com.t3tools.t3code", name: "T3 Code (Nightly)", target: "unblock"))
         #expect(DecisionResult.parse(["action": "click_control", "target": "unblock"]).decision == .clickControl(target: "unblock"))
         #expect(DecisionResult.parse(["action": "scroll_window", "direction": "down"]).decision == .scrollWindow(appID: nil, appName: nil, direction: "down"))
+        #expect(DecisionResult.parse([
+            "action": "type_in_app", "appId": "com.t3tools.t3code", "appName": "T3 Code (Nightly)",
+            "target": "unblock", "text": "hello", "submit": true,
+        ]).decision == .typeInApp(appID: "com.t3tools.t3code", appName: "T3 Code (Nightly)", target: "unblock", text: "hello", submit: true))
         #expect(DecisionResult.parse(["action": "open_in_app", "appId": "com.t3tools.t3code", "appName": "T3 Code"]).decision == .delegate)
     }
 

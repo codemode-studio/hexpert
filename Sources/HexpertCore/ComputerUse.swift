@@ -440,7 +440,22 @@ package struct ComputerWindow: Equatable, Sendable {
             guard isAutonomous, let steps = arguments["steps"]?.arrayValue, !steps.isEmpty, steps.count <= 10 else {
                 throw ToolError("Pass 1 to 10 steps in Autonomous mode.")
             }
-            let window = try await target(arguments["window_id"], turn: turn, screenshot: false)
+            let window: ComputerWindow
+            if let appName = arguments["app"]?.stringValue, !appName.isEmpty, arguments["window_id"] == nil {
+                guard let openApp else { throw ToolError("App launching isn't available here.") }
+                try await openApp(appName)
+                listed = try await allowedWindows(turn: turn).windows
+                let normalized = appName.lowercased().filter { $0.isLetter || $0.isNumber }
+                guard let matched = listed.first(where: { w in
+                    let candidate = w.app.lowercased().filter { $0.isLetter || $0.isNumber }
+                    return candidate == normalized || candidate.contains(normalized) || normalized.contains(candidate)
+                }) else {
+                    throw ToolError("Couldn't find an open window for \(appName).")
+                }
+                window = matched
+            } else {
+                window = try await target(arguments["window_id"], turn: turn, screenshot: false)
+            }
             try await startReader(window, turn: turn)
             var currentSnapshot: WindowSnapshot? =
                 if let snap = snapshot, snap.window == window,

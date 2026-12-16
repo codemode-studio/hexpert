@@ -48,6 +48,7 @@ public enum LocalDecision: Sendable, Equatable {
     case openInApp(id: String, name: String, target: String)
     case clickControl(target: String)
     case scrollWindow(appID: String?, appName: String?, direction: String)
+    case typeInApp(appID: String?, appName: String?, target: String?, text: String, submit: Bool)
     case quitApp(id: String, name: String, force: Bool)
     case startRecording
     case stopRecording
@@ -120,6 +121,13 @@ public struct DecisionResult: Sendable, Equatable {
             case "scroll_window":
                 if let direction = result["direction"]?.stringValue, ["up", "down", "left", "right"].contains(direction) {
                     .scrollWindow(appID: result["appId"]?.stringValue, appName: result["appName"]?.stringValue, direction: direction)
+                } else { .delegate }
+            case "type_in_app":
+                if let text = result["text"]?.stringValue, !text.isEmpty {
+                    .typeInApp(
+                        appID: result["appId"]?.stringValue, appName: result["appName"]?.stringValue,
+                        target: result["target"]?.stringValue, text: text,
+                        submit: result["submit"]?.boolValue == true)
                 } else { .delegate }
             case "quit_app":
                 if let id = result["appId"]?.stringValue, let name = result["appName"]?.stringValue {

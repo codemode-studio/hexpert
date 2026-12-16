@@ -11,6 +11,9 @@ public struct ComputerUseSettings: Codable, Equatable, Sendable {
     public var allowedApps: [String] = []
     public var allowInteraction = true
     public var showCursor = true
+    public var model: String? = nil
+    public var effort: String? = nil
+    public var fastMode = true
 
     public init() {}
 
@@ -20,6 +23,9 @@ public struct ComputerUseSettings: Codable, Equatable, Sendable {
         autonomy = (try? values.decodeIfPresent(Autonomy.self, forKey: .autonomy)) ?? autonomy
         allowInteraction = try values.decodeIfPresent(Bool.self, forKey: .allowInteraction) ?? allowInteraction
         showCursor = try values.decodeIfPresent(Bool.self, forKey: .showCursor) ?? showCursor
+        model = try values.decodeIfPresent(String.self, forKey: .model)
+        effort = try values.decodeIfPresent(String.self, forKey: .effort)
+        fastMode = try values.decodeIfPresent(Bool.self, forKey: .fastMode) ?? fastMode
         let saved = try values.decodeIfPresent([String].self, forKey: .allowedApps) ?? []
         for app in saved where Self.canAdd(app) && !allowedApps.contains(app) { allowedApps.append(app) }
     }
@@ -58,6 +64,15 @@ public struct ComputerUseSettings: Codable, Equatable, Sendable {
                 autonomy = parsed
             case ("allowInteraction", .bool(let allow)): allowInteraction = allow
             case ("showCursor", .bool(let show)): showCursor = show
+            case ("model", .string(let raw)):
+                let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                model = trimmed.isEmpty ? nil : trimmed
+            case ("model", .null): model = nil
+            case ("effort", .string(let raw)):
+                let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                effort = trimmed.isEmpty ? nil : trimmed
+            case ("effort", .null): effort = nil
+            case ("fastMode", .bool(let fast)): fastMode = fast
             case ("allowedApps", .array(let apps)):
                 var ids: [String] = []
                 for app in apps {

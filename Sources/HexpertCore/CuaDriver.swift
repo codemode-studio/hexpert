@@ -90,7 +90,10 @@ extension WindowDriver {
             throw ToolError("Computer Use couldn't reach that window.")
         }
         if result["isError"] == true {
-            let reason = result["structuredContent"]?["refusal"]?["message"]?.stringValue
+            let structured = result["structuredContent"]
+            let reason = structured?["refusal"]?["message"]?.stringValue
+                ?? structured?["message"]?.stringValue
+                ?? result["content"]?.arrayValue?.first?["text"]?.stringValue
             throw ToolError(reason ?? "That control is unavailable. Read the window again.")
         }
         return result

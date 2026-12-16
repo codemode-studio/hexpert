@@ -204,6 +204,12 @@ mod tests {
                 running: false,
                 background: false,
             },
+            AppInfo {
+                id: "com.apple.TextEdit".into(),
+                name: "TextEdit".into(),
+                running: true,
+                background: false,
+            },
         ]
     }
 
@@ -477,14 +483,46 @@ mod tests {
             })
         );
 
-        // Multi-step write/compose tasks delegate immediately and are blocked from Tier 1 `d1-2B`.
-        assert_eq!(rules::decide(&req("Open T3 Code in the Unblock thread and send hello")), None);
+        // Explicit literal type/send commands resolve locally in <1ms; open-ended compose tasks delegate.
+        assert_eq!(
+            rules::decide(&req("Open TextEdit and type Verified fast autonomous batch in the document")),
+            Some(Action::TypeInApp {
+                app_id: Some("com.apple.TextEdit".into()),
+                app_name: Some("TextEdit".into()),
+                target: None,
+                text: "Verified fast autonomous batch".into(),
+                submit: false,
+            })
+        );
+        assert_eq!(
+            rules::decide(&req(
+                "Open the tricode and send a message to the unlock thread with the following make sure you are um testing everything."
+            )),
+            Some(Action::TypeInApp {
+                app_id: Some("com.t3tools.t3code".into()),
+                app_name: Some("T3 Code (Nightly)".into()),
+                target: Some("unlock".into()),
+                text: "make sure you are testing everything.".into(),
+                submit: true,
+            })
+        );
+        assert_eq!(
+            rules::decide(&req("Open T3 Code in the Unblock thread and send looks good")),
+            Some(Action::TypeInApp {
+                app_id: Some("com.t3tools.t3code".into()),
+                app_name: Some("T3 Code (Nightly)".into()),
+                target: Some("unblock".into()),
+                text: "looks good".into(),
+                submit: true,
+            })
+        );
+        assert_eq!(
+            rules::decide(&req("Open T3 code and then send a message to the open thread asking for a video afterwards")),
+            None
+        );
         assert_eq!(rules::decide(&req("Open Slack in general and message Ana")), None);
         assert!(rules::blocks_local_action(
             "Open T3 code and then send a message to the open thread asking for a video afterwards"
-        ));
-        assert!(rules::blocks_local_action(
-            "Open the tricode and send a message to the unlock thread with the following make sure you are testing everything"
         ));
         assert!(!rules::blocks_local_action("Hit send to the open thread"));
         assert!(!rules::blocks_local_action("Open T3 Code in the Unblock thread"));

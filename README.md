@@ -178,7 +178,7 @@ Use distinct shortcuts for `talkKey`, `dictationKey`, `overlayKey`, `suggestKey`
 
 The `macIntegrations` keys are `finder`, `spotlight`, `contacts`, `mail`, `messages` and `shortcuts`. Each takes `true` or `false`. Keys missing from `config.json` default to `true`.
 
-For example, `{"computerUse":{"enabled":true,"autonomy":"autonomous","allowInteraction":true}}` enables hands-free Autonomous desktop control across non-protected apps, while `{"computerUse":{"enabled":true,"autonomy":"supervised","allowedApps":["com.apple.TextEdit"],"allowInteraction":false}}` enables supervised read-only access to TextEdit. `allowedApps` replaces the list of exact bundle IDs. Pass `[]` to clear it. `enabled` defaults to `false`, `autonomy` to `"supervised"`, `allowedApps` to `[]` and both `allowInteraction` and `showCursor` to `true`.
+For example, `{"computerUse":{"enabled":true,"autonomy":"autonomous","allowInteraction":true,"model":"gpt-6-luna","effort":"low","fastMode":true}}` enables hands-free Autonomous desktop control using a fast model and low effort while keeping your primary provider model for meetings and complex reasoning, while `{"computerUse":{"enabled":true,"autonomy":"supervised","allowedApps":["com.apple.TextEdit"],"allowInteraction":false}}` enables supervised read-only access to TextEdit. `allowedApps` replaces the list of exact bundle IDs. Pass `[]` to clear it. `enabled` defaults to `false`, `autonomy` to `"supervised"`, `allowedApps` to `[]`, `model` and `effort` to `null` (match Assistant), and `allowInteraction`, `showCursor`, and `fastMode` to `true`.
 
 ### Assistant tools
 

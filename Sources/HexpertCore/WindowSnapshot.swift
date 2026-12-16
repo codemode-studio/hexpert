@@ -61,9 +61,37 @@ struct WindowSnapshot {
         }
         if textInputOnly {
             let inputs = candidates.filter { ["AXTextField", "AXTextArea", "AXComboBox"].contains($0["role"]?.stringValue ?? "") }
-            if let focused = inputs.first(where: { $0["focused"] == true }),
-                case .number(let n) = focused["element_index"], let idx = Int(exactly: n) { return idx }
-            if let last = inputs.last, case .number(let n) = last["element_index"], let idx = Int(exactly: n) { return idx }
+            func rank(_ el: JSONValue) -> (Int, Double) {
+                let role = el["role"]?.stringValue ?? ""
+                let subrole = el["subrole"]?.stringValue ?? ""
+                let focused = el["focused"] == true
+                let text = ["label", "title", "description", "placeholder"]
+                    .compactMap { el[$0]?.stringValue?.lowercased() }.joined(separator: " ")
+                let isSearch = subrole == "AXSearchField" || text.contains("search") || text.contains("find")
+                let w: Double = if case .number(let n) = el["frame"]?["w"] { n } else { 0 }
+                let h: Double = if case .number(let n) = el["frame"]?["h"] { n } else { 0 }
+                let area = max(0, w * h)
+                let tier: Int
+                if focused && role != "AXComboBox" {
+                    tier = 5
+                } else if role == "AXTextArea" {
+                    tier = 4
+                } else if role == "AXTextField" && !isSearch {
+                    tier = 3
+                } else if role == "AXTextField" {
+                    tier = 2
+                } else if focused {
+                    tier = 1
+                } else {
+                    tier = 0
+                }
+                return (tier, area)
+            }
+            if let best = inputs.max(by: { rank($0) < rank($1) }),
+                case .number(let n) = best["element_index"], let idx = Int(exactly: n)
+            {
+                return idx
+            }
         }
         return nil
     }

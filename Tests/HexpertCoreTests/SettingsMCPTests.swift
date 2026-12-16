@@ -70,6 +70,7 @@ final class SettingsMCPTests {
         #expect(saved["macIntegrations"]?["messages"] == true)
         #expect(saved["computerUse"] == [
             "enabled": true, "autonomy": "supervised", "allowedApps": ["com.apple.TextEdit"], "allowInteraction": false, "showCursor": false,
+            "model": .null, "effort": .null, "fastMode": true,
         ])
         #expect(saved["meetingReminders"] == true)
         #expect(saved["meetingsEnabled"] == false)
@@ -77,9 +78,15 @@ final class SettingsMCPTests {
         #expect(saved["dictationKey"] == ["key": "D", "modifiers": ["control", "option"]])
         #expect(try store.load() == expected)
 
-        let autoResult = try await call("update_settings", ["computerUse": ["autonomy": "autonomous"]])
+        let autoResult = try await call("update_settings", [
+            "computerUse": ["autonomy": "autonomous", "model": "gpt-6-luna", "effort": "low", "fastMode": true],
+        ])
         #expect(autoResult["isError"] == nil)
-        #expect(try store.load().computerUse.autonomy == .autonomous)
+        let savedCU = try store.load().computerUse
+        #expect(savedCU.autonomy == .autonomous)
+        #expect(savedCU.model == "gpt-6-luna")
+        #expect(savedCU.effort == "low")
+        #expect(savedCU.fastMode == true)
 
         let functionKey = try await call("update_settings", ["talkKey": ["key": "F6"]])
         #expect(functionKey["isError"] == nil)

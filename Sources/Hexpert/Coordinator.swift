@@ -888,6 +888,49 @@ final class Coordinator {
                 logger.error("Local scroll failed: \(error.localizedDescription, privacy: .public)")
                 return false
             }
+        case .typeInApp(let appID, let appName, let target, let literalText, let submit):
+            guard config.computerUse.enabled, config.computerUse.allowInteraction else { return false }
+            do {
+                let window: ComputerWindow?
+                if let appID, config.computerUse.allows(appID) {
+                    try await MacApps.open(bundleID: appID)
+                    var found: ComputerWindow?
+                    for attempt in 0..<4 {
+                        if let first = try await ComputerAccess.windows(in: [appID], screenshot: false).first {
+                            found = first
+                            break
+                        }
+                        if attempt < 3 { try? await Task.sleep(for: .milliseconds(150)) }
+                    }
+                    window = found
+                } else if let captured = await focused?.value {
+                    window = captured
+                } else {
+                    window = await ComputerAccess.focused(for: config.computerUse)?.value
+                }
+                guard let window else { return false }
+                let outcome = try await LocalComputerAction.typeAndSend(
+                    window: window, target: target, text: literalText, submit: submit,
+                    settings: config.computerUse, hideFromSharing: config.hideFromSharing,
+                    executable: ComputerAccess.helper,
+                    pick: { q, controls in await decider.pickControl(query: q, controls: controls) },
+                    windows: { try await ComputerAccess.windows(in: [window.bundleID], screenshot: false) },
+                    approve: { [weak self] request in await self?.requestApproval(request, fromAssistant: false) ?? false },
+                    inputActive: { [weak self] active in self?.control.watchPointer(active) })
+                switch outcome {
+                case .clicked(let label, let windowName, let source):
+                    let reply = "\(label) in \(appName ?? windowName)."
+                    showLocal(.done(reply), reply: reply, source: source)
+                    return true
+                case .declined:
+                    return true
+                case .notAllowed, .noMatch:
+                    return false
+                }
+            } catch {
+                logger.error("Local type/send failed: \(error.localizedDescription, privacy: .public)")
+                return false
+            }
         case .quitApp(let id, let name, let force):
             let request = ApprovalRequest(
                 summary: "Stop \(name) from running?", verb: "Stop", requestID: UUID().uuidString)
@@ -976,6 +1019,7 @@ final class Coordinator {
             var producedOutput = false
             do {
                 var session = try bindSession()
+                await applyAssistantOptions(to: session, spec: spec, forDesktop: isDesktopTask(text))
                 let updates: AsyncThrowingStream<AgentSession.Update, any Error>
                 do {
                     updates = try await session.redirect(prompt)
@@ -984,6 +1028,7 @@ final class Coordinator {
                     connectAssistant()
                     await assistantStartup?.value
                     session = try bindSession()
+                    await applyAssistantOptions(to: session, spec: spec, forDesktop: isDesktopTask(text))
                     prompt = Prompts.task(text, at: date, requestID: requestID, interrupted: request.lastSubmitted)
                     updates = try await session.prompt(prompt)
                 }
@@ -1018,6 +1063,61 @@ final class Coordinator {
             endAssistantRequest(card.id)
             if assistantState == .ready, let session = assistant, await session.hasStopped, assistant === session, !Task.isCancelled {
                 connectAssistant()
+            }
+        }
+    }
+
+    private func isDesktopTask(_ text: String) -> Bool {
+        guard config.computerUse.hasAccess else { return false }
+        let lower = text.lowercased()
+        let cues = [
+            "open ", "switch to ", "go to ", "click", "press ", "type ", "write ", "send ",
+            "scroll", "drag", "window", "screen", "thread", "tab", "button", "app", "document",
+            "abra ", "abre ", "clica", "digita", "escreve", "manda ", "envia ", "rola",
+        ]
+        if cues.contains(where: { lower.contains($0) }) { return true }
+        return MacApps.list().contains { app in
+            app.name.count >= 3 && lower.contains(app.name.lowercased())
+        }
+    }
+
+    private func applyAssistantOptions(to session: AgentSession, spec: AgentSpec, forDesktop: Bool) async {
+        guard let options = agentOptions[spec.id], !options.isEmpty else { return }
+        let current = await session.optionValues
+        var desired: [(String, String)] = []
+
+        if let modelOpt = options.first(where: { $0.category == "model" }) {
+            let fallback = spec.options[modelOpt.id] ?? modelOpt.currentValue
+            let target =
+                if forDesktop, let custom = config.computerUse.model, modelOpt.choices.contains(where: { $0.value == custom }) {
+                    custom
+                } else { fallback }
+            desired.append((modelOpt.id, target))
+        }
+        if let effortOpt = options.first(where: { $0.category == "thought_level" }) {
+            let fallback = spec.options[effortOpt.id] ?? effortOpt.currentValue
+            let target =
+                if forDesktop, let custom = config.computerUse.effort, effortOpt.choices.contains(where: { $0.value == custom }) {
+                    custom
+                } else { fallback }
+            desired.append((effortOpt.id, target))
+        }
+        if let speedOpt = options.first(where: { $0.category == "speed" }) {
+            let fallback = spec.options[speedOpt.id] ?? speedOpt.currentValue
+            let target =
+                if forDesktop, config.computerUse.fastMode, speedOpt.choices.contains(where: { $0.value == "on" }) {
+                    "on"
+                } else if forDesktop, !config.computerUse.fastMode, speedOpt.choices.contains(where: { $0.value == "off" }) {
+                    "off"
+                } else { fallback }
+            desired.append((speedOpt.id, target))
+        }
+
+        for (id, value) in desired where current[id] != value {
+            do {
+                try await session.setOption(id, to: value)
+            } catch {
+                logger.error("\(spec.id, privacy: .public) didn't take \(id, privacy: .public)=\(value, privacy: .public): \(error.localizedDescription, privacy: .public)")
             }
         }
     }
@@ -1070,7 +1170,10 @@ final class Coordinator {
     /// The local MCP servers available to the assistant.
     private var actionServers: [MCPServer] {
         guard let executable = Bundle.main.executablePath, let approvalListener else { return [] }
-        let env = [ApprovalListener.environmentKey: approvalListener.path]
+        var env = [ApprovalListener.environmentKey: approvalListener.path]
+        if let fixedHome = ProcessInfo.processInfo.environment["CFFIXED_USER_HOME"] {
+            env["CFFIXED_USER_HOME"] = fixedHome
+        }
         var servers: [MCPServer] = []
         if !PermissionPolicy.actionTools(for: config).isEmpty {
             servers.append(MCPServer(name: "hexpert-actions", command: executable, args: ["actions"], env: env))

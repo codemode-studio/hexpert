@@ -9,6 +9,27 @@ struct ComputerUsePage: View {
 
     private var settings: ComputerUseSettings { coordinator.config.computerUse }
 
+    private var assistantOptions: [SessionOption] {
+        guard let id = coordinator.assistantAgent?.id else { return [] }
+        return coordinator.agentOptions[id] ?? []
+    }
+
+    private var modelOption: SessionOption? { assistantOptions.first { $0.category == "model" } }
+    private var effortOption: SessionOption? { assistantOptions.first { $0.category == "thought_level" } }
+    private var speedOption: SessionOption? { assistantOptions.first { $0.category == "speed" } }
+
+    private var effectiveEffort: String? {
+        if let custom = settings.effort { return custom }
+        guard let agent = coordinator.assistantAgent, let opt = effortOption else { return nil }
+        return agent.options[opt.id] ?? opt.currentValue
+    }
+
+    private var showsSlowSpeedHint: Bool {
+        let slowEffort = effectiveEffort.map { !["low", "minimal", "default", "none"].contains($0.lowercased()) } ?? false
+        let fastModeOff = speedOption != nil && !settings.fastMode
+        return settings.enabled && (slowEffort || fastModeOff)
+    }
+
     var body: some View {
         Form {
             Section {
@@ -40,6 +61,51 @@ struct ComputerUsePage: View {
                 } else {
                     Text("Your assistant provider can read text in allowed apps. Hexpert asks before sharing a screenshot.")
                 }
+            }
+            if modelOption != nil || effortOption != nil || speedOption != nil {
+                Section {
+                    if let modelOption {
+                        Picker(selection: coordinator.binding(\.computerUse.model)) {
+                            Text("Same as Assistant").tag(String?.none)
+                            ForEach(modelOption.choices, id: \.value) { choice in
+                                Text(choice.name).tag(String?.some(choice.value))
+                            }
+                        } label: {
+                            RowLabel("Model", symbol: "cpu")
+                        }
+                    }
+                    if let effortOption {
+                        Picker(selection: coordinator.binding(\.computerUse.effort)) {
+                            Text("Same as Assistant").tag(String?.none)
+                            ForEach(effortOption.choices, id: \.value) { choice in
+                                Text(choice.name).tag(String?.some(choice.value))
+                            }
+                        } label: {
+                            RowLabel("Reasoning Effort", symbol: "dial.low")
+                        }
+                    }
+                    if speedOption != nil {
+                        Toggle(isOn: coordinator.binding(\.computerUse.fastMode)) {
+                            RowLabel("Fast Mode", symbol: "bolt")
+                        }
+                    }
+                    if showsSlowSpeedHint {
+                        HStack(alignment: .top, spacing: 8) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundStyle(.orange)
+                                .font(.callout)
+                            Text("Higher effort or Fast Mode off can make desktop actions slower.")
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.vertical, 2)
+                    }
+                } header: {
+                    Text("Model & Speed")
+                } footer: {
+                    Text("Use a lighter, faster model for desktop control while keeping your primary model for meetings and reasoning.")
+                }
+                .disabled(!settings.enabled)
             }
             if settings.autonomy == .supervised {
                 Section("Allowed Apps") {

@@ -517,7 +517,9 @@ private struct ProviderDetailPane: View {
 
     private var status: ProviderStatus { ProviderStatus.resolve(for: agent, coordinator: coordinator) }
     private var options: [SessionOption] {
-        coordinator.agentOptions[agent.id]?.filter { $0.category == "model" || $0.category == "thought_level" } ?? []
+        coordinator.agentOptions[agent.id]?.filter {
+            $0.category == "model" || $0.category == "thought_level" || $0.category == "speed"
+        } ?? []
     }
 
     var body: some View {

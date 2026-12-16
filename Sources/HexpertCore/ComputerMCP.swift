@@ -146,8 +146,9 @@ public struct ComputerMCP: MCPStdioServer {
                 ]
                 requiredOverride = ["window_id", "from_x", "from_y", "to_x", "to_y"]
             case .batch:
-                description = "Execute multiple UI steps in one fast call (Autonomous mode): click by element or query, type into an element/query/focused field (with optional submit:true), press keys, scroll, or wait."
+                description = "Execute multiple UI steps in one fast call (Autonomous mode): optionally launch/focus an app by name, then click by element or query, type into an element/query/focused field (with optional submit:true), press keys, scroll, or wait."
                 fields = [
+                    "app": ["type": "string", "description": "Optional app name to launch or focus first (skip a separate computer_focus call!)."],
                     "window_id": window,
                     "snapshot": ["type": "string", "description": "Optional snapshot ID from computer_focus or computer_read when referencing element indices."],
                     "steps": [
@@ -173,7 +174,7 @@ public struct ComputerMCP: MCPStdioServer {
                         ],
                     ],
                 ]
-                requiredOverride = ["window_id", "steps"]
+                requiredOverride = ["steps"]
             }
             let required = (requiredOverride ?? fields.keys.sorted()).map(JSONValue.string)
             return [
