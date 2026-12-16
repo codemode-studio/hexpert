@@ -1,0 +1,25 @@
+import Foundation
+import Testing
+
+@testable import HexpertCore
+
+struct DictationEditTests {
+    @Test func `successive dictations separate words without duplicating spaces or moving punctuation`() {
+        for (left, right) in [("First.", ""), ("First. ", ""), ("", "Third."), ("First. ", "Third.")] {
+            let edit = DictationEdit("Second.", in: left + right, selection: NSRange(location: left.utf16.count, length: 0))
+            let words = [left.trimmingCharacters(in: .whitespaces), "Second.", right].filter { !$0.isEmpty }
+            #expect(edit?.result == words.joined(separator: " "))
+        }
+        #expect(DictationEdit("ready", in: "Are you ?", selection: NSRange(location: 8, length: 0))?.result == "Are you ready?")
+    }
+
+    @Test func `replacing a selection preserves surrounding text and places the caret after the new words`() throws {
+        let original = "🌎 Review it today."
+        let edit = try #require(DictationEdit("this 🎉", in: original, selection: NSRange(location: 10, length: 2)))
+        #expect(edit.insertion == "this 🎉")
+        #expect(edit.result == "🌎 Review this 🎉 today.")
+        #expect(edit.caret == "🌎 Review this 🎉".utf16.count)
+        #expect(DictationEdit("test", in: original, selection: NSRange(location: 1, length: 0)) == nil)
+        #expect(DictationEdit("test", in: original, selection: NSRange(location: 25, length: 0)) == nil)
+    }
+}

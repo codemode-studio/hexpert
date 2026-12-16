@@ -1,0 +1,256 @@
+import Foundation
+
+public struct HexEngineError: LocalizedError, Equatable {
+    public let message: String
+
+    public init(message: String) {
+        self.message = message
+    }
+
+    public var errorDescription: String? { message }
+}
+
+/// Hex's transcription engine, `hex service --embedded`: a child process that holds one speech model and turns
+/// WAV audio into text over a loopback HTTP API. It exits when its stdin closes, so it never outlives Hexpert.
+public actor HexEngine {
+    public enum Progress: Sendable, Equatable {
+        case downloading(fraction: Double)
+        case verifying
+        case loading
+    }
+
+    struct Endpoint: Equatable {
+        let url: URL
+        let token: String
+        let pid: Int32
+    }
+
+    enum PrepareEvent: Equatable {
+        case progress(Progress)
+        case ready
+    }
+
+    public struct Model: Sendable, Equatable, Identifiable {
+        public let id: String
+        public let name: String
+        public let installed: Bool
+        public let downloadBytes: Int?
+        public let languages: [String]
+        public let detectsLanguage: Bool
+    }
+
+    public static let defaultModel = "parakeet_unified_en"
+    /// What to offer for a model that takes any language, which the engine lists as "*".
+    static let anyLanguage = ["en", "pt", "es", "fr", "de", "it", "nl", "pl", "uk", "ru", "ja", "ko", "zh", "hi", "ar"]
+
+    private let lease: FileHandle
+    private let endpoint: Endpoint
+    private let session = URLSession(configuration: .ephemeral)
+
+    /// Starts the engine with its models and logs in `supportFolder`, and waits for its handshake.
+    public init(executable: URL, supportFolder: URL, logURL: URL) async throws {
+        let process = Process()
+        process.executableURL = executable
+        process.arguments = ["service", "--embedded"]
+        process.environment = ProcessInfo.processInfo.environment.merging(
+            ["HEX_APPLICATION_SUPPORT_DIR": supportFolder.path]) { _, new in new }
+        let stdin = Pipe()
+        let stdout = Pipe()
+        process.standardInput = stdin
+        process.standardOutput = stdout
+        try FileManager.default.createDirectory(at: supportFolder, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: logURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        FileManager.default.createFile(atPath: logURL.path, contents: nil)
+        process.standardError = try FileHandle(forWritingTo: logURL)
+        try process.run()
+
+        let handshake = try await Self.firstLine(of: stdout.fileHandleForReading)
+        guard let handshake else {
+            throw HexEngineError(message: "Hex's engine stopped before it was ready. See \(logURL.path).")
+        }
+        let endpoint = try Self.endpoint(fromHandshake: handshake)
+        guard endpoint.pid == process.processIdentifier else {
+            process.terminate()
+            throw HexEngineError(message: "Hex's engine reported a different process.")
+        }
+        self.lease = stdin.fileHandleForWriting
+        self.endpoint = endpoint
+    }
+
+    /// Downloads the model if needed and loads it, reporting progress on the way.
+    public func prepare(model: String = defaultModel, language: String = "en", progress: @Sendable (Progress) -> Void = { _ in }) async throws {
+        let (bytes, response) = try await session.bytes(for: request("/models/\(model)/prepare?language=\(language)", method: "POST"))
+        try await Self.check(response, body: { try await Data(bytes.reduce(into: []) { $0.append($1) }) })
+        for try await line in bytes.lines where line.hasPrefix("data:") {
+            switch try Self.prepareEvent(from: String(line.dropFirst(5))) {
+            case .progress(let step): progress(step)
+            case .ready: return
+            }
+        }
+        throw HexEngineError(message: "Hex's engine stopped loading the model without saying why.")
+    }
+
+    /// The models the engine can download or already has.
+    public func models() async throws -> [Model] {
+        let (data, response) = try await session.data(for: request("/models", method: "GET"))
+        try await Self.check(response, body: { data })
+        return try Self.models(from: data)
+    }
+
+    package func transcribe(samples: [Float], model: String, language: String) async throws -> String {
+        try Task.checkCancellation()
+        return try await transcribe(WAV.encode(samples), model: model, language: language)
+    }
+
+    /// Transcribes one WAV recording with a prepared model.
+    public func transcribe(_ wav: Data, model: String = defaultModel, language: String = "en", timeout: TimeInterval = 600) async throws -> String {
+        var request = request("/transcriptions?model=\(model)&language=\(language)", method: "POST")
+        request.timeoutInterval = timeout
+        request.setValue("audio/wav", forHTTPHeaderField: "Content-Type")
+        let (data, response) = try await session.upload(for: request, from: wav)
+        try await Self.check(response, body: { data })
+        return try Self.transcript(from: data)
+    }
+
+    /// Returns the first line, then keeps reading so the engine never blocks on a full pipe.
+    private static func firstLine(of output: FileHandle) async throws -> String? {
+        try await withCheckedThrowingContinuation { continuation in
+            Task.detached {
+                var waiting = true
+                do {
+                    for try await line in output.bytes.lines where waiting {
+                        waiting = false
+                        continuation.resume(returning: line)
+                    }
+                    if waiting { continuation.resume(returning: nil) }
+                } catch {
+                    if waiting { continuation.resume(throwing: error) }
+                }
+            }
+        }
+    }
+
+    public func stop() {
+        try? lease.close()
+    }
+
+    private func request(_ path: String, method: String) -> URLRequest {
+        var request = URLRequest(url: URL(string: path, relativeTo: endpoint.url) ?? endpoint.url)
+        request.httpMethod = method
+        request.setValue("Bearer \(endpoint.token)", forHTTPHeaderField: "Authorization")
+        request.timeoutInterval = 600
+        return request
+    }
+
+    static func endpoint(fromHandshake line: String) throws -> Endpoint {
+        let value = try? JSONValue.decode(Data(line.utf8))
+        guard let value, value["type"]?.stringValue == "ready", let url = value["url"]?.stringValue.flatMap(URL.init(string:)),
+            let token = value["token"]?.stringValue, case .number(let pid) = value["pid"]
+        else { throw HexEngineError(message: "Hex's engine started with a handshake Hexpert can't read.") }
+        return Endpoint(url: url, token: token, pid: Int32(pid))
+    }
+
+    static func prepareEvent(from data: String) throws -> PrepareEvent {
+        let event = try JSONValue.decode(Data(data.utf8))
+        switch event["type"]?.stringValue {
+        case "downloading":
+            guard case .number(let done) = event["downloadedBytes"], case .number(let total) = event["totalBytes"] else { break }
+            return .progress(.downloading(fraction: total > 0 ? done / total : 0))
+        case "verifying": return .progress(.verifying)
+        case "loading": return .progress(.loading)
+        case "ok": return .ready
+        case "error":
+            throw HexEngineError(message: event["error"]?["message"]?.stringValue ?? "Hex's engine couldn't load the model.")
+        default: break
+        }
+        throw HexEngineError(message: "Hex's engine sent a model update Hexpert can't read.")
+    }
+
+    static func models(from data: Data) throws -> [Model] {
+        guard let list = (try? JSONValue.decode(data))?.arrayValue else {
+            throw HexEngineError(message: "Hex's engine sent a model list Hexpert can't read.")
+        }
+        return list.compactMap { model in
+            guard let id = model["id"]?.stringValue, let name = model["name"]?.stringValue else { return nil }
+            let bytes: Int? = if case .number(let bytes) = model["downloadBytes"] { Int(bytes) } else { nil }
+            let languages = (model["languages"]?.arrayValue ?? []).compactMap(\.stringValue).filter { $0 != "auto" }
+            return Model(
+                id: id, name: name, installed: model["installed"]?.boolValue == true, downloadBytes: bytes,
+                languages: languages.contains("*") ? anyLanguage : languages,
+                detectsLanguage: model["supportsLanguageDetection"]?.boolValue == true)
+        }
+    }
+
+    static func transcript(from data: Data) throws -> String {
+        guard let text = (try? JSONValue.decode(data))?["transcript"]?.stringValue else {
+            throw HexEngineError(message: "Hex's engine sent a transcription Hexpert can't read.")
+        }
+        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func check(_ response: URLResponse, body: () async throws -> Data) async throws {
+        guard let status = (response as? HTTPURLResponse)?.statusCode, !(200..<300).contains(status) else { return }
+        let code = (try? JSONValue.decode(await body()))?["code"]?.stringValue
+        throw HexEngineError(message: "Hex's engine refused the request: \(code ?? "HTTP \(status)").")
+    }
+}
+
+package struct SpeechPreview: Sendable {
+    private let count: Int
+    private let task: Task<String, any Error>
+
+    package init?(samples: [Float], transcribe: @escaping @Sendable ([Float]) async throws -> String) {
+        guard samples.count >= WAV.sampleRate / 2,
+            Self.quiet(samples.suffix(WAV.sampleRate / 5)),
+            samples.contains(where: { abs($0) > 0.01 })
+        else { return nil }
+        count = samples.count
+        task = Task { try await transcribe(samples) }
+    }
+
+    private static func quiet(_ audio: ArraySlice<Float>) -> Bool {
+        audio.allSatisfy { abs($0) < 0.001 }
+    }
+
+    package func result(for samples: [Float]) async -> String? {
+        // The embedded helper can reject a second transcription while the first is running.
+        let text = await withTaskCancellationHandler {
+            try? await task.value
+        } onCancel: { task.cancel() }
+        guard samples.count >= count, Self.quiet(samples[count...]), let text, !text.isEmpty else { return nil }
+        return text
+    }
+
+    package func cancel() { task.cancel() }
+}
+
+/// 16 kHz mono 16-bit PCM, the format Hex's engine reads.
+public enum WAV {
+    public static let sampleRate = 16_000
+
+    static func header(samples: Int) -> Data {
+        var data = Data(capacity: 44)
+        func append<T: FixedWidthInteger>(_ value: T) { withUnsafeBytes(of: value.littleEndian) { data.append(contentsOf: $0) } }
+        let bytes = UInt32(samples * 2)
+        data.append(contentsOf: Array("RIFF".utf8)); append(36 + bytes)
+        data.append(contentsOf: Array("WAVEfmt ".utf8)); append(UInt32(16)); append(UInt16(1)); append(UInt16(1))
+        append(UInt32(sampleRate)); append(UInt32(sampleRate * 2)); append(UInt16(2)); append(UInt16(16))
+        data.append(contentsOf: Array("data".utf8)); append(bytes)
+        return data
+    }
+
+    static func pcm(_ samples: [Float]) -> Data {
+        var data = Data(count: samples.count * 2)
+        data.withUnsafeMutableBytes { bytes in
+            let pcm = bytes.bindMemory(to: Int16.self)
+            for (index, sample) in samples.enumerated() {
+                pcm[index] = Int16(sample.isFinite ? max(-1, min(1, sample)) * Float(Int16.max) : 0).littleEndian
+            }
+        }
+        return data
+    }
+
+    public static func encode(_ samples: [Float]) -> Data {
+        header(samples: samples.count) + pcm(samples)
+    }
+}

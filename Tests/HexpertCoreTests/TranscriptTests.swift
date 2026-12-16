@@ -1,0 +1,504 @@
+import Foundation
+import Testing
+
+@testable import HexpertCore
+
+struct TranscriptTests {
+    let header = #"{"covered_ms":{"system":2499280,"microphone":2499280}}"#
+    let first = #"{"source":"system","start_ms":69260,"end_ms":70200,"text":"Tudo bem?"}"#
+    let second = #"{"source":"microphone","start_ms":72240,"end_ms":78520,"text":"Sem problema."}"#
+
+    @Test func `a rewrite reports only new and changed lines`() {
+        var transcript = RollingTranscript()
+        #expect(transcript.update(with: [header, first].joined(separator: "\n")).map(\.text) == ["Tudo bem?"])
+        #expect(transcript.update(with: [header, first].joined(separator: "\n")).isEmpty)
+
+        let revised = first.replacing("Tudo bem?", with: "Tudo bem, Donald?")
+        let changes = transcript.update(with: [header, revised, second].joined(separator: "\n"))
+        #expect(changes.map(\.text) == ["Tudo bem, Donald?", "Sem problema."])
+        #expect(transcript.lines.count == 2)
+    }
+
+    @Test func `cleaning drops the recognizer's back-to-back repeats`() {
+        var transcript = RollingTranscript()
+        let noise = (0..<4).map { #"{"source":"microphone","start_ms":\#(81100 + $0 * 1000),"end_ms":\#(82000 + $0 * 1000),"text":"I'm so pretty soft."}"# }
+        let them = #"{"source":"system","start_ms":82300,"end_ms":84400,"text":"Então, podendo criar regras"}"#
+        _ = transcript.update(with: (noise + [them]).joined(separator: "\n"))
+        #expect(transcript.cleaned.map(\.text) == ["I'm so pretty soft.", "Então, podendo criar regras"])
+    }
+}
+
+struct QuestionDetectorTests {
+    // Lines Hex wrote while replaying a real interview, and synthetic ones from the first latency test.
+    @Test(arguments: [
+        "Okay, that makes a lot of sense. And in terms of salary expectations, do you have like a specific number or range in mind that would be ideal for you?",
+        "Você já trabalhou com contas a receber antes? Como foi essa experiência?",
+        "and the app has to work offline for field teams. So given all of that, how would you approach building a feature?",
+        "Hi, thanks for joining today. Can you tell me a bit about your background?",
+        "Beleza. E quando você poderia começar?",
+    ])
+    func `questions for the user are detected`(text: String) {
+        #expect(QuestionDetector.analyze(text) != nil)
+    }
+
+    @Test(arguments: [
+        "Mm-hmm.",
+        "Absolutely. Absolutely.",
+        "Let me explain how our process works.",
+        "e o nosso foco, lógico, é em pagamentos, né?",
+        "Can everyone hear me?",
+        "Ele trabalhou com empresas de investimento nos Estados Unidos",
+    ])
+    func `statements, backchannels and audio checks are not questions`(text: String) {
+        #expect(QuestionDetector.analyze(text) == nil)
+    }
+
+    @Test func `the user's name makes a statement a request`() {
+        #expect(QuestionDetector.analyze("Donald, walk us through the payments flow.", myNames: ["Donald"]) != nil)
+    }
+}
+
+struct QuestionTriggerTests {
+    func line(_ source: TranscriptLine.Source, _ second: Int, _ text: String) -> TranscriptLine {
+        TranscriptLine(source: source, startMs: second * 1000, endMs: second * 1000 + 2000, text: text)
+    }
+
+    @Test func `a question fires once, even when later lines repeat it`() {
+        var trigger = QuestionTrigger(myNames: [])
+        let start = Date(timeIntervalSince1970: 0)
+        let ask = line(.system, 93, "And in terms of salary expectations, do you have a specific range in mind?")
+        #expect(trigger.evaluate(transcript: [ask], newLines: [ask], now: start) != nil)
+
+        let again = line(.system, 120, "So in terms of salary expectations, do you have a specific range in mind?")
+        #expect(trigger.evaluate(transcript: [ask, again], newLines: [again], now: start.addingTimeInterval(30)) == nil)
+    }
+
+    @Test func `only new lines from the other side can fire`() {
+        var trigger = QuestionTrigger(myNames: [])
+        let ask = line(.system, 10, "Can you tell me about your background?")
+        let mine = line(.microphone, 14, "Sure.")
+        #expect(trigger.evaluate(transcript: [ask, mine], newLines: [mine], now: .now) == nil)
+    }
+
+    @Test func `a question asked right after another one fires on its own`() {
+        var trigger = QuestionTrigger(myNames: ["Donald"])
+        let asked = Date.now
+        let earlier = line(.system, 53, "Next one. If a screen in a mobile app feels slow, where would you start to make it faster?")
+        #expect(trigger.evaluate(transcript: [earlier], newLines: [earlier], now: asked) != nil)
+        let next = line(.system, 87, "How do you decide when a feature is ready to ship?")
+        let fired = trigger.evaluate(transcript: [earlier, next], newLines: [next], now: asked.addingTimeInterval(34))
+        #expect(fired?.question == "How do you decide when a feature is ready to ship?")
+    }
+
+    @Test func `the window joins the fragments Hex splits a question into`() {
+        let lines = [
+            line(.system, 59, "and the app has to work offline for field teams. So given all of that, how would you"),
+            line(.microphone, 60, "Yeah."),
+            line(.system, 64, "approach building a feature?"),
+        ]
+        #expect(QuestionTrigger.recentWindow(lines).hasSuffix("how would you approach building a feature?"))
+    }
+}
+
+struct HexTests {
+    @Test func `only an in-progress meeting counts as recording`() throws {
+        let recording = #"{"meetings":[{"id":"1795901338730-39547","in_progress":true,"status":"recording","timestamp_ms":1795901338730,"title":"Standup"}],"version":1}"#
+        let finished = #"{"meetings":[{"id":"1795784406059-39547","in_progress":false,"status":"complete","title":"Interview"}],"version":1}"#
+        #expect(try Hex.recordingMeeting(fromListJSON: Data(recording.utf8)) == HexMeeting(id: "1795901338730-39547", title: "Standup", startedAt: Date(timeIntervalSince1970: 1_795_901_338.730)))
+        #expect(try Hex.recordingMeeting(fromListJSON: Data(finished.utf8)) == nil)
+    }
+
+    @Test func `meeting settings count as set only when Hex reports every one`() throws {
+        func reply(stopWhenCallEnds: Bool) -> Data {
+            Data(#"""
+                {"settings":[
+                {"key":"meetings.enabled","value":true,"kind":"bool"},
+                {"key":"meetings.stop_when_call_ends","value":\#(stopWhenCallEnds),"kind":"bool"},
+                {"key":"meetings.default_policy","value":"ask","kind":"choice"},
+                {"key":"meetings.calendar.remind","value":true,"kind":"bool"},
+                {"key":"meetings.calendar.lead_minutes","value":"1","kind":"choice","choices":["0","1","2","5"]}
+                ],"status":"settings","version":4}
+                """#.utf8)
+        }
+        #expect(try Hex.hasMeetingSettings(fromGetJSON: reply(stopWhenCallEnds: true)))
+        #expect(try !Hex.hasMeetingSettings(fromGetJSON: reply(stopWhenCallEnds: false)))
+    }
+}
+
+struct PermissionPolicyTests {
+    let options: JSONValue = [
+        ["optionId": "allow", "kind": "allow_once", "name": "Allow"],
+        ["optionId": "reject", "kind": "reject_once", "name": "Reject"],
+    ]
+
+    @Test func `hex meeting tools are allowed and everything else is refused`() {
+        let hexCall: JSONValue = ["toolCall": ["title": "mcp__hex__search_transcripts", "kind": "other"], "options": options]
+        let shellCall: JSONValue = ["toolCall": ["title": "rm -rf build", "kind": "execute"], "options": options]
+        #expect(PermissionPolicy.response(to: hexCall)["outcome"]?["optionId"] == "allow")
+        #expect(PermissionPolicy.response(to: shellCall)["outcome"]?["optionId"] == "reject")
+    }
+
+    @Test func `the assistant may use its actions but never the agent's own shell, even one that names them`() {
+        func choice(_ toolCall: JSONValue, allowing tools: [String]) -> JSONValue? {
+            PermissionPolicy.response(to: ["toolCall": toolCall, "options": options], allowing: tools)["outcome"]?["optionId"]
+        }
+        let action: JSONValue = ["title": "mcp__hexpert-actions__zip_files", "kind": "other"]
+        let shell: JSONValue = ["title": "Bash", "kind": "execute", "rawInput": ["command": "echo zip_files; rm -rf ~"]]
+        var config = OverlayConfig.defaults(name: "Avery")
+        #expect(choice(action, allowing: PermissionPolicy.actionTools(for: config)) == "allow")
+        #expect(choice(shell, allowing: PermissionPolicy.actionTools(for: config)) == "reject")
+        let otherServer: JSONValue = ["title": "mcp__other__open", "kind": "other"]
+        #expect(choice(otherServer, allowing: PermissionPolicy.actionTools(for: config)) == "reject")
+        config.macIntegrations[.messages] = false
+        let disabled: JSONValue = ["name": "mcp__hexpert-actions__send_message", "kind": "other", "rawInput": ["text": "Are you open?"]]
+        #expect(choice(disabled, allowing: PermissionPolicy.actionTools(for: config)) == "reject")
+        config.macIntegrations[.finder] = false
+        #expect(choice(action, allowing: PermissionPolicy.actionTools(for: config)) == "reject")
+        #expect(choice(action, allowing: PermissionPolicy.hexTools) == "reject")
+        let click: JSONValue = ["name": "mcp__hexpert-computer__computer_click", "kind": "other"]
+        #expect(choice(click, allowing: PermissionPolicy.hexTools) == "reject")
+        config.computerUse.enabled = true
+        #expect(ComputerMCP.toolNames(for: config.computerUse).isEmpty)
+        config.computerUse.allowedApps = ["com.apple.TextEdit"]
+        let tools = ComputerMCP.toolNames(for: config.computerUse)
+        #expect(choice(click, allowing: tools) == "allow")
+        #expect(choice(["name": "mcp__hexpert-actions__computer_click", "kind": "other"], allowing: tools) == "reject")
+        #expect(choice(["name": "mcp__hexpert-computer__run_script", "kind": "other"], allowing: tools) == "reject")
+        config.computerUse.allowInteraction = false
+        #expect(choice(click, allowing: ComputerMCP.toolNames(for: config.computerUse)) == "reject")
+    }
+
+    @Test func `overlapping Claude and Codex tool calls show safe activity and only enabled tools get permission`() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "acp-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let provider = #"""
+            read -r init
+            echo '{"id":1,"result":{}}'
+            read -r new
+            echo '{"id":2,"result":{"sessionId":"s"}}'
+            read -r prompt
+            echo '{"method":"session/update","params":{"update":{"sessionUpdate":"tool_call","toolCallId":"b","name":"mcp__hexpert-actions__find_files","title":"Private query","status":"pending"}}}'
+            for tool in open send_message; do
+                echo '{"method":"session/update","params":{"update":{"sessionUpdate":"tool_call","toolCallId":"a","kind":"execute","_meta":{"is_mcp_tool_call":true},"rawInput":{"server":"hexpert-actions","tool":"'$tool'"}}}}'
+                echo '{"id":4,"method":"session/request_permission","params":{"_meta":{"is_mcp_tool_approval":true},"toolCall":{"toolCallId":"a","kind":"execute"},"options":[{"kind":"allow_once","optionId":"allow"},{"kind":"reject_once","optionId":"reject"}]}}'
+                read -r reply
+                echo "$reply" >> "$0"
+                echo '{"method":"session/update","params":{"update":{"sessionUpdate":"tool_call_update","toolCallId":"a","status":"completed"}}}'
+            done
+            echo '{"method":"session/update","params":{"update":{"sessionUpdate":"tool_call_update","toolCallId":"b","status":"failed"}}}'
+            echo '{"method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Reply"}}}}'
+            echo '{"id":3,"result":{"stopReason":"end_turn"}}'
+            """#
+        let responses = folder.appending(path: "responses")
+        let spec = AgentSpec(id: "test", name: "Test", command: "/bin/sh", args: ["-c", provider, responses.path], enabled: true)
+        let session = try AgentSession(spec: spec, environment: [:], logURL: folder.appending(path: "log"), allowedTools: ["open", "find_files"])
+        _ = try await session.start(cwd: folder, mcpServers: [])
+        var updates: [AgentSession.Update] = []
+        for try await update in try await session.prompt("Test") { updates.append(update) }
+        await session.stop()
+        #expect(updates == [
+            .activity("Searching Spotlight…"), .activity("Opening…"), .activity("Searching Spotlight…"),
+            .activity("Working…"), .activity("Searching Spotlight…"), .activity(nil), .text("Reply"),
+        ])
+        let replies = try Data(contentsOf: responses).split(separator: 10)
+        let choices = try replies.map { try JSONValue.decode($0)["result"]?["outcome"]?["optionId"]?.stringValue }
+        #expect(choices == ["allow", "reject"])
+    }
+
+    @Test func `cancelling a turn drops late text and permissions and leaves the next prompt usable`() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "acp-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let provider = #"""
+            read -r init
+            echo '{"id":1,"result":{}}'
+            read -r new
+            echo '{"id":2,"result":{"sessionId":"s"}}'
+            read -r prompt
+            echo '{"method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"First"}}}}'
+            read -r cancel
+            echo "$cancel" > "$0"
+            echo '{"method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Late"}}}}'
+            echo '{"id":20,"method":"session/request_permission","params":{"toolCall":{"name":"mcp__hexpert-actions__open"},"options":[{"kind":"allow_once","optionId":"allow"}]}}'
+            read -r reply
+            echo "$reply" >> "$0"
+            echo '{"id":3,"result":{"stopReason":"end_turn"}}'
+            read -r next
+            echo '{"method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Next"}}}}'
+            echo '{"id":4,"result":{"stopReason":"end_turn"}}'
+            """#
+        let responses = folder.appending(path: "responses")
+        let spec = AgentSpec(id: "test", name: "Test", command: "/bin/sh", args: ["-c", provider, responses.path], enabled: true)
+        let session = try AgentSession(spec: spec, environment: [:], logURL: folder.appending(path: "log"), allowedTools: ["open"])
+        _ = try await session.start(cwd: folder, mcpServers: [])
+        var reply = try await session.prompt("First").makeAsyncIterator()
+        #expect(try await reply.next() == .text("First"))
+        await session.cancelTurn()
+        do {
+            while let update = try await reply.next() { Issue.record("Unexpected update after Stop: \(update)") }
+            Issue.record("A stopped turn was reported as complete")
+        } catch AgentError.cancelled {}
+        let messages = try Data(contentsOf: responses).split(separator: 10).map(JSONValue.decode)
+        #expect(messages.first?["method"] == "session/cancel")
+        #expect(messages.last?["result"]?["outcome"]?["outcome"] == "cancelled")
+        var next = try await session.prompt("Next").makeAsyncIterator()
+        #expect(try await next.next() == .text("Next"))
+        #expect(try await next.next() == nil)
+        await session.stop()
+    }
+
+    @Test(arguments: ["injected", "unsupported", "promptRequired", "failed", "startedNewTurn", "stop", "replace", "disconnected"])
+    func `corrections steer a live turn and only unconsumed prompts are resent`(_ outcome: String) async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "steering-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let provider = #"""
+            read -r init
+            echo '{"id":1,"result":{"_meta":{"steering":{"supported":'$({ test "$1" = unsupported || test "$1" = disconnected; } && echo false || echo true)'}}}}'
+            read -r new
+            echo '{"id":2,"result":{"sessionId":"s"}}'
+            read -r prompt
+            echo '{"method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Partial"}}}}'
+            read -r correction
+            echo "$correction" >> "$0"
+            id=3
+            if test "$1" = disconnected; then exit 0; fi
+            if test "$1" = unsupported; then
+                echo '{"id":3,"result":{"stopReason":"cancelled"}}'
+                read -r next
+                echo "$next" >> "$0"
+                id=4
+            elif test "$1" = stop || test "$1" = replace; then
+                read -r cancel
+                echo "$cancel" >> "$0"
+                echo '{"id":3,"result":{"stopReason":"cancelled"}}'
+                echo '{"id":4,"result":{"outcome":"injected"}}'
+                read -r next
+                echo "$next" >> "$0"
+                id=5
+            elif test "$1" = promptRequired; then
+                echo '{"id":3,"result":{"stopReason":"end_turn"}}'
+                echo '{"id":4,"result":{"outcome":"promptRequired","reason":"noRunningTurn"}}'
+                read -r next
+                echo "$next" >> "$0"
+                id=5
+            else
+                echo '{"id":4,"result":{"outcome":"'$1'"}}'
+            fi
+            echo '{"method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Updated"}}}}'
+            echo '{"id":'$id',"result":{"stopReason":"end_turn"}}'
+            while read -r extra; do echo "$extra" >> "$0"; done
+            """#
+        let log = folder.appending(path: "calls")
+        let spec = AgentSpec(id: "test", name: "Test", command: "/bin/sh", args: ["-c", provider, log.path, outcome], enabled: true)
+        let session = try AgentSession(spec: spec, environment: [:], logURL: folder.appending(path: "log"))
+        _ = try await session.start(cwd: folder, mcpServers: [])
+        var old = try await session.prompt("First").makeAsyncIterator()
+        #expect(try await old.next() == .text("Partial"))
+        if outcome == "stop" || outcome == "replace" {
+            let correction = Task { try await session.redirect("Correction") }
+            do {
+                _ = try await old.next()
+                Issue.record("The first request was not interrupted")
+            } catch AgentError.cancelled {}
+            if outcome == "stop" {
+                #expect(await session.cancelTurn())
+            } else {
+                correction.cancel()
+            }
+            _ = await correction.result
+            try #require(await !session.hasStopped)
+            var next = try await session.redirect("Latest").makeAsyncIterator()
+            #expect(try await next.next() == .text("Updated"))
+            #expect(try await next.next() == nil)
+            await session.stop()
+            let calls = try Data(contentsOf: log).split(separator: 10).map(JSONValue.decode)
+            #expect(calls.compactMap { $0["method"]?.stringValue } == ["_session/steering", "session/cancel", "session/prompt"])
+            #expect(calls.last?["params"]?["prompt"] == [["type": "text", "text": "Latest"]])
+            return
+        }
+        if outcome == "disconnected" {
+            await #expect(throws: AgentSession.UnsentCorrection.self) { try await session.redirect("Correction") }
+            await #expect(throws: AgentSession.UnsentCorrection.self) { try await session.redirect("Latest") }
+            let calls = try Data(contentsOf: log).split(separator: 10).map(JSONValue.decode)
+            #expect(calls.compactMap { $0["method"]?.stringValue } == ["session/cancel"])
+            return
+        }
+        if outcome == "failed" || outcome == "startedNewTurn" {
+            await #expect(throws: AgentError.self) { try await session.redirect("Correction") }
+            #expect(await session.hasStopped)
+        } else {
+            var updates: [AgentSession.Update] = []
+            for try await update in try await session.redirect("Correction") { updates.append(update) }
+            #expect(updates == [.text("Updated")])
+        }
+        await session.stop()
+        do {
+            _ = try await old.next()
+            Issue.record("The first card was not stopped")
+        } catch AgentError.cancelled {}
+        let calls = try Data(contentsOf: log).split(separator: 10).map(JSONValue.decode)
+        let expected = outcome == "unsupported" ? "session/cancel" : "_session/steering"
+        #expect(calls.first?["method"] == .string(expected))
+        if outcome != "unsupported" {
+            #expect(calls.first?["params"]?["_meta"]?["steering"]?["idleBehavior"] == "promptRequired")
+        }
+        let retry = outcome == "unsupported" || outcome == "promptRequired"
+        #expect(calls.count == (retry ? 2 : 1))
+        if retry { #expect(calls.last?["method"] == "session/prompt") }
+        #expect(calls.last?["params"]?["prompt"] == [["type": "text", "text": "Correction"]])
+    }
+}
+
+struct AssistantConversationTests {
+    @Test func `a replacement session can resolve references without repeating a superseded instruction`() {
+        var conversation = AssistantConversation()
+        let original = conversation.begin(UUID(), agent: "test")
+        conversation.start(original.id)
+        conversation.submitted("Move invoice.pdf and receipt.pdf to Documents", for: original.id)
+        let pending = conversation.begin(UUID(), agent: "test", replacing: conversation.current)
+        let latest = conversation.begin(UUID(), agent: "test", replacing: pending)
+        let correction = "Actually, put them in Downloads"
+        let prompt = Prompts.task(correction, at: .now, requestID: latest.toolID, interrupted: latest.lastSubmitted)
+        #expect(prompt.contains("invoice.pdf and receipt.pdf"))
+        #expect(prompt.hasSuffix(correction))
+        #expect(prompt.contains(latest.toolID))
+        #expect(!prompt.contains(original.toolID))
+        #expect(!prompt.contains(pending.toolID))
+        #expect(conversation.begin(UUID(), agent: "other", replacing: latest).lastSubmitted == nil)
+    }
+
+    @Test func `steering immediately retires old actions and only idle conversations refresh`() {
+        var conversation = AssistantConversation()
+        let now = ContinuousClock.now
+        let original = conversation.begin(UUID(), agent: "test")
+        #expect(!conversation.allowsTools(original.toolID))
+        conversation.start(original.id)
+        #expect(conversation.allowsTools(original.toolID))
+        conversation.suspend()
+        #expect(!conversation.allowsTools(original.toolID))
+        conversation.finish(original.id, at: now)
+        let later = now + .seconds(301)
+        #expect(!conversation.needsRefresh(at: now, computerBytes: 4_000_000))
+        #expect(conversation.needsRefresh(at: later, computerBytes: 4_000_000))
+        let replacement = conversation.begin(UUID(), agent: "test")
+        conversation.start(replacement.id)
+        conversation.finish(original.id, at: later)
+        #expect(!conversation.allowsTools(original.toolID))
+        #expect(conversation.allowsTools(replacement.toolID))
+        #expect(!conversation.needsRefresh(at: later, computerBytes: 4_000_000))
+        conversation.finish(replacement.id, at: now)
+        for _ in 2..<32 {
+            let item = conversation.begin(UUID(), agent: "test")
+            conversation.start(item.id)
+            conversation.finish(item.id, at: now)
+        }
+        #expect(conversation.needsRefresh(at: later, computerBytes: 0))
+        conversation.resetBudget()
+        #expect(!conversation.needsRefresh(at: later, computerBytes: 0))
+    }
+}
+
+struct SuggestionTests {
+    @Test func `the note line is split from the words to say`() {
+        let reply = Suggestion("I'm targeting around 120 thousand a year.\nWhat range do you have approved?\nNote: 120k is the target in your notes.")
+        #expect(reply.say == "I'm targeting around 120 thousand a year.\nWhat range do you have approved?")
+        #expect(reply.note == "120k is the target in your notes.")
+        #expect(Suggestion("Sure, happy to.").note == nil)
+    }
+}
+
+struct SessionOptionTests {
+    @Test func `select options are read, including grouped choices`() throws {
+        let result = try JSONValue.decode(Data(#"""
+            {"sessionId":"s","configOptions":[
+              {"id":"model","name":"Model","category":"model","type":"select","currentValue":"default",
+               "options":[{"value":"default","name":"Default"},{"value":"haiku","name":"Haiku 5.5"}]},
+              {"id":"effort","name":"Effort","category":"thought_level","type":"select","currentValue":"low",
+               "options":[{"group":"g","name":"Levels","options":[{"value":"low","name":"Low"},{"value":"high","name":"High"}]}]},
+              {"id":"flag","name":"Flag","type":"boolean","currentValue":true}
+            ]}
+            """#.utf8))
+        let options = SessionOption.list(from: result)
+        #expect(options.map(\.id) == ["model", "effort"])
+        #expect(options[0].choices.map(\.value) == ["default", "haiku"])
+        #expect(options[1].choices.map(\.name) == ["Low", "High"])
+    }
+}
+
+struct OverlayConfigTests {
+    @Test func `a config file from an older version keeps its settings and fills in new ones`() throws {
+        let old = #"{"name":"Donald","about":"","hexPath":"/hex","agents":[{"id":"agy","name":"Antigravity","command":"agy","args":["acp"],"enabled":true,"options":{}}]}"#
+        let config = try JSONDecoder().decode(OverlayConfig.self, from: Data(old.utf8))
+        #expect(config.agents.map(\.id) == ["agy"])
+        #expect(config.position == .topRight)
+        #expect(config.autoSuggest)
+        #expect(config.assistant == nil)
+        #expect(config.assistantAgent?.id == "agy")
+        #expect(config.speechModel == "parakeet_unified_en" && config.talkKey == .standard && config.talkMode == .hold)
+    }
+
+    @Test func `a talk key someone typed into the file that can't work falls back to the standard one`() throws {
+        let edited = #"{"name":"Donald","talkKey":{"key":"D","modifiers":["shift"]},"talkMode":"toggle"}"#
+        let config = try JSONDecoder().decode(OverlayConfig.self, from: Data(edited.utf8))
+        #expect(config.talkKey == .standard)
+        #expect(config.talkMode == .toggle)
+    }
+
+    @Test func `spoken requests go to the chosen provider while it's on, else the first one that is`() {
+        var config = OverlayConfig.defaults(name: "Donald")
+        config.assistant = "codex"
+        #expect(config.assistantAgent?.id == "codex")
+        config.agents[1].enabled = false
+        #expect(config.assistantAgent?.id == "claude")
+        config.agents[0].enabled = false
+        #expect(config.assistantAgent == nil)
+    }
+}
+
+struct InstructionTests {
+    @Test func `the chosen preset and the user's own instructions reach the providers in that order`() throws {
+        var config = OverlayConfig.defaults(name: "Donald")
+        config.preset = InstructionPreset.engineeringInterview.id
+        config.instructions = "Never mention my current employer's customers."
+        let primer = Prompts.primer(
+            name: config.name, about: "", knowledge: [], facts: "", instructions: config.allInstructions, searchMeetings: false)
+        let preset = try #require(primer.range(of: "## Answer shape"))
+        let own = try #require(primer.range(of: "Never mention my current employer's customers."))
+        #expect(preset.lowerBound < own.lowerBound)
+        #expect(OverlayConfig.defaults(name: "Donald").allInstructions.isEmpty)
+    }
+
+    @Test func `instructions switched mid-meeting go out with the next request`() {
+        let preset = InstructionPreset.engineeringInterview.instructions
+        let switched = Prompts.ask(name: "Donald", newLines: [], request: .suggest, instructions: preset)
+        let cleared = Prompts.ask(name: "Donald", newLines: [], request: .suggest, instructions: "")
+        let unchanged = Prompts.ask(name: "Donald", newLines: [], request: .suggest)
+        #expect(switched.contains(preset))
+        #expect(cleared.contains("no longer apply"))
+        #expect(!unchanged.contains("Instructions for this call"))
+    }
+}
+
+struct MarkdownTests {
+    @Test func `a reply splits into paragraphs, headings, lists and code`() {
+        let reply = """
+            I'd start by **measuring** before changing anything.
+            Then I'd fix the biggest cost.
+
+            ## Beats
+            - Profile a *release* build
+            * Check the JS thread
+            1. Cut re-renders
+            ```
+            let x = 1
+            ```
+            """
+        #expect(MarkdownBlock.parse(reply) == [
+            .paragraph("I'd start by **measuring** before changing anything. Then I'd fix the biggest cost."),
+            .heading("Beats"),
+            .bullet("Profile a *release* build"),
+            .bullet("Check the JS thread"),
+            .numbered("1", "Cut re-renders"),
+            .code("let x = 1"),
+        ])
+    }
+}

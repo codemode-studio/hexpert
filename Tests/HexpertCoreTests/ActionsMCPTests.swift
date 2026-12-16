@@ -1,0 +1,198 @@
+import Foundation
+import Synchronization
+import Testing
+
+@testable import HexpertCore
+
+private final class FakeApprover: Approver {
+    let answer: Bool
+    let asked = Mutex<[ApprovalRequest]>([])
+
+    init(answer: Bool) { self.answer = answer }
+
+    func approve(_ request: ApprovalRequest) async throws -> Bool {
+        asked.withLock { $0.append(request) }
+        return answer
+    }
+}
+
+final class ActionsMCPTests {
+    let folder = FileManager.default.temporaryDirectory.appending(path: "actions-\(UUID())")
+
+    var store: ConfigStore { ConfigStore(url: folder.appending(path: "config.json")) }
+
+    init() throws {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    }
+
+    deinit {
+        try? FileManager.default.removeItem(at: folder)
+    }
+
+    func file(_ name: String) throws -> String {
+        let url = folder.appending(path: name)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(name.utf8).write(to: url)
+        return url.path
+    }
+
+    func call(_ server: ActionsMCP, _ tool: String, _ arguments: JSONValue) async throws -> JSONValue {
+        let request: JSONValue = ["jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": ["name": .string(tool), "arguments": arguments]]
+        return try #require(await server.reply(to: request.encoded())?["result"])
+    }
+
+    @Test func `risky actions run only after the user says yes`() async throws {
+        let receipt = try file("receipt.pdf")
+        let declining = FakeApprover(answer: false)
+
+        let trashed = try await call(ActionsMCP(version: "1", approver: declining, store: store), "trash_files", ["paths": [.string(receipt)]])
+        let sent = try await call(ActionsMCP(version: "1", approver: declining, store: store), "send_message", ["to": "+15550100", "text": "On my way"])
+        let shortcut = try await call(ActionsMCP(version: "1", approver: declining, store: store), "run_shortcut", ["name": "Morning"])
+        let unattended = try await call(ActionsMCP(version: "1", approver: nil, store: store), "trash_files", ["paths": [.string(receipt)]])
+
+        #expect([trashed, sent, shortcut, unattended].allSatisfy { $0["isError"] == true })
+        #expect(FileManager.default.fileExists(atPath: receipt))
+        #expect(declining.asked.withLock { $0 } == [
+            ApprovalRequest(summary: "Move receipt.pdf to the Trash", verb: "Move to Trash"),
+            ApprovalRequest(summary: "Send “On my way” to +15550100", verb: "Send"),
+            ApprovalRequest(summary: "Run the Shortcut “Morning”", verb: "Run"),
+        ])
+    }
+
+    @Test func `a running server hides disabled tools and refuses direct calls until reenabled`() async throws {
+        let approver = FakeApprover(answer: false)
+        let server = ActionsMCP(version: "1", approver: approver, store: store)
+        let path = folder.appending(path: "receipts").path
+        let tools = server.tools
+        var config = try store.load()
+        config.macIntegrations[.finder] = false
+        config.macIntegrations[.messages] = false
+        try store.save(config)
+
+        #expect(server.tools.compactMap { $0["name"]?.stringValue } == ["find_files", "find_contact", "draft_email", "list_shortcuts", "run_shortcut"])
+        let create = try await call(server, "create_folder", ["path": .string(path)])
+        let send = try await call(server, "send_message", ["to": "+15550100", "text": "Hello"])
+        #expect(create["isError"] == true)
+        #expect(send["isError"] == true)
+        #expect(!FileManager.default.fileExists(atPath: path))
+        #expect(approver.asked.withLock { $0.isEmpty })
+
+        config.macIntegrations[.finder] = true
+        config.macIntegrations[.messages] = true
+        try store.save(config)
+        #expect(server.tools == tools)
+        let enabled = try await call(server, "create_folder", ["path": .string(path)])
+        #expect(enabled["isError"] == nil)
+        #expect(FileManager.default.fileExists(atPath: path))
+    }
+
+    @Test func `moving never replaces what's already there`() async throws {
+        let receipt = try file("Downloads/receipt.pdf")
+        _ = try file("Receipts/receipt.pdf")
+        let other = try file("Downloads/invoice.pdf")
+        let server = ActionsMCP(version: "1", approver: nil, store: store)
+
+        let clash = try await call(server, "move_files", ["paths": [.string(other), .string(receipt)], "destination": .string(folder.appending(path: "Receipts").path)])
+        #expect(clash["isError"] == true)
+        #expect(FileManager.default.fileExists(atPath: other) && FileManager.default.fileExists(atPath: receipt))
+
+        let moved = try await call(server, "move_files", ["paths": [.string(other)], "destination": .string(folder.appending(path: "Receipts").path)])
+        #expect(moved["isError"] == nil)
+        #expect(FileManager.default.fileExists(atPath: folder.appending(path: "Receipts/invoice.pdf").path))
+    }
+
+    @Test func `zipping several files puts them all in one new archive`() async throws {
+        let paths = [try file("a/receipt.pdf"), try file("b/invoice.pdf")]
+        let zip = folder.appending(path: "receipts.zip").path
+
+        let result = try await call(ActionsMCP(version: "1", approver: nil, store: store), "zip_files", ["paths": .array(paths.map(JSONValue.string)), "destination": .string(zip)])
+
+        #expect(result["isError"] == nil)
+        let listing = try await ActionsMCP.run("/usr/bin/zipinfo", ["-1", zip])
+        #expect(Set(listing.split(separator: "\n")) == ["receipts/", "receipts/receipt.pdf", "receipts/invoice.pdf"])
+        let again = try await call(ActionsMCP(version: "1", approver: nil, store: store), "zip_files", ["paths": .array(paths.map(JSONValue.string)), "destination": .string(zip)])
+        #expect(again["isError"] == true)
+    }
+
+    @Test func `a single item in a zip keeps its own name without its parent folder`() async throws {
+        let file = try file("private/receipts/invoice.pdf")
+        let server = ActionsMCP(version: "1", approver: nil, store: store)
+        for (path, expected) in [(file, ["invoice.pdf"]), (folder.appending(path: "private/receipts").path, ["receipts/", "receipts/invoice.pdf"])] {
+            let zip = folder.appending(path: "\(UUID()).zip").path
+            let result = try await call(server, "zip_files", ["paths": [.string(path)], "destination": .string(zip)])
+            #expect(result["isError"] == nil)
+            let listing = try await ActionsMCP.run("/usr/bin/zipinfo", ["-1", zip])
+            #expect(listing.split(separator: "\n").map(String.init) == expected)
+        }
+    }
+
+    @Test func `the app's answer reaches the actions server over the approval socket`() async throws {
+        let path = FileManager.default.temporaryDirectory.appending(path: "hx-\(UUID().uuidString.prefix(8)).sock").path
+        let seen = Mutex<[ApprovalRequest]>([])
+        let listener = try ApprovalListener(path: path) { request in
+            seen.withLock { $0.append(request) }
+            return request.verb == "Send"
+        }
+        defer { listener.stop() }
+        let approver = SocketApprover(path: path)
+
+        #expect(try await approver.approve(ApprovalRequest(summary: "Send “hi” to Ana", verb: "Send")))
+        #expect(try await !approver.approve(ApprovalRequest(summary: "Run the Shortcut “Wipe”", verb: "Run")))
+        #expect(seen.withLock { $0.map(\.summary) } == ["Send “hi” to Ana", "Run the Shortcut “Wipe”"])
+    }
+
+    @Test func `a warm assistant server refuses old requests before an action or approval`() async throws {
+        let path = FileManager.default.temporaryDirectory.appending(path: "hx-\(UUID().uuidString.prefix(8)).sock").path
+        let seen = Mutex<[ApprovalRequest]>([])
+        let output = folder.appending(path: "output")
+        let copied = output.appending(path: "first")
+        let once = Mutex(true)
+        let listener = try ApprovalListener(path: path, isActive: { id in
+            if id == "expires" {
+                return once.withLock { active in
+                    defer { active = false }
+                    return active
+                }
+            }
+            return id == "second" && !FileManager.default.fileExists(atPath: copied.path)
+        }) { request in
+            seen.withLock { $0.append(request) }
+            return false
+        }
+        defer { listener.stop() }
+        let actions = ActionsMCP(version: "1", approver: SocketApprover(path: path), store: store)
+        let assistant = AssistantMCP(actions, path: path)
+        #expect(assistant.tools.count == actions.tools.count)
+        #expect(assistant.tools.allSatisfy { $0["inputSchema"]?["required"]?.arrayValue?.contains("request") == true })
+        #expect(actions.tools.allSatisfy { $0["inputSchema"]?["properties"]?["request"] == nil })
+        let draft = folder.appending(path: "draft")
+        await #expect(throws: ToolError.self) {
+            try await assistant.call("create_folder", arguments: ["request": "first", "path": .string(draft.path)])
+        }
+        #expect(!FileManager.default.fileExists(atPath: draft.path))
+        _ = try await assistant.call("create_folder", arguments: ["request": "second", "path": .string(draft.path)])
+        #expect(FileManager.default.fileExists(atPath: draft.path))
+        for id in ["first", "second"] {
+            await #expect(throws: ToolError.self) {
+                try await assistant.call("trash_files", arguments: ["request": .string(id), "paths": [.string(draft.path)]])
+            }
+        }
+        #expect(seen.withLock { $0.map(\.requestID) } == ["second"])
+        #expect(FileManager.default.fileExists(atPath: draft.path))
+
+        let paths = [draft.appending(path: "first"), draft.appending(path: "last")]
+        for path in paths { try Data("sample".utf8).write(to: path) }
+        await #expect(throws: ToolError.self) {
+            try await assistant.call("move_files", arguments: [
+                "request": "expires", "paths": .array(paths.map { .string($0.path) }), "destination": .string(output.path),
+            ])
+        }
+        #expect(!FileManager.default.fileExists(atPath: output.path))
+        await #expect(throws: ToolError.self) {
+            try await assistant.call("copy_files", arguments: [
+                "request": "second", "paths": .array(paths.map { .string($0.path) }), "destination": .string(output.path),
+            ])
+        }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: output.path) == ["first"])
+    }
+}

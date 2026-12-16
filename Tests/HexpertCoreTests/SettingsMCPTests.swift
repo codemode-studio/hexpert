@@ -1,0 +1,172 @@
+import Foundation
+import Testing
+
+@testable import HexpertCore
+
+final class SettingsMCPTests {
+    let folder = FileManager.default.temporaryDirectory.appending(path: "settings-mcp-\(UUID())")
+    var store: ConfigStore { ConfigStore(url: folder.appending(path: "config.json")) }
+    var server: SettingsMCP { SettingsMCP(store: store, version: "1.0.0", workingDirectory: folder) }
+
+    init() throws {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    }
+
+    deinit {
+        try? FileManager.default.removeItem(at: folder)
+    }
+
+    func call(_ tool: String, _ arguments: JSONValue = [:]) async throws -> JSONValue {
+        let request: JSONValue = [
+            "jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": ["name": .string(tool), "arguments": arguments],
+        ]
+        let reply = try #require(await server.reply(to: request.encoded()))
+        return try #require(reply["result"])
+    }
+
+    @Test func `update_settings changes only the settings it's given`() async throws {
+        var original = OverlayConfig.defaults(name: "Donald")
+        original.about = "iOS engineer"
+        original.agents[1].enabled = false
+        original.macIntegrations[.contacts] = false
+        original.computerUse.showCursor = false
+        try store.save(original)
+
+        let result = try await call(
+            "update_settings",
+            [
+                "facts": "Notice period: 30 days", "preset": "engineering-interview", "autoSuggest": false, "assistant": "codex",
+                "macIntegrations": ["mail": false],
+                "computerUse": ["enabled": true, "allowedApps": ["com.apple.TextEdit"], "allowInteraction": false],
+                "meetingsEnabled": false, "meetingReminders": true, "followHexMeetings": true,
+                "talkKey": ["key": "f5", "modifiers": []], "dictationKey": ["key": "D", "modifiers": ["option", "control"]],
+                "talkMode": "toggle", "speechModel": "parakeet_v3",
+            ])
+
+        #expect(result["isError"] == nil)
+        var expected = original
+        expected.facts = "Notice period: 30 days"
+        expected.preset = "engineering-interview"
+        expected.autoSuggest = false
+        expected.assistant = "codex"
+        expected.talkKey = try #require(TalkKey(key: "F5", modifiers: []))
+        expected.dictationKey = .standard
+        expected.talkMode = .toggle
+        expected.speechModel = "parakeet_v3"
+        expected.macIntegrations[.mail] = false
+        expected.computerUse.enabled = true
+        expected.computerUse.allowedApps = ["com.apple.TextEdit"]
+        expected.computerUse.allowInteraction = false
+        expected.meetingsEnabled = false
+        expected.meetingReminders = true
+        expected.followHexMeetings = true
+        let settings = try await call("get_settings")
+        let saved = try JSONValue.decode(Data(#require(settings["content"]?.arrayValue?.first?["text"]?.stringValue).utf8))
+        #expect(saved["agents"]?.arrayValue?.map { $0["id"]?.stringValue } == ["claude", "codex"])
+        #expect(saved["agents"]?.arrayValue?.last?["enabled"] == false)
+        #expect(saved["agents"]?.arrayValue?.first?["command"] == nil)
+        #expect(saved["macIntegrations"]?["mail"] == false)
+        #expect(saved["macIntegrations"]?["contacts"] == false)
+        #expect(saved["macIntegrations"]?["messages"] == true)
+        #expect(saved["computerUse"] == ["enabled": true, "allowedApps": ["com.apple.TextEdit"], "allowInteraction": false, "showCursor": false])
+        #expect(saved["meetingReminders"] == true)
+        #expect(saved["meetingsEnabled"] == false)
+        #expect(saved["followHexMeetings"] == true)
+        #expect(saved["dictationKey"] == ["key": "D", "modifiers": ["control", "option"]])
+        #expect(try store.load() == expected)
+
+        let functionKey = try await call("update_settings", ["talkKey": ["key": "F6"]])
+        #expect(functionKey["isError"] == nil)
+        #expect(try store.load().talkKey.symbols == ["F6"])
+    }
+
+    @Test func `a bad setting fails the call and saves nothing`() async throws {
+        try store.save(.defaults(name: "Donald"))
+
+        let bad: [JSONValue] = [
+            ["facts": "Rate: $120/h", "preset": "no-such-preset"], ["facts": "Rate: $120/h", "assistant": "siri"],
+            ["facts": "Rate: $120/h", "talkKey": ["key": "Space", "modifiers": ["control", "option"]]],
+            ["facts": "Rate: $120/h", "dictationKey": ["key": "D", "modifiers": ["control", "option"]]],
+            ["facts": "Rate: $120/h", "talkKey": ["key": "V", "modifiers": ["option", "control"]]],
+            ["facts": "Rate: $120/h", "dictationKey": ["key": "O", "modifiers": ["control", "option"]]],
+            ["facts": "Rate: $120/h", "dictationKey": ["key": "F6", "modifiers": ["unknown"]]],
+            ["facts": "Rate: $120/h", "talkMode": "whisper"],
+            ["facts": "Rate: $120/h", "macIntegrations": ["mail": false, "unknown": false]],
+            ["facts": "Rate: $120/h", "macIntegrations": ["contacts": "off"]],
+            ["computerUse": ["enabled": true, "allowedApps": ["com.apple.MobileSMS"]]],
+            ["computerUse": ["allowedApps": ["com.apple.*"]]],
+            ["computerUse": ["allowInteraction": "yes"]],
+            ["computerUse": ["unrestricted": true]],
+            ["facts": "Rate: $120/h", "meetingReminders": "yes"],
+        ]
+        for bad in bad {
+            let result = try await call("update_settings", bad)
+            #expect(result["isError"] == true)
+        }
+        #expect(try store.load().facts == "")
+    }
+
+    @Test func `knowledge sources are added once and removed by path`() async throws {
+        try store.save(.defaults(name: "Donald"))
+        try "Ten years of Swift".write(to: folder.appending(path: "resume.md"), atomically: true, encoding: .utf8)
+        let resume = folder.appending(path: "resume.md").standardizedFileURL.path
+
+        _ = try await call("add_knowledge", ["paths": ["resume.md"]])
+        let added = try await call("add_knowledge", ["paths": [.string(resume)]])
+        #expect(try store.load().knowledge.map(\.path) == [resume])
+        #expect(added["isError"] == nil)
+
+        let missing = try await call("add_knowledge", ["paths": ["notes.md"]])
+        #expect(missing["isError"] == true)
+        let blank = try await call("add_knowledge", ["paths": [""]])
+        #expect(blank["isError"] == true)
+        #expect(try store.load().knowledge.count == 1)
+
+        try store.save(store.load().with { $0.knowledge[0].enabled = false })
+        _ = try await call("add_knowledge", ["paths": [.string(resume)]])
+        #expect(try store.load().knowledge.map(\.enabled) == [true])
+
+        _ = try await call("remove_knowledge", ["paths": [.string(resume)]])
+        #expect(try store.load().knowledge.isEmpty)
+    }
+
+    @Test func `notes are saved as files in one knowledge source`() async throws {
+        try store.save(.defaults(name: "Donald"))
+        let notes = store.notesFolder.standardizedFileURL.path
+
+        _ = try await call("write_note", ["title": "Acme / Team", "text": "Ships a payments SDK"])
+        try store.save(store.load().with { $0.knowledge[0].enabled = false })
+        let result = try await call("write_note", ["title": "Interviewer", "text": "Staff engineer, ex-Stripe"])
+
+        #expect(try store.load().knowledge.map(\.path) == [notes])
+        #expect(try store.load().knowledge[0].enabled)
+        let settings = try JSONValue.decode(Data(#require(result["content"]?.arrayValue?.first?["text"]?.stringValue).utf8))
+        #expect(settings["notes"] == ["Acme - Team", "Interviewer"])
+        #expect(settings["knowledge"]?.arrayValue?.first?["files"] == 2)
+        let saved = try String(contentsOf: store.notesFolder.appending(path: "Acme - Team.md"), encoding: .utf8)
+        #expect(saved == "Ships a payments SDK")
+    }
+
+    @Test func `requests get replies and notifications don't`() async throws {
+        let initialize: JSONValue = [
+            "jsonrpc": "2.0", "id": "a", "method": "initialize", "params": ["protocolVersion": "2025-06-18"],
+        ]
+        let reply = try #require(await server.reply(to: initialize.encoded()))
+        #expect(reply["id"] == "a")
+        #expect(reply["result"]?["protocolVersion"] == "2025-06-18")
+
+        let initialized: JSONValue = ["jsonrpc": "2.0", "method": "notifications/initialized"]
+        #expect(try await server.reply(to: initialized.encoded()) == nil)
+
+        let unknown: JSONValue = ["jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": ["name": "delete_everything"]]
+        #expect(try await server.reply(to: unknown.encoded())?["error"]?["code"] == -32602)
+    }
+}
+
+extension OverlayConfig {
+    fileprivate func with(_ change: (inout OverlayConfig) -> Void) -> OverlayConfig {
+        var config = self
+        change(&config)
+        return config
+    }
+}

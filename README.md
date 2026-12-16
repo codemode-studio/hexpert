@@ -1,0 +1,240 @@
+<p align="center">
+  <img src="assets/hexpert-1024.png" alt="" width="88" />
+</p>
+
+<h1 align="center">Hexpert</h1>
+
+<p align="center">
+  <strong>A voice assistant for Mac, powered by the AI agents you already use.</strong>
+</p>
+
+<p align="center">
+  <img width="512" alt="Hexpert finds Launch brief.pdf in Downloads and starts a Mail draft for Mia. A red Stop button sits at the top right." src="public/hexpert-overlay.png" />
+</p>
+
+Hold **⌃⌥D** and say **“Email Mia the launch brief.”** Hexpert can find the PDF, look up Mia in Contacts and open a draft in Mail with the file attached. You review it and press Send.
+
+Want to write the email yourself? Hold **⌃⌥V** and dictate into the draft. Hexpert transcribes your words on your Mac and inserts them at the cursor. Dictation stays out of your assistant conversation.
+
+Hexpert runs in the menu bar and connects to your agents through the [Agent Client Protocol (ACP)](https://agentclientprotocol.com). During a call, you can also [record a meeting](#meetings), ask for suggestions and read the transcript later.
+
+[Get started](#get-started) · [Shortcuts](#shortcuts) · [Providers](#providers) · [Mac integrations](#mac-integrations) · [Computer Use](#computer-use) · [MCP and CLI](#mcp-and-cli)
+
+## Get started
+
+> [!NOTE]
+> Build from `main` to try the assistant. The [v0.1.5 download](https://github.com/codemode-studio/hexpert/releases/tag/v0.1.5) is the earlier meeting companion.
+
+You'll need an Apple silicon Mac running macOS 26 or later, Xcode 26 or later (Swift 6.2) and one signed-in ACP provider. Providers that run through `npx`, including Claude and Codex, need Node.js. Some Python providers use `uvx`.
+
+```sh
+git clone https://github.com/codemode-studio/hexpert.git
+cd hexpert
+scripts/build-app.sh
+open build/Hexpert.app
+```
+
+Quit any installed copy before opening a local build. They share settings, history and keyboard shortcuts. The build bundles the [Hex](https://anoma.ly/hex/) speech engine. You don't need to install or open Hex to use speech or record meetings.
+
+1. In **Set Up Hexpert**, download a speech model.
+2. Enable the providers you want and choose **Check**. Sign in first if needed, for example with `claude auth login` or `codex login`. Each check sends a short test prompt.
+3. Once one provider answers, enter your name and choose **Start Using Hexpert**.
+
+## Shortcuts
+
+| Shortcut | Action |
+| --- | --- |
+| ⌃⌥D (hold) | Talk to Hexpert or correct a running request |
+| Esc twice | Stop the current request and cancel active speech |
+| ⌃⌥V (hold) | Dictate text into the focused field |
+| ⌃⌥Space | Suggest something to say during a meeting |
+| ⌃⌥O | Show or hide the overlay |
+
+Open **Settings → Speech** from the menu bar to change the voice shortcuts, microphone, model or language. Both shortcuts use the same mode, either **Hold to Talk** or **Press to Start and Stop**. **Keyboard Shortcuts** lists your current bindings.
+
+## Ask Hexpert
+
+Hold **⌃⌥D**, speak and release. A floating panel called the island shows what your assistant is doing and displays the reply as it arrives. You can also click the microphone or hover over the island and type in **Ask Hexpert**. Drag the waveform, timer or question to move the island to a corner or the center of the top or bottom edge.
+
+**To correct a request**, hold **⌃⌥D** again and say “Use the version from Tuesday instead.” Hexpert pauses pending actions when you start speaking and sends your words when you finish. If the provider supports live corrections, the same reply continues. Otherwise Hexpert stops that reply and sends a new prompt. After a disconnect, it retries only a correction it knows never reached the provider, quoting the interrupted request for context.
+
+**To stop a request**, click the red button at the top right, choose **Stop Request** in the menu bar or press **Esc** twice quickly. Taking over the pointer during an interaction also stops the request. Your partial reply stays visible. Stop declines pending approvals. It can't undo completed actions.
+
+- **Decline** refuses a single action. Unanswered approvals expire after two minutes.
+- **×** on an answer hides it while work continues.
+- The red button next to a meeting timer stops the recording separately.
+
+Your assistant remembers recent requests. After five idle minutes, Hexpert starts a fresh session if the assistant has handled 32 requests or read at least 4 MB of window data. You can still find earlier replies in **History**.
+
+### Dictate text
+
+In **Settings → Speech**, grant Accessibility access. Click in an editable field and hold **⌃⌥V**. Release to insert your words or replace selected text. The island's keyboard button and **Dictate Text** in the menu bar do the same. Click **×** beside the waveform to cancel.
+
+Dictation works with Computer Use off and leaves an ongoing assistant reply alone. Hexpert never presses Send, skips password fields and keeps dictation out of History. If you change fields or edit the draft during transcription, choose **Copy Text** to paste the result yourself. Hexpert also offers this option when inserting text would overwrite formatting in an Electron app.
+
+## Providers
+
+Hexpert supports Claude, Codex, Grok Build, Antigravity, Gemini CLI and GitHub Copilot. For more providers, search the [ACP Registry](https://agentclientprotocol.com/get-started/registry) from **Add Provider** in setup or **Settings → Providers**.
+
+For a registry agent, choose **Add**, review its source and version, then choose **Connect**. Only connect agents you trust. They run under your Mac account. Hexpert uses the listed package version and checks native downloads against the registry's SHA-256 checksum. If the registry supplies no checksum for a binary, Hexpert looks for a copy you already have.
+
+For registry agents, **Connect** opens an ACP session without a prompt or tools. New providers start switched off. Enable a provider to use it, choose its model and reasoning level when available, or choose **Test** to send a short prompt. Expand its row and choose **Remove Provider** to disconnect it.
+
+### What your agents receive
+
+- **Assistant** uses one provider. Pick it under **Settings → Assistant** or leave **Automatic** to use the first enabled provider. It receives your requests and the results of tools it uses.
+- **Knowledge Base** accepts quick facts, files and folders of text or PDFs. Hexpert shares your profile and enabled knowledge with the assistant when its session starts or those settings change. This can happen before you ask a question.
+- **Meetings** share your profile, enabled knowledge and meeting context with *every enabled provider*, including one you enable during a recording.
+- **Dictation** uses the speech engine on your Mac. Hexpert inserts the text in the app you choose without sending it to an ACP provider.
+
+Hexpert removes `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `XAI_API_KEY`, `GEMINI_API_KEY` and `GOOGLE_API_KEY` from the environment it passes to providers. Each agent manages its own sign-in and billing.
+
+## Mac integrations
+
+Finder, Spotlight, Contacts, Mail, Messages and Shortcuts start enabled. Turn any of them off in **Settings → Mac Integrations** to remove its tools and block pending actions for that integration.
+
+| Try asking | What happens |
+| --- | --- |
+| “Find the latest invoice in Downloads.” | The assistant can search, open and organize files. Moving files to the Trash needs approval. |
+| “Draft an email to Mia with the invoice attached.” | Hexpert can look up the recipient in Contacts and open a draft in Mail. You send it. |
+| “Tell Mia I'll be there in five minutes.” | The island shows the recipient and message for approval before sending an iMessage. |
+| “Run my Focus shortcut.” | You approve the shortcut before it runs. |
+
+**Test** checks a temporary folder, a Spotlight search, a contact lookup, an enabled Mail or iMessage account, or the Shortcuts list. It can open Mail or Messages and macOS may request access. It won't send anything, create drafts, trash files or run shortcuts.
+
+## Computer Use
+
+Computer Use starts off with no apps allowed. To try it, enable **Settings → Computer Use**, choose **Add Apps…**, add TextEdit and grant Accessibility access. Open a draft and ask “What's the main point of this draft?”
+
+When you start a request, Hexpert remembers which allowed window was frontmost. The assistant can read accessible text in the apps you allow. Ask “Where do I click?” to have it briefly outline a control. You can click through the outline. Remove an app with the minus button to revoke access. Apps covered by Mac Integrations stay under their own switches.
+
+The island asks before each click, text insertion, scroll or screenshot. Turn off **Allow Interaction** to keep only reading and approved screenshots. **Show Assistant Cursor** is available when **Hide from screen sharing** is off.
+
+Screen access is on demand. For a screenshot, you need **Screen Recording** permission and a provider that accepts images. Hexpert sends a single image of the selected window after you approve it. It leaves the image out of History. Your provider may retain it.
+
+Hexpert bundles [Cua Driver](https://cua.ai/docs/cua-driver/guides/use-the-sdk) and runs it locally for one window at a time. It uses background controls exposed by the app. Some apps and custom controls don’t support them. In Electron apps such as T3 Code, the assistant can fill an empty web editor after approval. It leaves existing drafts alone.
+
+## Meetings
+
+Hexpert can record your microphone and system audio on separate tracks and transcribe both on your Mac. It sends questions and transcript context to enabled providers in parallel. **Hide from screen sharing** is on by default, but some capture apps may still show the island.
+
+### Start a recording
+
+Get everyone’s permission before recording. Choose **Start Recording** from the menu bar, **Settings → Meetings** or the controls that appear when you hover over the island. You can also ask the assistant to start or stop a recording and confirm in the island. macOS may request Microphone and Screen & System Audio Recording access. The system track can include other apps playing sound.
+
+For calendar reminders, turn on **Remind me 1 minute before video calls** in **Settings → Meetings**. macOS requires Full Calendar Access to read events. Hexpert checks nearby events locally and never edits them. It looks for Google Meet, Zoom, Microsoft Teams, Webex, Slack Huddle and FaceTime links. **Join** opens the call. **Record & Join** also starts recording. Dismiss the reminder with × or let it expire. A calendar event alone never starts recording.
+
+### During the call
+
+Press **⌃⌥Space** or click **Suggest** to ask what to say next. Select a provider as replies arrive. Hover over the island for follow-ups, a recap or a question about the call. Use the arrows to revisit earlier answers or **×** to hide the current one.
+
+Choose or create instructions in **Settings → Meeting Presets**. Switch presets from the island during a call. **Settings → Meetings** controls automatic suggestions and access to past transcripts.
+
+**Stop recording when you leave the call.** Click the red stop control beside the timer or use the menu bar or Settings. Sleep and quitting Hexpert also stop capture. Leaving the call or reaching the scheduled end time does not stop it. The two audio tracks use about 230 MB per hour in total.
+
+Open **History** to read a transcript or choose **Show in Finder** for the audio files. To use Hexpert solely as an assistant, turn off **Meetings**. This stops an active Hexpert recording, disables reminders, hides Meeting Presets and frees the Suggest shortcut. Your history stays available.
+
+If you also have Hex installed, **Follow recordings in the Hex app** lets Hexpert use a meeting started there. Stop that recording in Hex. New setups leave this off. Older configurations with a `hexPath` keep following Hex until you turn it off.
+
+## MCP and CLI
+
+### Set up with an agent
+
+Hexpert includes a settings MCP server. If you copied the app to `/Applications`, add it to Claude Code or Codex with the corresponding command. For a local build, replace `/Applications/Hexpert.app` with the absolute path to `build/Hexpert.app`.
+
+```sh
+claude mcp add hexpert -- /Applications/Hexpert.app/Contents/MacOS/Hexpert mcp
+codex mcp add hexpert -- /Applications/Hexpert.app/Contents/MacOS/Hexpert mcp
+```
+
+For other agents, run `/Applications/Hexpert.app/Contents/MacOS/Hexpert` with the argument `mcp` as a stdio server. Then ask your agent to set your preferred assistant provider or turn off Messages.
+
+| Tool | What it does |
+| --- | --- |
+| `get_settings` | Reads `agents` (provider IDs, names and enabled states), the assistant, speech, Mac integrations, `computerUse`, profile, knowledge, meeting, preset and overlay settings |
+| `update_settings` | Changes only the supplied settings, including `assistant` (a provider ID or `null` for Automatic), `talkKey`, `dictationKey`, `talkMode`, `computerUse`, `meetingsEnabled`, `meetingReminders`, `autoSuggest`, `searchMeetings` and `followHexMeetings`. For example, `{"macIntegrations":{"messages":false}}` disables Messages and preserves the other switches |
+| `add_knowledge` | Adds files or folders to the knowledge base |
+| `remove_knowledge` | Removes files or folders from the knowledge base |
+| `write_note` | Saves a Markdown note, such as research about the company, to `~/.config/hexpert/notes/` and adds that folder to the knowledge base |
+| `meeting_status` | Reports the current meeting, recording state and any recording error |
+| `record_meeting` | Requests a recording with an optional `title`. Requires approval in the island |
+| `stop_meeting` | Requests a stop and waits for the recording to finish. An optional `id` checks that it's the intended meeting. Requires approval |
+| `list_meetings` | Lists the latest 50 meetings recorded by Hexpert |
+| `get_transcript` | Reads a timestamped transcript by meeting `id` |
+| `search_transcripts` | Returns up to 30 matching lines for a text `query` |
+
+### Settings reference
+
+The settings server edits `~/.config/hexpert/config.json`. A running Hexpert picks up changes within a couple of seconds. Meetings start enabled, with reminders off. Disable `meetingsEnabled` to turn off the meeting tools or `searchMeetings` to disable listing, reading and searching transcripts through MCP and the CLI.
+
+Use distinct shortcuts for `talkKey` and `dictationKey`, for example `{"dictationKey":{"key":"V","modifiers":["control","option"]},"talkMode":"hold"}`. The mode can be `hold` or `toggle`. If your existing assistant shortcut is ⌃⌥V, dictation defaults to ⌃⌥D.
+
+The `macIntegrations` keys are `finder`, `spotlight`, `contacts`, `mail`, `messages` and `shortcuts`. Each takes `true` or `false`. Keys missing from `config.json` default to `true`.
+
+For example, `{"computerUse":{"enabled":true,"allowedApps":["com.apple.TextEdit"],"allowInteraction":false}}` enables read-only access to TextEdit. `allowedApps` replaces the list of exact bundle IDs. Pass `[]` to clear it. `enabled` defaults to `false`, `allowedApps` to `[]` and both `allowInteraction` and `showCursor` to `true`.
+
+### Assistant tools
+
+Only the active assistant gets the `hexpert-computer` server. Assistant tools require the `request` ID from the latest prompt so an earlier request can't use a new approval.
+
+| Tool | What it does |
+| --- | --- |
+| `computer_windows` | Lists allowed windows |
+| `computer_read` | Reads a window by ID or uses the window that was active when you asked |
+| `computer_highlight` | Outlines a control from the latest read |
+| `computer_screenshot` | Requests an image of the window |
+| `computer_click`, `computer_type`, `computer_scroll` | Interact with a control from the latest read when interaction is enabled |
+
+`Hexpert actions` exposes Mac integrations over stdio. The assistant gets the enabled tools automatically. Another agent can use this server too, but only the running Hexpert can ask you to approve a message, moving files to the Trash or running a shortcut.
+
+### Meeting commands
+
+The CLI prints JSON. Keep Hexpert open for `status`, `record` and `stop`. Recording changes require confirmation in the island. Use the ID returned by `status` or `list` in place of `UUID`.
+
+```sh
+hexpert=/Applications/Hexpert.app/Contents/MacOS/Hexpert
+"$hexpert" meetings status
+"$hexpert" meetings record --title "Design review"
+"$hexpert" meetings stop --id UUID
+"$hexpert" meetings list
+"$hexpert" meetings transcript UUID
+"$hexpert" meetings search "next steps"
+```
+
+## Files
+
+| Path | What it holds |
+| --- | --- |
+| `~/.config/hexpert/config.json` | Settings |
+| `~/.config/hexpert/notes/` | Markdown notes saved with `write_note` |
+| `~/Library/Application Support/Hexpert/history/` | One JSON Lines file per meeting and one per day of assistant requests, including prompts, replies, outcomes, model options, time to first activity and first words, and speech timings when available |
+| `~/Library/Application Support/Hexpert/meetings/<UUID>/` | `meeting.json`, `transcript.rolling.ndjson` and separate 16 kHz mono audio tracks in `microphone.wav` and `system.wav` |
+| `~/Library/Application Support/Hexpert/engine/` | Downloaded speech models (Parakeet Unified English is 731 MB) and the engine's own logs |
+| `~/Library/Application Support/Hexpert/providers/` | Native ACP executables downloaded after confirmation |
+| `~/Library/Caches/Hexpert/icons/` | ACP Registry icons |
+| `~/Library/Caches/Hexpert/provider-options.json` | Cached model and reasoning options for each provider |
+| `~/Library/Logs/Hexpert/` | One log per provider, useful when Test fails, and `engine.log` for the speech engine |
+
+## Development
+
+`scripts/build-app.sh debug` builds a debug app in `build/`. To keep a local build, copy it to Applications. Rebuild from source to update it.
+
+```sh
+swift build --build-tests -Xswiftc -warnings-as-errors
+swift test -Xswiftc -warnings-as-errors
+swift scripts/make-icon.swift   # regenerates Support/AppIcon.icns and assets/hexpert-1024.png
+```
+
+## Releases
+
+To install a signed release, open its disk image and drag Hexpert into Applications. Hexpert checks GitHub daily for updates. You can also choose **Check for Updates…** from the menu bar. Updates must be signed by the same Developer ID team.
+
+Maintainers can publish from the **Release** workflow in GitHub Actions or run the following command.
+
+```sh
+gh workflow run release.yml -f version=0.2.0
+```
+
+Leave out the version to release one patch past the last one. The workflow tests `main`, builds the app, signs it with the Developer ID certificate, notarizes the disk image and publishes it as a GitHub release `vX.Y.Z`. The secrets it needs are listed at the top of `.github/workflows/release.yml`.
+
+`scripts/release 0.2.0` builds the same disk image locally, signed ad hoc, and publishes nothing.

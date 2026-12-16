@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# Builds a release Hexpert.app and packs it into a disk image.
+# .github/workflows/release.yml runs this; running it here publishes nothing.
+#
+#   scripts/release <version>   build/dist/Hexpert-<version>-arm64.dmg and SHA256SUMS
+#
+# With HEXPERT_SIGN_IDENTITY set, it signs with that identity and notarizes
+# through APPLE_API_KEY_PATH, APPLE_API_KEY_ID and APPLE_API_ISSUER. Without it,
+# it signs ad hoc.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+if [[ $# -ne 1 ]]; then
+  echo "usage: scripts/release <version>" >&2
+  exit 2
+fi
+version=$1
+identity=${HEXPERT_SIGN_IDENTITY:--}
+
+HEXPERT_VERSION=$version scripts/build-app.sh release >/dev/null
+app=build/Hexpert.app
+
+# Notarization requires the hardened runtime. Ad hoc builds use it too, so a
+# local run fails here the same way a signed release would.
+if [[ "$identity" == - ]]; then
+  timestamp=--timestamp=none
+else
+  timestamp=--timestamp
+fi
+codesign --force --options runtime "$timestamp" --sign "$identity" --identifier dev.donnes.hexpert.engine "$app/Contents/Helpers/hex"
+codesign --force --options runtime "$timestamp" --sign "$identity" --identifier dev.donnes.hexpert.computer "$app/Contents/Helpers/cua-driver"
+codesign --force --options runtime "$timestamp" --sign "$identity" --entitlements Support/Hexpert.entitlements "$app"
+codesign --verify --strict "$app"
+
+reported=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$app/Contents/Info.plist")
+if [[ "$reported" != "$version" ]]; then
+  echo "the app says it's $reported, expected $version" >&2
+  exit 1
+fi
+
+dist=build/dist
+rm -rf "$dist"
+mkdir -p "$dist/stage"
+cp -R "$app" "$dist/stage/"
+ln -s /Applications "$dist/stage/Applications"
+dmg=$dist/Hexpert-$version-arm64.dmg
+hdiutil create -quiet -volname "Hexpert" -srcfolder "$dist/stage" -format UDZO -fs APFS "$dmg"
+rm -rf "$dist/stage"
+
+if [[ "$identity" != - ]]; then
+  codesign --force --timestamp --sign "$identity" "$dmg"
+  xcrun notarytool submit "$dmg" \
+    --key "$APPLE_API_KEY_PATH" \
+    --key-id "$APPLE_API_KEY_ID" \
+    --issuer "$APPLE_API_ISSUER" \
+    --wait
+  # Stapling fails when notarization rejected the image.
+  xcrun stapler staple "$dmg"
+  spctl --assess --type open --context context:primary-signature "$dmg"
+fi
+
+(cd "$dist" && shasum -a 256 "$(basename "$dmg")" > SHA256SUMS)
+echo "$dmg"

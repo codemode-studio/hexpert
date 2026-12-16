@@ -1,0 +1,458 @@
+import Foundation
+
+public struct MCPServer: Sendable {
+    public var name: String
+    public var command: String
+    public var args: [String]
+    public var env: [String: String]
+
+    public init(name: String, command: String, args: [String], env: [String: String] = [:]) {
+        self.name = name
+        self.command = command
+        self.args = args
+        self.env = env
+    }
+
+    var json: JSONValue {
+        [
+            "name": .string(name), "command": .string(command), "args": .array(args.map(JSONValue.string)),
+            "env": .array(env.sorted { $0.key < $1.key }.map { ["name": .string($0.key), "value": .string($0.value)] }),
+        ]
+    }
+}
+
+/// One of an agent's session config options, such as its model or reasoning effort.
+public struct SessionOption: Codable, Sendable, Hashable, Identifiable {
+    public struct Choice: Codable, Sendable, Hashable {
+        public let value: String
+        public let name: String
+    }
+
+    public let id: String
+    public let name: String
+    public let category: String?
+    public var currentValue: String
+    public let choices: [Choice]
+
+    static func values(_ options: [SessionOption]) -> [String: String] {
+        Dictionary(options.map { ($0.id, $0.currentValue) }) { first, _ in first }
+    }
+
+    static func list(from result: JSONValue) -> [SessionOption] {
+        (result["configOptions"]?.arrayValue ?? []).compactMap { option in
+            guard option["type"]?.stringValue == "select", let id = option["id"]?.stringValue,
+                let current = option["currentValue"]?.stringValue
+            else { return nil }
+            let entries = option["options"]?.arrayValue ?? []
+            let flattened = entries.flatMap { $0["options"]?.arrayValue ?? [$0] }
+            let choices = flattened.compactMap { choice in
+                choice["value"]?.stringValue.map { Choice(value: $0, name: choice["name"]?.stringValue ?? $0) }
+            }
+            return SessionOption(
+                id: id, name: option["name"]?.stringValue ?? id, category: option["category"]?.stringValue,
+                currentValue: current, choices: choices)
+        }
+    }
+}
+
+public enum AgentError: Error, LocalizedError {
+    case exited(String)
+    case rpc(String)
+    case busy
+    case notStarted
+    case cancelled
+
+    public var errorDescription: String? {
+        switch self {
+        case .exited(let detail): "The agent stopped. \(detail)"
+        case .rpc(let message): message
+        case .busy: "The agent is still answering."
+        case .notStarted: "The agent hasn't started."
+        case .cancelled: "The agent stopped before finishing."
+        }
+    }
+}
+
+/// One agent process with one ACP session, driven over JSON-RPC on stdio.
+/// One prompt runs at a time; `cancelTurn()` ends the current one before the next starts.
+public actor AgentSession {
+    public enum Update: Equatable, Sendable {
+        case text(String)
+        case activity(String?)
+    }
+
+    public nonisolated let spec: AgentSpec
+    private let process: Process
+    private let input: FileHandle
+    private let output: FileHandle
+    private let logURL: URL
+    private let allowedTools: [String]
+    private var mcpCalls: [String: String] = [:]
+    private var activity = ToolActivity()
+
+    private var nextID = 1
+    private var pending: [Int: CheckedContinuation<JSONValue, any Error>] = [:]
+    private var sessionID: String?
+    private var canSteer = false
+    private var steeringID: Int?
+    private var turnRequestID: Int?
+    private var turn: AsyncThrowingStream<Update, any Error>.Continuation?
+    private var idleWaiters: [CheckedContinuation<Void, Never>] = []
+    private var cancellationTimeout: Task<Void, Never>?
+    private var exitError: AgentError?
+    /// The session's option values, as the agent last accepted them.
+    public private(set) var optionValues: [String: String] = [:]
+    public var hasStopped: Bool { exitError != nil }
+
+    /// `allowedTools` are the MCP tools the agent may use without asking; every other tool is refused.
+    public init(spec: AgentSpec, environment: [String: String], logURL: URL, allowedTools: [String] = PermissionPolicy.hexTools) throws {
+        self.spec = spec
+        self.logURL = logURL
+        self.allowedTools = allowedTools
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        process.arguments = [spec.command] + spec.args
+        process.environment = environment
+        let stdin = Pipe()
+        let stdout = Pipe()
+        process.standardInput = stdin
+        process.standardOutput = stdout
+        try FileManager.default.createDirectory(at: logURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        FileManager.default.createFile(atPath: logURL.path, contents: nil)
+        process.standardError = try FileHandle(forWritingTo: logURL)
+        try process.run()
+        self.process = process
+        self.input = stdin.fileHandleForWriting
+        self.output = stdout.fileHandleForReading
+    }
+
+    /// Opens the session and applies the spec's option values the agent offers. Returns the session's options.
+    public func start(cwd: URL, mcpServers: [MCPServer]) async throws -> [SessionOption] {
+        Task { await self.readLoop() }
+        let initialized = try await request(
+            "initialize",
+            [
+                "protocolVersion": 1,
+                "clientCapabilities": ["fs": ["readTextFile": false, "writeTextFile": false], "terminal": false],
+                "clientInfo": ["name": "hexpert", "version": "0.1.0"],
+            ]
+        )
+        canSteer = initialized["_meta"]?["steering"]?["supported"] == true
+        let session = try await request(
+            "session/new", ["cwd": .string(cwd.path), "mcpServers": .array(mcpServers.map(\.json))]
+        )
+        guard let id = session["sessionId"]?.stringValue, !id.isEmpty else { throw AgentError.rpc("session/new returned no session id") }
+        sessionID = id
+        var options = SessionOption.list(from: session)
+        optionValues = SessionOption.values(options)
+        for index in options.indices {
+            guard let wanted = spec.options[options[index].id], wanted != options[index].currentValue,
+                options[index].choices.contains(where: { $0.value == wanted })
+            else { continue }
+            try await setOption(options[index].id, to: wanted)
+            options[index].currentValue = wanted
+        }
+        return options
+    }
+
+    public func setOption(_ id: String, to value: String) async throws {
+        guard let sessionID else { throw AgentError.notStarted }
+        let result = try await request(
+            "session/set_config_option", ["sessionId": .string(sessionID), "configId": .string(id), "value": .string(value)])
+        let reported = SessionOption.list(from: result)
+        if reported.isEmpty { optionValues[id] = value } else { optionValues = SessionOption.values(reported) }
+    }
+
+    package func testConnection() async throws -> Duration {
+        guard let latency = try await prime("Reply with exactly: ok") else {
+            throw AgentError.rpc("The provider finished without replying.")
+        }
+        return latency
+    }
+
+    @discardableResult package func prime(_ text: String) async throws -> Duration? {
+        let asked = ContinuousClock.now
+        let updates = try prompt(text)
+        let id = turnRequestID
+        let timeout = Task {
+            try? await Task.sleep(for: .seconds(60))
+            guard !Task.isCancelled, turnRequestID == id else { return }
+            stop(with: .exited("The provider didn’t respond during setup."))
+        }
+        defer { timeout.cancel() }
+        var latency: Duration?
+        for try await case .text(let chunk) in updates where latency == nil && !chunk.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            latency = .now - asked
+        }
+        try Task.checkCancellation()
+        return latency
+    }
+
+    /// Streams reply text and changes to the current tool activity in order, throwing
+    /// `AgentError.cancelled` when `cancelTurn()` cut it short.
+    public func prompt(_ text: String) throws -> AsyncThrowingStream<Update, any Error> {
+        try Task.checkCancellation()
+        if let exitError { throw exitError }
+        guard let sessionID else { throw AgentError.notStarted }
+        guard turnRequestID == nil else { throw AgentError.busy }
+        let (stream, continuation) = AsyncThrowingStream.makeStream(of: Update.self, throwing: (any Error).self)
+        let id = takeID()
+        turn = continuation
+        turnRequestID = id
+        do {
+            try send(["jsonrpc": "2.0", "id": .number(Double(id)), "method": "session/prompt",
+                      "params": ["sessionId": .string(sessionID), "prompt": [["type": "text", "text": .string(text)]]]])
+        } catch {
+            endTurn(throwing: error)
+        }
+        return stream
+    }
+
+    package struct UnsentCorrection: Error {}
+
+    /// A correction owns the remaining output of the running prompt. Only a proven non-delivery
+    /// may be retried as a new prompt, since retrying an accepted instruction could run it twice.
+    package func redirect(_ text: String) async throws -> AsyncThrowingStream<Update, any Error> {
+        try Task.checkCancellation()
+        guard exitError == nil else { throw UnsentCorrection() }
+        guard turnRequestID != nil else { return try prompt(text) }
+        guard canSteer, turn != nil, let sessionID else {
+            return try await replaceTurn(with: text)
+        }
+        guard steeringID == nil else { throw AgentError.busy }
+        let (stream, continuation) = AsyncThrowingStream.makeStream(of: Update.self, throwing: (any Error).self)
+        do {
+            let result = try await request("_session/steering", [
+                "sessionId": .string(sessionID), "prompt": [["type": "text", "text": .string(text)]],
+                "_meta": ["steering": ["idleBehavior": "promptRequired"]],
+            ]) {
+                turn?.finish(throwing: AgentError.cancelled)
+                turn = continuation
+                activity = ToolActivity()
+                mcpCalls.removeAll()
+            }
+            try Task.checkCancellation()
+            switch result["outcome"] {
+            case "injected": return stream
+            case "promptRequired" where result["reason"] == "noRunningTurn":
+                return try await replaceTurn(with: text)
+            default:
+                throw AgentError.rpc(result["message"]?.stringValue ?? "The provider didn’t confirm the correction. Check the result before retrying.")
+            }
+        } catch is CancellationError {
+            throw AgentError.cancelled
+        } catch {
+            stop()
+            throw error
+        }
+    }
+
+    private func replaceTurn(with text: String) async throws -> AsyncThrowingStream<Update, any Error> {
+        guard await cancelTurn() else { throw UnsentCorrection() }
+        return try prompt(text)
+    }
+
+    /// Ends the reply immediately, then waits for the agent to be ready for another prompt.
+    /// Returns false if the session needs to be replaced.
+    @discardableResult public func cancelTurn() async -> Bool {
+        if let steeringID {
+            pending.removeValue(forKey: steeringID)?.resume(throwing: CancellationError())
+            self.steeringID = nil
+        }
+        guard let id = turnRequestID, let sessionID else { return exitError == nil }
+        if let turn {
+            turn.finish(throwing: AgentError.cancelled)
+            self.turn = nil
+            try? send(["jsonrpc": "2.0", "method": "session/cancel", "params": ["sessionId": .string(sessionID)]])
+            cancellationTimeout = Task {
+                try? await Task.sleep(for: .seconds(2))
+                guard !Task.isCancelled, turnRequestID == id else { return }
+                stop(with: .exited("The agent didn't respond to Stop."))
+            }
+        }
+        await withCheckedContinuation { idleWaiters.append($0) }
+        return exitError == nil
+    }
+
+    public func stop() {
+        stop(with: .cancelled)
+    }
+
+    private func stop(with error: AgentError) {
+        disconnect(error)
+        try? input.close()
+        if process.isRunning { process.terminate() }
+    }
+
+    // MARK: - JSON-RPC
+
+    private func takeID() -> Int {
+        defer { nextID += 1 }
+        return nextID
+    }
+
+    private func request(_ method: String, _ params: JSONValue, onSent: () -> Void = {}) async throws -> JSONValue {
+        if let exitError { throw exitError }
+        let id = takeID()
+        let steering = method == "_session/steering"
+        if steering { steeringID = id }
+        let timeout = Task {
+            try? await Task.sleep(for: .seconds(steering ? 3 : 60))
+            guard !Task.isCancelled, pending[id] != nil else { return }
+            stop(with: .exited(steering ? "The correction wasn’t confirmed. Check the result before retrying." : "The provider didn’t respond to \(method)."))
+        }
+        defer {
+            timeout.cancel()
+            if steeringID == id { steeringID = nil }
+        }
+        return try await withTaskCancellationHandler {
+            try Task.checkCancellation()
+            return try await withCheckedThrowingContinuation { continuation in
+                pending[id] = continuation
+                do {
+                    try send(["jsonrpc": "2.0", "id": .number(Double(id)), "method": .string(method), "params": params])
+                    onSent()
+                } catch {
+                    pending[id] = nil
+                    continuation.resume(throwing: error)
+                }
+            }
+        } onCancel: {
+            Task { await self.cancelRequest(id) }
+        }
+    }
+
+    private func cancelRequest(_ id: Int) async {
+        guard pending[id] != nil else { return }
+        if steeringID == id { await cancelTurn() } else { stop() }
+    }
+
+    private func send(_ message: JSONValue) throws {
+        var data = try message.encoded()
+        data.append(0x0A)
+        try input.write(contentsOf: data)
+    }
+
+    private func readLoop() async {
+        // FileHandle.bytes holds pipe output back until its buffer fills, so replies arrive late or never.
+        let chunks = AsyncStream<Data> { continuation in
+            output.readabilityHandler = { handle in
+                let data = handle.availableData
+                if data.isEmpty {
+                    handle.readabilityHandler = nil
+                    continuation.finish()
+                } else {
+                    continuation.yield(data)
+                }
+            }
+        }
+        var buffer = Data()
+        for await chunk in chunks {
+            buffer.append(chunk)
+            while let newline = buffer.firstIndex(of: 0x0A) {
+                receive(String(decoding: buffer[buffer.startIndex..<newline], as: UTF8.self))
+                buffer.removeSubrange(buffer.startIndex...newline)
+            }
+        }
+        didExit()
+    }
+
+    private func receive(_ line: String) {
+        guard let message = try? JSONValue.decode(Data(line.utf8)) else { return }
+        let method = message["method"]?.stringValue
+        let id = message["id"]
+
+        if let method, let id {
+            respond(to: method, id: id, params: message["params"] ?? .null)
+        } else if let method {
+            if method == "session/update" { handleUpdate(message["params"]?["update"]) }
+        } else if case .number(let number)? = id, let requestID = Int(exactly: number) {
+            handleResponse(requestID, message)
+        }
+    }
+
+    private func respond(to method: String, id: JSONValue, params: JSONValue) {
+        let callID = params["toolCall"]?["toolCallId"]?.stringValue
+        let reply: JSONValue =
+            if method == "session/request_permission", turn == nil {
+                ["jsonrpc": "2.0", "id": id, "result": ["outcome": ["outcome": "cancelled"]]]
+            } else if method == "session/request_permission" {
+                ["jsonrpc": "2.0", "id": id, "result": PermissionPolicy.response(
+                    to: params, allowing: allowedTools, announcedTool: callID.flatMap { mcpCalls.removeValue(forKey: $0) })]
+            } else {
+                ["jsonrpc": "2.0", "id": id, "error": ["code": -32601, "message": .string("\(method) isn't supported")]]
+            }
+        try? send(reply)
+    }
+
+    private func handleUpdate(_ update: JSONValue?) {
+        guard turn != nil, let update else { return }
+        switch update["sessionUpdate"]?.stringValue {
+        case "agent_message_chunk":
+            if update["content"]?["type"] == "text", let text = update["content"]?["text"]?.stringValue, !text.isEmpty {
+                turn?.yield(.text(text))
+            }
+        case "tool_call", "tool_call_update":
+            guard let id = update["toolCallId"]?.stringValue else { return }
+            let previous = activity.current
+            let status = update["status"]?.stringValue
+            if status == "completed" || status == "failed" || status == "cancelled" {
+                mcpCalls[id] = nil
+                activity.finish(id)
+            } else {
+                let start = update["sessionUpdate"] == "tool_call"
+                if start {
+                    // Codex sends the server and tool here, then requests approval by call ID alone.
+                    mcpCalls[id] = nil
+                    if update["_meta"]?["is_mcp_tool_call"] == true, let tool = update["rawInput"]?["tool"]?.stringValue,
+                        update["rawInput"]?["server"]?.stringValue == PermissionPolicy.server(for: tool), allowedTools.contains(tool)
+                    {
+                        mcpCalls[id] = tool
+                    }
+                }
+                let tool = mcpCalls[id] ?? PermissionPolicy.namedTool(in: update, allowing: allowedTools)
+                if start || tool != nil { activity.track(id, tool: tool) }
+            }
+            if activity.current != previous { turn?.yield(.activity(activity.current)) }
+        default: break
+        }
+    }
+
+    private func handleResponse(_ id: Int, _ message: JSONValue) {
+        let error = message["error"].map { AgentError.rpc($0["message"]?.stringValue ?? "The agent returned an error.") }
+        if id == turnRequestID {
+            let cancelled = message["result"]?["stopReason"]?.stringValue == "cancelled"
+            endTurn(throwing: error ?? (cancelled ? AgentError.cancelled : nil))
+        } else if let continuation = pending.removeValue(forKey: id) {
+            if let error { continuation.resume(throwing: error) } else { continuation.resume(returning: message["result"] ?? .null) }
+        }
+    }
+
+    private func endTurn(throwing error: (any Error)?) {
+        cancellationTimeout?.cancel()
+        cancellationTimeout = nil
+        mcpCalls.removeAll()
+        activity = ToolActivity()
+        turn?.finish(throwing: error)
+        turn = nil
+        turnRequestID = nil
+        let waiters = idleWaiters
+        idleWaiters = []
+        for waiter in waiters { waiter.resume() }
+    }
+
+    private func didExit() {
+        guard exitError == nil else { return }
+        let tail = (try? String(contentsOf: logURL, encoding: .utf8))?
+            .split(whereSeparator: \.isNewline).suffix(3).joined(separator: " ") ?? ""
+        disconnect(.exited(tail.isEmpty ? "See \(logURL.path)." : String(tail.prefix(300))))
+    }
+
+    private func disconnect(_ error: AgentError) {
+        guard exitError == nil else { return }
+        exitError = error
+        for continuation in pending.values { continuation.resume(throwing: error) }
+        pending = [:]
+        endTurn(throwing: error)
+    }
+}

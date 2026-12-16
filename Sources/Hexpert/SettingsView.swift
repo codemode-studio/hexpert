@@ -1,0 +1,831 @@
+import AppKit
+import HexpertCore
+import SwiftUI
+
+enum SettingsPage: Identifiable {
+    case assistant, speech, providers, integrations, computer, knowledge, meetings, presets, history, shortcuts
+
+    static let groups: [[Self]] = [
+        [.assistant, .speech, .providers],
+        [.integrations, .computer, .knowledge],
+        [.meetings, .presets],
+        [.history, .shortcuts],
+    ]
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .assistant: "Assistant"
+        case .integrations: "Mac Integrations"
+        case .computer: "Computer Use"
+        case .meetings: "Meetings"
+        case .speech: "Speech"
+        case .providers: "Providers"
+        case .presets: "Meeting Presets"
+        case .knowledge: "Knowledge Base"
+        case .history: "History"
+        case .shortcuts: "Keyboard Shortcuts"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .assistant: "waveform"
+        case .integrations: "macwindow"
+        case .computer: "cursorarrow.motionlines"
+        case .meetings: "person.2.fill"
+        case .speech: "mic.fill"
+        case .providers: "sparkles"
+        case .presets: "text.book.closed.fill"
+        case .knowledge: "book.fill"
+        case .history: "clock.fill"
+        case .shortcuts: "command"
+        }
+    }
+
+    var color: Color {
+        switch self {
+        case .assistant: .indigo
+        case .integrations: .blue
+        case .computer: .purple
+        case .meetings: .green
+        case .speech: .teal
+        case .providers: Color(red: 0.37, green: 0.36, blue: 0.9)
+        case .presets: Color(red: 0.75, green: 0.35, blue: 0.95)
+        case .knowledge: .orange
+        case .history: .blue
+        case .shortcuts: Color(white: 0.39)
+        }
+    }
+
+    var keywords: String {
+        switch self {
+        case .assistant: "name about profile provider screen sharing spaces position overlay general"
+        case .integrations: "actions permissions finder files spotlight search contacts mail messages imessage shortcuts automation"
+        case .computer: "cua accessibility screen recording screenshots cursor allowed apps click type scroll permissions controls"
+        case .meetings: "hex recording microphone system audio calendar reminders video join earlier search suggest automatically"
+        case .speech: "dictation dictate text talk voice microphone model parakeet whisper language shortcut push to talk hold accessibility"
+        case .providers: "claude codex grok gemini antigravity copilot cursor acp registry harness model effort test agent"
+        case .presets: (["instructions"] + InstructionPreset.all.map(\.name)).joined(separator: " ")
+        case .knowledge: "memories files folders facts context resume notes"
+        case .history: "meetings calls questions answers past previous transcript"
+        case .shortcuts: "keyboard hotkey"
+        }
+    }
+}
+
+struct SettingsView: View {
+    @Bindable var coordinator: Coordinator
+    let showTitle: (String) -> Void
+    @State private var search = ""
+
+    var body: some View {
+        let page = coordinator.settingsPage
+        NavigationSplitView {
+            List(selection: $coordinator.settingsPage) {
+                ForEach(groups, id: \.self) { group in
+                    Section {
+                        ForEach(group) { row($0) }
+                    }
+                }
+            }
+            .searchable(text: $search, placement: .sidebar, prompt: "Search Settings")
+            .navigationSplitViewColumnWidth(220)
+            .onChange(of: groups) { _, groups in
+                let pages = groups.joined()
+                if page.map(pages.contains) != true { coordinator.settingsPage = pages.first }
+            }
+        } detail: {
+            Group {
+                switch page {
+                case nil: ContentUnavailableView.search(text: search)
+                case .assistant: AssistantPage(coordinator: coordinator)
+                case .integrations: MacIntegrationsPage(coordinator: coordinator)
+                case .computer: ComputerUsePage(coordinator: coordinator)
+                case .meetings: MeetingsPage(coordinator: coordinator)
+                case .speech: SpeechPage(coordinator: coordinator)
+                case .providers: ProvidersPage(coordinator: coordinator)
+                case .presets: PresetsPage(coordinator: coordinator)
+                case .knowledge: KnowledgePage(coordinator: coordinator)
+                case .history: HistoryPage(coordinator: coordinator)
+                case .shortcuts: ShortcutsPage(config: coordinator.config)
+                }
+            }
+            .formStyle(.grouped)
+        }
+        .onChange(of: page, initial: true) {
+            if let page, !groups.joined().contains(page) { search = "" }
+            showTitle(page?.title ?? "Settings")
+        }
+    }
+
+    private var groups: [[SettingsPage]] {
+        let groups = SettingsPage.groups.map { group in
+            group.filter { $0 != .presets || coordinator.config.meetingsEnabled }
+        }
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return groups }
+        let matches = groups.joined().filter { "\($0.title) \($0.keywords)".localizedCaseInsensitiveContains(query) }
+        return matches.isEmpty ? [] : [matches]
+    }
+
+    private func row(_ page: SettingsPage) -> some View {
+        Label { Text(page.title) } icon: { SettingsTile(symbol: page.symbol, color: page.color) }
+            .tag(page)
+    }
+}
+
+/// The name of a setting, dimmed so the values beside it stand out.
+struct RowLabel: View {
+    let text: String
+    let symbol: String?
+
+    init(_ text: String, symbol: String? = nil) {
+        self.text = text
+        self.symbol = symbol
+    }
+
+    var body: some View {
+        if let symbol {
+            Label {
+                Text(text).foregroundStyle(Color.primary.opacity(0.7))
+            } icon: {
+                Image(systemName: symbol).foregroundStyle(.secondary)
+            }
+        } else {
+            Text(text).foregroundStyle(Color.primary.opacity(0.7))
+        }
+    }
+}
+
+struct SettingsTile: View {
+    let symbol: String
+    let color: Color
+    var size: CGFloat = 22
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: size * 0.27, style: .continuous)
+            .fill(color.gradient)
+            .frame(width: size, height: size)
+            .overlay {
+                Image(systemName: symbol).font(.system(size: size * 0.5, weight: .semibold)).foregroundStyle(.white)
+            }
+    }
+}
+
+extension Coordinator {
+    func binding<Value>(_ keyPath: WritableKeyPath<OverlayConfig, Value>) -> Binding<Value> {
+        Binding(get: { self.config[keyPath: keyPath] }, set: { value in self.update { $0[keyPath: keyPath] = value } })
+    }
+}
+
+// MARK: - Assistant
+
+private struct AssistantPage: View {
+    let coordinator: Coordinator
+
+    private var provider: Binding<String?> {
+        Binding(
+            get: {
+                let config = coordinator.config
+                return config.assistant == config.assistantAgent?.id ? config.assistant : nil
+            },
+            set: { id in coordinator.update { $0.assistant = id } })
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                Picker(selection: provider) {
+                    Text("Automatic").tag(String?.none)
+                    ForEach(coordinator.config.agents.filter(\.enabled)) { Text($0.name).tag(String?.some($0.id)) }
+                } label: {
+                    RowLabel("Provider", symbol: "sparkles")
+                    Text(coordinator.assistantState.help(coordinator.config.assistantAgent?.name ?? "The assistant"))
+                }
+            }
+            Section("Profile") {
+                TextField(text: coordinator.binding(\.name)) { RowLabel("Name", symbol: "person") }
+                VStack(alignment: .leading, spacing: 8) {
+                    RowLabel("About You", symbol: "text.alignleft")
+                    TextEditor(text: coordinator.binding(\.about))
+                        .font(.body)
+                        .frame(minHeight: 72)
+                        .scrollContentBackground(.hidden)
+                        .padding(8)
+                        .background(.quaternary.opacity(0.5), in: .rect(cornerRadius: 8))
+                }
+            }
+            Section("Overlay") {
+                Picker(selection: coordinator.binding(\.position)) {
+                    ForEach(OverlayPosition.allCases, id: \.self) { Text($0.title).tag($0) }
+                } label: {
+                    RowLabel("Position", symbol: "macwindow")
+                }
+                Toggle(isOn: coordinator.binding(\.hideFromSharing)) { RowLabel("Hide from screen sharing", symbol: "eye.slash") }
+                Toggle(isOn: coordinator.binding(\.allSpaces)) { RowLabel("Show on every Space and over full-screen apps", symbol: "square.on.square") }
+            }
+        }
+    }
+}
+
+private struct MeetingsPage: View {
+    let coordinator: Coordinator
+
+    var body: some View {
+        Form {
+            Section {
+                Toggle(isOn: coordinator.binding(\.meetingsEnabled)) {
+                    HStack(spacing: 10) {
+                        SettingsTile(symbol: SettingsPage.meetings.symbol, color: SettingsPage.meetings.color, size: 28)
+                        Text("Meetings").fontWeight(.semibold)
+                    }
+                }
+                .toggleStyle(.switch)
+                .accessibilityLabel("Meetings")
+            } footer: {
+                if coordinator.recordingPhase == .recording { Text("Turning off Meetings stops this recording.") }
+            }
+            if coordinator.config.meetingsEnabled {
+                Section {
+                    LabeledContent {
+                        if coordinator.meeting != nil, coordinator.recordingPhase == .idle {
+                            Text("Recording in Hex").foregroundStyle(.secondary)
+                        } else {
+                            Button(coordinator.recordingPhase.action, action: coordinator.toggleRecording)
+                                .disabled(!coordinator.canToggleRecording)
+                        }
+                    } label: {
+                        RowLabel(coordinator.meeting?.title ?? "Microphone & System Audio", symbol: "waveform")
+                            .lineLimit(2)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if let issue = coordinator.recordingIssue {
+                        Label(issue, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                    }
+                } footer: {
+                    Text("Both audio tracks and the transcript are saved on this Mac.")
+                }
+                Section {
+                    Toggle(isOn: coordinator.binding(\.meetingReminders)) {
+                        RowLabel("Remind me 1 minute before video calls", symbol: "calendar")
+                    }
+                    if let issue = coordinator.calendarIssue {
+                        LabeledContent {
+                            Button("Open System Settings") {
+                                if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Calendars") {
+                                    NSWorkspace.shared.open(url)
+                                }
+                            }
+                        } label: {
+                            Text(issue).foregroundStyle(.secondary)
+                        }
+                    }
+                } footer: {
+                    if !coordinator.config.meetingReminders {
+                        Text("macOS requires Full Calendar Access to read meeting links.")
+                    }
+                }
+                Section {
+                    Toggle(isOn: coordinator.binding(\.autoSuggest)) { RowLabel("Suggest answers automatically", symbol: "text.bubble") }
+                    Toggle(isOn: coordinator.binding(\.searchMeetings)) {
+                        RowLabel("Let providers search past meetings", symbol: "clock.arrow.circlepath")
+                    }
+                    if FileManager.default.isExecutableFile(atPath: coordinator.config.hexPath) {
+                        Toggle(isOn: coordinator.binding(\.followHexMeetings)) {
+                            RowLabel("Follow recordings in the Hex app", symbol: "link")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+extension EngineState {
+    func detail(model: String) -> String {
+        switch self {
+        case .off, .ready: "\(model), on this Mac"
+        case .starting: "Starting \(model)"
+        case .downloading(let fraction): "Downloading \(model) · \(fraction.formatted(.percent.precision(.fractionLength(0))))"
+        case .loading: "Loading \(model)"
+        case .failed(let message): message
+        }
+    }
+}
+
+extension OverlayPosition {
+    var title: String {
+        switch self {
+        case .topLeft: "Top Left"
+        case .topCenter: "Top Center"
+        case .topRight: "Top Right"
+        case .bottomLeft: "Bottom Left"
+        case .bottomCenter: "Bottom Center"
+        case .bottomRight: "Bottom Right"
+        }
+    }
+}
+
+// MARK: - Providers
+
+private struct ProvidersPage: View {
+    let coordinator: Coordinator
+    @State private var selected: String?
+    @State private var adding = false
+
+    var body: some View {
+        Form {
+            Section {
+                ForEach(coordinator.config.agents) { agent in
+                    ProviderRow(coordinator: coordinator, agent: agent, expanded: selected == agent.id) {
+                        withAnimation(.snappy(duration: 0.2)) { selected = selected == agent.id ? nil : agent.id }
+                    }
+                }
+            } header: {
+                HStack {
+                    Text("Your providers")
+                    Spacer()
+                    addButton
+                }
+            } footer: {
+                if coordinator.config.meetingsEnabled {
+                    Text("Your assistant uses one provider. All enabled providers receive meeting context, even if you turn them on mid-call.")
+                }
+            }
+        }
+        .sheet(isPresented: $adding) {
+            AddProviderSheet(coordinator: coordinator) { spec in
+                selected = spec.id
+            }
+        }
+    }
+
+    private var addButton: some View {
+        Button("Add Provider", systemImage: "plus") { adding = true }
+            .fixedSize()
+    }
+}
+
+private struct ProviderRow: View {
+    let coordinator: Coordinator
+    let agent: AgentSpec
+    let expanded: Bool
+    let select: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 12) {
+                ProviderIcon(id: agent.id, size: 28)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(agent.name).fontWeight(.semibold)
+                    if let subtitle {
+                        Text(subtitle).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                Spacer()
+                state
+                Toggle("Ask \(agent.name)", isOn: Binding(
+                    get: { agent.enabled }, set: { on in coordinator.updateAgent(agent.id) { $0.enabled = on } }))
+                    .toggleStyle(.switch)
+                    .labelsHidden()
+            }
+            .contentShape(.rect)
+            .onTapGesture(perform: select)
+            if expanded { detail }
+        }
+    }
+
+    private var options: [SessionOption]? {
+        coordinator.agentOptions[agent.id]?.filter { $0.category == "model" || $0.category == "thought_level" }
+    }
+
+    private func value(of option: SessionOption) -> String { agent.options[option.id] ?? option.currentValue }
+
+    private var subtitle: String? {
+        guard agent.enabled else { return "Off" }
+        let names = (options ?? []).compactMap { option in option.choices.first { $0.value == value(of: option) }?.name }
+        return names.isEmpty ? nil : names.joined(separator: " · ")
+    }
+
+    private var providerState: AgentState {
+        if coordinator.meeting == nil, coordinator.config.assistantAgent?.id == agent.id { return coordinator.assistantState }
+        return coordinator.agentStates[agent.id] ?? .off
+    }
+
+    @ViewBuilder private var state: some View {
+        switch providerState {
+        case .off: EmptyView()
+        case .starting: Text("Starting").font(.caption).foregroundStyle(.secondary)
+        case .ready: Label("Ready", systemImage: "checkmark.circle.fill").font(.caption).foregroundStyle(.green)
+        case .failed(let message):
+            Label("Failed", systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.red).help(message)
+        }
+    }
+
+    private var detail: some View {
+        Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 14, verticalSpacing: 10) {
+            if let options {
+                ForEach(options) { option in
+                    GridRow {
+                        RowLabel(option.name)
+                        Picker(option.name, selection: Binding(
+                            get: { value(of: option) },
+                            set: { new in coordinator.updateAgent(agent.id) { $0.options[option.id] = new } }
+                        )) {
+                            ForEach(option.choices, id: \.value) { Text($0.name).tag($0.value) }
+                        }
+                        .labelsHidden()
+                        .fixedSize()
+                    }
+                }
+            } else if agent.enabled, let message = coordinator.optionErrors[agent.id], !coordinator.loadingOptions.contains(agent.id) {
+                GridRow {
+                    RowLabel("Model")
+                    Text(message).font(.caption).foregroundStyle(.red).lineLimit(3)
+                }
+            } else if providerState == .starting || coordinator.loadingOptions.contains(agent.id) {
+                GridRow {
+                    RowLabel("Model")
+                    ProgressView().controlSize(.small)
+                }
+            }
+            GridRow {
+                RowLabel("Connection")
+                HStack(spacing: 10) {
+                    Button("Test", systemImage: "bolt.fill") { coordinator.test(agent.id) }
+                        .disabled(coordinator.probes[agent.id] == .running)
+                    switch coordinator.probes[agent.id] {
+                    case .running: ProgressView().controlSize(.small)
+                    case .answered(let latency):
+                        Label(
+                            "Answered in \(latency.responseTime)",
+                            systemImage: "checkmark"
+                        )
+                        .foregroundStyle(.green)
+                    case .failed(let message): Text(message).font(.caption).foregroundStyle(.red).lineLimit(3)
+                    case nil: EmptyView()
+                    }
+                    Spacer()
+                    Button("Remove Provider", role: .destructive) {
+                        coordinator.update { config in
+                            config.agents.removeAll { $0.id == agent.id }
+                            if config.assistant == agent.id { config.assistant = nil }
+                        }
+                    }
+                }
+            }
+        }
+        .padding(.leading, 40)
+    }
+}
+
+// MARK: - Presets
+
+private struct PresetsPage: View {
+    let coordinator: Coordinator
+    @State private var showPreset = false
+
+    var body: some View {
+        Form {
+            Section {
+                row(nil)
+                ForEach(InstructionPreset.all) { row($0) }
+            }
+            Section("Instructions") {
+                if let preset = InstructionPreset.named(coordinator.config.preset) {
+                    DisclosureGroup(isExpanded: $showPreset) {
+                        PresetText(markdown: preset.instructions).padding(.top, 6)
+                    } label: {
+                        RowLabel("\(preset.name) Instructions")
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(.rect)
+                            .onTapGesture { withAnimation { showPreset.toggle() } }
+                    }
+                }
+                VStack(alignment: .leading, spacing: 8) {
+                    RowLabel("Your Instructions")
+                    TextEditor(text: coordinator.binding(\.instructions))
+                        .font(.body)
+                        .frame(minHeight: 72)
+                        .scrollContentBackground(.hidden)
+                        .padding(8)
+                        .background(.quaternary.opacity(0.5), in: .rect(cornerRadius: 8))
+                }
+            }
+        }
+        .onChange(of: coordinator.config.preset) { showPreset = false }
+    }
+
+    private func row(_ preset: InstructionPreset?) -> some View {
+        let selected = coordinator.config.preset == preset?.id
+        return Button {
+            coordinator.update { $0.preset = preset?.id }
+        } label: {
+            HStack(spacing: 12) {
+                PresetIcon(preset: preset, size: 28)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(preset?.name ?? "No Preset").fontWeight(.semibold)
+                    Text(preset?.summary ?? "Only your own instructions").font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                if selected {
+                    Image(systemName: "checkmark").fontWeight(.semibold).foregroundStyle(.tint)
+                }
+            }
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+struct PresetIcon: View {
+    let preset: InstructionPreset?
+    let size: CGFloat
+
+    var body: some View {
+        SettingsTile(symbol: preset?.symbol ?? "nosign", color: color, size: size)
+            .accessibilityHidden(true)
+    }
+
+    private var color: Color {
+        guard let preset, let index = InstructionPreset.all.firstIndex(of: preset) else { return Color(white: 0.56) }
+        return KnowledgePage.palette[index % KnowledgePage.palette.count]
+    }
+}
+
+// MARK: - Knowledge Base
+
+private struct KnowledgePage: View {
+    let coordinator: Coordinator
+    @State private var dropping = false
+
+    static let budget = 120_000
+    static let palette: [Color] = [
+        Color(red: 0.75, green: 0.35, blue: 0.95), Color(red: 1, green: 0.27, blue: 0.23), Color(red: 0.04, green: 0.52, blue: 1),
+        Color(red: 0.39, green: 0.82, blue: 1), .orange, Color(red: 0.19, green: 0.69, blue: 0.78), .yellow, .pink,
+    ]
+    static let factsColor = Color(red: 0.19, green: 0.82, blue: 0.35)
+    static let instructionsColor = Color(red: 0.37, green: 0.36, blue: 0.9)
+
+    var body: some View {
+        Form {
+            Section {
+                meter
+            } footer: {
+                Text(coordinator.config.meetingsEnabled
+                    ? "Changes to enabled sources and quick facts go to your assistant provider right away and to meeting providers when a recording starts."
+                    : "Changes to enabled sources and quick facts go to your assistant provider right away.")
+            }
+            Section {
+                ForEach(Array(sources.enumerated()), id: \.element.id) { index, source in
+                    SourceRow(
+                        coordinator: coordinator, source: source, color: color(index),
+                        documents: coordinator.knowledgeDocuments[source.id])
+                }
+                dropZone
+            } header: {
+                HStack {
+                    Text("Sources")
+                    Spacer()
+                    Button("Add Files", systemImage: "doc") { choose(folders: false) }
+                    Button("Add Folder", systemImage: "folder") { choose(folders: true) }
+                }
+            }
+            Section("Quick facts") {
+                TextEditor(text: coordinator.binding(\.facts))
+                    .font(.body)
+                    .frame(minHeight: 90)
+                    .scrollContentBackground(.hidden)
+            }
+        }
+    }
+
+    private var sources: [KnowledgeSource] { coordinator.config.knowledge }
+
+    private func color(_ index: Int) -> Color { Self.palette[index % Self.palette.count] }
+
+    private func tokens(_ source: KnowledgeSource) -> Int {
+        (coordinator.knowledgeDocuments[source.id] ?? []).reduce(0) { $0 + $1.tokens }
+    }
+
+    private var meter: some View {
+        let segments = sources.enumerated().filter { $0.element.enabled }.map { (color($0.offset), tokens($0.element), $0.element) }
+        let factsTokens = coordinator.config.facts.count / 4
+        let instructionsTokens = coordinator.config.allInstructions.count / 4
+        let used = segments.reduce(factsTokens + instructionsTokens) { $0 + $1.1 }
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("Estimated context size").fontWeight(.semibold)
+                Spacer()
+                Text("\(used.tokenCount) of \(Self.budget.tokenCount) tokens")
+                    .font(.caption)
+                    .monospacedDigit()
+                    .foregroundStyle(used > Self.budget ? .orange : .secondary)
+            }
+            GeometryReader { proxy in
+                HStack(spacing: 0) {
+                    Self.instructionsColor.frame(width: proxy.size.width * min(1, Double(instructionsTokens) / Double(Self.budget)))
+                    ForEach(segments, id: \.2.id) { segment in
+                        segment.0.frame(width: proxy.size.width * min(1, Double(segment.1) / Double(Self.budget)))
+                    }
+                    Self.factsColor.frame(width: proxy.size.width * min(1, Double(factsTokens) / Double(Self.budget)))
+                }
+            }
+            .frame(height: 8)
+            .background(.quaternary)
+            .clipShape(.capsule)
+            FlowLayout(spacing: 14) {
+                if instructionsTokens > 0 { legend(Self.instructionsColor, "Meeting instructions") }
+                ForEach(segments, id: \.2.id) { segment in legend(segment.0, name(segment.2)) }
+                legend(Self.factsColor, "Quick facts")
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    private func legend(_ color: Color, _ title: String) -> some View {
+        HStack(spacing: 5) {
+            RoundedRectangle(cornerRadius: 2).fill(color).frame(width: 8, height: 8)
+            Text(title).lineLimit(1)
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
+    }
+
+    private var dropZone: some View {
+        Label("Drop files or folders", systemImage: "plus")
+            .foregroundStyle(dropping ? .primary : .secondary)
+            .frame(maxWidth: .infinity, minHeight: 52)
+            .background(dropping ? Color.accentColor.opacity(0.08) : .clear, in: .rect(cornerRadius: 10))
+            .overlay {
+                RoundedRectangle(cornerRadius: 10)
+                    .strokeBorder(dropping ? Color.accentColor : .secondary.opacity(0.4), style: StrokeStyle(lineWidth: 1.5, dash: [5, 4]))
+            }
+            .dropDestination(for: URL.self) { urls, _ in
+                add(urls)
+                return true
+            } isTargeted: { dropping = $0 }
+    }
+
+    private func choose(folders: Bool) {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = !folders
+        panel.canChooseDirectories = folders
+        panel.allowsMultipleSelection = true
+        panel.prompt = folders ? "Add Folder" : "Add Files"
+        guard panel.runModal() == .OK else { return }
+        add(panel.urls)
+    }
+
+    private func add(_ urls: [URL]) {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        coordinator.update { config in
+            for url in urls where url.isFileURL {
+                let path = url.path.hasPrefix(home) ? "~" + url.path.dropFirst(home.count) : url.path
+                guard !config.knowledge.contains(where: { $0.path == path }) else { continue }
+                config.knowledge.append(KnowledgeSource(path: path))
+            }
+        }
+    }
+}
+
+/// A preset's Markdown, with its "## " lines shown as headings.
+private struct PresetText: View {
+    let markdown: String
+
+    var body: some View {
+        Text(styled)
+            .font(.callout)
+            .lineSpacing(3)
+            .foregroundStyle(.secondary)
+            .textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var styled: AttributedString {
+        var text = AttributedString()
+        for line in markdown.split(separator: "\n") {
+            let isHeading = line.hasPrefix("## ")
+            if !text.characters.isEmpty { text += AttributedString(isHeading ? "\n\n" : "\n") }
+            var part = AttributedString(String(isHeading ? line.dropFirst(3) : line))
+            if isHeading { part.font = .callout.weight(.semibold) }
+            text += part
+        }
+        return text
+    }
+}
+
+private func name(_ source: KnowledgeSource) -> String { (source.path as NSString).lastPathComponent }
+
+private struct SourceRow: View {
+    let coordinator: Coordinator
+    let source: KnowledgeSource
+    let color: Color
+    let documents: [KnowledgeDocument]?
+
+    var body: some View {
+        Toggle(isOn: Binding(get: { source.enabled }, set: { on in update { $0.enabled = on } })) {
+            HStack(spacing: 10) {
+                SettingsTile(symbol: isFolder ? "folder.fill" : "doc.text.fill", color: color)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(name(source)).lineLimit(1)
+                    Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+            }
+        }
+        .contextMenu {
+            Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+            Button("Remove Source", role: .destructive) { remove() }
+        }
+    }
+
+    private var url: URL { URL(fileURLWithPath: (source.path as NSString).expandingTildeInPath) }
+
+    private var isFolder: Bool { (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true }
+
+    private var detail: String {
+        guard let documents else { return "Reading…" }
+        guard !documents.isEmpty else { return isFolder ? "No readable files" : "Can't read this file" }
+        let tokens = documents.reduce(0) { $0 + $1.tokens }.tokenCount + " tokens"
+        return isFolder ? "\(source.path) · \(documents.count) files · \(tokens)" : tokens
+    }
+
+    private func update(_ change: (inout KnowledgeSource) -> Void) {
+        coordinator.update { config in
+            guard let index = config.knowledge.firstIndex(where: { $0.id == source.id }) else { return }
+            change(&config.knowledge[index])
+        }
+    }
+
+    private func remove() {
+        coordinator.update { $0.knowledge.removeAll { $0.id == source.id } }
+    }
+}
+
+extension Int {
+    fileprivate var tokenCount: String {
+        self >= 1000 ? (Double(self) / 1000).formatted(.number.precision(.fractionLength(0...1))) + "k" : "\(self)"
+    }
+}
+
+/// Lays children out in rows, wrapping to the next row when one is full.
+private struct FlowLayout: Layout {
+    var spacing: CGFloat = 8
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        rows(width: proposal.width ?? .infinity, subviews: subviews).size
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for (index, point) in rows(width: bounds.width, subviews: subviews).origins.enumerated() {
+            subviews[index].place(at: CGPoint(x: bounds.minX + point.x, y: bounds.minY + point.y), proposal: .unspecified)
+        }
+    }
+
+    private func rows(width: CGFloat, subviews: Subviews) -> (origins: [CGPoint], size: CGSize) {
+        var origins: [CGPoint] = []
+        var x: CGFloat = 0, y: CGFloat = 0, rowHeight: CGFloat = 0, widest: CGFloat = 0
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            if x > 0, x + size.width > width {
+                x = 0
+                y += rowHeight + 6
+                rowHeight = 0
+            }
+            origins.append(CGPoint(x: x, y: y))
+            x += size.width + spacing
+            rowHeight = max(rowHeight, size.height)
+            widest = max(widest, x - spacing)
+        }
+        return (origins, CGSize(width: widest, height: y + rowHeight))
+    }
+}
+
+// MARK: - Shortcuts
+
+private struct ShortcutsPage: View {
+    let config: OverlayConfig
+
+    var body: some View {
+        Form {
+            Section {
+                ForEach(SpeechAction.allCases, id: \.self) { action in
+                    shortcut(action.title, config[keyPath: action.shortcut].symbols)
+                }
+                if config.meetingsEnabled { shortcut("Suggest Now", ["⌃", "⌥", "Space"]) }
+                shortcut("Show or Hide Overlay", ["⌃", "⌥", "O"])
+            }
+        }
+    }
+
+    private func shortcut(_ title: String, _ keys: [String]) -> some View {
+        LabeledContent {
+            KeyCaps(keys)
+        } label: {
+            RowLabel(title)
+        }
+    }
+}

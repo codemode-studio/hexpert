@@ -1,0 +1,117 @@
+import Foundation
+
+struct WindowSnapshot {
+    static let stale = ToolError("The control changed or expired. Read the window again.")
+    let id = String(UUID().uuidString.prefix(12))
+    let window: ComputerWindow
+    let query: String?
+    private let tree: String
+    private let elements: [JSONValue]
+    private let revision: JSONValue?
+    private let truncated: Bool
+
+    init(window: ComputerWindow, query: String?, state: JSONValue?) throws {
+        guard let state, state["pid"] == window.target["pid"], state["window_id"] == window.target["window_id"],
+            let tree = state["tree_markdown"]?.stringValue, let elements = state["elements"]?.arrayValue
+        else { throw ToolError("Couldn't read that window. Check Accessibility in Settings › Computer Use.") }
+        self.window = window
+        self.query = query
+        self.tree = String(tree.prefix(30_000))
+        self.elements = elements
+        revision = state["ui_tree_revision"]
+        truncated = state["truncated"] == true || tree.count > self.tree.count
+    }
+
+    var result: JSONValue {
+        ["snapshot": .string(id), "window": window.summary, "tree": .string(tree), "truncated": .bool(truncated)]
+    }
+
+    private func control(_ arguments: JSONValue) throws -> JSONValue {
+        guard case .number(let index) = arguments["element"], Int(exactly: index) != nil,
+            let element = elements.first(where: { $0["element_index"] == .number(index) }),
+            element["enabled"] != false, let role = element["role"]?.stringValue
+        else { throw Self.stale }
+        guard element["subrole"] != "AXSecureTextField", element["secure"] != true, role != "AXSecureTextField" else {
+            throw ToolError("Hexpert can't interact with password fields.")
+        }
+        return element
+    }
+
+    func highlight(_ arguments: JSONValue, in fresh: WindowSnapshot) throws -> CGRect {
+        let original = try control(arguments)
+        guard fresh.window == window, original["role"] != "AXWindow", original["role"] != "AXMenuBar",
+            let frame = original["frame"], case .number(let x) = frame["x"], case .number(let y) = frame["y"],
+            case .number(let w) = frame["w"], case .number(let h) = frame["h"], w > 0, h > 0
+        else { throw ToolError("Choose a visible control in that window.") }
+        _ = try fresh.token(for: original)
+        return CGRect(x: x, y: y, width: w, height: h)
+    }
+
+    private func token(for element: JSONValue) throws -> String {
+        guard case .object(var expected) = element,
+            let current = elements.first(where: { $0["element_index"] == element["element_index"] }),
+            let token = current["element_token"]?.stringValue, !token.isEmpty
+        else { throw Self.stale }
+        // Cua issues a new token on each read. All other fields, including the URL and frame, must still match.
+        expected["element_token"] = .string(token)
+        guard current == .object(expected) else { throw Self.stale }
+        return token
+    }
+
+    func action(_ tool: ComputerMCP.Tool, arguments: JSONValue) throws -> Action {
+        let element = try control(arguments)
+        guard let role = element["role"]?.stringValue else { throw Self.stale }
+        let label = ["title", "description", "placeholder", "label"].compactMap { element[$0]?.stringValue }
+            .first { !$0.isEmpty }?.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        let target = window.displayName
+        switch tool {
+        case .click:
+            guard let label, !label.isEmpty, label.count <= 120, role != "AXWindow" else {
+                throw ToolError("Choose a named control that Hexpert can show for approval.")
+            }
+            return Action(tool: "click", element: element, approval: ApprovalRequest(summary: "Click “\(label)” in \(target)?", verb: "Click"))
+        case .type:
+            guard ["AXTextField", "AXTextArea", "AXComboBox"].contains(role), let text = arguments["text"]?.stringValue,
+                !text.isEmpty, text.count <= 240, text.utf8.count <= 960,
+                text.rangeOfCharacter(from: .controlCharacters.union(.newlines)) == nil
+            else { throw ToolError("Choose a text field and pass one line of up to 240 characters.") }
+            let field = label.flatMap { $0 == element["value"]?.stringValue ? nil : " into “\($0.prefix(60))”" } ?? ""
+            let approval = ApprovalRequest(summary: "Type “\(text)”\(field) in \(target)?", verb: "Type")
+            if window.isElectron, element["in_web_content"] == true {
+                // Cua refuses background typing in Electron. set_value replaces the whole field.
+                let placeholderOnly = element["value"] == nil && element["placeholder"]?.stringValue?.isEmpty == false
+                guard role != "AXComboBox", element["value"] == "" || placeholderOnly else {
+                    throw ToolError("Choose an empty text field. Hexpert won’t replace a draft.")
+                }
+                return Action(tool: "set_value", element: element, approval: approval, parameters: ["value": .string(text)])
+            }
+            return Action(tool: "type_text", element: element, approval: approval, parameters: ["text": .string(text), "literal": true])
+        case .scroll:
+            guard let direction = arguments["direction"]?.stringValue, ["up", "down", "left", "right"].contains(direction) else {
+                throw ToolError("Choose up, down, left or right.")
+            }
+            return Action(
+                tool: "scroll", element: element, approval: ApprovalRequest(summary: "Scroll \(direction) in \(target)?", verb: "Scroll"),
+                parameters: ["direction": .string(direction), "amount": 5])
+        default: throw Self.stale
+        }
+    }
+
+    struct Action {
+        let tool: String
+        let element: JSONValue
+        let approval: ApprovalRequest
+        var parameters: [String: JSONValue] = [:]
+
+        func input(in fresh: WindowSnapshot) throws -> [String: JSONValue] {
+            let token = try fresh.token(for: element)
+            var input = fresh.window.target
+            if tool != "set_value" { input["delivery_mode"] = "background" }
+            input["element_token"] = .string(token)
+            input["ui_tree_revision"] = fresh.revision
+            input["post_action_wait"] = "none"
+            input.merge(parameters) { current, _ in current }
+            return input
+        }
+    }
+}

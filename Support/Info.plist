@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleIdentifier</key>
+	<string>dev.donnes.hexpert</string>
+	<key>CFBundleName</key>
+	<string>Hexpert</string>
+	<key>CFBundleDisplayName</key>
+	<string>Hexpert</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
+	<key>CFBundleExecutable</key>
+	<string>Hexpert</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>0.1.0</string>
+	<key>CFBundleVersion</key>
+	<string>1</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>26.0</string>
+	<key>LSUIElement</key>
+	<true/>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Hexpert uses your microphone for voice requests, dictation and meetings you choose to record.</string>
+	<key>NSAudioCaptureUsageDescription</key>
+	<string>Hexpert records the sound from your Mac to transcribe the other side of meetings you start.</string>
+	<key>NSScreenCaptureUsageDescription</key>
+	<string>Hexpert shares a screenshot of an allowed window with your assistant provider only when you approve it.</string>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>Hexpert reads upcoming events on this Mac to show meeting links one minute before calls. It never changes your calendar.</string>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>Hexpert drafts emails in Mail and sends iMessages when you ask it to.</string>
+	<key>NSContactsUsageDescription</key>
+	<string>Hexpert looks up the people you mention, so it can email or message them when you ask.</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+</dict>
+</plist>

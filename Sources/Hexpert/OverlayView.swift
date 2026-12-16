@@ -1,0 +1,827 @@
+import HexpertCore
+import SwiftUI
+
+/// The island: one glass shape that sits small in its corner and grows with what Hexpert has to show.
+/// The window keeps one size the whole time, because resizing it while SwiftUI animates makes the island
+/// jump. Clicks pass through its transparent area.
+struct OverlayView: View {
+    /// Transparent space around the island that leaves room for its shadow.
+    static let margins = EdgeInsets(top: 28, leading: 44, bottom: 60, trailing: 44)
+    /// How far the island sits from the edges of the screen.
+    static let screenGap: CGFloat = 12
+    static let width: CGFloat = 360
+    static let height: CGFloat = 620
+
+    let coordinator: Coordinator
+    let openSettings: () -> Void
+
+    var body: some View {
+        Island(coordinator: coordinator, openSettings: openSettings)
+            .frame(width: Self.width, height: Self.height, alignment: coordinator.config.position.alignment)
+            .padding(Self.margins)
+            .environment(\.colorScheme, .dark)
+    }
+}
+
+extension OverlayPosition {
+    fileprivate var alignment: Alignment {
+        switch (column, isTop) {
+        case (.left, true): .topLeading
+        case (.center, true): .top
+        case (.right, true): .topTrailing
+        case (.left, false): .bottomLeading
+        case (.center, false): .bottom
+        case (.right, false): .bottomTrailing
+        }
+    }
+}
+
+private let recording = Color(red: 1, green: 0.41, blue: 0.38)
+private let approvalTint = Color(red: 1, green: 0.62, blue: 0.04)
+
+private struct Island: View {
+    enum Section: Hashable { case status, presets, approval, reminder, issue, answer, tray }
+
+    let coordinator: Coordinator
+    let openSettings: () -> Void
+    @State private var hovering = false
+    @State private var leaving: Task<Void, Never>?
+    @State private var choosingPreset = false
+    /// The newest card the user hid. A newer one shows again.
+    @State private var hidden: UUID?
+    /// An earlier card the user paged back to, or nil to follow the newest.
+    @State private var viewing: UUID?
+    @State private var question = ""
+    @FocusState private var typing: Bool
+
+    var body: some View {
+        let compact = bodySection == nil && !showsTray
+        VStack(spacing: 0) {
+            ForEach(sections, id: \.self) { section in
+                switch section {
+                case .status:
+                    StatusRow(coordinator: coordinator, card: bodySection == .answer ? shownCard : nil, wide: !compact)
+                case .presets:
+                    PresetList(coordinator: coordinator, openSettings: openSettings) { choosingPreset = false }
+                case .approval:
+                    if let approval = coordinator.approvals.first {
+                        ApprovalBody(coordinator: coordinator, approval: approval)
+                    }
+                case .reminder:
+                    if let call = coordinator.upcoming {
+                        ReminderBody(coordinator: coordinator, call: call)
+                    }
+                case .issue:
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(approvalTint).padding(.top, 5)
+                        Text(coordinator.speechIssue?.message ?? coordinator.recordingIssue ?? "")
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .lineLimit(5)
+                            .padding(.top, 4)
+                        if let text = coordinator.speechIssue?.text {
+                            Chip(title: "Copy Text") {
+                                NSPasteboard.general.clearContents()
+                                if NSPasteboard.general.setString(text, forType: .string) { coordinator.speechIssue = nil }
+                            }
+                        }
+                        IconButton(symbol: "xmark", size: 26, label: "Dismiss") {
+                            if coordinator.speechIssue != nil { coordinator.speechIssue = nil } else { coordinator.clearRecordingIssue() }
+                        }
+                    }
+                    .padding(.leading, 16).padding(.trailing, 8).padding(.bottom, 12)
+                case .answer:
+                    if let card = shownCard {
+                        AnswerBody(coordinator: coordinator, card: card, page: { viewing = $0 }) {
+                            hidden = coordinator.cards.last?.id
+                            viewing = nil
+                        }
+                    }
+                case .tray:
+                    Tray(
+                        coordinator: coordinator, question: $question, typing: $typing, canShowAnswer: hiddenCard,
+                        choosePreset: { choosingPreset = true }, showAnswer: { hidden = nil }, openSettings: openSettings)
+                }
+            }
+        }
+        .frame(width: compact ? nil : OverlayView.width)
+        .fixedSize(horizontal: compact, vertical: true)
+        .font(.system(size: 13))
+        .foregroundStyle(.white)
+        .background(IslandMouseArea(hover: hover))
+        .glass(RoundedRectangle(cornerRadius: 20, style: .continuous), outline: coordinator.approvals.isEmpty ? nil : approvalTint)
+        .animation(.smooth(duration: 0.24), value: sections)
+        .onChange(of: coordinator.cards.last?.id) {
+            choosingPreset = false
+            viewing = nil
+        }
+    }
+
+    private var sections: [Section] {
+        if bodySection == .reminder { return [.reminder] }
+        let card = [Section.status] + [bodySection].compactMap { $0 }
+        guard showsTray else { return card }
+        return coordinator.config.position.isTop ? card + [.tray] : [.tray] + card
+    }
+
+    private var bodySection: Section? {
+        if !coordinator.approvals.isEmpty { .approval }
+        else if choosingPreset && coordinator.meeting != nil { .presets }
+        else if coordinator.speechIssue != nil || (coordinator.recordingIssue != nil && !typing) { .issue }
+        else if coordinator.upcoming != nil && coordinator.assistantRequest == nil && coordinator.speech == .idle && !typing && question.isEmpty {
+            .reminder
+        }
+        else if shownCard != nil { .answer }
+        else { nil }
+    }
+
+    private var showsTray: Bool {
+        (hovering || typing || !question.isEmpty) && bodySection != .presets && bodySection != .approval
+    }
+
+    private var shownCard: Card? {
+        if let viewing, let card = coordinator.cards.first(where: { $0.id == viewing }) { return card }
+        guard let last = coordinator.cards.last, last.id != hidden else { return nil }
+        return last
+    }
+
+    private var hiddenCard: Bool { coordinator.cards.last.map { $0.id == hidden } ?? false }
+
+    /// Leaving waits a moment, so the tray doesn't flicker when the pointer brushes past the edge.
+    private func hover(_ inside: Bool) {
+        leaving?.cancel()
+        if inside { return hovering = true }
+        leaving = Task {
+            try? await Task.sleep(for: .milliseconds(350))
+            if !Task.isCancelled { hovering = false }
+        }
+    }
+}
+
+// MARK: - Status
+
+private struct SpeechButton: View {
+    let coordinator: Coordinator
+    let action: SpeechAction
+
+    var body: some View {
+        let shortcut = coordinator.config[keyPath: action.shortcut].symbols.joined()
+        IconButton(
+            symbol: action == .assistant ? "mic" : "keyboard", size: 26,
+            label: "\(action.title) (\(shortcut))", filled: true
+        ) { coordinator.startSpeech(action) }
+    }
+}
+
+/// The island's top line: what Hexpert is doing, the question being answered, Suggest during a call, and the mic.
+private struct StatusRow: View {
+    let coordinator: Coordinator
+    let card: Card?
+    /// Whether the island is showing more than this row, so the row spans its width.
+    let wide: Bool
+
+    var body: some View {
+        HStack(spacing: 8) {
+            if coordinator.speech == .idle, coordinator.recordingPhase == .recording, coordinator.meeting != nil {
+                Button(action: coordinator.toggleRecording) {
+                    Image(systemName: "stop.circle.fill").font(.system(size: 16))
+                        .foregroundStyle(recording).frame(width: 22, height: 26)
+                }
+                .buttonStyle(.pressable)
+                .accessibilityLabel("Stop Recording")
+                .help("Stop Recording")
+            }
+            Group {
+                state
+                if coordinator.speech == .idle, let detail = card?.request.heading {
+                    Text(detail.detail ?? detail.title)
+                        .foregroundStyle(.white.opacity(0.75))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                } else if wide {
+                    Spacer(minLength: 0)
+                }
+            }
+            .allowsHitTesting(false)
+            if coordinator.meeting != nil, coordinator.speech == .idle, coordinator.recordingPhase != .finishing {
+                Button(action: { coordinator.ask(.suggest) }) {
+                    HStack(spacing: 5) {
+                        Image(systemName: "sparkles").font(.system(size: 11))
+                        Text("Suggest")
+                    }
+                    .foregroundStyle(.white.opacity(0.9))
+                    .padding(.horizontal, 10)
+                    .frame(height: 26)
+                    .background(.white.opacity(0.1), in: .capsule)
+                }
+                .buttonStyle(.pressable)
+                .help("Suggest something to say (⌃⌥Space)")
+            }
+            if coordinator.speech == .idle {
+                if coordinator.meeting == nil { SpeechButton(coordinator: coordinator, action: .dictation) }
+                SpeechButton(coordinator: coordinator, action: .assistant)
+            } else {
+                IconButton(symbol: "xmark", size: 26, label: "Cancel", action: coordinator.cancelSpeech)
+                if case .listening(let action) = coordinator.speech {
+                    IconButton(symbol: "checkmark", size: 26, label: action.stopTitle, filled: true) { coordinator.finishSpeech(action) }
+                }
+            }
+            if let request = coordinator.assistantRequest {
+                Button { coordinator.stopAssistantRequest(request.id) } label: {
+                    Image(systemName: "stop.fill").font(.system(size: 11))
+                        .foregroundStyle(.white)
+                        .frame(width: 26, height: 26)
+                        .background(.red, in: .circle)
+                        .contentShape(.circle)
+                }
+                .buttonStyle(.pressable)
+                .accessibilityLabel("Stop Request")
+                .help("Stop Request")
+            }
+        }
+        .font(.system(size: 12.5))
+        .foregroundStyle(.white.opacity(0.55))
+        .padding(.leading, wide ? 16 : 14)
+        .padding([.vertical, .trailing], wide ? 8 : 5)
+    }
+
+    @ViewBuilder private var state: some View {
+        switch coordinator.speech {
+        case .listening(let action):
+            Image(systemName: "waveform")
+                .foregroundStyle(recording)
+                .symbolEffect(.variableColor.iterative)
+            Text(action == .assistant ? "Listening" : "Dictating").foregroundStyle(.white.opacity(0.85))
+        case .transcribing:
+            ProgressView().controlSize(.mini)
+            Text("Transcribing").foregroundStyle(.white.opacity(0.85))
+        case .idle:
+            if coordinator.recordingPhase == .starting || coordinator.recordingPhase == .finishing {
+                ProgressView().controlSize(.mini)
+                Text(coordinator.recordingPhase.action)
+            } else if let meeting = coordinator.meeting {
+                if coordinator.recordingPhase != .recording {
+                    Image(systemName: "waveform").foregroundStyle(recording)
+                }
+                TimelineView(.periodic(from: .now, by: 1)) { context in
+                    Text(elapsed(since: meeting.startedAt, at: context.date)).monospacedDigit()
+                }
+            } else {
+                Image(systemName: "waveform").foregroundStyle(.white.opacity(0.45)).accessibilityLabel("Hexpert")
+            }
+        }
+    }
+
+    private func elapsed(since start: Date, at now: Date) -> String {
+        let seconds = max(0, Int(now.timeIntervalSince(start)))
+        let (hours, minutes) = (seconds / 3600, seconds / 60 % 60)
+        return hours > 0
+            ? String(format: "%d:%02d:%02d", hours, minutes, seconds % 60) : String(format: "%02d:%02d", minutes, seconds % 60)
+    }
+}
+
+private struct IslandAction: View {
+    let title: String
+    var primary = false
+    var records = false
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                if records { Circle().fill(.red).frame(width: 8, height: 8) }
+                Text(title)
+            }
+            .fontWeight(primary ? .semibold : .regular)
+            .foregroundStyle(primary ? .black : .white)
+            .padding(.horizontal, 12)
+            .frame(height: 28)
+            .background(.white.opacity(primary ? 0.94 : 0.1), in: .capsule)
+            .contentShape(.capsule)
+        }
+        .buttonStyle(.pressable)
+    }
+}
+
+private struct ReminderBody: View {
+    let coordinator: Coordinator
+    let call: UpcomingMeeting
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 7) {
+                Group {
+                    Image(systemName: "video.fill")
+                    Text(call.start, style: .time).monospacedDigit()
+                    Text("·")
+                    Text(call.provider)
+                }
+                .allowsHitTesting(false)
+                Spacer(minLength: 0)
+                IconButton(symbol: "xmark", size: 26, label: "Dismiss Reminder", action: coordinator.dismissReminder)
+            }
+            .font(.system(size: 12.5, weight: .medium))
+            .foregroundStyle(.white.opacity(0.65))
+            Text(call.title)
+                .font(.system(size: 15, weight: .semibold))
+                .lineLimit(2)
+                .padding(.top, 2).padding(.trailing, 8)
+                .allowsHitTesting(false)
+            HStack(spacing: 8) {
+                Spacer(minLength: 0)
+                IslandAction(title: "Join") { coordinator.join(call, record: false) }
+                IslandAction(title: "Record & Join", primary: true, records: true) { coordinator.join(call, record: true) }
+            }
+            .padding(.top, 12)
+        }
+        .padding(.leading, 16).padding([.top, .trailing, .bottom], 8)
+    }
+}
+
+// MARK: - Answer
+
+/// One provider's answer at a time, with the providers to switch between and the earlier requests.
+private struct AnswerBody: View {
+    let coordinator: Coordinator
+    let card: Card
+    let page: (UUID) -> Void
+    let hide: () -> Void
+    @State private var chosen: String?
+
+    var body: some View {
+        let agents = coordinator.config.agents
+        let failed = agents.map(\.id).filter { if case .failed = card.answers[$0] { !card.arrived.contains($0) } else { false } }
+        let shown = (card.arrived + failed).filter { card.answers[$0] != .abstained }
+        let current = chosen.flatMap { shown.contains($0) ? $0 : nil } ?? shown.first
+        let waiting = agents.filter { card.answers[$0.id] == .waiting }
+        let request = coordinator.assistantRequest.flatMap { $0.id == card.id ? $0 : nil }
+
+        VStack(alignment: .leading, spacing: 0) {
+            if let current {
+                ScrollView {
+                    AnswerText(answer: card.answers[current] ?? .waiting)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 16)
+                        .padding(.top, 4)
+                        .padding(.bottom, 12)
+                }
+                .scrollIndicators(.never)
+                .frame(maxHeight: 360)
+                .fixedSize(horizontal: false, vertical: true)
+            } else if request == nil, !waiting.isEmpty {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.mini)
+                    Text("Thinking…")
+                }
+                .font(.system(size: 12.5))
+                .foregroundStyle(.white.opacity(0.45))
+                .padding(.horizontal, 16)
+                .padding(.top, 4)
+                .padding(.bottom, 12)
+            }
+            HStack(spacing: 4) {
+                if let request {
+                    HStack(spacing: 7) {
+                        ProgressView().controlSize(.mini)
+                        let fallback = current == nil ? "Thinking…" : "Responding…"
+                        Text(request.started ? request.activity ?? fallback : "Waiting for provider…")
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.9)
+                    }
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(.white.opacity(0.72))
+                    .padding(.leading, 8)
+                } else if current == nil, waiting.isEmpty {
+                    Text(card.answers.values.contains(where: \.isStopped) ? "Stopped before answering" : "Nothing to suggest")
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(.white.opacity(0.6))
+                        .padding(.leading, 8)
+                        .frame(height: 26)
+                } else {
+                    ForEach(shown, id: \.self) { id in
+                        ProviderChip(
+                            agent: agents.first { $0.id == id }, id: id, latency: card.latency[id], stopped: card.answers[id]?.isStopped == true,
+                            selected: id == current
+                        ) { chosen = id }
+                    }
+                    ForEach(waiting) { agent in
+                        HStack(spacing: 5) {
+                            ProviderIcon(id: agent.id, size: 14).opacity(0.5)
+                            ProgressView().controlSize(.mini)
+                        }
+                        .padding(.horizontal, 6)
+                        .help("\(agent.name) is still answering")
+                    }
+                }
+                Spacer(minLength: 0)
+                pager
+                IconButton(symbol: "xmark", size: 22, label: "Hide Answer", action: hide)
+            }
+            .padding([.horizontal, .bottom], 8)
+        }
+        .onChange(of: card.id) { chosen = nil }
+    }
+
+    @ViewBuilder private var pager: some View {
+        let cards = coordinator.cards
+        if cards.count > 1, let index = cards.firstIndex(where: { $0.id == card.id }) {
+            HStack(spacing: 0) {
+                IconButton(symbol: "chevron.left", size: 22, label: "Earlier Question") { page(cards[index - 1].id) }
+                    .disabled(index == 0)
+                Text("\(index + 1) of \(cards.count)").monospacedDigit()
+                IconButton(symbol: "chevron.right", size: 22, label: "Later Question") { page(cards[index + 1].id) }
+                    .disabled(index == cards.count - 1)
+            }
+            .font(.system(size: 11.5))
+            .foregroundStyle(.white.opacity(0.4))
+        }
+    }
+}
+
+extension Answer {
+    fileprivate var isStopped: Bool { if case .stopped = self { true } else { false } }
+}
+
+private struct AnswerText: View {
+    let answer: Answer
+
+    var body: some View {
+        switch answer {
+        case .streaming(let text), .done(let text), .stopped(let text):
+            let suggestion = Suggestion(text)
+            VStack(alignment: .leading, spacing: 6) {
+                MarkdownText(markdown: suggestion.say)
+                    .font(.system(size: 14.5))
+                    .foregroundStyle(.white.opacity(0.94))
+                if let note = suggestion.note {
+                    Label(note, systemImage: "lightbulb")
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(.white.opacity(0.5))
+                }
+            }
+        case .failed(let message):
+            Text(message).font(.system(size: 12.5)).foregroundStyle(.red.opacity(0.9)).lineLimit(4)
+        case .waiting, .abstained:
+            EmptyView()
+        }
+    }
+}
+
+private struct ProviderChip: View {
+    let agent: AgentSpec?
+    let id: String
+    let latency: Duration?
+    let stopped: Bool
+    let selected: Bool
+    let choose: () -> Void
+
+    var body: some View {
+        Button(action: choose) {
+            HStack(spacing: 5) {
+                ProviderIcon(id: id, size: 14)
+                Text(agent?.name ?? id).fontWeight(selected ? .semibold : .regular)
+                if stopped {
+                    Text("Stopped").foregroundStyle(.white.opacity(0.4))
+                } else if let latency {
+                    Text(latency.responseTime)
+                        .monospacedDigit()
+                        .foregroundStyle(.white.opacity(0.45))
+                }
+            }
+            .font(.system(size: 12))
+            .foregroundStyle(.white.opacity(selected ? 0.92 : 0.6))
+            .padding(.horizontal, 8)
+            .frame(height: 26)
+            .background(.white.opacity(selected ? 0.12 : 0), in: .capsule)
+        }
+        .buttonStyle(.pressable)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+// MARK: - Approval
+
+/// An action waiting for the user's yes, in place of the answer until it's decided.
+private struct ApprovalBody: View {
+    let coordinator: Coordinator
+    let approval: Approval
+
+    var body: some View {
+        VStack(alignment: .trailing, spacing: 12) {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Image(systemName: "exclamationmark.circle.fill").foregroundStyle(approvalTint)
+                Text(approval.request.summary)
+                    .font(.system(size: 14.5))
+                    .foregroundStyle(.white.opacity(0.94))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.horizontal, 8)
+            HStack(spacing: 8) {
+                IslandAction(title: approval.assistantRequest == nil ? "Cancel" : "Decline") { coordinator.answer(approval.id, approved: false) }
+                IslandAction(title: approval.request.verb, primary: true) { coordinator.answer(approval.id, approved: true) }
+            }
+        }
+        .padding([.horizontal, .bottom], 8)
+        .padding(.top, 4)
+    }
+}
+
+// MARK: - Presets
+
+private struct PresetList: View {
+    let coordinator: Coordinator
+    let openSettings: () -> Void
+    let done: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            row(nil)
+            ForEach(InstructionPreset.all) { row($0) }
+            Button {
+                done()
+                coordinator.settingsPage = .presets
+                openSettings()
+            } label: {
+                Text("Edit Meeting Presets…")
+                    .foregroundStyle(.white.opacity(0.5))
+                    .padding(.leading, 34)
+                    .frame(maxWidth: .infinity, minHeight: 30, alignment: .leading)
+            }
+            .buttonStyle(.pressable)
+        }
+        .padding(8)
+        .overlay(alignment: .top) { Rectangle().fill(.white.opacity(0.07)).frame(height: 1) }
+    }
+
+    private func row(_ preset: InstructionPreset?) -> some View {
+        let id = preset?.id
+        let selected = coordinator.config.preset == id
+        return Button {
+            coordinator.update { $0.preset = id }
+            done()
+        } label: {
+            HStack(spacing: 8) {
+                PresetIcon(preset: preset, size: 18)
+                Text(preset?.name ?? "No Preset").fontWeight(selected ? .semibold : .regular)
+                Spacer()
+                if selected {
+                    Image(systemName: "checkmark").font(.system(size: 11, weight: .semibold))
+                }
+            }
+            .foregroundStyle(.white.opacity(selected ? 1 : 0.82))
+            .padding(.horizontal, 8)
+            .frame(maxWidth: .infinity, minHeight: 30, alignment: .leading)
+            .background(.white.opacity(selected ? 0.1 : 0), in: .rect(cornerRadius: 8))
+        }
+        .buttonStyle(.pressable)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+// MARK: - Tray
+
+/// What the pointer reveals: Follow-ups, Recap and the preset during a call, the ask field, the providers' state
+/// and Settings.
+private struct Tray: View {
+    let coordinator: Coordinator
+    @Binding var question: String
+    var typing: FocusState<Bool>.Binding
+    let canShowAnswer: Bool
+    let choosePreset: () -> Void
+    let showAnswer: () -> Void
+    let openSettings: () -> Void
+
+    var body: some View {
+        let inMeeting = coordinator.meeting != nil
+        let canSend = !question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        VStack(spacing: 8) {
+            if inMeeting {
+                HStack(spacing: 4) {
+                    Chip(title: "Follow-ups") { coordinator.ask(.followUps) }
+                    Chip(title: "Recap") { coordinator.ask(.recap) }
+                    Spacer(minLength: 0)
+                    let preset = InstructionPreset.named(coordinator.config.preset)
+                    Button(action: choosePreset) {
+                        HStack(spacing: 5) {
+                            PresetIcon(preset: preset, size: 16)
+                            Text(preset?.name ?? "No Preset").lineLimit(1)
+                            Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold)).foregroundStyle(.white.opacity(0.55))
+                        }
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(.white.opacity(0.72))
+                        .padding(.horizontal, 8)
+                        .frame(height: 26)
+                    }
+                    .buttonStyle(.pressable)
+                    .accessibilityLabel("Meeting Presets")
+                    .accessibilityValue(preset?.name ?? "No Preset")
+                }
+            }
+            HStack(spacing: 4) {
+                HStack(spacing: 6) {
+                    TextField(inMeeting ? "Ask about the call" : "Ask Hexpert", text: $question)
+                        .textFieldStyle(.plain)
+                        .focused(typing)
+                        .onSubmit(send)
+                    if canSend {
+                        IconButton(symbol: "arrow.up.circle.fill", size: 22, label: "Send", action: send)
+                    }
+                }
+                .font(.system(size: 12.5))
+                .padding(.leading, 8)
+                .padding(.trailing, canSend ? 4 : 8)
+                .frame(height: 30)
+                .background(.white.opacity(0.06), in: .rect(cornerRadius: 9))
+                providers
+                if inMeeting, coordinator.speech == .idle { SpeechButton(coordinator: coordinator, action: .dictation) }
+                if coordinator.config.meetingsEnabled, !inMeeting, coordinator.recordingPhase == .idle {
+                    IconButton(symbol: "record.circle", size: 26, label: "Start Recording", action: coordinator.toggleRecording)
+                }
+                if canShowAnswer { IconButton(symbol: "text.bubble", size: 26, label: "Show Answer", action: showAnswer) }
+                IconButton(symbol: "gearshape", size: 26, label: "Settings", action: openSettings)
+            }
+        }
+        .padding(8)
+        .overlay(alignment: coordinator.config.position.isTop ? .top : .bottom) {
+            Rectangle().fill(.white.opacity(0.07)).frame(height: 1)
+        }
+    }
+
+    private var providers: some View {
+        HStack(spacing: 3) {
+            ForEach(coordinator.config.agents.filter(\.enabled)) { agent in
+                let state = coordinator.meeting == nil && agent.id == coordinator.config.assistantAgent?.id
+                    ? coordinator.assistantState : coordinator.agentStates[agent.id] ?? .off
+                ProviderIcon(id: agent.id, size: 16)
+                    .overlay(alignment: .bottomTrailing) {
+                        Circle().fill(state.color).frame(width: 5, height: 5)
+                            .overlay { Circle().stroke(Color(red: 0.055, green: 0.055, blue: 0.063), lineWidth: 1.2) }
+                            .offset(x: 1, y: 1)
+                    }
+                    .help(state.help(agent.name))
+            }
+        }
+        .padding(.horizontal, 4)
+    }
+
+    private func send() {
+        let text = question.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        if coordinator.meeting != nil { coordinator.ask(.custom(text)) } else { coordinator.askAssistant(text) }
+        question = ""
+        typing.wrappedValue = false
+    }
+}
+
+// MARK: - Shared
+
+private struct Glass<S: InsettableShape>: ViewModifier {
+    let shape: S
+    let outline: Color?
+
+    func body(content: Content) -> some View {
+        content
+            .background {
+                shape.fill(.ultraThinMaterial)
+                shape.fill(Color(red: 0.055, green: 0.055, blue: 0.063).opacity(0.86))
+            }
+            .overlay { shape.strokeBorder(outline?.opacity(0.45) ?? .white.opacity(0.08)) }
+            .clipShape(shape)
+            .shadow(color: .black.opacity(0.4), radius: 18, y: 12)
+    }
+}
+
+extension View {
+    fileprivate func glass(_ shape: some Shape & InsettableShape, outline: Color? = nil) -> some View {
+        modifier(Glass(shape: shape, outline: outline))
+    }
+}
+
+extension AgentState {
+    var color: Color {
+        switch self {
+        case .off: Color(white: 0.5)
+        case .starting: .orange
+        case .ready: Color(red: 0.19, green: 0.82, blue: 0.35)
+        case .failed: .red
+        }
+    }
+
+    func help(_ name: String) -> String {
+        switch self {
+        case .off: "\(name) is off"
+        case .starting: "\(name) is starting"
+        case .ready: "\(name) is ready"
+        case .failed(let message): "\(name) failed: \(message)"
+        }
+    }
+}
+
+extension Request {
+    var heading: (title: String, detail: String?) {
+        switch self {
+        case .question(let text): ("They asked", text)
+        case .suggest: ("What should I say?", nil)
+        case .followUps: ("Follow-up questions", nil)
+        case .recap: ("Recap", nil)
+        case .custom(let text): ("You asked", text)
+        case .task(let text): ("You asked", text)
+        }
+    }
+}
+
+private struct IconButton: View {
+    let symbol: String
+    var size: CGFloat = 28
+    let label: String
+    var filled = false
+    let action: () -> Void
+    @Environment(\.isEnabled) private var isEnabled
+    @State private var hovering = false
+
+    var body: some View {
+        let highlighted = hovering && isEnabled
+        Button(action: action) {
+            Image(systemName: symbol)
+                .frame(width: size, height: size)
+                .foregroundStyle(.white.opacity(isEnabled ? (highlighted || filled ? 0.92 : 0.62) : 0.2))
+                .background(.white.opacity(filled ? (highlighted ? 0.16 : 0.1) : highlighted ? 0.1 : 0), in: .circle)
+        }
+        .buttonStyle(.pressable)
+        .onHover { hovering = $0 }
+        .accessibilityLabel(label)
+        .help(label)
+    }
+}
+
+private struct Chip: View {
+    let title: String
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 12.5))
+                .foregroundStyle(.white.opacity(0.82))
+                .padding(.horizontal, 10)
+                .frame(height: 26)
+                .background(.white.opacity(hovering ? 0.14 : 0.07), in: .capsule)
+        }
+        .buttonStyle(.pressable)
+        .onHover { hovering = $0 }
+    }
+}
+
+private struct PressableStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .contentShape(.rect)
+            .scaleEffect(configuration.isPressed ? 0.97 : 1)
+            .animation(.easeOut(duration: 0.1), value: configuration.isPressed)
+    }
+}
+
+extension ButtonStyle where Self == PressableStyle {
+    fileprivate static var pressable: PressableStyle { PressableStyle() }
+}
+
+/// A reply's Markdown with every block at the same size: paragraphs, headings, lists and code.
+struct MarkdownText: View {
+    let markdown: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(Array(MarkdownBlock.parse(markdown).enumerated()), id: \.offset) { _, block in
+                switch block {
+                case .paragraph(let text): inline(text)
+                case .heading(let text): inline(text).fontWeight(.semibold)
+                case .bullet(let text): item("•", text)
+                case .numbered(let number, let text): item("\(number).", text)
+                case .code(let text):
+                    Text(text)
+                        .font(.system(size: 13, design: .monospaced))
+                        .padding(8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(.foreground.opacity(0.06), in: .rect(cornerRadius: 6))
+                }
+            }
+        }
+        .lineSpacing(2)
+        .textSelection(.enabled)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func inline(_ text: String) -> Text {
+        let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+        return Text((try? AttributedString(markdown: text, options: options)) ?? AttributedString(text))
+    }
+
+    private func item(_ marker: String, _ text: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(marker).foregroundStyle(.secondary).frame(minWidth: 12, alignment: .trailing)
+            inline(text)
+        }
+    }
+}

@@ -1,0 +1,62 @@
+#!/bin/sh
+# Builds build/Hexpert.app with SwiftPM.
+# Usage: scripts/build-app.sh [release|debug]
+# scripts/release sets HEXPERT_VERSION, like 0.1.0, to stamp the bundle.
+set -eu
+cd "$(dirname "$0")/.."
+config=${1:-release}
+
+# Hex's transcription engine ships inside the app. Bump all three together.
+hex_version=3.8.1
+hex_sha256=dc6046879d69053b1766a3e4dd67eaa85726104b294eae6ef82be9555740a648
+hex_team=5NZ4Q7NXJ4
+cua_version=0.76.2
+cua_sha256=0537e6ab6e97fff056eb1ce02d93af4e5d4161102805db606e93e9f22b7500c0
+cua_team=YCK386LBJ7
+
+swift build -c "$config" --product Hexpert
+bin=$(swift build -c "$config" --show-bin-path)
+
+cache=build/cache
+zip=$cache/hex-$hex_version-macos-arm64.zip
+if ! echo "$hex_sha256  $zip" | shasum -a 256 -c --status 2>/dev/null; then
+  mkdir -p "$cache"
+  curl -fsSL -o "$zip" "https://github.com/anomalyco/hex/releases/download/v$hex_version/hex-$hex_version-macos-arm64.zip"
+  echo "$hex_sha256  $zip" | shasum -a 256 -c --status || { echo "Hex $hex_version doesn't match its pinned checksum" >&2; exit 1; }
+fi
+hex=$cache/hex-$hex_version
+if [ ! -x "$hex/Hex.app/Contents/MacOS/hex" ]; then
+  rm -rf "$hex"
+  ditto -x -k "$zip" "$hex"
+fi
+codesign --verify --strict -R="anchor apple generic and certificate leaf[subject.OU] = \"$hex_team\"" "$hex/Hex.app/Contents/MacOS/hex"
+
+cua=cua-driver-rs-$cua_version-darwin-arm64
+archive=$cache/$cua.tar.gz
+if ! echo "$cua_sha256  $archive" | shasum -a 256 -c --status 2>/dev/null; then
+  curl -fsSL -o "$archive" "https://github.com/trycua/cua/releases/download/cua-driver-rs-v$cua_version/$cua.tar.gz"
+  echo "$cua_sha256  $archive" | shasum -a 256 -c --status || { echo "Cua Driver $cua_version doesn't match its pinned checksum" >&2; exit 1; }
+fi
+tar -xzf "$archive" -C "$cache" "$cua/cua-driver" "$cua/LICENSE" "$cua/THIRD_PARTY_NOTICES.md"
+codesign --verify --strict -R="anchor apple generic and certificate leaf[subject.OU] = \"$cua_team\"" "$cache/$cua/cua-driver"
+
+app=build/Hexpert.app
+rm -rf "$app"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Helpers" "$app/Contents/Resources/Hex" "$app/Contents/Resources/Cua"
+cp "$bin/Hexpert" "$app/Contents/MacOS/Hexpert"
+cp "$hex/Hex.app/Contents/MacOS/hex" "$app/Contents/Helpers/hex"
+cp "$hex/Hex.app/Contents/Resources/LICENSE" "$hex/Hex.app/Contents/Resources/THIRD_PARTY_NOTICES.md" "$app/Contents/Resources/Hex/"
+lipo "$cache/$cua/cua-driver" -thin arm64 -output "$app/Contents/Helpers/cua-driver"
+cp "$cache/$cua/LICENSE" "$cache/$cua/THIRD_PARTY_NOTICES.md" "$app/Contents/Resources/Cua/"
+cp Support/Icons/*.svg Support/AppIcon.icns "$app/Contents/Resources/"
+cp Support/Info.plist "$app/Contents/Info.plist"
+if [ -n "${HEXPERT_VERSION:-}" ]; then
+  /usr/libexec/PlistBuddy \
+    -c "Set :CFBundleShortVersionString $HEXPERT_VERSION" \
+    -c "Set :CFBundleVersion $HEXPERT_VERSION" \
+    "$app/Contents/Info.plist"
+fi
+codesign --force --sign - --identifier dev.donnes.hexpert.engine "$app/Contents/Helpers/hex"
+codesign --force --sign - --identifier dev.donnes.hexpert.computer "$app/Contents/Helpers/cua-driver"
+codesign --force --sign - "$app"
+echo "$PWD/$app"

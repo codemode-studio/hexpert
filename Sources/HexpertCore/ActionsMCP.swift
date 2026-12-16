@@ -1,0 +1,429 @@
+import Contacts
+import Foundation
+
+/// Asks the user whether an action may run, such as sending a message. Returns false when they decline.
+public protocol Approver: Sendable {
+    func approve(_ request: ApprovalRequest) async throws -> Bool
+}
+
+public struct ApprovalRequest: Codable, Sendable, Equatable {
+    /// What will happen, in a short sentence the user reads before deciding.
+    public let summary: String
+    /// The approve button's label, such as Send or Move to Trash.
+    public let verb: String
+    package let requestID: String?
+
+    public init(summary: String, verb: String, requestID: String? = nil) {
+        self.summary = summary
+        self.verb = verb
+        self.requestID = requestID
+    }
+}
+
+/// A Model Context Protocol server on stdio that lets the assistant act on the Mac through the apps' own
+/// operations: Spotlight, Finder, Mail, Messages, Contacts and Shortcuts. Actions that send something, delete
+/// something or run a Shortcut wait for the user's approval in Hexpert; without an approver they're refused.
+public struct ActionsMCP: MCPStdioServer {
+    public let version: String
+    let approver: (any Approver)?
+    private let store: ConfigStore
+
+    public init(
+        version: String = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev",
+        approver: (any Approver)?, store: ConfigStore = .standard
+    ) {
+        self.version = version
+        self.approver = approver
+        self.store = store
+    }
+
+    public var name: String { "hexpert-actions" }
+    public var title: String { "Hexpert Actions" }
+
+    public var instructions: String {
+        """
+        Use the available tools to act on the user's Mac. Paths are absolute. A leading ~ means the home folder. \
+        Hexpert asks the user for approval when needed. If they decline, stop and say so.
+        """
+    }
+
+    public var tools: [JSONValue] {
+        guard let config = try? store.load() else { return [] }
+        return Tool.enabled(in: config).map(\.definition)
+    }
+
+    private func requireEnabled(_ integration: MacIntegration) throws {
+        guard try store.load().macIntegrations[integration] == true else {
+            throw ToolError("\(integration.name) is off in Settings › Mac Integrations.")
+        }
+    }
+
+    public func call(_ name: String, arguments: JSONValue) async throws -> JSONValue? {
+        guard let tool = Tool(rawValue: name) else { return nil }
+        try requireEnabled(tool.integration)
+        return try await call(tool, arguments)
+    }
+
+    enum Tool: String, CaseIterable {
+        case findFiles = "find_files"
+        case listFolder = "list_folder"
+        case open
+        case createFolder = "create_folder"
+        case moveFiles = "move_files"
+        case copyFiles = "copy_files"
+        case zipFiles = "zip_files"
+        case trashFiles = "trash_files"
+        case findContact = "find_contact"
+        case draftEmail = "draft_email"
+        case sendMessage = "send_message"
+        case listShortcuts = "list_shortcuts"
+        case runShortcut = "run_shortcut"
+
+        var integration: MacIntegration {
+            switch self {
+            case .findFiles: .spotlight
+            case .listFolder, .open, .createFolder, .moveFiles, .copyFiles, .zipFiles, .trashFiles: .finder
+            case .findContact: .contacts
+            case .draftEmail: .mail
+            case .sendMessage: .messages
+            case .listShortcuts, .runShortcut: .shortcuts
+            }
+        }
+
+        static func enabled(in config: OverlayConfig) -> [Tool] {
+            allCases.filter { config.macIntegrations[$0.integration] == true }
+        }
+
+        var definition: JSONValue {
+            ["name": .string(rawValue), "description": .string(description), "inputSchema": schema]
+        }
+
+        private var description: String {
+            switch self {
+            case .findFiles: "Search the Mac with Spotlight by name and content, newest first."
+            case .listFolder: "List a folder's files and subfolders, newest first."
+            case .open: "Open a file, folder or URL in its default app or a named one, or reveal a file in Finder."
+            case .createFolder: "Create a folder, with any missing parent folders."
+            case .moveFiles: "Move files or folders into a folder, creating it if needed. Never replaces an existing item."
+            case .copyFiles: "Copy files or folders into a folder, creating it if needed. Never replaces an existing item."
+            case .zipFiles: "Compress files or folders into a new .zip file."
+            case .trashFiles: "Move files or folders to the Trash, after the user approves."
+            case .findContact: "Look up people in Contacts by name, with their email addresses and phone numbers."
+            case .draftEmail: "Open a new email in Mail with recipients, subject, body and attachments, for the user to review and send."
+            case .sendMessage: "Send an iMessage, with optional attachments, after the user approves. The recipient is a phone number or email address; use find_contact for a name."
+            case .listShortcuts: "List the user's Shortcuts."
+            case .runShortcut: "Run one of the user's Shortcuts, after the user approves, and return its output."
+            }
+        }
+
+        private var schema: JSONValue {
+            let path: JSONValue = ["type": "string", "description": "An absolute path. A leading ~ means the home folder."]
+            let paths: JSONValue = ["type": "array", "items": path, "minItems": 1]
+            func object(_ properties: [String: JSONValue], required: [String]) -> JSONValue {
+                ["type": "object", "properties": .object(properties), "required": .array(required.map(JSONValue.string)), "additionalProperties": false]
+            }
+            func text(_ description: String) -> JSONValue { ["type": "string", "description": .string(description)] }
+            return switch self {
+            case .findFiles:
+                object(
+                    ["query": text("Words to look for in names and contents."), "folder": path,
+                     "names_only": ["type": "boolean", "description": "Match file names only."],
+                     "limit": ["type": "integer", "minimum": 1, "maximum": 100]],
+                    required: ["query"])
+            case .listFolder: object(["path": path], required: ["path"])
+            case .open:
+                object(
+                    ["target": text("A path or URL."), "app": text("An app name, such as Preview."),
+                     "reveal": ["type": "boolean", "description": "Select it in Finder instead of opening it."]],
+                    required: ["target"])
+            case .createFolder: object(["path": path], required: ["path"])
+            case .moveFiles, .copyFiles: object(["paths": paths, "destination": path], required: ["paths", "destination"])
+            case .zipFiles: object(["paths": paths, "destination": text("The new .zip file's absolute path.")], required: ["paths", "destination"])
+            case .trashFiles: object(["paths": paths], required: ["paths"])
+            case .findContact: object(["name": text("A name or part of one.")], required: ["name"])
+            case .draftEmail:
+                object(
+                    ["to": ["type": "array", "items": ["type": "string"], "description": "Email addresses."],
+                     "subject": text("The subject."), "body": text("The message, in plain text."), "attachments": paths],
+                    required: ["to", "subject", "body"])
+            case .sendMessage:
+                object(["to": text("A phone number or email address."), "text": text("The message."), "attachments": paths], required: ["to"])
+            case .listShortcuts: object([:], required: [])
+            case .runShortcut: object(["name": text("The Shortcut's name."), "input": text("Text to pass to it.")], required: ["name"])
+            }
+        }
+    }
+
+    private func call(_ tool: Tool, _ arguments: JSONValue) async throws -> JSONValue {
+        let requestID = arguments["request"]?.stringValue
+        switch tool {
+        case .findFiles:
+            let query = try Self.text(arguments, "query")
+            var command = ["-0"]
+            if let folder = arguments["folder"]?.stringValue { command += ["-onlyin", Self.expand(folder)] }
+            command += arguments["names_only"]?.boolValue == true ? ["-name", query] : [query]
+            let found = try await Self.run("/usr/bin/mdfind", command).split(separator: "\0").map(String.init)
+                .filter { !$0.contains("/Library/") && !$0.contains("/.") }
+            let limit = arguments["limit"].flatMap { if case .number(let n) = $0 { Int(n) } else { nil } } ?? 20
+            return .array(Self.describe(found).prefix(limit).map(\.json))
+        case .listFolder:
+            let folder = Self.expand(try Self.text(arguments, "path"))
+            let names = try FileManager.default.contentsOfDirectory(atPath: folder).filter { !$0.hasPrefix(".") }
+            return .array(Self.describe(names.map { folder + "/" + $0 }).prefix(100).map(\.json))
+        case .open:
+            let target = try Self.text(arguments, "target")
+            var command = arguments["reveal"]?.boolValue == true ? ["-R"] : []
+            if let app = arguments["app"]?.stringValue { command += ["-a", app] }
+            command.append(target.contains("://") ? target : Self.expand(target))
+            _ = try await Self.run("/usr/bin/open", command)
+            return .string("Opened \(target).")
+        case .createFolder:
+            let path = Self.expand(try Self.text(arguments, "path"))
+            try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)
+            return .string("Created \(path).")
+        case .moveFiles, .copyFiles:
+            let (paths, destination) = (try Self.paths(arguments), Self.expand(try Self.text(arguments, "destination")))
+            let targets = try Self.targets(for: paths, in: destination)
+            try await AssistantMCP.checkRequest?()
+            try FileManager.default.createDirectory(atPath: destination, withIntermediateDirectories: true)
+            for (source, target) in zip(paths, targets) {
+                try await AssistantMCP.checkRequest?()
+                if tool == .moveFiles {
+                    try FileManager.default.moveItem(atPath: source, toPath: target)
+                } else {
+                    try FileManager.default.copyItem(atPath: source, toPath: target)
+                }
+            }
+            return .string("\(tool == .moveFiles ? "Moved" : "Copied") \(paths.count) item\(paths.count == 1 ? "" : "s") to \(destination).")
+        case .zipFiles:
+            let (paths, destination) = (try Self.paths(arguments), Self.expand(try Self.text(arguments, "destination")))
+            try await Self.compress(paths, to: destination)
+            return .string("Created \(destination).")
+        case .trashFiles:
+            let paths = try Self.paths(arguments)
+            let names = paths.map { ($0 as NSString).lastPathComponent }
+            try await ask(tool, ApprovalRequest(summary: "Move \(Self.list(names)) to the Trash", verb: "Move to Trash", requestID: requestID))
+            for path in paths {
+                try await AssistantMCP.checkRequest?()
+                try FileManager.default.trashItem(at: URL(fileURLWithPath: path), resultingItemURL: nil)
+            }
+            return .string("Moved \(paths.count) item\(paths.count == 1 ? "" : "s") to the Trash.")
+        case .findContact:
+            return .array(try await Self.contacts(named: try Self.text(arguments, "name")))
+        case .draftEmail:
+            let to = (arguments["to"]?.arrayValue ?? []).compactMap(\.stringValue)
+            let attachments = try Self.paths(arguments, key: "attachments", required: false)
+            let argv = [try Self.text(arguments, "subject"), try Self.text(arguments, "body"), String(to.count)] + to + attachments
+            _ = try await Self.run("/usr/bin/osascript", ["-e", Self.mailDraft] + argv)
+            return "Opened a draft in Mail for the user to review and send."
+        case .sendMessage:
+            let to = try Self.text(arguments, "to")
+            let text = arguments["text"]?.stringValue ?? ""
+            let attachments = try Self.paths(arguments, key: "attachments", required: false)
+            guard !text.isEmpty || !attachments.isEmpty else { throw ToolError("Pass the text, attachments or both.") }
+            let what = [text.isEmpty ? nil : "“\(text)”", attachments.isEmpty ? nil : Self.list(attachments.map { ($0 as NSString).lastPathComponent })]
+                .compactMap { $0 }.joined(separator: " and ")
+            try await ask(tool, ApprovalRequest(summary: "Send \(what) to \(to)", verb: "Send", requestID: requestID))
+            _ = try await Self.run("/usr/bin/osascript", ["-e", Self.sendMessage, to, text] + attachments)
+            return "Sent."
+        case .listShortcuts:
+            return .array(try await Self.run("/usr/bin/shortcuts", ["list"]).split(separator: "\n").map { .string(String($0)) })
+        case .runShortcut:
+            let name = try Self.text(arguments, "name")
+            try await ask(tool, ApprovalRequest(summary: "Run the Shortcut “\(name)”", verb: "Run", requestID: requestID))
+            var command = ["run", name]
+            let file = FileManager.default.temporaryDirectory.appending(path: "hexpert-shortcut-\(UUID()).txt")
+            let input = arguments["input"]?.stringValue
+            defer { if input != nil { try? FileManager.default.removeItem(at: file) } }
+            if let input {
+                try input.write(to: file, atomically: true, encoding: .utf8)
+                command += ["-i", file.path]
+            }
+            let output = try await Self.run("/usr/bin/shortcuts", command)
+            return .string(output.isEmpty ? "Done." : output)
+        }
+    }
+
+    private func ask(_ tool: Tool, _ request: ApprovalRequest) async throws {
+        guard let approver else { throw ToolError("This needs the user's approval in Hexpert, which isn't running this tool.") }
+        guard try await approver.approve(request) else { throw ToolError("The user declined: \(request.summary).") }
+        try requireEnabled(tool.integration)
+        try await AssistantMCP.checkRequest?()
+    }
+
+    /// Exercises each integration without sending, drafting, deleting or running a user's Shortcut.
+    @concurrent public func test(_ integration: MacIntegration) async throws {
+        try requireEnabled(integration)
+        switch integration {
+        case .finder:
+            let folder = FileManager.default.temporaryDirectory.appending(path: "hexpert-test-\(UUID())")
+            defer { try? FileManager.default.removeItem(at: folder) }
+            let path = JSONValue.string(folder.path)
+            _ = try await call(.createFolder, ["path": path])
+            let file = folder.appending(path: "example.txt")
+            try "Hexpert".write(to: file, atomically: true, encoding: .utf8)
+            let listing = try await call(.listFolder, ["path": path])
+            guard listing.arrayValue?.first?["path"]?.stringValue == file.path else {
+                throw ToolError("Finder couldn’t list the test file.")
+            }
+        case .spotlight:
+            let matches = try await call(.findFiles, ["query": "Calculator.app", "folder": "/System/Applications", "names_only": true])
+            guard matches.arrayValue?.isEmpty == false else { throw ToolError("Spotlight couldn’t find Calculator in Applications.") }
+        case .contacts:
+            _ = try await call(.findContact, ["name": .string(UUID().uuidString)])
+        case .mail, .messages:
+            let filter = integration == .messages ? "service type is iMessage and enabled is true" : "enabled is true"
+            let script = "tell application id \"\(integration.bundleIdentifier)\" to count (every account whose \(filter))"
+            let count = try await Self.run("/usr/bin/osascript", ["-e", script])
+            guard let number = Int(count), number > 0 else { throw ToolError("No enabled account found in \(integration.name).") }
+        case .shortcuts:
+            _ = try await call(.listShortcuts, [:])
+        }
+    }
+
+    // MARK: - Helpers
+
+    static func text(_ arguments: JSONValue, _ key: String) throws -> String {
+        guard let value = arguments[key]?.stringValue, !value.isEmpty else { throw ToolError("Pass \(key).") }
+        return value
+    }
+
+    static func paths(_ arguments: JSONValue, key: String = "paths", required: Bool = true) throws -> [String] {
+        let paths = (arguments[key]?.arrayValue ?? []).compactMap(\.stringValue).map(expand)
+        if required, paths.isEmpty { throw ToolError("Pass \(key), a list of absolute paths.") }
+        let missing = paths.filter { !FileManager.default.fileExists(atPath: $0) }
+        guard missing.isEmpty else { throw ToolError("Nothing at \(missing.joined(separator: ", ")).") }
+        return paths
+    }
+
+    static func expand(_ path: String) -> String {
+        URL(fileURLWithPath: (path as NSString).expandingTildeInPath).standardizedFileURL.path
+    }
+
+    /// Where each item lands in `folder`, refusing names already taken there or among the items.
+    static func targets(for paths: [String], in folder: String) throws -> [String] {
+        let targets = paths.map { folder + "/" + ($0 as NSString).lastPathComponent }
+        let taken = targets.filter(FileManager.default.fileExists(atPath:))
+        guard taken.isEmpty else { throw ToolError("Already there, so nothing was changed: \(taken.joined(separator: ", ")).") }
+        guard Set(targets).count == targets.count else { throw ToolError("Two items have the same name, so nothing was changed.") }
+        return targets
+    }
+
+    static func compress(_ paths: [String], to destination: String) async throws {
+        guard destination.hasSuffix(".zip") else { throw ToolError("The destination must end in .zip.") }
+        guard !FileManager.default.fileExists(atPath: destination) else { throw ToolError("\(destination) already exists.") }
+        let staging = FileManager.default.temporaryDirectory.appending(path: "hexpert-zip-\(UUID())")
+        defer { if paths.count > 1 { try? FileManager.default.removeItem(at: staging) } }
+        let root: URL
+        if paths.count == 1, let path = paths.first {
+            root = URL(fileURLWithPath: path)
+        } else {
+            root = staging.appending(path: ((destination as NSString).lastPathComponent as NSString).deletingPathExtension, directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            for (source, target) in zip(paths, try targets(for: paths, in: root.path)) {
+                try await AssistantMCP.checkRequest?()
+                try FileManager.default.copyItem(atPath: source, toPath: target)
+            }
+        }
+        var options = ["-c", "-k", "--norsrc", "--noextattr", "--noacl"]
+        if root.hasDirectoryPath { options.append("--keepParent") }
+        try await AssistantMCP.checkRequest?()
+        _ = try await run("/usr/bin/ditto", options + [root.path, destination])
+    }
+
+    struct FileInfo {
+        let path: String
+        let modified: Date
+        let size: Int
+        let folder: Bool
+
+        var json: JSONValue {
+            ["path": .string(path), "modified": .string(modified.formatted(.iso8601)), "bytes": .number(Double(size)), "folder": .bool(folder)]
+        }
+    }
+
+    static func describe(_ paths: [String]) -> [FileInfo] {
+        paths.compactMap { path in
+            guard let attributes = try? FileManager.default.attributesOfItem(atPath: path) else { return nil }
+            return FileInfo(
+                path: path, modified: attributes[.modificationDate] as? Date ?? .distantPast,
+                size: (attributes[.size] as? NSNumber)?.intValue ?? 0, folder: attributes[.type] as? FileAttributeType == .typeDirectory)
+        }
+        .sorted { $0.modified > $1.modified }
+    }
+
+    static func list(_ names: [String]) -> String {
+        names.count <= 3 ? names.formatted(.list(type: .and)) : "\(names.prefix(2).formatted(.list(type: .and, width: .narrow))) and \(names.count - 2) more"
+    }
+
+    static func contacts(named name: String) async throws -> [JSONValue] {
+        let store = CNContactStore()
+        guard try await store.requestAccess(for: .contacts) else {
+            throw ToolError("Hexpert can't read Contacts. The user can allow it in System Settings › Privacy & Security › Contacts.")
+        }
+        let keys = [CNContactGivenNameKey, CNContactFamilyNameKey, CNContactOrganizationNameKey, CNContactEmailAddressesKey, CNContactPhoneNumbersKey]
+        let found = try store.unifiedContacts(matching: CNContact.predicateForContacts(matchingName: name), keysToFetch: keys as [CNKeyDescriptor])
+        return found.prefix(10).map { contact in
+            [
+                "name": .string([contact.givenName, contact.familyName].filter { !$0.isEmpty }.joined(separator: " ")),
+                "organization": .string(contact.organizationName),
+                "emails": .array(contact.emailAddresses.map { .string($0.value as String) }),
+                "phones": .array(contact.phoneNumbers.map { .string($0.value.stringValue) }),
+            ]
+        }
+    }
+
+    @concurrent static func run(_ executable: String, _ arguments: [String]) async throws -> String {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: executable)
+        process.arguments = arguments
+        let output = Pipe()
+        let errors = Pipe()
+        process.standardOutput = output
+        process.standardError = errors
+        process.standardInput = FileHandle.nullDevice
+        try process.run()
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        let message = String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else {
+            throw ToolError(message.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty ?? "\(executable) failed.")
+        }
+        return String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    // Values arrive as arguments, never as script text, so nothing the agent writes runs as AppleScript.
+    static let mailDraft = """
+        on run argv
+            set recipientCount to (item 3 of argv) as integer
+            tell application "Mail"
+                set draft to make new outgoing message with properties {subject:item 1 of argv, content:(item 2 of argv) & return & return, visible:true}
+                tell draft
+                    repeat with i from 1 to recipientCount
+                        make new to recipient at end of to recipients with properties {address:item (3 + i) of argv}
+                    end repeat
+                    repeat with i from (4 + recipientCount) to (count of argv)
+                        make new attachment with properties {file name:(POSIX file (item i of argv)) as alias} at after the last paragraph
+                    end repeat
+                end tell
+                activate
+            end tell
+        end run
+        """
+
+    static let sendMessage = """
+        on run argv
+            tell application "Messages"
+                set recipient to participant (item 1 of argv) of (1st account whose service type = iMessage)
+                if (item 2 of argv) is not "" then send (item 2 of argv) to recipient
+                repeat with i from 3 to (count of argv)
+                    send (POSIX file (item i of argv)) to recipient
+                end repeat
+            end tell
+        end run
+        """
+}
+
+extension String {
+    fileprivate var nonEmpty: String? { isEmpty ? nil : self }
+}

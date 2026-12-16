@@ -1,0 +1,1334 @@
+import AppKit
+import AVFoundation
+import Foundation
+import HexpertCore
+import Observation
+import os
+
+enum AgentState: Equatable {
+    case off
+    case starting
+    case ready
+    case failed(String)
+}
+
+enum Answer: Equatable {
+    case waiting
+    case streaming(String)
+    case done(String)
+    case abstained
+    case failed(String)
+    case stopped(String)
+}
+
+/// One request and every provider's answer to it.
+struct Card: Identifiable {
+    let id = UUID()
+    let meeting: String
+    let request: Request
+    var answers: [String: Answer]
+    var voice: HistoryEvent.Attempt.Speech?
+    /// Providers in the order their first words arrived.
+    var arrived: [String] = []
+    var latency: [String: Duration] = [:]
+}
+
+enum EngineState: Equatable {
+    case off
+    case starting
+    case downloading(Double)
+    case loading
+    case ready
+    case failed(String)
+}
+
+enum SpeechAction: CaseIterable {
+    case assistant, dictation
+
+    var shortcut: WritableKeyPath<OverlayConfig, TalkKey> {
+        switch self {
+        case .assistant: \.talkKey
+        case .dictation: \.dictationKey
+        }
+    }
+
+    var title: String { self == .assistant ? "Talk to Hexpert" : "Dictate Text" }
+    var stopTitle: String { self == .assistant ? "Stop Talking" : "Stop Dictating" }
+}
+
+enum SpeechState: Equatable {
+    case idle, listening(SpeechAction), transcribing(SpeechAction)
+}
+
+struct SpeechIssue {
+    let message: String
+    var text: String?
+}
+
+enum RecordingPhase {
+    case idle, starting, recording, finishing
+
+    var action: String {
+        switch self {
+        case .idle: "Start Recording"
+        case .starting: "Starting…"
+        case .recording: "Stop Recording"
+        case .finishing: "Saving…"
+        }
+    }
+}
+
+struct Approval: Identifiable {
+    let id = UUID()
+    let request: ApprovalRequest
+    let assistantRequest: UUID?
+}
+
+enum ProbeResult: Equatable {
+    case running
+    case answered(Duration)
+    case failed(String)
+}
+
+@Observable
+final class Coordinator {
+    private(set) var config: OverlayConfig
+    var settingsPage: SettingsPage? = .assistant
+    private(set) var meeting: HexMeeting?
+    private(set) var recordingPhase = RecordingPhase.idle
+    private(set) var recordingIssue: String?
+    private(set) var upcoming: UpcomingMeeting?
+    private(set) var calendarIssue: String?
+    private(set) var agentStates: [String: AgentState] = [:]
+    private(set) var engineState = EngineState.off
+    /// The speech models Hex's engine offers, once it has started.
+    private(set) var speechModels: [HexEngine.Model] = []
+
+    var speechModelName: String {
+        if let model = speechModels.first(where: { $0.id == config.speechModel }) { return model.name }
+        return config.speechModel == HexEngine.defaultModel ? "Parakeet Unified English" : config.speechModel
+    }
+    private(set) var assistantState = AgentState.off
+    private var conversation = AssistantConversation() {
+        didSet { if oldValue.current?.id != assistantRequest?.id { updateStopGesture() } }
+    }
+    var assistantRequest: AssistantConversation.Request? { conversation.current }
+    private(set) var computerIssue: String?
+    private(set) var speech = SpeechState.idle {
+        didSet { updateStopGesture() }
+    }
+    var speechIssue: SpeechIssue?
+    private(set) var approvals: [Approval] = []
+    /// This meeting's requests, oldest first.
+    private(set) var cards: [Card] = []
+    /// Each provider's session options (model, effort), as it last reported them.
+    private(set) var agentOptions: [String: [SessionOption]] = [:]
+    private(set) var probes: [String: ProbeResult] = [:]
+    private(set) var loadingOptions: Set<String> = []
+    private(set) var optionErrors: [String: String] = [:]
+    private(set) var knowledgeDocuments: [UUID: [KnowledgeDocument]] = [:]
+    @ObservationIgnored var configDidChange: (OverlayConfig) -> Void = { _ in }
+    @ObservationIgnored var showOverlay: () -> Void = {}
+
+    @ObservationIgnored private var capture: MeetingCapture?
+    @ObservationIgnored private var recordingTask: Task<Void, Never>?
+    @ObservationIgnored private var meetingListener: MeetingListener?
+    @ObservationIgnored private var pendingMeetingCommand = false
+    @ObservationIgnored private var calendarTask: Task<Void, Never>?
+    @ObservationIgnored private var reminders = MeetingReminders()
+    @ObservationIgnored private let logger = Logger(subsystem: "dev.donnes.hexpert", category: "coordinator")
+    @ObservationIgnored private var environment: [String: String]?
+    @ObservationIgnored private var transcript = RollingTranscript()
+    @ObservationIgnored private var transcriptModified: Date?
+    @ObservationIgnored private var trigger: QuestionTrigger
+    @ObservationIgnored private var sessions: [String: AgentSession] = [:]
+    @ObservationIgnored private var engine: HexEngine?
+    @ObservationIgnored private var assistant: AgentSession?
+    @ObservationIgnored private var assistantStartup: Task<Void, Never>?
+    @ObservationIgnored private var knowledgeLoad: Task<Void, Never>?
+    @ObservationIgnored private var assistantTurn: Task<Void, Never>?
+    @ObservationIgnored private var computer: ComputerUse?
+    @ObservationIgnored private lazy var control = AssistantControl { [weak self] in self?.interrupt() }
+    @ObservationIgnored private let microphone = Microphone()
+    @ObservationIgnored private var speechTask: Task<Void, Never>?
+    @ObservationIgnored private var speechPreview: SpeechPreview?
+    @ObservationIgnored private var microphoneStart = Duration.zero
+    @ObservationIgnored private var speechWindow: Task<ComputerWindow?, Never>?
+    @ObservationIgnored private var dictationTarget: DictationTarget?
+    @ObservationIgnored private var stopWhenListening = false
+    @ObservationIgnored private var approvalListener: ApprovalListener?
+    @ObservationIgnored private var approvalReplies: [UUID: CheckedContinuation<Bool, Never>] = [:]
+    @ObservationIgnored private var turns: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private var sentLines: [String: Set<TranscriptLine.Key>] = [:]
+    /// The instructions each provider is following, so a change mid-meeting goes out with the next request.
+    @ObservationIgnored private var sentInstructions: [String: String] = [:]
+    @ObservationIgnored private var optionsCache = OptionsCache.load()
+    @ObservationIgnored private let history = HistoryLog(folder: ConfigFile.history)
+    @ObservationIgnored private var configModified = ConfigFile.store.modified
+
+    init() {
+        let config = ConfigFile.load()
+        self.config = config
+        self.trigger = QuestionTrigger(myNames: config.myNames)
+        for agent in config.agents {
+            if let cached = optionsCache[agent.id], cached.commandLine == agent.commandLine { agentOptions[agent.id] = cached.options }
+        }
+        refreshKnowledge()
+        refreshStaleOptions()
+    }
+
+    // MARK: - Provider options
+
+    private func refreshStaleOptions() {
+        for agent in config.agents where config.setupComplete && agent.enabled {
+            let cached = optionsCache[agent.id]
+            if cached?.commandLine != agent.commandLine || cached.map({ Date.now.timeIntervalSince($0.fetched) > 86_400 }) == true {
+                loadOptions(agent)
+            }
+        }
+    }
+
+    /// Starts a throwaway session in the background to read the provider's options.
+    private func loadOptions(_ spec: AgentSpec) {
+        let id = spec.id
+        guard config.assistantAgent?.id != id, meeting == nil, loadingOptions.insert(id).inserted else { return }
+        Task {
+            defer { loadingOptions.remove(id) }
+            do {
+                let session = try await makeSession(spec, log: "\(id)-options")
+                defer { Task { await session.stop() } }
+                remember(try await session.start(cwd: ConfigFile.workspace, mcpServers: []), for: spec)
+            } catch {
+                guard config.agents.first(where: { $0.id == id })?.commandLine == spec.commandLine else { return }
+                optionErrors[id] = error.localizedDescription
+                logger.error("\(id, privacy: .public) options failed: \(error.localizedDescription, privacy: .public)")
+            }
+        }
+    }
+
+    private func remember(_ options: [SessionOption], for spec: AgentSpec) {
+        guard config.agents.first(where: { $0.id == spec.id })?.commandLine == spec.commandLine else { return }
+        agentOptions[spec.id] = options
+        optionErrors[spec.id] = nil
+        optionsCache[spec.id] = OptionsCache.Entry(commandLine: spec.commandLine, fetched: .now, options: options)
+        OptionsCache.save(optionsCache)
+    }
+
+    private var hex: Hex { Hex(executable: config.hexPath) }
+
+    func run() async {
+        startApprovals()
+        startMeetingListener()
+        watchCalendar()
+        Task {
+            do { try await MeetingArchive.standard.recoverInterrupted() }
+            catch { recordingIssue = "Couldn't recover a recording. \(error.localizedDescription)" }
+        }
+        if config.setupComplete {
+            startEngine()
+            startAssistant()
+        }
+        var tick = 0
+        while !Task.isCancelled {
+            if tick % 8 == 0 {
+                reloadChangedConfig()
+                if assistantState == .ready, assistantRequest == nil, speech == .idle, meeting == nil,
+                    recordingPhase == .idle,
+                    conversation.needsRefresh(at: .now, computerBytes: computer?.outputBytes ?? 0)
+                {
+                    startAssistant()
+                }
+                await checkMeeting()
+            }
+            if meeting != nil, recordingPhase == .idle { readTranscript() }
+            tick += 1
+            try? await Task.sleep(for: .milliseconds(250))
+        }
+    }
+
+    private func agentEnvironment() async -> [String: String] {
+        if let environment { return environment }
+        let loaded = await ShellEnvironment.forAgents()
+        environment = loaded
+        return loaded
+    }
+
+    func connect(_ agent: RegistryAgent) async throws -> AgentSpec {
+        let environment = await agentEnvironment()
+        let spec = try await agent.prepare(in: ConfigFile.providers, path: environment["PATH"] ?? "")
+        guard !config.agents.contains(where: { $0.id == spec.id }), loadingOptions.insert(spec.id).inserted else {
+            throw AgentError.rpc("\(agent.name) is already in Providers.")
+        }
+        defer { loadingOptions.remove(spec.id) }
+        let session = try await makeSession(spec, log: "\(spec.id)-options")
+        defer { Task { await session.stop() } }
+        let options = try await session.start(cwd: ConfigFile.workspace, mcpServers: [])
+        try Task.checkCancellation()
+        guard !config.agents.contains(where: { $0.id == spec.id }) else {
+            throw AgentError.rpc("\(agent.name) is already in Providers.")
+        }
+        update { $0.agents.append(spec) }
+        remember(options, for: spec)
+        return spec
+    }
+
+    private func makeSession(_ spec: AgentSpec, log: String, tools: [String] = []) async throws -> AgentSession {
+        try AgentSession(
+            spec: spec, environment: await agentEnvironment(), logURL: ConfigFile.logURL(for: log), allowedTools: tools)
+    }
+
+    // MARK: - Settings
+
+    func update(_ change: (inout OverlayConfig) -> Void) {
+        var changed = config
+        change(&changed)
+        guard changed != config else { return }
+        ConfigFile.save(changed)
+        apply(changed)
+    }
+
+    /// Picks up changes other programs, such as the MCP server, made to the config file.
+    private func reloadChangedConfig() {
+        let modified = ConfigFile.store.modified
+        guard modified != configModified else { return }
+        configModified = modified
+        do {
+            let saved = try ConfigFile.store.load()
+            if saved != config { apply(saved) }
+        } catch {
+            logger.error("Couldn't reload the config: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    private func apply(_ changed: OverlayConfig) {
+        let old = config
+        if changed.hideFromSharing != old.hideFromSharing { dismissHighlight() }
+        if changed.talkKey != old.talkKey || changed.dictationKey != old.dictationKey || changed.talkMode != old.talkMode
+            || changed.speechModel != old.speechModel || changed.speechLanguage != old.speechLanguage || changed.microphone != old.microphone {
+            cancelSpeech()
+        }
+        config = changed
+        if !config.meetingsEnabled || !config.setupComplete {
+            stopRecording()
+        }
+        if recordingPhase == .idle, meeting != nil, !followsHex { endMeeting() }
+        if config.meetingsEnabled != old.meetingsEnabled || config.meetingReminders != old.meetingReminders || config.setupComplete != old.setupComplete {
+            watchCalendar()
+        }
+        if config.name != old.name { trigger = QuestionTrigger(myNames: config.myNames) }
+        if config.knowledge != old.knowledge { refreshKnowledge() }
+        applyAgentChanges(from: old)
+        if config.setupComplete, old.setupComplete, recordingPhase == .idle,
+            config.speechModel != old.speechModel || config.speechLanguage != old.speechLanguage {
+            if speech != .idle { cancelSpeech() }
+            reloadSpeechModel()
+        }
+        if !config.setupComplete, old.setupComplete { startAssistant() }
+        if config.setupComplete,
+            !old.setupComplete || config.assistantAgent != old.assistantAgent || config.name != old.name || config.about != old.about
+                || config.facts != old.facts || config.macIntegrations != old.macIntegrations || config.meetingsEnabled != old.meetingsEnabled
+                || config.computerUse != old.computerUse || config.knowledge != old.knowledge
+        {
+            if !old.setupComplete { startEngine() }
+            startAssistant()
+        }
+        configDidChange(config)
+    }
+
+    func updateAgent(_ id: String, _ change: (inout AgentSpec) -> Void) {
+        update { config in
+            guard let index = config.agents.firstIndex(where: { $0.id == id }) else { return }
+            change(&config.agents[index])
+        }
+    }
+
+    private func applyAgentChanges(from previousConfig: OverlayConfig) {
+        let old = previousConfig.agents
+        for previous in old where !config.agents.contains(where: { $0.id == previous.id }) {
+            stopAgent(previous.id)
+            agentOptions[previous.id] = nil
+            probes[previous.id] = nil
+        }
+        for spec in config.agents {
+            let previous = old.first { $0.id == spec.id }
+            if previous != spec { probes[spec.id] = nil }
+            if previous?.commandLine != spec.commandLine { agentOptions[spec.id] = nil }
+            if spec.enabled, config.setupComplete,
+                !previousConfig.setupComplete || previous?.enabled != true || previous?.commandLine != spec.commandLine {
+                loadOptions(spec)
+            }
+        }
+        guard meeting != nil, recordingPhase != .finishing else { return }
+        for spec in config.agents {
+            let previous = old.first { $0.id == spec.id }
+            if !spec.enabled {
+                stopAgent(spec.id)
+            } else if previous?.enabled != true || previous?.commandLine != spec.commandLine || previousConfig.searchMeetings != config.searchMeetings {
+                stopAgent(spec.id)
+                startAgent(spec)
+            } else if previous?.options != spec.options, let session = sessions[spec.id] {
+                for (id, value) in spec.options where previous?.options[id] != value {
+                    Task {
+                        do { try await session.setOption(id, to: value) } catch {
+                            logger.error("\(spec.id, privacy: .public) didn't take \(id, privacy: .public): \(error.localizedDescription, privacy: .public)")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func refreshKnowledge() {
+        knowledgeLoad?.cancel()
+        knowledgeLoad = Task { await loadKnowledge() }
+    }
+
+    private func loadKnowledge() async {
+        let sources = config.knowledge
+        var documents: [UUID: [KnowledgeDocument]] = [:]
+        for source in sources {
+            documents[source.id] = await Knowledge.documents(at: source.path)
+            guard !Task.isCancelled, config.knowledge == sources else { return }
+        }
+        knowledgeDocuments = documents
+    }
+
+    private func primer(searchMeetings: Bool) -> String {
+        let knowledge = config.knowledge.filter(\.enabled).flatMap { knowledgeDocuments[$0.id] ?? [] }
+        return Prompts.primer(
+            name: config.name, about: config.about, knowledge: knowledge, facts: config.facts,
+            instructions: config.allInstructions, searchMeetings: searchMeetings)
+    }
+
+    private var mcpServers: [MCPServer] {
+        guard config.meetingsEnabled, config.searchMeetings else { return [] }
+        if recordingPhase == .idle { return [hex.mcpServer] }
+        guard let executable = Bundle.main.executablePath else { return [] }
+        return [MCPServer(name: "hex", command: executable, args: ["transcripts"])]
+    }
+
+    // MARK: - Engine
+
+    /// Starts Hex's engine and loads the speech model, downloading it the first time.
+    func startEngine() {
+        switch engineState {
+        case .off, .failed: break
+        default: return
+        }
+        if engine != nil { return reloadSpeechModel() }
+        engineState = .starting
+        let started = ContinuousClock.now
+        Task {
+            do {
+                let engine = try await HexEngine(
+                    executable: ConfigFile.engineExecutable, supportFolder: ConfigFile.engineFolder, logURL: ConfigFile.logURL(for: "engine"))
+                self.engine = engine
+                speechModels = (try? await engine.models()) ?? []
+                try await prepare(engine)
+                engineState = .ready
+                logger.info("Engine ready after \(ContinuousClock.now - started, privacy: .public)")
+            } catch {
+                await engine?.stop()
+                engine = nil
+                engineState = .failed(error.localizedDescription)
+                logger.error("Engine failed: \(error.localizedDescription, privacy: .public)")
+            }
+        }
+    }
+
+    /// Loads the chosen model and language, downloading the model the first time.
+    private func prepare(_ engine: HexEngine) async throws {
+        try await engine.prepare(model: config.speechModel, language: config.speechLanguage) { progress in
+            Task { @MainActor in
+                if self.engineState != .ready, self.engine != nil { self.engineState = progress.engineState }
+            }
+        }
+        speechModels = (try? await engine.models()) ?? speechModels
+    }
+
+    /// Switches to the chosen model or language, keeping the engine running.
+    private func reloadSpeechModel() {
+        guard let engine else { return startEngine() }
+        engineState = .starting
+        Task {
+            do {
+                try await prepare(engine)
+                engineState = .ready
+                logger.info("Speech model \(self.config.speechModel, privacy: .public) ready")
+            } catch {
+                engineState = .failed(error.localizedDescription)
+                logger.error("Speech model failed: \(error.localizedDescription, privacy: .public)")
+            }
+        }
+    }
+
+    // MARK: - Assistant
+
+    /// Starts the provider that carries out spoken requests and primes it, so a request costs one prompt.
+    private func startAssistant() {
+        if let request = assistantRequest { stopAssistantRequest(request.id) }
+        assistantTurn = nil
+        connectAssistant()
+    }
+
+    private func connectAssistant() {
+        conversation.resetBudget()
+        control.clear()
+        assistantStartup?.cancel()
+        computer?.stop()
+        computer = nil
+        computerIssue = nil
+        if let assistant { Task { await assistant.stop() } }
+        assistant = nil
+        guard config.setupComplete, let spec = config.assistantAgent else {
+            assistantState = .off
+            return
+        }
+        assistantState = .starting
+        var tools = PermissionPolicy.actionTools(for: config) + (config.meetingsEnabled ? MeetingMCP.controlTools : [])
+        let computerTools = ComputerMCP.toolNames(for: config.computerUse)
+        if !computerTools.isEmpty {
+            do {
+                let apps = config.computerUse.allowedApps
+                computer = try ComputerUse(
+                    config: config, executable: ComputerAccess.helper,
+                    windows: { try await ComputerAccess.windows(in: apps, screenshot: $0) },
+                    approve: { [weak self] request in await self?.requestApproval(request, fromAssistant: true) ?? false })
+                computer?.inputActive = { [weak self] active in self?.control.watchPointer(active) }
+                computer?.highlight = { [weak self] window, frame in
+                    guard let self else { throw CancellationError() }
+                    try control.highlight(window, frame: frame, hideFromSharing: config.hideFromSharing)
+                }
+                tools += computerTools
+            } catch {
+                computerIssue = error.localizedDescription
+            }
+        }
+        if approvalListener == nil { tools = [] }
+        let started = ContinuousClock.now
+        assistantStartup = Task {
+            do {
+                let session = try await makeSession(spec, log: "\(spec.id)-assistant", tools: tools)
+                guard !Task.isCancelled else { return await session.stop() }
+                assistant = session
+                remember(try await session.start(cwd: ConfigFile.workspace, mcpServers: tools.isEmpty ? [] : actionServers), for: spec)
+                await knowledgeLoad?.value
+                guard !Task.isCancelled, assistant === session else { return }
+                let knowledge = config.knowledge.filter(\.enabled).flatMap { knowledgeDocuments[$0.id] ?? [] }
+                let primer = Prompts.assistantPrimer(name: config.name, about: config.about, knowledge: knowledge, facts: config.facts, tools: tools)
+                try await session.prime(primer)
+                guard assistant === session else { return }
+                assistantState = .ready
+                logger.info("Assistant \(spec.id, privacy: .public) ready after \(ContinuousClock.now - started, privacy: .public)")
+            } catch {
+                guard !Task.isCancelled else { return }
+                assistantState = .failed(error.localizedDescription)
+                logger.error("Assistant \(spec.id, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
+            }
+        }
+    }
+
+    private func focusedWindow() -> Task<ComputerWindow?, Never>? {
+        computer == nil ? nil : ComputerAccess.focused(in: config.computerUse.allowedApps)
+    }
+
+    func askAssistant(_ text: String) {
+        askAssistant(text, focused: focusedWindow())
+    }
+
+    private func askAssistant(_ text: String, focused: Task<ComputerWindow?, Never>?, voice: HistoryEvent.Attempt.Speech? = nil) {
+        dismissHighlight()
+        let spec = config.assistantAgent
+        let id = spec?.id ?? "assistant"
+        let log = assistantLog()
+        let card = Card(meeting: log, request: .task(text), answers: [id: .waiting], voice: voice)
+        cards.append(card)
+        record(.request(.init(id: card.id, request: card.request, reasons: [], agents: [id])), meeting: log)
+        guard let spec, assistantState == .ready || assistantState == .starting else {
+            let reason: String =
+                switch assistantState {
+                case .failed(let message): message
+                default: "Turn on a provider in Settings to use the assistant."
+                }
+            return setAnswer(.failed(reason), card: card.id, agent: id)
+        }
+        let asked = ContinuousClock.now
+        let previous = assistantTurn
+        let prior = assistantRequest
+        if let prior {
+            previous?.cancel()
+            endAssistantRequest(prior.id)
+        }
+        let request = conversation.begin(card.id, agent: id, replacing: prior)
+        let date = Date.now
+        let requestID = actionServers.isEmpty ? nil : request.toolID
+        let recovering = assistantState == .starting
+        func bindSession() throws -> AgentSession {
+            guard !Task.isCancelled, assistantRequest?.id == card.id else { throw AgentError.cancelled }
+            if case .failed(let message) = assistantState { throw AgentError.rpc(message) }
+            guard let assistant, assistantState == .ready else { throw AgentError.cancelled }
+            if conversation.allowsTools(request.toolID) { computer?.beginTurn(requestID: request.toolID, focused: focused) }
+            return assistant
+        }
+        assistantTurn = Task {
+            var prompt = Prompts.task(text, at: date, requestID: requestID, interrupted: recovering ? request.lastSubmitted : nil)
+            await previous?.value
+            if assistantState == .starting { await assistantStartup?.value }
+            conversation.start(card.id)
+            do {
+                var session = try bindSession()
+                let updates: AsyncThrowingStream<AgentSession.Update, any Error>
+                do {
+                    updates = try await session.redirect(prompt)
+                } catch is AgentSession.UnsentCorrection {
+                    guard !Task.isCancelled, assistant === session else { throw AgentError.cancelled }
+                    connectAssistant()
+                    await assistantStartup?.value
+                    session = try bindSession()
+                    prompt = Prompts.task(text, at: date, requestID: requestID, interrupted: request.lastSubmitted)
+                    updates = try await session.prompt(prompt)
+                }
+                conversation.submitted(text, for: card.id)
+                await stream(prompt, to: session, card: card, agent: id, asked: asked, assistantUpdates: updates)
+            } catch {
+                let answer: Answer
+                if Task.isCancelled { answer = .stopped("") }
+                else if case AgentError.cancelled = error { answer = .stopped("") }
+                else { answer = .failed(error.localizedDescription) }
+                finish(answer, card: card, agent: id, prompt: prompt, options: spec.options, text: "", firstWords: nil, asked: asked)
+            }
+            endAssistantRequest(card.id)
+            if assistantState == .ready, let session = assistant, await session.hasStopped, assistant === session, !Task.isCancelled {
+                connectAssistant()
+            }
+        }
+    }
+
+    func stopAssistantRequest(_ id: UUID) {
+        guard let request = assistantRequest, request.id == id else { return }
+        control.clear()
+        let previous = assistantTurn
+        previous?.cancel()
+        if !request.started || assistantState == .starting { setAnswer(.stopped(""), card: id, agent: request.agent) }
+        endAssistantRequest(id)
+        guard assistantState == .ready, let session = assistant else { return }
+        assistantTurn = Task {
+            let reusable = await session.cancelTurn()
+            await previous?.value
+            if !reusable, assistant === session {
+                connectAssistant()
+                await assistantStartup?.value
+            }
+        }
+    }
+
+    private func updateStopGesture() {
+        control.listen(assistantRequest != nil || speech != .idle)
+    }
+
+    func interrupt() {
+        control.clear()
+        if let request = assistantRequest { stopAssistantRequest(request.id) }
+        if speech != .idle { cancelSpeech() }
+    }
+
+    func dismissHighlight() {
+        control.dismissHighlight()
+    }
+
+    private func endAssistantRequest(_ id: UUID) {
+        guard assistantRequest?.id == id else { return }
+        suspendAssistantTools()
+        conversation.finish(id, at: .now)
+    }
+
+    private func suspendAssistantTools() {
+        guard let id = assistantRequest?.id else { return }
+        conversation.suspend()
+        computer?.endTurn()
+        for approval in approvals where approval.assistantRequest == id { answer(approval.id, approved: false) }
+    }
+
+    /// The local MCP servers available to the assistant.
+    private var actionServers: [MCPServer] {
+        guard let executable = Bundle.main.executablePath, let approvalListener else { return [] }
+        let env = [ApprovalListener.environmentKey: approvalListener.path]
+        var servers: [MCPServer] = []
+        if !PermissionPolicy.actionTools(for: config).isEmpty {
+            servers.append(MCPServer(name: "hexpert-actions", command: executable, args: ["actions"], env: env))
+        }
+        if let computer {
+            let environment = computer.environment.merging(env) { _, value in value }
+            servers.append(MCPServer(name: ComputerMCP.serverName, command: executable, args: ["computer"], env: environment))
+        }
+        if config.meetingsEnabled {
+            servers.append(MCPServer(name: "hexpert-meetings", command: executable, args: ["meeting-actions"], env: env))
+        }
+        return servers
+    }
+
+    private func startApprovals() {
+        let path = FileManager.default.temporaryDirectory.appending(path: "hexpert-\(getpid()).sock").path
+        do {
+            approvalListener = try ApprovalListener(path: path, isActive: { [weak self] id in
+                await self?.conversation.allowsTools(id) ?? false
+            }) { [weak self] request in
+                await self?.requestApproval(request, fromAssistant: true) ?? false
+            }
+        } catch {
+            logger.error("Approvals unavailable: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    /// Shows the request in the overlay and waits for the user, declining after two minutes without an answer.
+    private func requestApproval(_ request: ApprovalRequest, fromAssistant: Bool) async -> Bool {
+        if fromAssistant, !conversation.allowsTools(request.requestID) { return false }
+        let approval = Approval(request: request, assistantRequest: fromAssistant ? assistantRequest?.id : nil)
+        approvals.append(approval)
+        showOverlay()
+        Task {
+            try? await Task.sleep(for: .seconds(120))
+            answer(approval.id, approved: false)
+        }
+        let approved = await withCheckedContinuation { approvalReplies[approval.id] = $0 }
+        return approved && (!fromAssistant || conversation.allowsTools(request.requestID))
+    }
+
+    func answer(_ id: UUID, approved: Bool) {
+        approvals.removeAll { $0.id == id }
+        approvalReplies.removeValue(forKey: id)?.resume(returning: approved)
+    }
+
+    /// The history file for today's assistant requests, written with its title the first time.
+    private func assistantLog() -> String {
+        let id = "assistant-\(Date.now.formatted(.iso8601.year().month().day()))"
+        if !FileManager.default.fileExists(atPath: history.url(forMeeting: id).path) {
+            record(.meeting(.init(title: "Assistant", startedAt: Calendar.current.startOfDay(for: .now))), meeting: id)
+        }
+        return id
+    }
+
+    // MARK: - Speech
+
+    func toggleSpeech(_ action: SpeechAction) {
+        if speech == .idle { startSpeech(action) } else { finishSpeech(action) }
+    }
+
+    func startSpeech(_ action: SpeechAction) {
+        guard speech == .idle else { return }
+        let pressed = ContinuousClock.now
+        speechIssue = nil
+        showOverlay()
+        guard engineState == .ready else {
+            speechIssue = SpeechIssue(message: "The speech model isn’t ready. Check Settings › Speech.")
+            return
+        }
+        do {
+            dictationTarget = action == .dictation ? try DictationTarget() : nil
+        } catch {
+            speechIssue = SpeechIssue(message: error.localizedDescription)
+            return
+        }
+        if action == .assistant {
+            dismissHighlight()
+            suspendAssistantTools()
+            speechWindow = focusedWindow()
+        }
+        speech = .listening(action)
+        stopWhenListening = false
+        speechTask = Task {
+            do {
+                guard !Task.isCancelled else { return }
+                let granted = await AVCaptureDevice.requestAccess(for: .audio)
+                guard !Task.isCancelled else { return }
+                guard granted else {
+                    throw HexEngineError(message: "Hexpert can't use the microphone. Allow it in System Settings › Privacy & Security › Microphone.")
+                }
+                try microphone.start(deviceID: config.microphone)
+                microphoneStart = .now - pressed
+            } catch {
+                cancelSpeech()
+                speechIssue = SpeechIssue(message: error.localizedDescription)
+                return
+            }
+            if stopWhenListening { return finishSpeech(action) }
+            guard action == .assistant, let engine else { return }
+            let model = config.speechModel
+            let language = config.speechLanguage
+            while speechPreview == nil, recordingPhase == .idle, meeting == nil {
+                do { try await Task.sleep(for: .milliseconds(80)) } catch { return }
+                guard !Task.isCancelled, recordingPhase == .idle, meeting == nil else { return }
+                speechPreview = SpeechPreview(samples: microphone.samples) { samples in
+                    try await engine.transcribe(samples: samples, model: model, language: language)
+                }
+            }
+        }
+    }
+
+    func finishSpeech(_ action: SpeechAction) {
+        guard speech == .listening(action) else { return }
+        guard microphone.isRunning else {
+            stopWhenListening = true
+            return
+        }
+        let released = ContinuousClock.now
+        speechTask?.cancel()
+        let samples = microphone.stop()
+        let preview = speechPreview
+        speechPreview = nil
+        let target = dictationTarget
+        let focused = speechWindow
+        dictationTarget = nil
+        speechWindow = nil
+        speech = .transcribing(action)
+        speechTask = Task {
+            defer {
+                preview?.cancel()
+                if !Task.isCancelled {
+                    speech = .idle
+                    stopSuspendedRequest()
+                }
+            }
+            guard !Task.isCancelled, samples.count > WAV.sampleRate / 4 else { return }
+            guard let engine, engineState == .ready else {
+                speechIssue = SpeechIssue(message: "The speech model isn’t ready. Check Settings › Speech.")
+                return
+            }
+            do {
+                let model = config.speechModel
+                let language = config.speechLanguage
+                let draft = await preview?.result(for: samples)
+                guard !Task.isCancelled else { return }
+                let text: String
+                if let draft { text = draft }
+                else { text = try await engine.transcribe(samples: samples, model: model, language: language) }
+                guard !Task.isCancelled, !text.isEmpty else { return }
+                let elapsed = ContinuousClock.now - released
+                logger.info("Transcribed \(Double(samples.count) / Double(WAV.sampleRate), privacy: .public)s of speech in \(elapsed, privacy: .public)")
+                switch action {
+                case .assistant:
+                    askAssistant(text, focused: focused, voice: .init(
+                        model: model, language: language, microphoneStart: microphoneStart, releaseToText: elapsed, reusedPreview: draft != nil))
+                case .dictation:
+                    do {
+                        guard let target else { throw HexEngineError(message: "The text field is no longer available.") }
+                        try await target.insert(text)
+                    } catch {
+                        guard !Task.isCancelled else { return }
+                        speechIssue = SpeechIssue(message: error.localizedDescription, text: text)
+                    }
+                }
+            } catch {
+                if !Task.isCancelled { speechIssue = SpeechIssue(message: error.localizedDescription) }
+            }
+        }
+    }
+
+    func cancelSpeech() {
+        speechTask?.cancel()
+        speechTask = nil
+        speechPreview?.cancel()
+        speechPreview = nil
+        speechWindow?.cancel()
+        speechWindow = nil
+        _ = microphone.stop()
+        dictationTarget = nil
+        speech = .idle
+        stopSuspendedRequest()
+    }
+
+    private func stopSuspendedRequest() {
+        if let request = assistantRequest, request.suspended { stopAssistantRequest(request.id) }
+    }
+
+    // MARK: - Meeting
+
+    private var followsHex: Bool {
+        config.setupComplete && config.meetingsEnabled && config.followHexMeetings && recordingPhase == .idle
+            && FileManager.default.isExecutableFile(atPath: config.hexPath)
+    }
+
+    private func checkMeeting() async {
+        guard followsHex else {
+            if recordingPhase == .idle, meeting != nil { endMeeting() }
+            return
+        }
+        let source = hex
+        let current: HexMeeting?
+        do {
+            current = try await source.recordingMeeting()
+        } catch {
+            logger.error("Couldn't ask Hex for meetings: \(error.localizedDescription, privacy: .public)")
+            return
+        }
+        guard followsHex, source.executable == config.hexPath, current?.id != meeting?.id else { return }
+        if meeting != nil { endMeeting() }
+        guard let current else { return }
+        startMeeting(current, transcriptURL: source.transcriptURL(for: current))
+    }
+
+    private func startMeeting(_ meeting: HexMeeting, transcriptURL: URL) {
+        logger.info("Meeting started: \(meeting.id, privacy: .public)")
+        self.meeting = meeting
+        upcoming = nil
+        transcript = RollingTranscript()
+        transcriptModified = nil
+        trigger = QuestionTrigger(myNames: config.myNames)
+        cards.removeAll { $0.id != assistantRequest?.id }
+        record(
+            .meeting(.init(title: meeting.title, startedAt: meeting.startedAt, transcript: transcriptURL)),
+            meeting: meeting.id)
+        let knowledge = Task { await loadKnowledge() }
+        for spec in config.agents where spec.enabled { startAgent(spec, knowledge: knowledge) }
+    }
+
+    private func endMeeting() {
+        logger.info("Meeting ended")
+        meeting = nil
+        for id in Set(sessions.keys).union(turns.keys) { stopAgent(id) }
+    }
+
+    private func readTranscript() {
+        guard let meeting else { return }
+        let url = hex.transcriptURL(for: meeting)
+        let modified = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date
+        guard let modified, modified != transcriptModified,
+            let contents = try? String(contentsOf: url, encoding: .utf8)
+        else { return }
+        transcriptModified = modified
+        let newLines = transcript.update(with: contents)
+        detectQuestion(in: newLines)
+    }
+
+    private func detectQuestion(in newLines: [TranscriptLine]) {
+        guard !newLines.isEmpty, config.autoSuggest, recordingPhase != .finishing else { return }
+        if let question = trigger.evaluate(transcript: transcript.cleaned, newLines: newLines, now: .now) {
+            logger.info("Question (\(question.reasons.joined(separator: ","), privacy: .public)): \(question.question, privacy: .private)")
+            ask(.question(question.question), reasons: question.reasons)
+        }
+    }
+
+    // MARK: - Asking
+
+    func ask(_ request: Request, reasons: [String] = []) {
+        guard let meeting, config.meetingsEnabled, recordingPhase != .finishing else { return }
+        let ready = config.agents.filter { agentStates[$0.id] == .ready }
+        guard !ready.isEmpty else { return }
+        let card = Card(
+            meeting: meeting.id, request: request, answers: Dictionary(uniqueKeysWithValues: ready.map { ($0.id, Answer.waiting) }))
+        cards.append(card)
+        record(.request(.init(id: card.id, request: request, reasons: reasons, agents: ready.map(\.id))), meeting: meeting.id)
+
+        let lines = transcript.cleaned
+        let asked = ContinuousClock.now
+        for spec in ready {
+            guard let session = sessions[spec.id] else { continue }
+            let unsent = lines.filter { !(sentLines[spec.id]?.contains($0.key) ?? false) }
+            sentLines[spec.id, default: []].formUnion(unsent.map(\.key))
+            let instructions = config.allInstructions
+            let changed = sentInstructions[spec.id] == instructions ? nil : instructions
+            sentInstructions[spec.id] = instructions
+            let prompt = Prompts.ask(name: config.name, newLines: unsent, request: request, instructions: changed)
+            let previous = turns[spec.id]
+            turns[spec.id] = Task {
+                await session.cancelTurn()
+                await previous?.value
+                await stream(prompt, to: session, card: card, agent: spec.id, asked: asked)
+            }
+        }
+    }
+
+    private func stream(
+        _ prompt: String, to session: AgentSession, card: Card, agent: String, asked: ContinuousClock.Instant,
+        assistantUpdates: AsyncThrowingStream<AgentSession.Update, any Error>? = nil
+    ) async {
+        var text = ""
+        var firstWords: Duration?
+        var firstActivity: Duration?
+        let answer: Answer
+        let options = await session.optionValues
+        do {
+            let updates = if let assistantUpdates { assistantUpdates } else { try await session.prompt(prompt) }
+            for try await update in updates {
+                try Task.checkCancellation()
+                if firstActivity == nil { firstActivity = .now - asked }
+                switch update {
+                case .activity(let label):
+                    if assistantUpdates != nil { conversation.showActivity(label, for: card.id) }
+                case .text(let chunk):
+                    if firstWords == nil {
+                        let latency = ContinuousClock.now - asked
+                        firstWords = latency
+                        arrived(card: card.id, agent: agent, after: latency)
+                    }
+                    text += chunk
+                    setAnswer(.streaming(text), card: card.id, agent: agent)
+                }
+            }
+            let final = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            answer =
+                if Task.isCancelled || !isCurrent(session) { .stopped(text) }
+                else if final.isEmpty || final == Prompts.abstain || final == "…" { .abstained }
+                else { .done(final) }
+        } catch AgentError.cancelled {
+            answer = .stopped(text)
+        } catch {
+            answer = Task.isCancelled || !isCurrent(session) ? .stopped(text) : .failed(error.localizedDescription)
+        }
+        finish(answer, card: card, agent: agent, prompt: prompt, options: options, text: text, firstWords: firstWords, asked: asked, firstActivity: firstActivity)
+    }
+
+    private func finish(
+        _ answer: Answer, card: Card, agent: String, prompt: String, options: [String: String], text: String,
+        firstWords: Duration?, asked: ContinuousClock.Instant, firstActivity: Duration? = nil
+    ) {
+        setAnswer(answer, card: card.id, agent: agent)
+
+        let (outcome, failure): (HistoryEvent.Attempt.Outcome, String?) =
+            switch answer {
+            case .done, .streaming, .waiting: (.answered, nil)
+            case .abstained: (.abstained, nil)
+            case .failed(let message): (.failed, message)
+            case .stopped: (.stopped, nil)
+            }
+        record(
+            .attempt(
+                .init(
+                    request: card.id, agent: agent, options: options, prompt: prompt, outcome: outcome, text: text,
+                    error: failure, firstWords: firstWords, duration: .now - asked, speech: card.voice, firstActivity: firstActivity)),
+            meeting: card.meeting)
+    }
+
+    private func isCurrent(_ session: AgentSession) -> Bool {
+        assistant === session || sessions.values.contains { $0 === session }
+    }
+
+    private func arrived(card id: UUID, agent: String, after latency: Duration) {
+        logger.info("\(agent, privacy: .public) first words after \(latency, privacy: .public)")
+        guard let index = cards.firstIndex(where: { $0.id == id }) else { return }
+        cards[index].arrived.append(agent)
+        cards[index].latency[agent] = latency
+    }
+
+    private func setAnswer(_ answer: Answer, card id: UUID, agent: String) {
+        guard let index = cards.firstIndex(where: { $0.id == id }) else { return }
+        cards[index].answers[agent] = answer
+    }
+
+    private func record(_ event: HistoryEvent, meeting: String) {
+        do {
+            try history.append(event, meeting: meeting)
+        } catch {
+            logger.error("Couldn't save history for \(meeting, privacy: .public): \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    // MARK: - Agents
+
+    private func startAgent(_ spec: AgentSpec, knowledge: Task<Void, Never>? = nil) {
+        agentStates[spec.id] = .starting
+        sentLines[spec.id] = []
+        let mcpServers = self.mcpServers
+        let meetingID = meeting?.id
+        let started = ContinuousClock.now
+        turns[spec.id] = Task {
+            do {
+                let session = try await makeSession(spec, log: spec.id, tools: mcpServers.isEmpty ? [] : PermissionPolicy.hexTools)
+                guard !Task.isCancelled else { return await session.stop() }
+                sessions[spec.id] = session
+                remember(try await session.start(cwd: ConfigFile.workspace, mcpServers: mcpServers), for: spec)
+                await knowledge?.value
+                guard sessions[spec.id] === session else { return }
+                sentInstructions[spec.id] = config.allInstructions
+                let primer = self.primer(searchMeetings: !mcpServers.isEmpty)
+                try await session.prime(primer)
+                guard sessions[spec.id] === session else { return }
+                agentStates[spec.id] = .ready
+                if let meetingID { record(.session(.init(agent: spec, primer: primer)), meeting: meetingID) }
+                logger.info("\(spec.id, privacy: .public) ready after \(ContinuousClock.now - started, privacy: .public)")
+            } catch {
+                guard !Task.isCancelled else { return }
+                agentStates[spec.id] = .failed(error.localizedDescription)
+                logger.error("\(spec.id, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
+            }
+        }
+    }
+
+    private func stopAgent(_ id: String) {
+        turns.removeValue(forKey: id)?.cancel()
+        if let session = sessions.removeValue(forKey: id) {
+            Task { await session.stop() }
+        }
+        agentStates[id] = .off
+    }
+
+    /// Times a one-word answer from a fresh session.
+    func test(_ id: String) {
+        guard let spec = config.agents.first(where: { $0.id == id }), probes[id] != .running else { return }
+        probes[id] = .running
+        Task {
+            do {
+                let session = try await makeSession(spec, log: "\(id)-test")
+                defer { Task { await session.stop() } }
+                remember(try await session.start(cwd: ConfigFile.workspace, mcpServers: []), for: spec)
+                let latency = try await session.testConnection()
+                guard config.agents.contains(spec) else { return }
+                probes[id] = .answered(latency)
+            } catch {
+                guard config.agents.contains(spec) else { return }
+                probes[id] = .failed(error.localizedDescription)
+            }
+        }
+    }
+
+    func shutdown() {
+        control.clear()
+        control.listen(false)
+        knowledgeLoad?.cancel()
+        calendarTask?.cancel()
+        meetingListener?.stop()
+        assistantStartup?.cancel()
+        if let request = assistantRequest { stopAssistantRequest(request.id) }
+        computer?.stop()
+        for approval in approvals { answer(approval.id, approved: false) }
+        cancelSpeech()
+        for id in Array(sessions.keys) { stopAgent(id) }
+        if let assistant { Task { await assistant.stop() } }
+        assistant = nil
+        if let engine { Task { await engine.stop() } }
+        approvalListener?.stop()
+    }
+}
+
+extension Coordinator {
+    var canToggleRecording: Bool {
+        config.setupComplete && config.meetingsEnabled
+            && (recordingPhase == .recording || (recordingPhase == .idle && meeting == nil))
+    }
+
+    func toggleRecording() {
+        if recordingPhase == .recording { return stopRecording() }
+        guard canToggleRecording else { return }
+        Task { _ = try? await startRecording(title: "") }
+    }
+
+    func clearRecordingIssue() { recordingIssue = nil }
+
+    private func startRecording(title: String) async throws -> MeetingRecording {
+        reloadChangedConfig()
+        guard recordingPhase == .idle, meeting == nil, config.meetingsEnabled, config.setupComplete else {
+            throw HexEngineError(message: "Hexpert isn't available to start another meeting.")
+        }
+        showOverlay()
+        recordingPhase = .starting
+        recordingIssue = nil
+        upcoming = nil
+        let source = MeetingCapture()
+        capture = source
+        let model = config.speechModel
+        let language = config.speechLanguage
+        do {
+            guard let engine, engineState == .ready else {
+                throw HexEngineError(message: "The speech model isn't ready. Check Settings › Speech.")
+            }
+            guard await AVCaptureDevice.requestAccess(for: .audio) else {
+                throw HexEngineError(message: "Allow Hexpert to use the microphone in System Settings › Privacy & Security.")
+            }
+            guard capture === source else { throw CancellationError() }
+            let audio = try await source.start(microphone: config.microphone)
+            guard capture === source else { throw CancellationError() }
+            let info = MeetingRecording(title: title)
+            let archive = MeetingArchive.standard
+            let recorder = try MeetingRecorder(archive: archive, recording: info)
+            recordingPhase = .recording
+            startMeeting(info.meeting, transcriptURL: archive.transcriptURL(info.id))
+            recordingTask = Task {
+                do {
+                    let saved = try await recorder.record(
+                        audio, transcribe: { wav in
+                            try await engine.transcribe(wav, model: model, language: language, timeout: 12)
+                        },
+                        onLine: { line in await self.receive(line, for: info.id) },
+                        onWarning: { message in await self.recordingWarning(message) },
+                        onCaptureFailure: { message in
+                            await source.stop()
+                            await self.captureFailed(message)
+                        })
+                    if let message = saved.issue { recordingIssue = message }
+                } catch {
+                    await source.stop()
+                    recordingIssue = "Couldn't finish saving the meeting. \(error.localizedDescription)"
+                }
+                endMeeting()
+                capture = nil
+                recordingTask = nil
+                recordingPhase = .idle
+                if model != config.speechModel || language != config.speechLanguage { reloadSpeechModel() }
+            }
+            return info
+        } catch {
+            await source.stop()
+            if capture === source {
+                recordingIssue = error.localizedDescription
+                recordingPhase = .idle
+                capture = nil
+                if model != config.speechModel || language != config.speechLanguage { reloadSpeechModel() }
+            }
+            throw error
+        }
+    }
+
+    private func receive(_ line: TranscriptLine, for id: UUID) {
+        guard meeting?.id == id.uuidString else { return }
+        transcript.append(line)
+        detectQuestion(in: [line])
+    }
+
+    private func recordingWarning(_ message: String) {
+        recordingIssue = message
+    }
+
+    private func captureFailed(_ message: String) {
+        recordingPhase = .finishing
+        recordingIssue = message
+        showOverlay()
+    }
+
+    func stopRecording(reason: String? = nil) {
+        guard let capture, recordingPhase == .recording || recordingPhase == .starting else { return }
+        if recordingPhase == .starting {
+            self.capture = nil
+            recordingPhase = .idle
+        } else {
+            recordingPhase = .finishing
+        }
+        Task { await capture.stop(error: reason) }
+    }
+
+    func finishRecordingBeforeQuit() async {
+        stopRecording()
+        guard let task = recordingTask else { return }
+        let timeout = Task {
+            try await Task.sleep(for: .seconds(8))
+            task.cancel()
+        }
+        await task.value
+        timeout.cancel()
+    }
+
+    private func startMeetingListener() {
+        do {
+            meetingListener = try MeetingListener(store: ConfigFile.store) { [weak self] command in
+                guard let self else { throw HexEngineError(message: "Hexpert quit.") }
+                return try await self.handle(command)
+            }
+        } catch {
+            logger.error("Meeting controls unavailable: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    private func handle(_ command: MeetingCommand) async throws -> JSONValue {
+        reloadChangedConfig()
+        guard config.meetingsEnabled, config.setupComplete else { throw HexEngineError(message: "Meetings are off or setup is incomplete.") }
+        switch command {
+        case .status:
+            let state: String = switch recordingPhase {
+            case .idle: meeting == nil ? "idle" : "following"
+            case .starting: "starting"
+            case .recording: "recording"
+            case .finishing: "finishing"
+            }
+            return [
+                "state": .string(state), "id": meeting.map { .string($0.id) } ?? .null,
+                "title": meeting.map { .string($0.title) } ?? .null, "issue": recordingIssue.map(JSONValue.string) ?? .null,
+            ]
+        case .record(let title, let fromAssistant, let requestID):
+            guard canToggleRecording, recordingPhase == .idle else { throw HexEngineError(message: "A meeting is already in progress.") }
+            let name = title.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            let subject = name.isEmpty ? "this meeting" : "“\(name.prefix(100))”"
+            try await confirmRecordingChange(
+                "Record \(subject) with your microphone and Mac audio?", verb: "Record", fromAssistant: fromAssistant == true, requestID: requestID)
+            return try await startRecording(title: name).summary
+        case .stop(let id, let fromAssistant, let requestID):
+            guard recordingPhase == .recording, let active = meeting, id == nil || id?.uuidString == active.id else {
+                throw HexEngineError(message: "No matching Hexpert recording is running.")
+            }
+            try await confirmRecordingChange(
+                "Stop recording “\(active.title.prefix(100))”?", verb: "Stop Recording", fromAssistant: fromAssistant == true, requestID: requestID)
+            guard recordingPhase == .recording, meeting?.id == active.id else {
+                throw HexEngineError(message: "The recording has already ended.")
+            }
+            stopRecording()
+            await recordingTask?.value
+            return ["state": "stopped", "id": .string(active.id), "issue": recordingIssue.map(JSONValue.string) ?? .null]
+        }
+    }
+
+    private func confirmRecordingChange(_ summary: String, verb: String, fromAssistant: Bool, requestID: String?) async throws {
+        guard !pendingMeetingCommand else { throw HexEngineError(message: "A recording request is already waiting for approval.") }
+        pendingMeetingCommand = true
+        defer { pendingMeetingCommand = false }
+        guard await requestApproval(ApprovalRequest(summary: summary, verb: verb, requestID: requestID), fromAssistant: fromAssistant) else {
+            throw HexEngineError(message: "Recording request declined.")
+        }
+    }
+
+    private func watchCalendar() {
+        calendarTask?.cancel()
+        calendarIssue = nil
+        upcoming = nil
+        guard config.setupComplete, config.meetingsEnabled, config.meetingReminders else { return }
+        calendarTask = Task {
+            let calendar = MeetingCalendar()
+            while !Task.isCancelled {
+                do {
+                    let events = try await calendar.events(at: .now)
+                    try Task.checkCancellation()
+                    calendarIssue = nil
+                    for _ in 0..<10 {
+                        updateReminders(events, at: .now)
+                        try await Task.sleep(for: .seconds(1))
+                    }
+                } catch is CancellationError {
+                    return
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    upcoming = nil
+                    calendarIssue = error.localizedDescription
+                    try? await Task.sleep(for: .seconds(15))
+                }
+            }
+        }
+    }
+
+    func updateReminders(_ meetings: [UpcomingMeeting], at now: Date) {
+        guard config.meetingsEnabled, config.meetingReminders, recordingPhase == .idle, meeting == nil else { return }
+        let next = reminders.next(in: meetings, at: now)
+        if let next, upcoming?.id != next.id { showOverlay() }
+        if next != upcoming { upcoming = next }
+    }
+
+    func dismissReminder() {
+        if let upcoming { reminders.dismiss(upcoming) }
+        upcoming = nil
+    }
+
+    func join(_ call: UpcomingMeeting, record: Bool) {
+        guard call == upcoming, call.isDue(at: .now), config.meetingsEnabled, config.meetingReminders else { return }
+        guard NSWorkspace.shared.open(call.url) else {
+            recordingIssue = "Couldn't open the \(call.provider) link."
+            return
+        }
+        dismissReminder()
+        if record { Task { _ = try? await startRecording(title: call.title) } }
+    }
+}
+
+extension HexEngine.Progress {
+    fileprivate var engineState: EngineState {
+        switch self {
+        case .downloading(let fraction): .downloading(fraction)
+        case .verifying, .loading: .loading
+        }
+    }
+}
