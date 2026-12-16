@@ -240,6 +240,7 @@ mod tests {
             computer_use_allowed: true,
             recording_active: false,
             meetings_enabled: true,
+            ..Default::default()
         }
     }
 
@@ -433,6 +434,7 @@ mod tests {
             computer_use_allowed: false,
             recording_active: false,
             meetings_enabled: true,
+            ..Default::default()
         };
         let selected = systemone::select_candidate_apps(&r, 24);
         assert_eq!(selected.len(), 24);
@@ -594,10 +596,8 @@ mod tests {
         let (app, desktop) = rules::speculate(&DecideRequest {
             text: "open t3 code and type in the opened".into(),
             apps: apps.clone(),
-            focused_app: None,
             computer_use_allowed: true,
-            recording_active: false,
-            meetings_enabled: false,
+            ..Default::default()
         });
         assert_eq!(app.as_ref().map(|a| a.id.as_str()), Some("com.t3tools.t3code"));
         assert!(desktop);
@@ -606,10 +606,8 @@ mod tests {
         let (neg_app, neg_desktop) = rules::speculate(&DecideRequest {
             text: "don't open t3 code".into(),
             apps: apps.clone(),
-            focused_app: None,
             computer_use_allowed: true,
-            recording_active: false,
-            meetings_enabled: false,
+            ..Default::default()
         });
         assert_eq!(neg_app, None);
         assert!(!neg_desktop);
@@ -617,12 +615,148 @@ mod tests {
         let (quit_app, quit_desktop) = rules::speculate(&DecideRequest {
             text: "stop opencode".into(),
             apps,
-            focused_app: None,
             computer_use_allowed: true,
-            recording_active: false,
-            meetings_enabled: false,
+            ..Default::default()
         });
         assert_eq!(quit_app, None);
         assert!(!quit_desktop);
+    }
+
+    #[test]
+    fn simulates_continuous_listening_interrupts_chatter_and_commands() {
+        let mut apps = sample_apps();
+        apps.push(AppInfo {
+            id: "com.microsoft.VSCode".into(),
+            name: "Visual Studio Code".into(),
+            running: true,
+            background: false,
+        });
+        apps.push(AppInfo {
+            id: "com.apple.Safari".into(),
+            name: "Safari".into(),
+            running: false,
+            background: false,
+        });
+
+        let cont = |text: &str, busy: bool, recent: bool| DecideRequest {
+            text: text.into(),
+            apps: apps.clone(),
+            focused_app: Some("T3 Code (Nightly)".into()),
+            computer_use_allowed: true,
+            recording_active: false,
+            meetings_enabled: false,
+            continuous_mode: true,
+            assistant_busy: busy,
+            recent_assistant_reply: recent,
+        };
+
+        // 1. Mid-action stop interrupts Codex/Computer Use without ending listening.
+        for stop_phrase in [
+            "stop",
+            "stop doing that",
+            "oh stop",
+            "cancel that",
+            "hold on",
+            "wait",
+            "never mind",
+            "para com isso",
+            "cancela",
+        ] {
+            assert_eq!(
+                rules::decide(&cont(stop_phrase, true, false)),
+                Some(Action::StopAction),
+                "expected StopAction while busy for: {stop_phrase}"
+            );
+            // When nothing is running, stop/hold on is silently ignored.
+            assert_eq!(
+                rules::decide(&cont(stop_phrase, false, false)),
+                Some(Action::Ignore),
+                "expected Ignore while idle for: {stop_phrase}"
+            );
+        }
+
+        // 2. Compound interrupt + replacement command ("oh stop, close code", "hold on, open Safari").
+        assert_eq!(
+            rules::decide(&cont("oh stop, close opencode", true, false)),
+            Some(Action::QuitApp {
+                app_id: "ai.opencode.desktop".into(),
+                app_name: "OpenCode".into(),
+                force: false,
+            })
+        );
+        assert_eq!(
+            rules::decide(&cont("wait, never mind, open Safari", true, false)),
+            Some(Action::OpenApp {
+                app_id: "com.apple.Safari".into(),
+                app_name: "Safari".into(),
+            })
+        );
+        assert_eq!(
+            rules::decide(&cont("hold on, close vs code", true, false)),
+            Some(Action::QuitApp {
+                app_id: "com.microsoft.VSCode".into(),
+                app_name: "Visual Studio Code".into(),
+                force: false,
+            })
+        );
+
+        // 3. Bystander chatter, talking to wife/coworkers, filler, and broken fragments MUST be ignored!
+        for chatter in [
+            "Um yeah, I'll be the record and",
+            "Hey babe, what's for dinner tonight?",
+            "Honey did you grab the keys?",
+            "Yeah bro I'm almost done give me a minute",
+            "Tell her I'll be right there",
+            "How was your day?",
+            "Did you see the game last night?",
+            "This coffee is getting cold",
+            "Um",
+            "Yeah okay cool",
+            "One second",
+            "Let me see",
+            "Haha no way",
+            "Sorry I was talking to my wife",
+            "Amor o que tem pra jantar",
+        ] {
+            assert_eq!(
+                rules::decide(&cont(chatter, false, false)),
+                Some(Action::Ignore),
+                "expected Ignore for idle chatter: {chatter}"
+            );
+            assert_eq!(
+                rules::decide(&cont(chatter, true, false)),
+                Some(Action::Ignore),
+                "expected Ignore for chatter while Codex is working: {chatter}"
+            );
+        }
+
+        // 4. Real commands & assistant tasks STILL route cleanly in continuous mode!
+        assert_eq!(
+            rules::decide(&cont("Open Slack", false, false)),
+            Some(Action::OpenApp {
+                app_id: "com.tinyspeck.slackmacgap".into(),
+                app_name: "Slack".into(),
+            })
+        );
+        // Compound task delegates to Codex/Claude (returns None from Tier 0 so it escalates).
+        for task in [
+            "Open VS Code and work on the auth refactor",
+            "Hey Hexpert, what's on my calendar today?",
+            "Can you summarize what's on screen?",
+            "Draft a quick reply to Alex about tomorrow",
+            "Explain why this Swift test failed",
+        ] {
+            assert_eq!(
+                rules::decide(&cont(task, false, false)),
+                None,
+                "expected cloud delegation (None) for real task: {task}"
+            );
+        }
+
+        // 5. Short follow-up right after an assistant reply reaches the assistant.
+        assert_eq!(rules::decide(&cont("make it shorter", false, true)), None);
+        assert_eq!(rules::decide(&cont("yes go ahead", false, true)), None);
+        // Same filler with no recent reply is ignored.
+        assert_eq!(rules::decide(&cont("yeah", false, false)), Some(Action::Ignore));
     }
 }

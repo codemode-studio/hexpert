@@ -1,0 +1,203 @@
+import Foundation
+@testable import HexpertCore
+import Testing
+
+@Suite struct ContinuousAssistantSimulationTests {
+    private static let sampleApps: [DecisionApp] = [
+        DecisionApp(id: "ai.opencode.desktop", name: "OpenCode", running: true, background: true),
+        DecisionApp(id: "com.microsoft.VSCode", name: "Visual Studio Code", running: true, background: false),
+        DecisionApp(id: "com.t3tools.t3code", name: "T3 Code (Nightly)", running: true, background: false),
+        DecisionApp(id: "com.apple.TextEdit", name: "TextEdit", running: true, background: false),
+        DecisionApp(id: "com.apple.Safari", name: "Safari", running: false, background: false),
+        DecisionApp(id: "com.spotify.client", name: "Spotify", running: false, background: false),
+    ]
+
+    @Test func `continuous voice segmenter splits multiple utterances over noisy room floor and ignores breath blips`() {
+        var segmenter = ContinuousVoiceSegmenter()
+        let sr = WAV.sampleRate
+        let room = { (seconds: Double) in [Float](repeating: 0.022, count: Int(Double(sr) * seconds)) }
+        let speech = { (seconds: Double) in [Float](repeating: 0.14, count: Int(Double(sr) * seconds)) }
+        let blip = [Float](repeating: 0.045, count: sr / 20) // 50 ms breath/click blip
+
+        // Stream 4 separate utterances with ambient noise, a mid-pause breath blip, and pauses in 60ms mic drains.
+        let stream =
+            room(0.5)
+            + speech(0.7) + room(0.35) + blip + room(0.55) // utterance 1 (survives breath blip)
+            + speech(0.6) + room(0.9)                      // utterance 2
+            + room(0.4) + blip + room(0.4)                 // pure noise + single blip -> must NOT emit
+            + speech(0.9) + room(0.9)                      // utterance 3
+            + speech(0.5) + room(0.9)                      // utterance 4
+
+        var emitted: [[Float]] = []
+        let chunkSize = Int(Double(sr) * 0.06) // 60 ms drains like Coordinator
+        var offset = 0
+        while offset < stream.count {
+            let end = min(stream.count, offset + chunkSize)
+            emitted.append(contentsOf: segmenter.ingest(Array(stream[offset..<end])))
+            offset = end
+        }
+
+        #expect(emitted.count == 4)
+        #expect(!segmenter.isSpeaking)
+        // Each utterance includes pre-roll + speech + trailing silence.
+        for seg in emitted {
+            #expect(seg.count >= sr / 2)
+        }
+
+        // Also verify immediate speech at t=0 (no lead-in silence) on a quiet studio floor.
+        var immediate = ContinuousVoiceSegmenter()
+        let immediateStream =
+            [Float](repeating: 0.12, count: sr)
+            + [Float](repeating: 0.002, count: sr)
+            + [Float](repeating: 0.11, count: sr / 2)
+            + [Float](repeating: 0.002, count: sr)
+        let emittedImmediate = immediate.ingest(immediateStream)
+        #expect(emittedImmediate.count == 2)
+        #expect(!immediate.isSpeaking)
+    }
+
+    @Test func `continuous assistant multi-turn simulation handles work, mid-action interrupts, bystander chatter, and code-switching`() async throws {
+        let binary = try builtDecisionHelper()
+        let engine = try DecisionEngine(executable: binary)
+        defer { Task { await engine.stop() } }
+
+        enum ExpectedAction: Equatable {
+            case localOpen(String)
+            case localQuit(String)
+            case localType(String, String)
+            case stopAction
+            case ignore
+            case delegate
+        }
+
+        struct Turn {
+            let spoken: String
+            let expected: ExpectedAction
+            /// Whether this turn starts a simulated long-running cloud turn (Codex/Claude).
+            var startsCloudWork: Bool = false
+            /// Whether an assistant answer was just shown before this turn.
+            var recentReply: Bool = false
+        }
+
+        // Simulate one uninterrupted continuous listening session: mic stays open across all turns!
+        let script: [Turn] = [
+            // Scenario A: Kick off coding task -> talk to wife while Codex runs -> mumbled fragment -> interrupt + close app!
+            Turn(spoken: "Open Visual Studio Code and work on the auth refactor", expected: .delegate, startsCloudWork: true),
+            Turn(spoken: "Hey babe, what's for dinner tonight?", expected: .ignore),
+            Turn(spoken: "Um yeah, I'll be the record and", expected: .ignore),
+            Turn(spoken: "Oh stop, close VS Code", expected: .localQuit("com.microsoft.VSCode")),
+            Turn(spoken: "Honey did you grab the keys?", expected: .ignore),
+            Turn(spoken: "Open Safari", expected: .localOpen("com.apple.Safari")),
+
+            // Scenario B: Cloud compose -> voice interrupt "stop doing that" -> idle "hold on" -> local instant type
+            Turn(spoken: "Open T3 Code and write a polite reply asking for status", expected: .delegate, startsCloudWork: true),
+            Turn(spoken: "Stop doing that", expected: .stopAction),
+            Turn(spoken: "Hold on", expected: .ignore),
+            Turn(spoken: "Open TextEdit and type Hello from continuous Hexpert in the document", expected: .localType("com.apple.TextEdit", "Hello from continuous Hexpert")),
+
+            // Scenario C: Extended side-conversation with people around the desk -> zero cloud calls -> wake-addressed question
+            Turn(spoken: "Yeah bro I'm almost done give me a minute", expected: .ignore),
+            Turn(spoken: "Tell her I'll be right there", expected: .ignore),
+            Turn(spoken: "Did you see the game last night?", expected: .ignore),
+            Turn(spoken: "This coffee is getting cold", expected: .ignore),
+            Turn(spoken: "Haha no way", expected: .ignore),
+            Turn(spoken: "Hey Hexpert, what's on my calendar today?", expected: .delegate, startsCloudWork: true),
+
+            // Scenario D: Short follow-up right after an assistant reply vs bystander speech
+            Turn(spoken: "Make it shorter", expected: .delegate, recentReply: true),
+            Turn(spoken: "Hey babe be right there", expected: .ignore, recentReply: true),
+
+            // Scenario E: Portuguese + English code-switching mid-session
+            Turn(spoken: "Amor o que tem pra jantar", expected: .ignore),
+            Turn(spoken: "Can you summarize this document?", expected: .delegate, startsCloudWork: true),
+            Turn(spoken: "Para com isso", expected: .stopAction),
+            Turn(spoken: "Fecha o open code", expected: .localQuit("ai.opencode.desktop")),
+            Turn(spoken: "Abre o Spotify", expected: .localOpen("com.spotify.client")),
+        ]
+
+        var assistantBusy = false
+        var listening = true
+        var cloudDelegations = 0
+        var ignoredCount = 0
+
+        for turn in script {
+            #expect(listening)
+            let result = await engine.decide(
+                text: turn.spoken,
+                apps: Self.sampleApps,
+                focusedApp: "T3 Code (Nightly)",
+                computerUseAllowed: true,
+                recordingActive: false,
+                meetingsEnabled: false,
+                continuousMode: true,
+                assistantBusy: assistantBusy,
+                recentAssistantReply: turn.recentReply
+            )
+
+            let actual: ExpectedAction =
+                switch result.decision {
+                case .openApp(let id, _): .localOpen(id)
+                case .quitApp(let id, _, _): .localQuit(id)
+                case .typeInApp(let id, _, _, let text, _): .localType(id ?? "", text)
+                case .stopAction: .stopAction
+                case .ignore: .ignore
+                case .delegate: .delegate
+                default: .delegate
+                }
+
+            #expect(actual == turn.expected, "Turn failed for “\(turn.spoken)” (busy=\(assistantBusy)): got \(result.decision)")
+
+            // Simulate Coordinator state transitions (mic NEVER closes on any action/interrupt/chatter!).
+            switch result.decision {
+            case .ignore:
+                ignoredCount += 1
+            case .stopAction, .openApp, .quitApp, .typeInApp, .openInApp, .clickControl, .scrollWindow:
+                assistantBusy = false
+            case .delegate:
+                cloudDelegations += 1
+                assistantBusy = turn.startsCloudWork
+            case .startRecording, .stopRecording:
+                break
+            }
+        }
+
+        // Only user stop button / shortcut ends listening.
+        #expect(listening)
+        #expect(cloudDelegations == 5)
+        #expect(ignoredCount == 11)
+        listening = false
+        #expect(!listening)
+    }
+
+    private func builtDecisionHelper() throws -> URL {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let debugBin = root.appending(path: "target/debug/hexpert-decide")
+        if FileManager.default.isExecutableFile(atPath: debugBin.path) {
+            return debugBin
+        }
+        let process = Process()
+        process.currentDirectoryURL = root
+        let cargo = [
+            "\(NSHomeDirectory())/.cargo/bin/cargo",
+            "/opt/homebrew/bin/cargo",
+            "/usr/local/bin/cargo",
+        ].first { FileManager.default.isExecutableFile(atPath: $0) }
+        if let cargo {
+            process.executableURL = URL(fileURLWithPath: cargo)
+            process.arguments = ["build", "--bin", "hexpert-decide"]
+            try process.run()
+            process.waitUntilExit()
+            if process.terminationStatus == 0, FileManager.default.isExecutableFile(atPath: debugBin.path) {
+                return debugBin
+            }
+        }
+        let bundleBin = root.appending(path: "build/Hexpert.app/Contents/Helpers/hexpert-decide")
+        if FileManager.default.isExecutableFile(atPath: bundleBin.path) {
+            return bundleBin
+        }
+        throw HexEngineError(message: "hexpert-decide helper not built yet")
+    }
+}

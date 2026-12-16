@@ -52,6 +52,7 @@ public enum LocalDecision: Sendable, Equatable {
     case quitApp(id: String, name: String, force: Bool)
     case startRecording
     case stopRecording
+    case stopAction
     case ignore
     case delegate
 }
@@ -151,6 +152,7 @@ public struct DecisionResult: Sendable, Equatable {
                 } else { .delegate }
             case "start_recording": .startRecording
             case "stop_recording": .stopRecording
+            case "stop_action": .stopAction
             case "ignore": .ignore
             default: .delegate
             }
@@ -198,6 +200,9 @@ public actor DecisionEngine {
         computerUseAllowed: Bool = false,
         recordingActive: Bool,
         meetingsEnabled: Bool,
+        continuousMode: Bool = false,
+        assistantBusy: Bool = false,
+        recentAssistantReply: Bool = false,
         timeout: Duration = .milliseconds(1500)
     ) async -> DecisionResult {
         guard !stopped else { return .delegateFallback }
@@ -209,6 +214,9 @@ public actor DecisionEngine {
                 "computerUseAllowed": .bool(computerUseAllowed),
                 "recordingActive": .bool(recordingActive),
                 "meetingsEnabled": .bool(meetingsEnabled),
+                "continuousMode": .bool(continuousMode),
+                "assistantBusy": .bool(assistantBusy),
+                "recentAssistantReply": .bool(recentAssistantReply),
             ], timeout: timeout)
             return DecisionResult.parse(result)
         } catch {

@@ -19,7 +19,7 @@ impl AppInfo {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct DecideRequest {
     pub text: String,
     pub apps: Vec<AppInfo>,
@@ -27,6 +27,9 @@ pub struct DecideRequest {
     pub computer_use_allowed: bool,
     pub recording_active: bool,
     pub meetings_enabled: bool,
+    pub continuous_mode: bool,
+    pub assistant_busy: bool,
+    pub recent_assistant_reply: bool,
 }
 
 impl DecideRequest {
@@ -58,6 +61,18 @@ impl DecideRequest {
             .get("meetingsEnabled")
             .and_then(Value::as_bool)
             .unwrap_or(true);
+        let continuous_mode = v
+            .get("continuousMode")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let assistant_busy = v
+            .get("assistantBusy")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let recent_assistant_reply = v
+            .get("recentAssistantReply")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         Ok(Self {
             text,
             apps,
@@ -65,6 +80,9 @@ impl DecideRequest {
             computer_use_allowed,
             recording_active,
             meetings_enabled,
+            continuous_mode,
+            assistant_busy,
+            recent_assistant_reply,
         })
     }
 }
@@ -102,6 +120,7 @@ pub enum Action {
     },
     StartRecording,
     StopRecording,
+    StopAction,
     Ignore,
     Delegate,
 }
@@ -268,6 +287,9 @@ impl Decision {
             }
             Action::StopRecording => {
                 map.insert("action".into(), Value::String("stop_recording".into()));
+            }
+            Action::StopAction => {
+                map.insert("action".into(), Value::String("stop_action".into()));
             }
             Action::Ignore => {
                 map.insert("action".into(), Value::String("ignore".into()));

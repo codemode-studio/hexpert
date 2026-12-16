@@ -248,13 +248,19 @@ pub fn build_payload(req: &DecideRequest, selected: &[usize]) -> Value {
         "stop_recording".into(),
         Value::String("End an active meeting recording now.".into()),
     );
+    if req.assistant_busy {
+        route_map.insert(
+            "stop_action".into(),
+            Value::String("Stop, cancel, pause or abort the assistant's currently running action without closing listening.".into()),
+        );
+    }
     route_map.insert(
         "delegate".into(),
         Value::String("Write or compose text, answer a question, search files, code, or any multi-step task for the AI agent.".into()),
     );
     route_map.insert(
         "ignore".into(),
-        Value::String("Negation, cancellation, reported speech or already completed action.".into()),
+        Value::String("Negation, cancellation, bystander side conversation, filler, or speech not directed at the assistant.".into()),
     );
     let route_criteria = Value::Object(route_map);
 
@@ -316,6 +322,7 @@ pub fn interpret_response(resp: &Value, req: &DecideRequest, selected: &[usize])
 
     match route_label.as_str() {
         "ignore" => Some((Action::Ignore, route_prob)),
+        "stop_action" if req.assistant_busy => Some((Action::StopAction, route_prob)),
         "start_recording" if req.meetings_enabled => Some((Action::StartRecording, route_prob)),
         "stop_recording" if req.meetings_enabled => Some((Action::StopRecording, route_prob)),
         "ui_action" if req.computer_use_allowed => {

@@ -62,7 +62,7 @@ enum SpeechAction: CaseIterable {
     }
 
     var title: String { self == .assistant ? "Talk to Hexpert" : "Dictate Text" }
-    var stopTitle: String { self == .assistant ? "Stop Talking" : "Stop Dictating" }
+    var stopTitle: String { self == .assistant ? "Stop Listening" : "Stop Dictating" }
 }
 
 enum SpeechState: Equatable {
@@ -136,6 +136,10 @@ final class Coordinator {
     private(set) var speech = SpeechState.idle {
         didSet { updateStopGesture() }
     }
+    /// Continuous live listening session for the assistant; stays active across actions until explicitly stopped.
+    private(set) var assistantListening = false {
+        didSet { updateStopGesture() }
+    }
     var speechIssue: SpeechIssue?
     private(set) var approvals: [Approval] = []
     /// This meeting's requests, oldest first.
@@ -173,6 +177,8 @@ final class Coordinator {
     @ObservationIgnored private lazy var control = AssistantControl { [weak self] in self?.interrupt() }
     @ObservationIgnored private let microphone = Microphone()
     @ObservationIgnored private var speechTask: Task<Void, Never>?
+    @ObservationIgnored private var assistantListeningTask: Task<Void, Never>?
+    @ObservationIgnored private var lastAssistantReplyAt: ContinuousClock.Instant?
     @ObservationIgnored private var speechPreview: SpeechPreview?
     @ObservationIgnored private var microphoneStart = Duration.zero
     @ObservationIgnored private var speechWindow: Task<ComputerWindow?, Never>?
@@ -331,6 +337,7 @@ final class Coordinator {
         if changed.talkKey != old.talkKey || changed.dictationKey != old.dictationKey || changed.talkMode != old.talkMode
             || changed.speechModel != old.speechModel || changed.speechLanguage != old.speechLanguage || changed.microphone != old.microphone {
             cancelSpeech()
+            stopContinuousAssistant()
         }
         let oldAgent = assistantAgent
         let selectionChanged = changed.assistant != old.assistant || changed.agents.filter(\.enabled).map(\.id) != old.agents.filter(\.enabled).map(\.id)
@@ -349,6 +356,7 @@ final class Coordinator {
         if config.setupComplete, old.setupComplete, recordingPhase == .idle,
             config.speechModel != old.speechModel || config.speechLanguage != old.speechLanguage {
             if speech != .idle { cancelSpeech() }
+            if assistantListening { stopContinuousAssistant() }
             reloadSpeechModel()
         }
         if !config.setupComplete, old.setupComplete { startAssistant() }
@@ -732,19 +740,26 @@ final class Coordinator {
     }
 
     private func askAssistant(
-        _ text: String, focused: Task<ComputerWindow?, Never>?, voice: HistoryEvent.Attempt.Speech? = nil, retrying: Card? = nil
+        _ text: String,
+        focused: Task<ComputerWindow?, Never>?,
+        voice: HistoryEvent.Attempt.Speech? = nil,
+        retrying: Card? = nil,
+        continuousMode: Bool = false
     ) {
-        if retrying == nil, config.localRouting, assistantRequest == nil, let decider {
+        if retrying == nil, config.localRouting, let decider {
             let started = ContinuousClock.now
             let apps = MacApps.list()
             let focusedApp = NSWorkspace.shared.frontmostApplication?.localizedName
             let computerUseAllowed = config.computerUse.hasAccess && config.computerUse.allowInteraction
             let recordingActive = recordingPhase == .recording
             let meetingsEnabled = config.meetingsEnabled
+            let busy = assistantRequest != nil
+            let recentReply = lastAssistantReplyAt.map { ContinuousClock.now - $0 < .seconds(20) } ?? false
             Task {
                 let outcome = await decider.decide(
                     text: text, apps: apps, focusedApp: focusedApp, computerUseAllowed: computerUseAllowed,
-                    recordingActive: recordingActive, meetingsEnabled: meetingsEnabled)
+                    recordingActive: recordingActive, meetingsEnabled: meetingsEnabled,
+                    continuousMode: continuousMode, assistantBusy: busy, recentAssistantReply: recentReply)
                 let handled = await handleLocalDecision(
                     outcome, text: text, focused: focused, voice: voice, started: started, decider: decider)
                 if !handled {
@@ -761,6 +776,7 @@ final class Coordinator {
         voice: HistoryEvent.Attempt.Speech?, started: ContinuousClock.Instant, decider: DecisionEngine
     ) async -> Bool {
         func showLocal(_ answer: Answer, reply: String, source: String = outcome.source) {
+            lastAssistantReplyAt = .now
             let latency = ContinuousClock.now - started
             var card = Card(meeting: assistantLog(), request: .task(text), answers: ["local": answer], voice: voice)
             card.arrived = ["local"]
@@ -776,12 +792,21 @@ final class Coordinator {
                 meeting: card.meeting)
         }
 
+        func cancelActiveIfAny() {
+            if let active = assistantRequest { stopAssistantRequest(active.id) }
+            control.clear()
+        }
+
         switch outcome.decision {
         case .delegate:
             return false
         case .ignore:
             return true
+        case .stopAction:
+            cancelActiveIfAny()
+            return true
         case .openApp(let id, let name):
+            cancelActiveIfAny()
             do {
                 try await MacApps.open(bundleID: id)
                 showLocal(.done("Opened \(name)."), reply: "Opened \(name).")
@@ -791,6 +816,7 @@ final class Coordinator {
             return true
         case .openInApp(let id, let name, let target):
             guard config.computerUse.allows(id), config.computerUse.allowInteraction else { return false }
+            cancelActiveIfAny()
             do {
                 try await MacApps.open(bundleID: id)
                 var window: ComputerWindow?
@@ -826,6 +852,7 @@ final class Coordinator {
             }
         case .clickControl(let target):
             guard config.computerUse.enabled, config.computerUse.allowInteraction else { return false }
+            cancelActiveIfAny()
             let window: ComputerWindow?
             if let captured = await focused?.value {
                 window = captured
@@ -857,6 +884,7 @@ final class Coordinator {
             }
         case .scrollWindow(let appID, let appName, let direction):
             guard config.computerUse.enabled, config.computerUse.allowInteraction else { return false }
+            cancelActiveIfAny()
             do {
                 let window: ComputerWindow?
                 if let appID, config.computerUse.allows(appID) {
@@ -890,6 +918,7 @@ final class Coordinator {
             }
         case .typeInApp(let appID, let appName, let target, let literalText, let submit):
             guard config.computerUse.enabled, config.computerUse.allowInteraction else { return false }
+            cancelActiveIfAny()
             do {
                 let window: ComputerWindow?
                 if let appID, config.computerUse.allows(appID) {
@@ -932,6 +961,7 @@ final class Coordinator {
                 return false
             }
         case .quitApp(let id, let name, let force):
+            cancelActiveIfAny()
             let request = ApprovalRequest(
                 summary: "Stop \(name) from running?", verb: "Stop", requestID: UUID().uuidString)
             guard await requestApproval(request, fromAssistant: false) else { return true }
@@ -1156,6 +1186,7 @@ final class Coordinator {
 
     private func endAssistantRequest(_ id: UUID) {
         guard assistantRequest?.id == id else { return }
+        lastAssistantReplyAt = .now
         suspendAssistantTools()
         conversation.finish(id, at: .now)
     }
@@ -1233,11 +1264,185 @@ final class Coordinator {
 
     func audioMeter() -> AudioMeter { microphone.meter }
 
+    func isListening(_ action: SpeechAction) -> Bool {
+        switch action {
+        case .assistant: assistantListening || speech == .listening(.assistant)
+        case .dictation: speech == .listening(.dictation)
+        }
+    }
+
     func toggleSpeech(_ action: SpeechAction) {
-        if speech == .idle { startSpeech(action, autoSubmit: action == .assistant) } else { finishSpeech(action) }
+        switch action {
+        case .assistant:
+            if assistantListening {
+                stopContinuousAssistant()
+            } else if speech == .idle {
+                startContinuousAssistant()
+            } else {
+                finishSpeech(.assistant)
+            }
+        case .dictation:
+            if speech == .idle { startSpeech(.dictation) } else { finishSpeech(.dictation) }
+        }
+    }
+
+    /// Starts continuous live assistant listening. Keeps the mic open across local actions, cloud turns,
+    /// and mid-action voice interrupts ("stop") until the user explicitly presses Stop or the shortcut again.
+    func startContinuousAssistant() {
+        guard !assistantListening else { return }
+        if speech != .idle { cancelSpeech() }
+        speechIssue = nil
+        dismissHighlight()
+        showOverlay()
+        assistantListening = true
+        let startedAt = ContinuousClock.now
+        assistantListeningTask = Task {
+            do {
+                guard !Task.isCancelled else { return }
+                let permission = AVCaptureDevice.authorizationStatus(for: .audio)
+                let granted = permission == .notDetermined ? await AVCaptureDevice.requestAccess(for: .audio) : permission == .authorized
+                guard !Task.isCancelled else { return }
+                guard granted else {
+                    throw HexEngineError(message: "Hexpert can't use the microphone. Allow it in System Settings › Privacy & Security › Microphone.")
+                }
+                guard engineState == .ready else {
+                    throw HexEngineError(message: "The speech model isn’t ready. Check Settings › Speech.")
+                }
+                try microphone.start(deviceID: config.microphone)
+                microphoneStart = .now - startedAt
+            } catch {
+                stopContinuousAssistant()
+                speechIssue = SpeechIssue(message: error.localizedDescription)
+                return
+            }
+
+            var segmenter = ContinuousVoiceSegmenter()
+            var lastSpeculation = ContinuousClock.now - .milliseconds(500)
+            var speculationTask: Task<Void, Never>?
+            var speculatedAppID: String?
+            var speculatedWindow: Task<ComputerWindow?, Never>?
+            var preSwitchedDesktop = false
+            var cachedApps: [DecisionApp]?
+            defer {
+                speculationTask?.cancel()
+                speculatedWindow?.cancel()
+            }
+
+            while assistantListening && !Task.isCancelled {
+                do { try await Task.sleep(for: .milliseconds(60)) } catch { break }
+                guard assistantListening, !Task.isCancelled else { break }
+                let chunk: [Float]
+                do {
+                    chunk = try microphone.drain()
+                } catch {
+                    speechIssue = SpeechIssue(message: error.localizedDescription)
+                    stopContinuousAssistant()
+                    break
+                }
+                let completed = segmenter.ingest(chunk)
+
+                // Speculative pre-warming while speaking (optional low-priority transcription never queues behind final utterances).
+                if segmenter.isSpeaking, config.localRouting, recordingPhase == .idle, meeting == nil,
+                    let engine, let decider, speculationTask == nil,
+                    ContinuousClock.now - lastSpeculation >= .milliseconds(500)
+                {
+                    let partialSamples = segmenter.currentUtterance
+                    if partialSamples.count >= (WAV.sampleRate * 3) / 5 {
+                        lastSpeculation = .now
+                        let model = config.speechModel
+                        let language = config.speechLanguage
+                        let apps = cachedApps ?? MacApps.list()
+                        cachedApps = apps
+                        let cuAllowed = config.computerUse.hasAccess && config.computerUse.allowInteraction
+                        speculationTask = Task {
+                            defer { speculationTask = nil }
+                            guard let partial = try? await engine.transcribe(samples: partialSamples, model: model, language: language, optional: true)
+                                .trimmingCharacters(in: .whitespacesAndNewlines),
+                                !partial.isEmpty, !Task.isCancelled, self.assistantListening
+                            else { return }
+                            let hint = await decider.speculate(text: partial, apps: apps, computerUseAllowed: cuAllowed)
+                            guard !Task.isCancelled, self.assistantListening else { return }
+                            if let appID = hint.appID, appID != speculatedAppID {
+                                speculatedAppID = appID
+                                try? await MacApps.open(bundleID: appID)
+                                guard !Task.isCancelled, self.assistantListening else { return }
+                                if self.config.computerUse.allows(appID) {
+                                    speculatedWindow?.cancel()
+                                    speculatedWindow = Task {
+                                        for attempt in 0..<4 {
+                                            if let first = try? await ComputerAccess.windows(in: [appID], screenshot: false).first {
+                                                return first
+                                            }
+                                            if attempt < 3 { try? await Task.sleep(for: .milliseconds(120)) }
+                                        }
+                                        return nil
+                                    }
+                                }
+                            }
+                            if hint.needsDesktop, !preSwitchedDesktop,
+                                self.assistantState == .ready, self.assistantRequest == nil,
+                                let session = self.assistant, let spec = self.assistantAgent
+                            {
+                                preSwitchedDesktop = true
+                                await self.applyAssistantOptions(to: session, spec: spec, forDesktop: true)
+                            }
+                        }
+                    }
+                }
+
+                // Dispatch every completed spoken phrase immediately while keeping the microphone open!
+                for utteranceSamples in completed {
+                    speculationTask?.cancel()
+                    speculationTask = nil
+                    let focused = speculatedWindow ?? focusedWindow()
+                    speculatedWindow = nil
+                    speculatedAppID = nil
+                    preSwitchedDesktop = false
+                    cachedApps = nil
+                    guard let engine, engineState == .ready else { continue }
+                    let model = config.speechModel
+                    let language = config.speechLanguage
+                    let capturedAt = ContinuousClock.now
+                    let micStart = microphoneStart
+                    Task {
+                        do {
+                            let text = try await engine.transcribe(samples: utteranceSamples, model: model, language: language, optional: false)
+                                .trimmingCharacters(in: .whitespacesAndNewlines)
+                            guard !text.isEmpty, self.assistantListening else { return }
+                            let elapsed = ContinuousClock.now - capturedAt
+                            self.logger.info("Continuous utterance (\(Double(utteranceSamples.count) / Double(WAV.sampleRate), privacy: .public)s) transcribed in \(elapsed, privacy: .public)")
+                            self.askAssistant(
+                                text,
+                                focused: focused,
+                                voice: .init(model: model, language: language, microphoneStart: micStart, releaseToText: elapsed, reusedPreview: false),
+                                continuousMode: true)
+                        } catch {
+                            if !Task.isCancelled, self.assistantListening {
+                                self.logger.error("Continuous transcription failed: \(error.localizedDescription, privacy: .public)")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    func stopContinuousAssistant() {
+        guard assistantListening || assistantListeningTask != nil else { return }
+        assistantListeningTask?.cancel()
+        assistantListeningTask = nil
+        assistantListening = false
+        if speech == .idle {
+            _ = microphone.stop()
+        }
     }
 
     func startSpeech(_ action: SpeechAction, autoSubmit: Bool = false) {
+        if action == .assistant, autoSubmit {
+            startContinuousAssistant()
+            return
+        }
+        if assistantListening { stopContinuousAssistant() }
         guard speech == .idle else { return }
         let pressed = ContinuousClock.now
         speechIssue = nil
@@ -1309,7 +1514,7 @@ final class Coordinator {
                         defer {
                             speculationTask = nil
                         }
-                        guard let partial = try? await engine.transcribe(samples: samples, model: model, language: language)
+                        guard let partial = try? await engine.transcribe(samples: samples, model: model, language: language, optional: true)
                             .trimmingCharacters(in: .whitespacesAndNewlines),
                             !partial.isEmpty, !Task.isCancelled, self.speech == .listening(.assistant)
                         else { return }
@@ -1707,6 +1912,7 @@ final class Coordinator {
     }
 
     func shutdown() {
+        stopContinuousAssistant()
         control.clear()
         control.listen(false)
         knowledgeLoad?.cancel()

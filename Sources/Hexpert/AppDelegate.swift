@@ -122,10 +122,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         applyShortcut(coordinator.config.overlayKey, to: toggle)
         for action in SpeechAction.allCases {
             let key = coordinator.config[keyPath: action.shortcut]
-            let listening = coordinator.speech == .listening(action)
+            let listening = coordinator.isListening(action)
             let item = menu.addItem(
                 withTitle: listening ? action.stopTitle : action.title,
-                action: coordinator.speech == .idle || listening ? #selector(toggleSpeech) : nil,
+                action: (coordinator.speech == .idle && !coordinator.assistantListening) || listening ? #selector(toggleSpeech) : nil,
                 keyEquivalent: "")
             item.representedObject = action
             applyShortcut(key, to: item)
@@ -235,13 +235,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 key,
                 mode: { [coordinator] in coordinator.config.talkMode },
                 press: { [coordinator] in
-                    if coordinator.config.talkMode == .toggle { coordinator.toggleSpeech(action) } else { coordinator.startSpeech(action) }
+                    if action == .assistant && coordinator.assistantListening {
+                        coordinator.stopContinuousAssistant()
+                    } else if coordinator.config.talkMode == .toggle {
+                        coordinator.toggleSpeech(action)
+                    } else {
+                        coordinator.startSpeech(action)
+                    }
                 },
                 release: { [coordinator] in
                     if coordinator.config.talkMode == .hold { coordinator.finishSpeech(action) }
                 },
                 cancel: { [coordinator] in
                     if coordinator.speech == .listening(action) { coordinator.cancelSpeech() }
+                    else if action == .assistant && coordinator.assistantListening { coordinator.stopContinuousAssistant() }
                 },
                 toggle: { [coordinator] in coordinator.toggleSpeech(action) }
             )

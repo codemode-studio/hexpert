@@ -14,31 +14,71 @@ pub fn decide(req: &DecideRequest) -> Option<Action> {
         return Some(Action::Ignore);
     }
 
+    // Mid-action stop/cancel commands ("stop", "stop doing that", "hold on", "never mind")
+    // stop the active task immediately without stopping continuous listening.
+    if is_stop_action_command(&norm) {
+        if req.assistant_busy {
+            return Some(Action::StopAction);
+        }
+        if req.continuous_mode {
+            return Some(Action::Ignore);
+        }
+        return None;
+    }
+
+    // Direct commands always run first so "stop open code" resolves to QuitApp(OpenCode), not interrupt + "open code".
+    if let Some(action) = decide_command(req, raw, &norm) {
+        return Some(action);
+    }
+
+    // Compound interrupt + replacement command ("oh stop, close code", "wait, never mind, open Safari").
+    if let Some(remainder) = strip_interrupt_prefix(&norm) {
+        if !remainder.is_empty() {
+            let mut sub = req.clone();
+            sub.text = remainder.to_string();
+            if let Some(action) = decide_command(&sub, remainder, remainder) {
+                return Some(action);
+            }
+            if req.continuous_mode && should_ignore_in_continuous_mode(remainder, req) {
+                return Some(if req.assistant_busy { Action::StopAction } else { Action::Ignore });
+            }
+            return None;
+        }
+    }
+
+    if req.continuous_mode && should_ignore_in_continuous_mode(&norm, req) {
+        return Some(Action::Ignore);
+    }
+
+    None
+}
+
+fn decide_command(req: &DecideRequest, raw: &str, norm: &str) -> Option<Action> {
     // Hard safety guards: negations, cancellations, past tense reports, and how/what/why questions.
-    if is_explicit_cancel_or_prohibition(&norm) || is_informational_question(&norm) || is_general_negation(&norm) {
+    if is_explicit_cancel_or_prohibition(norm) || is_informational_question(norm) || is_general_negation(norm) {
         return None;
     }
 
     // Explicit literal type / send-message desktop commands (handled locally in <1s without a cloud round-trip).
     if req.computer_use_allowed {
-        if let Some(action) = extract_type_in_app(raw, &norm, &req.apps) {
+        if let Some(action) = extract_type_in_app(raw, norm, &req.apps) {
             return Some(action);
         }
     }
 
-    if is_compound_or_compose_request(&norm) {
+    if is_compound_or_compose_request(norm) {
         return None;
     }
 
     // Recording commands (when meetings are enabled).
     if req.meetings_enabled {
-        if let Some(rec) = match_recording(&norm, req.recording_active) {
+        if let Some(rec) = match_recording(norm, req.recording_active) {
             return Some(rec);
         }
     }
 
     // App quit / stop-in-background commands (must match a currently running app).
-    if let Some((query, force)) = extract_quit_target(&norm) {
+    if let Some((query, force)) = extract_quit_target(norm) {
         if let Some(app) = resolve_app(&query, &req.apps, true) {
             return Some(Action::QuitApp {
                 app_id: app.id.clone(),
@@ -50,7 +90,7 @@ pub fn decide(req: &DecideRequest) -> Option<Action> {
     }
 
     // App open / switch / bring-to-front commands (running or installed apps).
-    if let Some(query) = extract_open_target(&norm) {
+    if let Some(query) = extract_open_target(norm) {
         if let Some(app) = resolve_app(&query, &req.apps, false) {
             return Some(Action::OpenApp {
                 app_id: app.id.clone(),
@@ -60,7 +100,7 @@ pub fn decide(req: &DecideRequest) -> Option<Action> {
     }
 
     // Open an app and navigate to a named control/thread/channel/tab inside it.
-    if let Some((app, target)) = extract_open_in_app(&norm, &req.apps) {
+    if let Some((app, target)) = extract_open_in_app(norm, &req.apps) {
         return Some(Action::OpenInApp {
             app_id: app.id,
             app_name: app.name,
@@ -69,7 +109,7 @@ pub fn decide(req: &DecideRequest) -> Option<Action> {
     }
 
     // Explicit click / select on a named control in the frontmost allowed window.
-    if let Some(target) = extract_click_control(&norm) {
+    if let Some(target) = extract_click_control(norm) {
         return Some(Action::ClickControl { target });
     }
 
@@ -327,6 +367,225 @@ fn match_recording(norm: &str, recording_active: bool) -> Option<Action> {
     }
 
     None
+}
+
+fn is_stop_action_command(norm: &str) -> bool {
+    let s = strip_leading_filler(norm);
+    const EXACT: &[&str] = &[
+        "stop",
+        "stop it",
+        "stop that",
+        "stop doing that",
+        "stop doing this",
+        "stop now",
+        "stop please",
+        "cancel",
+        "cancel that",
+        "cancel it",
+        "abort",
+        "never mind",
+        "nevermind",
+        "forget it",
+        "forget that",
+        "leave it",
+        "leave it alone",
+        "hold on",
+        "wait",
+        "wait a second",
+        "wait a sec",
+        "hang on",
+        "don t do that",
+        "dont do that",
+        "do not do that",
+        "para",
+        "para com isso",
+        "pode parar",
+        "cancela",
+        "cancela isso",
+        "espera",
+        "espera ai",
+        "deixa pra la",
+    ];
+    EXACT.contains(&s)
+}
+
+fn strip_leading_filler(mut s: &str) -> &str {
+    const FILLERS: &[&str] = &[
+        "oh ", "uh ", "um ", "hey ", "hey hexpert ", "hexpert ", "actually ", "wait ", "no ", "oi ", "ei ",
+    ];
+    loop {
+        let mut changed = false;
+        for f in FILLERS {
+            if let Some(rest) = s.strip_prefix(f) {
+                let trimmed = rest.trim_start();
+                if !trimmed.is_empty() {
+                    s = trimmed;
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    s
+}
+
+fn strip_interrupt_prefix(norm: &str) -> Option<&str> {
+    let s = norm
+        .strip_prefix("oh ")
+        .or_else(|| norm.strip_prefix("actually "))
+        .or_else(|| norm.strip_prefix("hey "))
+        .or_else(|| norm.strip_prefix("no "))
+        .unwrap_or(norm)
+        .trim_start();
+
+    const PREFIXES: &[&str] = &[
+        "stop doing that and ",
+        "stop doing that ",
+        "stop doing this and ",
+        "stop doing this ",
+        "stop that and ",
+        "stop that ",
+        "stop it and ",
+        "stop it ",
+        "stop and ",
+        "stop ",
+        "cancel that and ",
+        "cancel that ",
+        "cancel and ",
+        "never mind ",
+        "nevermind ",
+        "wait never mind ",
+        "wait nevermind ",
+        "hold on and ",
+        "hold on ",
+        "wait a second ",
+        "wait ",
+        "para com isso e ",
+        "para com isso ",
+        "para e ",
+        "cancela e ",
+        "espera ",
+    ];
+    for p in PREFIXES {
+        if let Some(rest) = s.strip_prefix(p) {
+            let trimmed = rest.trim();
+            if trimmed.split_whitespace().count() >= 2 {
+                // Don't strip "stop <appName>" when it's a direct quit command ("stop opencode").
+                if *p == "stop " {
+                    let first = trimmed.split_whitespace().next().unwrap_or("");
+                    if !matches!(
+                        first,
+                        "open" | "close" | "quit" | "kill" | "launch" | "switch" | "go" | "type" | "write" | "send"
+                            | "click" | "scroll" | "abre" | "fecha" | "manda" | "envia" | "please" | "can"
+                    ) {
+                        continue;
+                    }
+                }
+                return Some(trimmed);
+            }
+        }
+    }
+    None
+}
+
+/// Filters out bystander chatter, filler, side conversations ("talking to my wife"), and broken
+/// fragments when the assistant is continuously listening so Hexpert doesn't wake Codex/Claude on noise.
+fn should_ignore_in_continuous_mode(norm: &str, req: &DecideRequest) -> bool {
+    // Explicit wake word ("hey hexpert ...") always reaches the assistant.
+    if has_phrase(norm, "hexpert") || has_phrase(norm, "expert") {
+        return false;
+    }
+
+    let words: Vec<&str> = norm.split_whitespace().collect();
+    if words.is_empty() {
+        return true;
+    }
+
+    // 1. Pure filler / backchannels / hesitations.
+    const PURE_FILLER: &[&str] = &[
+        "um", "uh", "hmm", "hm", "mm", "mhm", "ah", "oh", "eh", "yeah", "yep", "yup", "ok", "okay",
+        "alright", "all right", "right", "sure", "cool", "nice", "wow", "haha", "lol", "thanks",
+        "thank you", "one second", "one sec", "a second", "just a second", "let me see", "lets see",
+        "let s see", "i see", "got it", "makes sense", "hold on", "hang on", "wait a second",
+        "be right back", "excuse me", "sorry", "never mind", "nevermind", "beleza", "valeu",
+        "obrigado", "obrigada", "calma", "pera", "pera ai", "um segundo", "entendi",
+    ];
+    if PURE_FILLER.contains(&norm) {
+        return true;
+    }
+
+    // 2. Clear bystander / talking-to-someone-else phrases (unless wake-addressed above).
+    const BYSTANDER: &[&str] = &[
+        "babe", "baby", "honey", "sweetie", "sweetheart", "my wife", "my husband", "mom", "dad",
+        "guys", "everyone", "bro", "dude", "whats for dinner", "what s for dinner", "for dinner",
+        "for lunch", "for breakfast", "grab the keys", "be right there", "almost done",
+        "give me a minute", "how was your day", "did you see the game", "what are we eating",
+        "talking to my", "talk to her", "talk to him", "tell him", "tell her", "no way",
+        "getting cold", "gonna rain", "amor", "vida", "o que tem pra jantar", "ja estou indo",
+    ];
+    if BYSTANDER.iter().any(|p| has_phrase(norm, p)) {
+        return true;
+    }
+
+    // 3. Broken / abandoned trailing fragments (like "um yeah i'll be the record and").
+    if let Some(&last) = words.last() {
+        if matches!(last, "and" | "or" | "the" | "a" | "an" | "to" | "of" | "um" | "uh" | "but" | "so" | "because") {
+            return true;
+        }
+    }
+
+    // 4. Short follow-ups right after an assistant reply ("yes", "make it shorter", "send it").
+    if req.recent_assistant_reply && words.len() <= 8 {
+        const FOLLOWUPS: &[&str] = &[
+            "yes", "yeah", "no", "nope", "do it", "go ahead", "send it", "try again", "shorter",
+            "longer", "sim", "nao", "pode", "manda", "faz isso", "mais curto",
+        ];
+        if FOLLOWUPS.iter().any(|p| has_phrase(norm, p)) {
+            return false;
+        }
+    }
+
+    // 5. Require at least one clear assistant/computer/question intent signal in continuous mode;
+    // otherwise treat casual side-speech as ambient conversation and ignore it silently.
+    !has_assistant_intent(norm, &words, &req.apps)
+}
+
+fn has_assistant_intent(norm: &str, words: &[&str], apps: &[AppInfo]) -> bool {
+    // Explicit polite/directive framing toward an assistant.
+    const DIRECTIVE_PHRASES: &[&str] = &[
+        "can you", "could you", "would you", "please", "help me", "tell me", "show me", "give me",
+        "remind me", "let me know", "check my", "open my", "find my", "read my", "search for",
+        "look up", "what is", "what s", "whats", "what time", "when is", "when s", "where is",
+        "who is", "how do i", "how to", "why did", "why is", "explain", "summarize", "summarise",
+        "translate", "rewrite", "draft", "reply", "respond", "compose", "create", "schedule",
+        "book", "set a", "add a", "fix", "debug", "refactor", "implement", "work on", "write",
+        "type", "send", "click", "press", "hit", "scroll", "select", "open", "close", "quit",
+        "launch", "switch to", "go to", "record", "recap", "pode", "voce pode", "por favor",
+        "me ajuda", "me diz", "me mostra", "resume", "explica", "traduz", "escreve", "digita",
+        "manda", "envia", "abre", "fecha", "procura", "busca", "cria", "agenda", "lembra",
+    ];
+    if DIRECTIVE_PHRASES.iter().any(|p| has_phrase(norm, p)) {
+        return true;
+    }
+
+    // Mentions a known app on this Mac together with at least 2 words.
+    if words.len() >= 2 {
+        let compact = norm.replace(' ', "");
+        for app in apps {
+            let name_norm = normalize(&app.name);
+            let base = normalize(app.name.split('(').next().unwrap_or(&app.name));
+            if base.len() >= 4 && (has_phrase(norm, &base) || compact.contains(&base.replace(' ', ""))) {
+                return true;
+            }
+            if name_norm.len() >= 4 && has_phrase(norm, &name_norm) {
+                return true;
+            }
+        }
+    }
+
+    false
 }
 
 fn strip_leading_polite(mut s: &str) -> &str {

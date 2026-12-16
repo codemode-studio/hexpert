@@ -187,7 +187,7 @@ private struct Island: View {
         if !coordinator.approvals.isEmpty { .approval }
         else if choosingPreset && coordinator.meeting != nil { .presets }
         else if coordinator.speechIssue != nil || (coordinator.recordingIssue != nil && !typing) { .issue }
-        else if coordinator.upcoming != nil && coordinator.assistantRequest == nil && coordinator.speech == .idle && !typing && question.isEmpty {
+        else if coordinator.upcoming != nil && coordinator.assistantRequest == nil && coordinator.speech == .idle && !coordinator.assistantListening && !typing && question.isEmpty {
             .reminder
         }
         else if shownCard != nil { .answer }
@@ -195,7 +195,9 @@ private struct Island: View {
     }
 
     private var showsTray: Bool {
-        (hovering || typing || !question.isEmpty) && bodySection != .presets && bodySection != .approval
+        let dictating = coordinator.speech == .listening(.dictation) || coordinator.speech == .transcribing(.dictation)
+        guard !dictating else { return false }
+        return (hovering || typing || !question.isEmpty) && bodySection != .presets && bodySection != .approval
     }
 
     private var shownCard: Card? {
@@ -222,6 +224,35 @@ private struct Island: View {
 
 // MARK: - Status
 
+private struct StopButton: View {
+    let label: String
+    var shortcut: String? = nil
+    var size: CGFloat = 26
+    let action: () -> Void
+    @Environment(\.islandPointer) private var pointer
+    @State private var frame = CGRect.zero
+
+    var body: some View {
+        let hovering = pointer.map { frame.contains($0) } ?? false
+        let crimson = Color(red: 1, green: 0.27, blue: 0.23)
+        Button(action: action) {
+            Image(systemName: "stop.fill")
+                .font(.system(size: size * 0.38, weight: .bold))
+                .foregroundStyle(Color(red: 1, green: hovering ? 0.41 : 0.32, blue: hovering ? 0.38 : 0.28))
+                .frame(width: size, height: size)
+                .background(crimson.opacity(hovering ? 0.28 : 0.17), in: .circle)
+                .overlay {
+                    Circle().strokeBorder(crimson.opacity(hovering ? 0.42 : 0.28), lineWidth: 1)
+                }
+                .contentShape(.circle)
+        }
+        .buttonStyle(.pressable)
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("island")) } action: { frame = $0 }
+        .accessibilityLabel(label)
+        .islandTip(label, shortcut: shortcut)
+    }
+}
+
 private struct SpeechButton: View {
     let coordinator: Coordinator
     let action: SpeechAction
@@ -231,7 +262,7 @@ private struct SpeechButton: View {
         IconButton(
             symbol: action == .assistant ? "sparkles" : "mic", size: 26,
             label: action.title, shortcut: shortcut, filled: true
-        ) { coordinator.startSpeech(action, autoSubmit: action == .assistant) }
+        ) { coordinator.toggleSpeech(action) }
     }
 }
 
@@ -245,7 +276,7 @@ private struct SpeechPill: View {
         let shortcut = coordinator.config[keyPath: action.shortcut].symbols.joined()
         let tip = action == .assistant ? "Talk to Hexpert" : "Dictate into active app"
         let hovering = pointer.map { frame.contains($0) } ?? false
-        Button { coordinator.startSpeech(action, autoSubmit: action == .assistant) } label: {
+        Button { coordinator.toggleSpeech(action) } label: {
             HStack(spacing: 5) {
                 Image(systemName: action == .assistant ? "sparkles" : "mic").font(.system(size: 11))
                 Text(action == .assistant ? "Ask" : "Dictate").font(.system(size: 12, weight: .medium))
@@ -273,15 +304,14 @@ private struct StatusRow: View {
     let expanded: Bool
 
     var body: some View {
+        let talkShortcut = coordinator.config.talkKey.symbols.joined()
         HStack(spacing: 8) {
-            if coordinator.speech == .idle, coordinator.recordingPhase == .recording, coordinator.meeting != nil {
-                Button(action: coordinator.toggleRecording) {
-                    Image(systemName: "stop.circle.fill").font(.system(size: 16))
-                        .foregroundStyle(recording).frame(width: 22, height: 26)
-                }
-                .buttonStyle(.pressable)
-                .accessibilityLabel("Stop Recording")
-                .islandTip("Stop Recording", shortcut: coordinator.config.recordKey.symbols.joined())
+            if coordinator.speech == .idle, !coordinator.assistantListening, coordinator.recordingPhase == .recording, coordinator.meeting != nil {
+                StopButton(
+                    label: "Stop Recording",
+                    shortcut: coordinator.config.recordKey.symbols.joined(),
+                    size: 24,
+                    action: coordinator.toggleRecording)
             }
             Group {
                 state
@@ -296,7 +326,7 @@ private struct StatusRow: View {
                 }
             }
             .allowsHitTesting(false)
-            if coordinator.meeting != nil, coordinator.speech == .idle, coordinator.recordingPhase != .finishing {
+            if coordinator.meeting != nil, coordinator.speech == .idle, !coordinator.assistantListening, coordinator.recordingPhase != .finishing {
                 let suggestShortcut = coordinator.config.suggestKey.symbols.joined()
                 Button(action: { coordinator.ask(.suggest) }) {
                     HStack(spacing: 5) {
@@ -311,32 +341,29 @@ private struct StatusRow: View {
                 .buttonStyle(.pressable)
                 .islandTip("Suggest something to say", shortcut: suggestShortcut)
             }
-            if coordinator.speech == .idle {
+            if coordinator.speech != .idle {
+                StopButton(
+                    label: coordinator.speech == .listening(.dictation) ? "Stop Dictating" : "Stop",
+                    action: coordinator.cancelSpeech)
+                if case .listening(.dictation) = coordinator.speech {
+                    IconButton(symbol: "checkmark", size: 26, label: "Insert Dictated Text", filled: true) {
+                        coordinator.finishSpeech(.dictation)
+                    }
+                }
+            } else if coordinator.assistantListening {
+                StopButton(label: "Stop Listening", shortcut: talkShortcut, action: coordinator.stopContinuousAssistant)
+            } else {
                 if coordinator.meeting == nil, card == nil, expanded {
                     SpeechPill(coordinator: coordinator, action: .dictation)
                     SpeechPill(coordinator: coordinator, action: .assistant)
                 } else {
                     SpeechButton(coordinator: coordinator, action: .assistant)
                 }
-            } else {
-                IconButton(symbol: "xmark", size: 26, label: "Cancel", action: coordinator.cancelSpeech)
-                if case .listening(.dictation) = coordinator.speech {
-                    IconButton(symbol: "checkmark", size: 26, label: SpeechAction.dictation.stopTitle, filled: true) {
-                        coordinator.finishSpeech(.dictation)
-                    }
-                }
             }
-            if let request = coordinator.assistantRequest {
-                Button { coordinator.stopAssistantRequest(request.id) } label: {
-                    Image(systemName: "stop.fill").font(.system(size: 11))
-                        .foregroundStyle(.white)
-                        .frame(width: 26, height: 26)
-                        .background(.red, in: .circle)
-                        .contentShape(.circle)
+            if !coordinator.assistantListening, let request = coordinator.assistantRequest {
+                StopButton(label: "Stop Request", shortcut: "Esc Esc") {
+                    coordinator.stopAssistantRequest(request.id)
                 }
-                .buttonStyle(.pressable)
-                .accessibilityLabel("Stop Request")
-                .islandTip("Stop Request", shortcut: "Esc Esc")
             }
         }
         .font(.system(size: 12.5))
@@ -354,7 +381,12 @@ private struct StatusRow: View {
             ProgressView().controlSize(.mini)
             Text("Transcribing").foregroundStyle(.white.opacity(0.85))
         case .idle:
-            if coordinator.recordingPhase == .starting || coordinator.recordingPhase == .finishing {
+            if coordinator.assistantListening {
+                VoiceWaveView(meter: coordinator.audioMeter)
+                if card == nil {
+                    Text("Listening").foregroundStyle(.white.opacity(0.85))
+                }
+            } else if coordinator.recordingPhase == .starting || coordinator.recordingPhase == .finishing {
                 ProgressView().controlSize(.mini)
                 Text(coordinator.recordingPhase.action)
             } else if let meeting = coordinator.meeting {
@@ -549,6 +581,12 @@ private struct AnswerBody: View {
                     .font(.system(size: 12.5))
                     .foregroundStyle(.white.opacity(0.72))
                     .padding(.leading, 8)
+                    if coordinator.assistantListening {
+                        StopButton(label: "Stop Request", shortcut: "Esc Esc", size: 22) {
+                            coordinator.stopAssistantRequest(request.id)
+                        }
+                        .padding(.leading, 4)
+                    }
                 } else if current == nil, waiting.isEmpty {
                     Text(card.answers.values.contains(where: \.isStopped) ? "Stopped before answering" : "Nothing to suggest")
                         .font(.system(size: 12.5))
@@ -780,21 +818,26 @@ private struct Tray: View {
                 }
             }
             HStack(spacing: 4) {
-                HStack(spacing: 6) {
-                    TextField(inMeeting ? "Ask about the call" : "Ask Hexpert", text: $question)
-                        .textFieldStyle(.plain)
-                        .focused(typing)
-                        .onSubmit(send)
-                    if canSend {
-                        IconButton(symbol: "arrow.up.circle.fill", size: 22, label: "Send", action: send)
+                if inMeeting {
+                    HStack(spacing: 6) {
+                        TextField("Ask about the call", text: $question)
+                            .textFieldStyle(.plain)
+                            .focused(typing)
+                            .onSubmit(send)
+                        if canSend {
+                            IconButton(symbol: "arrow.up.circle.fill", size: 22, label: "Send", action: send)
+                        }
                     }
+                    .font(.system(size: 12.5))
+                    .padding(.leading, 8)
+                    .padding(.trailing, canSend ? 4 : 8)
+                    .frame(height: 30)
+                    .background(.white.opacity(0.06), in: .rect(cornerRadius: 9))
+                } else {
+                    providers
+                    Spacer(minLength: 0)
                 }
-                .font(.system(size: 12.5))
-                .padding(.leading, 8)
-                .padding(.trailing, canSend ? 4 : 8)
-                .frame(height: 30)
-                .background(.white.opacity(0.06), in: .rect(cornerRadius: 9))
-                providers
+                if inMeeting { providers }
                 if canShowAnswer { IconButton(symbol: "text.bubble", size: 26, label: "Show Answer", action: showAnswer) }
                 IconButton(symbol: "gearshape", size: 26, label: "Settings", action: openSettings)
             }

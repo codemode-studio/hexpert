@@ -56,6 +56,8 @@ public actor HexEngine {
     private let lease: FileHandle
     private let endpoint: Endpoint
     private let session = URLSession(configuration: .ephemeral)
+    private var transcribing = false
+    private var transcriptionWaiters: [CheckedContinuation<Void, Never>] = []
 
     /// Starts the engine with its models and logs in `supportFolder`, and waits for its handshake.
     public init(executable: URL, supportFolder: URL, logURL: URL) async throws {
@@ -107,19 +109,45 @@ public actor HexEngine {
         return try Self.models(from: data)
     }
 
-    package func transcribe(samples: [Float], model: String, language: String) async throws -> String {
+    package func transcribe(samples: [Float], model: String, language: String, optional: Bool = false) async throws -> String {
         try Task.checkCancellation()
-        return try await transcribe(WAV.encode(samples), model: model, language: language)
+        return try await transcribe(WAV.encode(samples), model: model, language: language, optional: optional)
     }
 
-    /// Transcribes one WAV recording with a prepared model.
-    public func transcribe(_ wav: Data, model: String = defaultModel, language: String = "en", timeout: TimeInterval = 600) async throws -> String {
-        var request = request("/transcriptions?model=\(model)&language=\(language)", method: "POST")
-        request.timeoutInterval = timeout
-        request.setValue("audio/wav", forHTTPHeaderField: "Content-Type")
-        let (data, response) = try await session.upload(for: request, from: wav)
-        try await Self.check(response, body: { data })
-        return try Self.transcript(from: data)
+    /// Transcribes one WAV recording with a prepared model. Serializes calls so Hex's small HTTP queue never overflows.
+    public func transcribe(
+        _ wav: Data, model: String = defaultModel, language: String = "en", timeout: TimeInterval = 600, optional: Bool = false
+    ) async throws -> String {
+        if optional, transcribing { return "" }
+        while transcribing {
+            try Task.checkCancellation()
+            await withCheckedContinuation { continuation in
+                transcriptionWaiters.append(continuation)
+            }
+        }
+        try Task.checkCancellation()
+        transcribing = true
+        defer {
+            transcribing = false
+            if !transcriptionWaiters.isEmpty {
+                transcriptionWaiters.removeFirst().resume()
+            }
+        }
+
+        var attempt = 0
+        while true {
+            var request = request("/transcriptions?model=\(model)&language=\(language)", method: "POST")
+            request.timeoutInterval = timeout
+            request.setValue("audio/wav", forHTTPHeaderField: "Content-Type")
+            let (data, response) = try await session.upload(for: request, from: wav)
+            do {
+                try await Self.check(response, body: { data })
+                return try Self.transcript(from: data)
+            } catch let error as HexEngineError where error.message.localizedCaseInsensitiveContains("queue-full") && attempt < 2 {
+                attempt += 1
+                try await Task.sleep(for: .milliseconds(120 * attempt))
+            }
+        }
     }
 
     /// Returns the first line, then keeps reading so the engine never blocks on a full pipe.
