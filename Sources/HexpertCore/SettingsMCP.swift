@@ -108,6 +108,8 @@ public struct SettingsMCP: MCPStdioServer {
                         "speechLanguage": text("The language the user speaks to Hexpert, as a code like en or pt, or auto for a model that detects it. Set speechModel in the same update if the current model does not support the language."),
                         "talkKey": shortcut("Ask the assistant."),
                         "dictationKey": shortcut("Dictate locally into the focused field or copy to the clipboard."),
+                        "overlayKey": shortcut("Show or hide the overlay."),
+                        "suggestKey": shortcut("Suggest something to say during a meeting."),
                         "talkMode": [
                             "type": "string", "enum": .array(TalkMode.allCases.map { .string($0.rawValue) }),
                             "description": "Both speech shortcuts use hold while the key is down, or toggle to press once to start and again to stop.",
@@ -184,7 +186,10 @@ public struct SettingsMCP: MCPStdioServer {
         case .updateSettings:
             guard case .object(let changes) = arguments else { throw ToolError("Pass the settings to change as an object.") }
             for (key, value) in changes { try Self.set(key, to: value, in: &config) }
-            guard config.talkKey != config.dictationKey else { throw ToolError("Choose different shortcuts for the assistant and dictation.") }
+            let shortcuts = [config.talkKey, config.dictationKey, config.overlayKey, config.suggestKey]
+            guard Set(shortcuts).count == shortcuts.count else {
+                throw ToolError("Choose different shortcuts for each action.")
+            }
         case .addKnowledge:
             let paths = try paths(arguments)
             let missing = paths.filter { !FileManager.default.fileExists(atPath: $0) }
@@ -261,12 +266,17 @@ public struct SettingsMCP: MCPStdioServer {
         case "computerUse": try config.computerUse.update(value)
         case "speechModel": config.speechModel = try text()
         case "speechLanguage": config.speechLanguage = try text()
-        case "talkKey", "dictationKey":
+        case "talkKey", "dictationKey", "overlayKey", "suggestKey":
             guard let shortcut = try? JSONDecoder().decode(TalkKey.self, from: value.encoded()) else {
                 throw ToolError("\(key) needs a valid key or Modifiers with at least one modifier.")
             }
             guard !TalkKey.taken.contains(shortcut) else { throw ToolError("\(shortcut.symbols.joined()) already does something else in Hexpert.") }
-            if key == "talkKey" { config.talkKey = shortcut } else { config.dictationKey = shortcut }
+            switch key {
+            case "talkKey": config.talkKey = shortcut
+            case "dictationKey": config.dictationKey = shortcut
+            case "overlayKey": config.overlayKey = shortcut
+            default: config.suggestKey = shortcut
+            }
         case "talkMode":
             guard let mode = value.stringValue.flatMap(TalkMode.init(rawValue:)) else {
                 throw ToolError("talkMode takes one of \(TalkMode.allCases.map(\.rawValue).joined(separator: ", ")).")
@@ -338,6 +348,8 @@ public struct SettingsMCP: MCPStdioServer {
             "speechLanguage": .string(config.speechLanguage),
             "talkKey": config.talkKey.json,
             "dictationKey": config.dictationKey.json,
+            "overlayKey": config.overlayKey.json,
+            "suggestKey": config.suggestKey.json,
             "talkMode": .string(config.talkMode.rawValue),
             "microphone": config.microphone.map(JSONValue.string) ?? .null,
             "meetingsEnabled": .bool(config.meetingsEnabled),

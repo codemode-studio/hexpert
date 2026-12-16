@@ -61,6 +61,46 @@ package final class AudioResampler {
     }
 }
 
+/// Live microphone amplitude and downsampled waveform for the island's voice visualizer.
+public struct AudioMeter: Sendable, Equatable {
+    public static let pointCount = 9
+    public static let silent = AudioMeter(level: 0, wave: [Float](repeating: 0, count: pointCount))
+
+    public var level: Float
+    public var wave: [Float]
+
+    public init(level: Float, wave: [Float]) {
+        self.level = level
+        self.wave = wave
+    }
+
+    public mutating func ingest(_ samples: [Float]) {
+        guard !samples.isEmpty else { return }
+        let windowCount = min(samples.count, 512)
+        let window = samples[(samples.count - windowCount)...]
+        var power: Float = 0
+        for sample in window { power += sample * sample }
+        let rms = (power / Float(windowCount)).squareRoot()
+        let db = 20 * log10f(rms + 1e-6)
+        let target = min(1, max(0, (db + 58) / 36))
+        level += (target - level) * (target > level ? 0.65 : 0.24)
+
+        let stride = max(1, windowCount / Self.pointCount)
+        let norm = max(0.008, rms)
+        var next = [Float](repeating: 0, count: Self.pointCount)
+        for index in 0..<Self.pointCount {
+            let start = window.startIndex + min(windowCount - 1, index * stride)
+            let end = min(window.endIndex, start + stride)
+            var sum: Float = 0
+            for pos in start..<end { sum += samples[pos] }
+            let average = sum / Float(max(1, end - start))
+            let shaped = tanhf(average / norm) * level
+            next[index] = (index < wave.count ? wave[index] : 0) * 0.35 + shaped * 0.65
+        }
+        wave = next
+    }
+}
+
 // Core Audio's real-time callback is the only writer. The capture actor is the only reader.
 // Publishing the indices after each copy keeps the callback allocation-free and lock-free.
 package final class OutputBuffer: @unchecked Sendable {

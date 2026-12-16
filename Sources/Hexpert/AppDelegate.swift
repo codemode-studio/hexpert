@@ -9,11 +9,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var settingsWindow: NSWindow?
     private var setupWindow: NSWindow?
     private var statusItem: NSStatusItem?
-    private var overlayHotKey: HotKey?
-    private var suggestHotKey: HotKey?
-    private var speechHotKeys: [HotKey] = []
+    private struct ShortcutState: Equatable {
+        let talk: TalkKey
+        let dictation: TalkKey
+        let overlay: TalkKey
+        let suggest: TalkKey
+        let meetingsEnabled: Bool
+    }
+
+    private var hotKeys: [HotKey] = []
     private var modifierMonitors: [Any] = []
-    private var speechKeys: [TalkKey] = []
+    private var shortcutState: ShortcutState?
     private var runTask: Task<Void, Never>?
     private var updateTask: Task<Void, Never>?
     private var updater: UpdateController?
@@ -36,8 +42,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             panel?.apply(config)
             self?.settingsWindow?.sharingType = config.hideFromSharing ? .none : .readOnly
             self?.setupWindow?.sharingType = config.hideFromSharing ? .none : .readOnly
-            self?.registerSpeechKeys()
-            self?.registerSuggestionKey()
+            self?.registerShortcuts()
         }
 
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
@@ -48,9 +53,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         statusItem = item
         showListening()
 
-        overlayHotKey = HotKey(keyCode: kVK_ANSI_O, modifiers: controlKey | optionKey) { [weak self] in self?.toggleOverlay() }
-        registerSuggestionKey()
-        registerSpeechKeys()
+        registerShortcuts()
         runTask = Task { await coordinator.run() }
         updateTask = Task { await checkForUpdatesDaily() }
     }
@@ -114,17 +117,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
         let visible = panel?.isVisible ?? false
-        let toggle = menu.addItem(withTitle: visible ? "Hide Overlay" : "Show Overlay", action: #selector(toggleOverlay), keyEquivalent: "o")
-        toggle.keyEquivalentModifierMask = [.control, .option]
+        let toggle = menu.addItem(withTitle: visible ? "Hide Overlay" : "Show Overlay", action: #selector(toggleOverlay), keyEquivalent: "")
+        applyShortcut(coordinator.config.overlayKey, to: toggle)
         for action in SpeechAction.allCases {
             let key = coordinator.config[keyPath: action.shortcut]
             let listening = coordinator.speech == .listening(action)
             let item = menu.addItem(
                 withTitle: listening ? action.stopTitle : action.title,
                 action: coordinator.speech == .idle || listening ? #selector(toggleSpeech) : nil,
-                keyEquivalent: key.key == "Space" ? " " : key.key.count == 1 ? key.key.lowercased() : "")
+                keyEquivalent: "")
             item.representedObject = action
-            item.keyEquivalentModifierMask = NSEvent.ModifierFlags(key.modifiers.map(\.flags))
+            applyShortcut(key, to: item)
         }
         if let request = coordinator.assistantRequest {
             let stop = menu.addItem(withTitle: "Stop Request", action: #selector(stopRequest(_:)), keyEquivalent: "")
@@ -136,8 +139,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 menu.addItem(withTitle: coordinator.recordingPhase.action, action: coordinator.canToggleRecording ? #selector(toggleRecording) : nil, keyEquivalent: "")
             }
             if coordinator.meeting != nil, coordinator.recordingPhase != .finishing {
-                let suggest = menu.addItem(withTitle: "Suggest Now", action: #selector(suggestNow), keyEquivalent: " ")
-                suggest.keyEquivalentModifierMask = [.control, .option]
+                let suggest = menu.addItem(withTitle: "Suggest Now", action: #selector(suggestNow), keyEquivalent: "")
+                applyShortcut(coordinator.config.suggestKey, to: suggest)
             }
         }
         menu.addItem(.separator())
@@ -146,6 +149,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(.separator())
         menu.addItem(withTitle: "Quit Hexpert", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         for item in menu.items where item.action != #selector(NSApplication.terminate(_:)) { item.target = self }
+    }
+
+    private func applyShortcut(_ key: TalkKey, to item: NSMenuItem) {
+        if key.keyCode == nil {
+            item.title = "\(item.title) (\(key.symbols.joined()))"
+            return
+        }
+        let equivalent = key.key == "Space" ? " " : key.key.count == 1 ? key.key.lowercased() : ""
+        guard !equivalent.isEmpty else { return }
+        item.keyEquivalent = equivalent
+        item.keyEquivalentModifierMask = NSEvent.ModifierFlags(key.modifiers.map(\.flags))
     }
 
     @objc private func toggleOverlay() {
@@ -170,51 +184,83 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         coordinator.toggleRecording()
     }
 
-    private func registerSuggestionKey() {
-        guard coordinator.config.meetingsEnabled else {
-            suggestHotKey = nil
-            return
+    private func registerShortcuts() {
+        let config = coordinator.config
+        let state = ShortcutState(
+            talk: config.talkKey, dictation: config.dictationKey, overlay: config.overlayKey,
+            suggest: config.suggestKey, meetingsEnabled: config.meetingsEnabled)
+        guard state != shortcutState else { return }
+        shortcutState = state
+        hotKeys.removeAll()
+        modifierMonitors.forEach(NSEvent.removeMonitor)
+        modifierMonitors.removeAll()
+
+        register(state.overlay, mode: { .toggle }, press: { [weak self] in self?.toggleOverlay() }, release: {}, cancel: {}, toggle: { [weak self] in self?.toggleOverlay() })
+        if state.meetingsEnabled {
+            register(state.suggest, mode: { .toggle }, press: { [coordinator] in coordinator.ask(.suggest) }, release: {}, cancel: {}, toggle: { [coordinator] in coordinator.ask(.suggest) })
         }
-        if suggestHotKey == nil {
-            suggestHotKey = HotKey(keyCode: kVK_Space, modifiers: controlKey | optionKey) { [coordinator] in coordinator.ask(.suggest) }
+        for action in SpeechAction.allCases {
+            let key = config[keyPath: action.shortcut]
+            register(
+                key,
+                mode: { [coordinator] in coordinator.config.talkMode },
+                press: { [coordinator] in
+                    if coordinator.config.talkMode == .toggle { coordinator.toggleSpeech(action) } else { coordinator.startSpeech(action) }
+                },
+                release: { [coordinator] in
+                    if coordinator.config.talkMode == .hold { coordinator.finishSpeech(action) }
+                },
+                cancel: { [coordinator] in
+                    if coordinator.speech == .listening(action) { coordinator.cancelSpeech() }
+                },
+                toggle: { [coordinator] in coordinator.toggleSpeech(action) }
+            )
         }
     }
 
-    private func registerSpeechKeys() {
-        let keys = SpeechAction.allCases.map { coordinator.config[keyPath: $0.shortcut] }
-        guard keys != speechKeys else { return }
-        speechKeys = keys
-        speechHotKeys.removeAll()
-        modifierMonitors.forEach(NSEvent.removeMonitor)
-        modifierMonitors.removeAll()
-        for (action, key) in zip(SpeechAction.allCases, keys) {
-            let press = { [coordinator] in
-                if coordinator.config.talkMode == .toggle { coordinator.toggleSpeech(action) } else { coordinator.startSpeech(action) }
+    private func register(
+        _ key: TalkKey,
+        mode: @escaping () -> TalkMode,
+        press: @escaping () -> Void,
+        release: @escaping () -> Void,
+        cancel: @escaping () -> Void,
+        toggle: @escaping () -> Void
+    ) {
+        if let code = key.keyCode {
+            hotKeys.append(HotKey(
+                keyCode: code, modifiers: key.modifiers.reduce(0) { $0 | $1.carbon }, action: press, released: release))
+            return
+        }
+        var chord = ModifierChord(key.modifiers)
+        var seenGeneration = HotKey.suspendGeneration
+        let handle = { (event: NSEvent) in
+            if HotKey.suspended || seenGeneration != HotKey.suspendGeneration {
+                seenGeneration = HotKey.suspendGeneration
+                chord.reset()
+                if HotKey.suspended { return }
             }
-            let release = { [coordinator] in
-                if coordinator.config.talkMode == .hold { coordinator.finishSpeech(action) }
-            }
-            if let code = key.keyCode {
-                speechHotKeys.append(HotKey(
-                    keyCode: code, modifiers: key.modifiers.reduce(0) { $0 | $1.carbon }, action: press, released: release))
-            } else {
-                var chord = ModifierChord(key.modifiers)
-                let handle = { (event: NSEvent) in
-                    guard !HotKey.suspended else { return }
-                    switch chord.update(TalkKey.Modifier.held(in: event)) {
-                    case .pressed: press()
-                    case .released: release()
-                    case nil: break
-                    }
+            let currentMode = mode()
+            let change: ModifierChord.Change? =
+                switch event.type {
+                case .flagsChanged: chord.update(TalkKey.Modifier.held(in: event), mode: currentMode)
+                case .keyDown: chord.keyPressed(mode: currentMode)
+                default: nil
                 }
-                let local = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { event in
-                    handle(event)
-                    return event
-                }
-                let global = NSEvent.addGlobalMonitorForEvents(matching: .flagsChanged, handler: handle)
-                modifierMonitors += [local, global].compactMap { $0 }
+            switch change {
+            case .pressed: press()
+            case .released: release()
+            case .cancelled: cancel()
+            case .toggled: toggle()
+            case nil: break
             }
         }
+        let mask: NSEvent.EventTypeMask = [.flagsChanged, .keyDown]
+        let local = NSEvent.addLocalMonitorForEvents(matching: mask) { event in
+            handle(event)
+            return event
+        }
+        let global = NSEvent.addGlobalMonitorForEvents(matching: mask, handler: handle)
+        modifierMonitors += [local, global].compactMap { $0 }
     }
 
     @objc private func toggleSpeech(_ item: NSMenuItem) {

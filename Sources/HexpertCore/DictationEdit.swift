@@ -25,3 +25,32 @@ public struct DictationEdit: Sendable {
         return left.isLetter || left.isNumber || ".,?!:;)".contains(left)
     }
 }
+
+/// Decides whether local dictation should paste into the active app or only copy to the clipboard.
+public enum DictationDelivery: Equatable, Sendable {
+    case paste(restoreClipboard: Bool)
+    case copyOnly
+
+    private static let textRoles: Set<String> = ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField", "AXWebArea"]
+    private static let nonEditableRoles: Set<String> = [
+        "AXButton", "AXCheckBox", "AXRadioButton", "AXPopUpButton", "AXMenuButton", "AXMenuItem",
+        "AXTabButton", "AXSlider", "AXToolbar", "AXSplitter", "AXMenuBarItem", "AXDockItem", "AXLink", "AXImage",
+    ]
+
+    public static func decide(
+        accessibilityGranted: Bool,
+        bundleID: String?,
+        isSelf: Bool,
+        role: String?,
+        subrole: String?,
+        editable: Bool = false,
+        enabled: Bool = true
+    ) -> Self {
+        guard accessibilityGranted, enabled, subrole != "AXSecureTextField" else { return .copyOnly }
+        let isText = editable || role.map(textRoles.contains) == true
+        if isSelf && !isText { return .copyOnly }
+        if bundleID == "com.apple.finder" && !isText { return .copyOnly }
+        if !isText, let role, nonEditableRoles.contains(role) { return .copyOnly }
+        return .paste(restoreClipboard: isText)
+    }
+}

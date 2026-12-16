@@ -42,17 +42,17 @@ struct HexEngineTests {
         #expect(try HexEngine.transcript(from: Data(#"{"transcript":" Why Rust? ","durationMs":919}"#.utf8)) == "Why Rust?")
     }
 
-    @Test func `only trailing silence may reuse a local preview, even if a correction ends in another pause`() async throws {
-        let voice = [Float](repeating: 0.03, count: WAV.sampleRate)
-        let pause = [Float](repeating: 0, count: WAV.sampleRate / 4)
+    @Test func `only trailing quiet audio may reuse a local preview, tolerating ambient mic floor`() async throws {
+        let voice = [Float](repeating: 0.08, count: WAV.sampleRate)
+        let ambient = [Float](repeating: 0.002, count: WAV.sampleRate / 4)
         let transcribe: @Sendable ([Float]) async throws -> String = { _ in "Open the brief" }
         #expect(SpeechPreview(samples: voice, transcribe: transcribe) == nil)
-        #expect(SpeechPreview(samples: pause + pause + pause, transcribe: transcribe) == nil)
-        let initial = voice + pause
+        #expect(SpeechPreview(samples: ambient + ambient + ambient, transcribe: transcribe) == nil)
+        let initial = voice + ambient
         let preview = try #require(SpeechPreview(samples: initial, transcribe: transcribe))
-        #expect(await preview.result(for: initial + pause) == "Open the brief")
-        #expect(await preview.result(for: initial + pause + voice + pause) == nil)
-        #expect(await preview.result(for: initial + [0.002]) == nil)
+        #expect(await preview.result(for: initial + ambient) == "Open the brief")
+        #expect(await preview.result(for: initial + ambient + voice + ambient) == nil)
+        #expect(await preview.result(for: initial + [Float](repeating: 0.03, count: 800)) == nil)
         #expect(await preview.result(for: voice) == nil)
     }
 
@@ -66,5 +66,21 @@ struct HexEngineTests {
         #expect(int32(24) == 16_000)
         #expect(int32(40) == 8)
         #expect([int16(44), int16(46), int16(48), int16(50)] == [0, .max, -.max, 0])
+    }
+
+    @Test func `audio meter stays quiet on silence, rises on speech, and decays smoothly`() {
+        var meter = AudioMeter.silent
+        meter.ingest([Float](repeating: 0, count: 512))
+        #expect(meter.level == 0)
+        #expect(meter.wave.count == AudioMeter.pointCount)
+
+        let speech = (0..<512).map { Float(sin(Double($0) * 0.25)) * 0.15 }
+        meter.ingest(speech)
+        let peak = meter.level
+        #expect(peak > 0.5)
+        #expect(meter.wave.contains { abs($0) > 0.05 })
+
+        meter.ingest([Float](repeating: 0, count: 512))
+        #expect(meter.level < peak && meter.level > 0)
     }
 }

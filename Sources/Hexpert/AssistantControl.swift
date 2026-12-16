@@ -46,7 +46,7 @@ final class AssistantControl {
         mouse = monitors([.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged, .leftMouseDown, .rightMouseDown, .scrollWheel]) {
             [weak self] event in
             let current = NSEvent.mouseLocation
-            if event.type != .mouseMoved || hypot(current.x - origin.x, current.y - origin.y) >= 4 { self?.stop() }
+            if event.type != .mouseMoved || hypot(current.x - origin.x, current.y - origin.y) >= 24 { self?.stop() }
         }
     }
 

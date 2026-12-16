@@ -110,9 +110,14 @@ final class Coordinator {
         return config.speechModel == HexEngine.defaultModel ? "Parakeet Unified English" : config.speechModel
     }
     private(set) var assistantState = AgentState.off
-    private var limitedProviders: Set<String> = []
+    private static let limitCooldown: TimeInterval = 600
+    private var limitedProviders: [String: Date] = [:]
     private var startupLimit: AgentError?
-    var assistantAgent: AgentSpec? { config.assistantAgent(skipping: limitedProviders) }
+    private var activeLimitedProviders: Set<String> {
+        let now = Date.now
+        return Set(limitedProviders.compactMap { $0.value > now ? $0.key : nil })
+    }
+    var assistantAgent: AgentSpec? { config.assistantAgent(skipping: activeLimitedProviders) }
     private var conversation = AssistantConversation() {
         didSet { if oldValue.current?.id != assistantRequest?.id { updateStopGesture() } }
     }
@@ -158,7 +163,6 @@ final class Coordinator {
     @ObservationIgnored private var speechPreview: SpeechPreview?
     @ObservationIgnored private var microphoneStart = Duration.zero
     @ObservationIgnored private var speechWindow: Task<ComputerWindow?, Never>?
-    @ObservationIgnored private var dictationTarget: DictationTarget?
     @ObservationIgnored private var stopWhenListening = false
     @ObservationIgnored private var approvalListener: ApprovalListener?
     @ObservationIgnored private var approvalReplies: [UUID: CheckedContinuation<Bool, Never>] = [:]
@@ -480,9 +484,11 @@ final class Coordinator {
 
     private func selectBackup(after spec: AgentSpec) -> Bool {
         guard config.assistant == nil, assistantAgent == spec else { return false }
-        let skipped = limitedProviders.union([spec.id])
-        guard config.assistantAgent(skipping: skipped) != nil else { return false }
-        limitedProviders = skipped
+        let until = Date.now.addingTimeInterval(Self.limitCooldown)
+        var next = limitedProviders.filter { $0.value > .now }
+        next[spec.id] = until
+        guard config.assistantAgent(skipping: Set(next.keys)) != nil else { return false }
+        limitedProviders = next
         return true
     }
 
@@ -507,7 +513,7 @@ final class Coordinator {
             do {
                 let apps = config.computerUse.allowedApps
                 computer = try ComputerUse(
-                    config: config, limitedProviders: limitedProviders, executable: ComputerAccess.helper,
+                    config: config, limitedProviders: activeLimitedProviders, executable: ComputerAccess.helper,
                     windows: { try await ComputerAccess.windows(in: apps, screenshot: $0) },
                     approve: { [weak self] request in await self?.requestApproval(request, fromAssistant: true) ?? false })
                 computer?.inputActive = { [weak self] active in self?.control.watchPointer(active) }
@@ -759,6 +765,8 @@ final class Coordinator {
 
     // MARK: - Speech
 
+    func audioMeter() -> AudioMeter { microphone.meter }
+
     func toggleSpeech(_ action: SpeechAction) {
         if speech == .idle { startSpeech(action) } else { finishSpeech(action) }
     }
@@ -794,14 +802,13 @@ final class Coordinator {
                 }
                 try microphone.start(deviceID: config.microphone)
                 microphoneStart = .now - pressed
-                if action == .dictation { dictationTarget = DictationTarget() }
             } catch {
                 cancelSpeech()
                 speechIssue = SpeechIssue(message: error.localizedDescription)
                 return
             }
             if stopWhenListening { return finishSpeech(action) }
-            guard action == .assistant, let engine else { return }
+            guard let engine else { return }
             let model = config.speechModel
             let language = config.speechLanguage
             while speechPreview == nil, recordingPhase == .idle, meeting == nil {
@@ -825,9 +832,7 @@ final class Coordinator {
         let samples = microphone.stop()
         let preview = speechPreview
         speechPreview = nil
-        let target = dictationTarget
         let focused = speechWindow
-        dictationTarget = nil
         speechWindow = nil
         speech = .transcribing(action)
         speechTask = Task {
@@ -860,7 +865,7 @@ final class Coordinator {
                         model: model, language: language, microphoneStart: microphoneStart, releaseToText: elapsed, reusedPreview: draft != nil))
                 case .dictation:
                     do {
-                        let inserted = try await DictationTarget.deliver(text, to: target, clipboard: .general)
+                        let inserted = try await DictationTarget.deliver(text, clipboard: .general)
                         if !inserted {
                             speechIssue = SpeechIssue(message: "Copied to clipboard", copied: true)
                         }
@@ -883,7 +888,6 @@ final class Coordinator {
         speechWindow?.cancel()
         speechWindow = nil
         _ = microphone.stop()
-        dictationTarget = nil
         speech = .idle
         stopSuspendedRequest()
     }

@@ -15,17 +15,51 @@ struct TalkKeyTests {
         }
     }
 
-    @Test func `Command Control is the same shortcut in either order`() throws {
+    @Test func `Command Control works in either order for hold and toggle without misfiring on key combos`() throws {
         let shortcut = try #require(TalkKey(key: "Modifiers", modifiers: [.command, .control]))
         #expect(shortcut.symbols == ["⌃", "⌘"])
-        var chord = ModifierChord(shortcut.modifiers)
-        let changes = [[.control], [.command, .control], [.control, .command], [.command], [],
-                       [.command], [.control, .command], [.control], []] as [[TalkKey.Modifier]]
-        let transitions = changes.compactMap { chord.update($0) }
-        #expect(transitions == [.pressed, .released, .pressed, .released])
+        #expect(!shortcut.replacesTyping)
+        #expect(TalkKey(key: "Modifiers", modifiers: [.command])?.replacesTyping == true)
         #expect(shortcut == TalkKey(key: "Modifiers", modifiers: [.control, .command]))
         #expect(TalkKey(key: "Modifiers", modifiers: []) == nil)
         #expect(try JSONDecoder().decode(TalkKey.self, from: JSONEncoder().encode(shortcut)) == shortcut)
+
+        // Hold mode: either press order fires pressed then released.
+        var hold = ModifierChord(shortcut.modifiers)
+        let holdSteps: [[TalkKey.Modifier]] = [[.control], [.command, .control], [.control, .command], [.command], [],
+                                               [.command], [.control, .command], [.control], []]
+        #expect(holdSteps.compactMap { hold.update($0, mode: .hold) } == [.pressed, .released, .pressed, .released])
+
+        // Hold mode: pressing another key (e.g. ⌃⌘F or ⌃⌘Space) cancels immediately instead of finishing dictation.
+        #expect(hold.update([.control], mode: .hold) == nil)
+        #expect(hold.update([.control, .command], mode: .hold) == .pressed)
+        #expect(hold.keyPressed(mode: .hold) == .cancelled)
+        #expect(hold.update([.control], mode: .hold) == nil)
+        #expect(hold.update([], mode: .hold) == nil)
+
+        // Hold mode: adding an extra modifier (e.g. ⌃⌘⇧4) cancels instead of releasing.
+        #expect(hold.update([.control, .command], mode: .hold) == .pressed)
+        #expect(hold.update([.control, .command, .shift], mode: .hold) == .cancelled)
+        #expect(hold.update([.control, .command], mode: .hold) == nil)
+        #expect(hold.update([], mode: .hold) == nil)
+
+        // Toggle mode: fires on clean release only, never when another key or extra modifier intervenes.
+        var toggle = ModifierChord(shortcut.modifiers)
+        #expect(toggle.update([.control], mode: .toggle) == nil)
+        #expect(toggle.update([.control, .command], mode: .toggle) == nil)
+        #expect(toggle.update([.control], mode: .toggle) == .toggled)
+        #expect(toggle.update([], mode: .toggle) == nil)
+
+        #expect(toggle.update([.command], mode: .toggle) == nil)
+        #expect(toggle.update([.control, .command], mode: .toggle) == nil)
+        #expect(toggle.keyPressed(mode: .toggle) == nil)
+        #expect(toggle.update([.command], mode: .toggle) == nil)
+        #expect(toggle.update([], mode: .toggle) == nil)
+
+        #expect(toggle.update([.control, .command], mode: .toggle) == nil)
+        #expect(toggle.update([.control, .command, .shift], mode: .toggle) == nil)
+        #expect(toggle.update([.control, .command], mode: .toggle) == nil)
+        #expect(toggle.update([], mode: .toggle) == nil)
     }
 
     @Test func `speech shortcuts support ordinary keys with optional modifiers`() throws {

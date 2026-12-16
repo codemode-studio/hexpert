@@ -79,9 +79,16 @@ final class SettingsMCPTests {
         #expect(functionKey["isError"] == nil)
         #expect(try store.load().talkKey.symbols == ["F6"])
 
-        let chord = try await call("update_settings", ["dictationKey": ["key": "Modifiers", "modifiers": ["command", "control"]]])
+        let chord = try await call("update_settings", [
+            "dictationKey": ["key": "Modifiers", "modifiers": ["command", "control"]],
+            "overlayKey": ["key": "H", "modifiers": ["control", "option"]],
+            "suggestKey": ["key": "S", "modifiers": ["control", "option"]],
+        ])
         #expect(chord["isError"] == nil)
-        #expect(try store.load().dictationKey.symbols == ["⌃", "⌘"])
+        let updated = try store.load()
+        #expect(updated.dictationKey.symbols == ["⌃", "⌘"])
+        #expect(updated.overlayKey.symbols == ["⌃", "⌥", "H"])
+        #expect(updated.suggestKey.symbols == ["⌃", "⌥", "S"])
     }
 
     @Test func `a bad setting fails the call and saves nothing`() async throws {

@@ -2,11 +2,43 @@ import AppKit
 import HexpertCore
 import SwiftUI
 
+enum ShortcutSlot: CaseIterable, Hashable {
+    case talk, dictation, overlay, suggest
+
+    var keyPath: WritableKeyPath<OverlayConfig, TalkKey> {
+        switch self {
+        case .talk: \.talkKey
+        case .dictation: \.dictationKey
+        case .overlay: \.overlayKey
+        case .suggest: \.suggestKey
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .talk: "Talk to Hexpert"
+        case .dictation: "Dictate Text"
+        case .overlay: "Show or Hide Overlay"
+        case .suggest: "Suggest Now"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .talk: "sparkles"
+        case .dictation: "keyboard"
+        case .overlay: "rectangle.on.rectangle"
+        case .suggest: "sparkles"
+        }
+    }
+}
+
 struct SpeechPage: View {
     let coordinator: Coordinator
     @State private var download: HexEngine.Model?
     @State private var requestedLanguage = ""
     @State private var inputs = AudioInput.all()
+    @State private var deviceObserver: AudioDeviceObserver?
 
     var body: some View {
         let recording = coordinator.recordingPhase != .idle || coordinator.speech != .idle
@@ -55,7 +87,8 @@ struct SpeechPage: View {
                 }
             }
             Section("Shortcuts") {
-                SpeechShortcuts(coordinator: coordinator)
+                ShortcutRecorderRow(coordinator: coordinator, slot: .talk)
+                ShortcutRecorderRow(coordinator: coordinator, slot: .dictation)
                 Picker(selection: coordinator.binding(\.talkMode)) {
                     Text("Hold to Talk").tag(TalkMode.hold)
                     Text("Press to Start and Stop").tag(TalkMode.toggle)
@@ -67,14 +100,20 @@ struct SpeechPage: View {
             Section {
                 PermissionRow(permission: .accessibility)
             } footer: {
-                if coordinator.config.talkKey.keyCode == nil || coordinator.config.dictationKey.keyCode == nil {
-                    Text("Allow Accessibility to use modifier-only shortcuts in other apps and insert dictation into text fields.")
+                if hasModifierOnlyShortcut {
+                    Text("Allow Accessibility to use modifier-only shortcuts in other apps and paste dictation into the active app.")
                 } else {
-                    Text("Accessibility lets Hexpert insert dictation into text fields. Otherwise it copies the text to the clipboard.")
+                    Text("Accessibility lets Hexpert paste dictation into the active app. Otherwise it copies the text to the clipboard.")
                 }
             }
         }
-        .onAppear { inputs = AudioInput.all() }
+        .onAppear {
+            inputs = AudioInput.all()
+            deviceObserver = AudioInput.observeChanges {
+                Task { @MainActor in inputs = AudioInput.all() }
+            }
+        }
+        .onDisappear { deviceObserver = nil }
         .alert("Download \(download?.name ?? "Speech Model")?", isPresented: Binding(
             get: { download != nil }, set: { if !$0 { download = nil } }
         ), presenting: download) { model in
@@ -85,6 +124,10 @@ struct SpeechPage: View {
         } message: { model in
             Text("\(languageName(requestedLanguage)) requires a different speech model. Hexpert will switch to \(model.name).")
         }
+    }
+
+    private var hasModifierOnlyShortcut: Bool {
+        ShortcutSlot.allCases.contains { coordinator.config[keyPath: $0.keyPath].keyCode == nil }
     }
 
     private var microphone: Binding<String?> {
@@ -138,71 +181,70 @@ struct SpeechPage: View {
     }
 }
 
-private struct SpeechShortcuts: View {
+struct ShortcutRecorderRow: View {
+    private static var cancelActive: (() -> Void)?
+
     let coordinator: Coordinator
-    @State private var recording: SpeechAction?
+    let slot: ShortcutSlot
+    @State private var recording = false
     @State private var held: [TalkKey.Modifier] = []
     @State private var monitor: Any?
     @State private var refused: String?
     @State private var pending: TalkKey?
-    @State private var pendingAction: SpeechAction = .assistant
 
     var body: some View {
-        ForEach(SpeechAction.allCases, id: \.self) { action in
-            row(action)
+        let key = coordinator.config[keyPath: slot.keyPath]
+        LabeledContent {
+            HStack(spacing: 10) {
+                if recording, let refused { Text(refused).font(.callout).foregroundStyle(.secondary) }
+                Button {
+                    recording ? stop() : start()
+                } label: {
+                    HStack(spacing: 8) {
+                        if recording {
+                            Circle().fill(.red).frame(width: 7, height: 7)
+                                .padding(.leading, 4)
+                            if held.isEmpty { Text("Press Shortcut") } else { KeyCaps(held.map(\.symbol)) }
+                            KeyCaps(["esc"]).opacity(0.6)
+                        } else {
+                            KeyCaps(key.symbols)
+                        }
+                    }
+                    .frame(minHeight: SettingsRow.height)
+                    .padding(.horizontal, recording ? 4 : 0)
+                    .background(.quaternary.opacity(recording ? 0.6 : 0), in: .rect(cornerRadius: 9))
+                    .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(recording ? "Press Shortcut" : "\(slot.title) \(key.symbols.joined())")
+                .help("Change Shortcut")
+            }
+        } label: {
+            RowLabel(slot.title, symbol: slot.symbol)
         }
         .alert("Use \(pending?.symbols.joined() ?? "") as a global shortcut?", isPresented: Binding(
             get: { pending != nil }, set: { if !$0 { pending = nil } }
         ), presenting: pending) { shortcut in
             Button("Cancel", role: .cancel) {}
-            Button("Use Shortcut") { coordinator.update { $0[keyPath: pendingAction.shortcut] = shortcut } }
+            Button("Use Shortcut") { coordinator.update { $0[keyPath: slot.keyPath] = shortcut } }
         } message: { _ in
-            Text("Hexpert will capture this key even when you’re typing in another app.")
+            Text("Hexpert will capture this key even when you’re working in another app.")
         }
         .onDisappear(perform: stop)
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in stop() }
     }
 
-    private func row(_ action: SpeechAction) -> some View {
-        let active = recording == action
-        let key = coordinator.config[keyPath: action.shortcut]
-        return HStack(spacing: 10) {
-            RowLabel(action.title, symbol: action == .assistant ? "sparkles" : "keyboard")
-            Spacer()
-            if active, let refused { Text(refused).font(.callout).foregroundStyle(.secondary) }
-            Button {
-                active ? stop() : start(action)
-            } label: {
-                HStack(spacing: 8) {
-                    if active {
-                        Circle().fill(.red).frame(width: 7, height: 7)
-                            .padding(.leading, 4)
-                        if held.isEmpty { Text("Press Shortcut") } else { KeyCaps(held.map(\.symbol)) }
-                        KeyCaps(["esc"]).opacity(0.6)
-                    } else {
-                        KeyCaps(key.symbols)
-                    }
-                }
-                .frame(minHeight: SettingsRow.height)
-                .padding(.horizontal, active ? 4 : 0)
-                .background(.quaternary.opacity(active ? 0.6 : 0), in: .rect(cornerRadius: 9))
-                .contentShape(.rect)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(active ? "Press Shortcut" : "\(action.title) \(key.symbols.joined())")
-            .help("Change Shortcut")
-        }
-    }
-
-    private func start(_ action: SpeechAction) {
+    private func start() {
+        Self.cancelActive?()
         stop()
-        recording = action
+        recording = true
+        Self.cancelActive = { stop() }
         HotKey.suspendAll()
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged]) { event in
             let modifiers = TalkKey.Modifier.held(in: event)
             if event.type == .flagsChanged {
                 if modifiers.count < held.count, let shortcut = TalkKey(key: "Modifiers", modifiers: held) {
-                    save(shortcut, for: action)
+                    save(shortcut)
                 } else {
                     held = modifiers
                 }
@@ -217,34 +259,36 @@ private struct SpeechShortcuts: View {
                 refused = "Unsupported key"
                 return nil
             }
-            save(typed, for: action)
+            save(typed)
             return nil
         }
     }
 
-    private func save(_ shortcut: TalkKey, for action: SpeechAction) {
+    private func save(_ shortcut: TalkKey) {
         held = []
-        let other: SpeechAction = action == .assistant ? .dictation : .assistant
-        guard !TalkKey.taken.contains(shortcut), coordinator.config[keyPath: other.shortcut] != shortcut else {
+        let conflicts = ShortcutSlot.allCases.contains { $0 != slot && coordinator.config[keyPath: $0.keyPath] == shortcut }
+        guard !TalkKey.taken.contains(shortcut), !conflicts else {
             refused = "Shortcut in use"
             return
         }
         stop()
         if shortcut.replacesTyping {
-            pendingAction = action
             pending = shortcut
         } else {
-            coordinator.update { $0[keyPath: action.shortcut] = shortcut }
+            coordinator.update { $0[keyPath: slot.keyPath] = shortcut }
         }
     }
 
     private func stop() {
         if let monitor { NSEvent.removeMonitor(monitor) }
-        if recording != nil { HotKey.resumeAll() }
+        if recording {
+            Self.cancelActive = nil
+            HotKey.resumeAll()
+        }
         monitor = nil
         held = []
         refused = nil
-        recording = nil
+        recording = false
     }
 }
 

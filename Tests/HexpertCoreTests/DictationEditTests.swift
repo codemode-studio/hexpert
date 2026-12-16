@@ -22,4 +22,39 @@ struct DictationEditTests {
         #expect(DictationEdit("test", in: original, selection: NSRange(location: 1, length: 0)) == nil)
         #expect(DictationEdit("test", in: original, selection: NSRange(location: 25, length: 0)) == nil)
     }
+
+    @Test func `dictation pastes into active apps and terminals, restores clipboard on text inputs, and copies only on password fields or Finder`() {
+        #expect(DictationDelivery.decide(
+            accessibilityGranted: false, bundleID: "com.apple.TextEdit", isSelf: false, role: "AXTextArea", subrole: nil
+        ) == .copyOnly)
+        #expect(DictationDelivery.decide(
+            accessibilityGranted: true, bundleID: "com.apple.Safari", isSelf: false, role: "AXTextField", subrole: "AXSecureTextField"
+        ) == .copyOnly)
+        #expect(DictationDelivery.decide(
+            accessibilityGranted: true, bundleID: "com.apple.finder", isSelf: false, role: "AXOutline", subrole: nil
+        ) == .copyOnly)
+        #expect(DictationDelivery.decide(
+            accessibilityGranted: true, bundleID: "com.apple.finder", isSelf: false, role: "AXTextField", subrole: nil
+        ) == .paste(restoreClipboard: true))
+        #expect(DictationDelivery.decide(
+            accessibilityGranted: true, bundleID: "dev.donnes.hexpert", isSelf: true, role: "AXWindow", subrole: nil
+        ) == .copyOnly)
+        #expect(DictationDelivery.decide(
+            accessibilityGranted: true, bundleID: "com.apple.Safari", isSelf: false, role: "AXButton", subrole: nil
+        ) == .copyOnly)
+        // Electron / Tiptap / browsers / terminals with AXTextArea or AXWebArea paste and restore clipboard.
+        #expect(DictationDelivery.decide(
+            accessibilityGranted: true, bundleID: "com.t3code.app", isSelf: false, role: "AXTextArea", subrole: nil
+        ) == .paste(restoreClipboard: true))
+        #expect(DictationDelivery.decide(
+            accessibilityGranted: true, bundleID: "com.google.Chrome", isSelf: false, role: "AXWebArea", subrole: nil
+        ) == .paste(restoreClipboard: true))
+        // GPU terminals or uninitialized Electron trees still paste, keeping clipboard as safety net.
+        #expect(DictationDelivery.decide(
+            accessibilityGranted: true, bundleID: "com.mitchellh.ghostty", isSelf: false, role: "AXGroup", subrole: nil
+        ) == .paste(restoreClipboard: false))
+        #expect(DictationDelivery.decide(
+            accessibilityGranted: true, bundleID: "dev.zed.Zed", isSelf: false, role: nil, subrole: nil
+        ) == .paste(restoreClipboard: false))
+    }
 }

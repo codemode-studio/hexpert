@@ -1,92 +1,117 @@
 import AppKit
 import ApplicationServices
+import Carbon.HIToolbox
 import HexpertCore
 
-struct DictationTarget {
-    private let field: AXUIElement
-    private let selection: NSRange
-    private let original: String
-    private let label: String?
-    private let electron: Bool
+enum DictationTarget {
+    /// Pastes `text` into the frontmost app via clipboard + ⌘V when Accessibility is granted and the focused control
+    /// accepts text, falling back to copying `text` to the clipboard. Returns true when pasted, false when copied only.
+    static func deliver(_ text: String, clipboard: NSPasteboard) async throws -> Bool {
+        try Task.checkCancellation()
+        let app = NSWorkspace.shared.frontmostApplication
+        let accessibility = ComputerAccess.accessibility.granted
+        let focused = accessibility ? app.flatMap(focusedElement(in:)) : nil
+        let decision = DictationDelivery.decide(
+            accessibilityGranted: accessibility,
+            bundleID: app?.bundleIdentifier,
+            isSelf: app?.processIdentifier == getpid(),
+            role: focused?.string(kAXRoleAttribute),
+            subrole: focused?.string(kAXSubroleAttribute),
+            editable: focused?.attribute("AXEditable") as? Bool == true,
+            enabled: focused?.attribute(kAXEnabledAttribute) as? Bool != false
+        )
 
-    init?() {
-        guard ComputerAccess.accessibility.granted,
-            let (app, field) = Self.focusedField(), let selection = field.selection else { return nil }
-        electron = app.isElectron
-        guard field.canSet(electron ? kAXValueAttribute : kAXSelectedTextAttribute),
-            let original = field.string(kAXValueAttribute) else { return nil }
-        self.field = field
-        self.selection = selection
-        self.original = original
-        label = field.string(kAXDescriptionAttribute)
-    }
+        guard case .paste(let restoreClipboard) = decision else {
+            try copy(text, to: clipboard)
+            return false
+        }
 
-    static func deliver(_ text: String, to target: DictationTarget?, clipboard: NSPasteboard) async throws -> Bool {
-        if let target {
-            do {
-                try await target.insert(text)
-                return true
-            } catch {
-                try Task.checkCancellation()
+        let insertion = spacingAdjusted(text, for: focused)
+        let saved = restoreClipboard ? ClipboardSnapshot(clipboard) : nil
+        try copy(insertion, to: clipboard)
+        let writtenChangeCount = clipboard.changeCount
+        try await Task.sleep(for: .milliseconds(30))
+        try Task.checkCancellation()
+
+        guard postPaste() else {
+            // Leave the clean text on the clipboard if synthetic paste fails.
+            if insertion != text { try? copy(text, to: clipboard) }
+            return false
+        }
+
+        if let saved {
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(250))
+                saved.restore(to: clipboard, ifUnchangedFrom: writtenChangeCount)
             }
         }
-        try Task.checkCancellation()
+        return true
+    }
+
+    private static func copy(_ text: String, to clipboard: NSPasteboard) throws {
         clipboard.clearContents()
         guard clipboard.setString(text, forType: .string) else {
             throw HexEngineError(message: "Couldn’t copy the dictated text.")
         }
-        return false
     }
 
-    private func insert(_ text: String) async throws {
-        guard let (_, current) = Self.focusedField(), CFEqual(field, current),
-            current.string(kAXDescriptionAttribute) == label, current.selection == selection,
-            current.string(kAXValueAttribute)?.utf16.elementsEqual(original.utf16) == true
-        else { throw HexEngineError(message: "The text field or selection changed.") }
-        // Electron accepts AXSelectedText writes without applying them. Only replace plain text.
-        let draft = electron ? try current.plainText(original) : original
-        guard let edit = DictationEdit(text, in: draft, selection: selection) else {
-            throw HexEngineError(message: "Couldn’t locate the cursor.")
-        }
-        let attribute = electron ? kAXValueAttribute : kAXSelectedTextAttribute
-        let value = electron ? edit.result : edit.insertion
-        guard AXUIElementSetAttributeValue(current, attribute as CFString, value as CFString) == .success else {
-            throw HexEngineError(message: "Couldn’t insert text in this field.")
-        }
-        guard try await confirms({ current.string(kAXValueAttribute) == edit.result }) else {
-            throw HexEngineError(message: "Couldn’t verify the dictated text.")
-        }
-        if electron, let (_, focused) = Self.focusedField(), CFEqual(current, focused) {
-            var caret = CFRange(location: edit.caret, length: 0)
-            if let value = AXValueCreate(.cfRange, &caret),
-                AXUIElementSetAttributeValue(current, kAXSelectedTextRangeAttribute as CFString, value) == .success {
-                _ = try await confirms { current.selection == NSRange(location: edit.caret, length: 0) }
-            }
-        }
+    /// Adds a separating space when the focused element exposes plain text and selection via Accessibility.
+    private static func spacingAdjusted(_ text: String, for element: AXUIElement?) -> String {
+        guard let element, let selection = element.selection, let value = element.string(kAXValueAttribute),
+            let edit = DictationEdit(text, in: value, selection: selection)
+        else { return text }
+        return edit.insertion
     }
 
-    // Chromium updates the accessibility tree asynchronously after a write.
-    private func confirms(_ check: () -> Bool) async throws -> Bool {
-        if check() { return true }
-        for _ in 0..<6 {
-            try await Task.sleep(for: .milliseconds(16))
-            if check() { return true }
-        }
-        return false
-    }
-
-    private static func focusedField() -> (NSRunningApplication, AXUIElement)? {
-        guard let app = NSWorkspace.shared.frontmostApplication else { return nil }
+    private static func focusedElement(in app: NSRunningApplication) -> AXUIElement? {
         let application = AXUIElementCreateApplication(app.processIdentifier)
-        AXUIElementSetMessagingTimeout(application, 0.4)
+        AXUIElementSetMessagingTimeout(application, 0.3)
+        if app.isElectron {
+            AXUIElementSetAttributeValue(application, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+        }
         guard let value = application.attribute(kAXFocusedUIElementAttribute), CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
         let element = unsafeDowncast(value, to: AXUIElement.self)
-        AXUIElementSetMessagingTimeout(element, 0.4)
-        guard let role = element.string(kAXRoleAttribute), [kAXTextFieldRole, kAXTextAreaRole, kAXComboBoxRole].contains(role),
-            element.string(kAXSubroleAttribute) != kAXSecureTextFieldSubrole,
-            element.attribute(kAXEnabledAttribute) as? Bool != false
-        else { return nil }
-        return (app, element)
+        AXUIElementSetMessagingTimeout(element, 0.3)
+        return element
+    }
+
+    private static func postPaste() -> Bool {
+        // Use a private event source so any modifier still physically held from the dictation shortcut cannot alter ⌘V.
+        guard let source = CGEventSource(stateID: .privateState),
+            let down = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: true),
+            let up = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: false)
+        else { return false }
+        down.flags = .maskCommand
+        up.flags = .maskCommand
+        down.post(tap: .cghidEventTap)
+        up.post(tap: .cghidEventTap)
+        return true
+    }
+}
+
+private struct ClipboardSnapshot {
+    let items: [[NSPasteboard.PasteboardType: Data]]
+
+    init(_ pasteboard: NSPasteboard) {
+        items = (pasteboard.pasteboardItems ?? []).compactMap { item in
+            var data: [NSPasteboard.PasteboardType: Data] = [:]
+            for type in item.types {
+                if let value = item.data(forType: type) { data[type] = value }
+            }
+            return data.isEmpty ? nil : data
+        }
+    }
+
+    func restore(to pasteboard: NSPasteboard, ifUnchangedFrom changeCount: Int) {
+        guard pasteboard.changeCount == changeCount else { return }
+        pasteboard.clearContents()
+        guard !items.isEmpty else { return }
+        let restored = items.map { types -> NSPasteboardItem in
+            let item = NSPasteboardItem()
+            for (type, value) in types { item.setData(value, forType: type) }
+            return item
+        }
+        pasteboard.writeObjects(restored)
     }
 }
 
@@ -98,28 +123,6 @@ private extension AXUIElement {
     }
 
     func string(_ name: String) -> String? { attribute(name) as? String }
-
-    func canSet(_ name: String) -> Bool {
-        var settable = DarwinBoolean(false)
-        return AXUIElementIsAttributeSettable(self, name as CFString, &settable) == .success && settable.boolValue
-    }
-
-    func plainText(_ value: String) throws -> String {
-        let unsupported = HexEngineError(message: "Can’t insert text without changing the formatting.")
-        guard !value.contains("\u{FFFC}"), let children = attribute(kAXChildrenAttribute) as? [AXUIElement] else { throw unsupported }
-        if children.isEmpty { return value }
-        guard children.count == 1, var run = children.first else { throw unsupported }
-        if run.string(kAXRoleAttribute) == kAXGroupRole {
-            // Chromium exposes a blank contenteditable paragraph as a line break.
-            if run.string(kAXSubroleAttribute) == "AXEmptyGroup", value == "\n" { return "" }
-            guard let runs = run.attribute(kAXChildrenAttribute) as? [AXUIElement], runs.count == 1, let first = runs.first else {
-                throw unsupported
-            }
-            run = first
-        }
-        guard run.string(kAXRoleAttribute) == kAXStaticTextRole, run.string(kAXValueAttribute) == value else { throw unsupported }
-        return value
-    }
 
     var selection: NSRange? {
         guard let value = attribute(kAXSelectedTextRangeAttribute), CFGetTypeID(value) == AXValueGetTypeID() else { return nil }

@@ -13,6 +13,7 @@ final class HotKey {
     }
 
     private(set) static var suspended = false
+    private(set) static var suspendGeneration = 0
     private static var registrations: [UInt32: Registration] = [:]
     private static var handlerRef: EventHandlerRef?
     private static var nextID: UInt32 = 1
@@ -35,6 +36,7 @@ final class HotKey {
     /// Lets every Hexpert shortcut reach the app as an ordinary key press, so one can be recorded as a new shortcut.
     static func suspendAll() {
         suspended = true
+        suspendGeneration += 1
         for id in registrations.keys {
             if let ref = registrations[id]?.ref { UnregisterEventHotKey(ref) }
             registrations[id]?.ref = nil

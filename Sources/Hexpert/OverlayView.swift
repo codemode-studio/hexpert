@@ -223,7 +223,7 @@ private struct StatusRow: View {
                     .background(.white.opacity(0.1), in: .capsule)
                 }
                 .buttonStyle(.pressable)
-                .help("Suggest something to say (⌃⌥Space)")
+                .help("Suggest something to say (\(coordinator.config.suggestKey.symbols.joined()))")
             }
             if coordinator.speech == .idle {
                 if coordinator.meeting == nil { SpeechButton(coordinator: coordinator, action: .dictation) }
@@ -256,9 +256,7 @@ private struct StatusRow: View {
     @ViewBuilder private var state: some View {
         switch coordinator.speech {
         case .listening(let action):
-            Image(systemName: "waveform")
-                .foregroundStyle(recording)
-                .symbolEffect(.variableColor.iterative)
+            VoiceWaveView(meter: coordinator.audioMeter)
             Text(action == .assistant ? "Listening" : "Dictating").foregroundStyle(.white.opacity(0.85))
         case .transcribing:
             ProgressView().controlSize(.mini)
@@ -285,6 +283,64 @@ private struct StatusRow: View {
         let (hours, minutes) = (seconds / 3600, seconds / 60 % 60)
         return hours > 0
             ? String(format: "%d:%02d:%02d", hours, minutes, seconds % 60) : String(format: "%02d:%02d", minutes, seconds % 60)
+    }
+}
+
+/// Dual-trace live audio wave that sits in the island's icon slot: warm ivory at rest, blending to coral as you speak.
+private struct VoiceWaveView: View {
+    let meter: () -> AudioMeter
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: reduceMotion ? 1.0 / 12.0 : 1.0 / 60.0)) { context in
+            let current = meter()
+            let t = reduceMotion ? 0 : context.date.timeIntervalSinceReferenceDate
+            Canvas { graphics, size in
+                let level = Double(current.level)
+                let blend = min(1, level * 1.35)
+                let r = 1.0
+                let g = 0.957 + (0.412 - 0.957) * blend
+                let b = 0.898 + (0.380 - 0.898) * blend
+
+                func drawTrace(shift: Double, amp: Double, lineWidth: CGFloat, alpha: Double) {
+                    var path = Path()
+                    let steps = 24
+                    let width = size.width - 4
+                    let midY = size.height / 2
+                    let maxAmp = size.height * 0.43
+                    let wave = current.wave
+                    for step in 0...steps {
+                        let u = Double(step) / Double(steps)
+                        let x = 2 + u * width
+                        let env = sin(.pi * u)
+                        let sample: Double
+                        if wave.count >= 2 {
+                            let scaled = u * Double(wave.count - 1)
+                            let i0 = min(wave.count - 1, Int(scaled))
+                            let i1 = min(wave.count - 1, i0 + 1)
+                            let frac = scaled - Double(i0)
+                            sample = Double(wave[i0]) * (1 - frac) + Double(wave[i1]) * frac
+                        } else {
+                            sample = 0
+                        }
+                        let idle = sin(u * 7.5 + shift + t * 5.0) * 0.14
+                        let y = midY + (sample * amp + idle * (0.38 + level)) * maxAmp * env
+                        if step == 0 { path.move(to: CGPoint(x: x, y: y)) }
+                        else { path.addLine(to: CGPoint(x: x, y: y)) }
+                    }
+                    graphics.stroke(
+                        path,
+                        with: .color(Color(red: r, green: g, blue: b).opacity(alpha)),
+                        style: StrokeStyle(lineWidth: lineWidth, lineCap: .round, lineJoin: .round)
+                    )
+                }
+
+                drawTrace(shift: 1.8, amp: -0.6, lineWidth: 1.3, alpha: 0.30 + level * 0.24)
+                drawTrace(shift: 0, amp: 1.05, lineWidth: 1.9, alpha: 0.58 + level * 0.42)
+            }
+        }
+        .frame(width: 28, height: 18)
+        .accessibilityHidden(true)
     }
 }
 

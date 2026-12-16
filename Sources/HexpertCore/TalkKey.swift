@@ -1,6 +1,6 @@
 import Foundation
 
-/// A speech shortcut, stored by key name so people and agents can read and write it.
+/// A global shortcut, stored by key name so people and agents can read and write it.
 public struct TalkKey: Codable, Sendable, Hashable {
     public enum Modifier: String, Codable, Sendable, CaseIterable, Comparable {
         case control, option, shift, command
@@ -42,15 +42,19 @@ public struct TalkKey: Codable, Sendable, Hashable {
 
     public static let standard = TalkKey(key: "D", modifiers: [.control, .option])!
     public static let dictation = TalkKey(key: "V", modifiers: [.control, .option])!
+    public static let overlay = TalkKey(key: "O", modifiers: [.control, .option])!
+    public static let suggest = TalkKey(key: "Space", modifiers: [.control, .option])!
 
-    /// Shortcuts Hexpert already uses for something else.
-    public static let taken: Set<TalkKey> = [TalkKey(key: "Escape", modifiers: [])!, TalkKey(key: "Space", modifiers: [.control, .option])!, TalkKey(key: "O", modifiers: [.control, .option])!]
+    /// Shortcuts Hexpert reserves and cannot reassign.
+    public static let taken: Set<TalkKey> = [TalkKey(key: "Escape", modifiers: [])!]
 
     /// The key's virtual key code on the ANSI layout, which Carbon's hot keys take.
     public var keyCode: Int? { Self.keyCodes[key] }
 
+    /// Whether binding this shortcut globally is likely to interfere with ordinary typing or system shortcuts.
     package var replacesTyping: Bool {
-        keyCode != nil && modifiers.allSatisfy { $0 == .shift } && !(key.first == "F" && Int(key.dropFirst()) != nil)
+        if keyCode == nil { return modifiers.count == 1 }
+        return modifiers.allSatisfy { $0 == .shift } && !(key.first == "F" && Int(key.dropFirst()) != nil)
     }
 
     public var symbols: [String] { modifiers.map(\.symbol) + (keyCode == nil ? [] : [key]) }
@@ -81,28 +85,75 @@ public enum TalkMode: String, Codable, Sendable, CaseIterable {
     case toggle
 }
 
+/// Tracks a modifier-only shortcut chord (such as ⌃⌘) without misfiring on combos like ⌃⌘F, ⌃⌘Space or ⌃⌘⇧4.
 package struct ModifierChord {
     private let required: Set<TalkKey.Modifier>
     private var previous: Set<TalkKey.Modifier> = []
+    private var armed = false
     private var active = false
+    private var tainted = false
 
     package init(_ modifiers: [TalkKey.Modifier]) {
         required = Set(modifiers)
     }
 
-    package enum Change { case pressed, released }
+    package enum Change: Equatable { case pressed, released, cancelled, toggled }
 
-    package mutating func update(_ held: [TalkKey.Modifier]) -> Change? {
-        let current = Set(held)
-        defer { previous = current }
-        if active, current != required {
+    package mutating func reset() {
+        previous = []
+        armed = false
+        active = false
+        tainted = false
+    }
+
+    /// Suppresses or cancels the chord when a non-modifier key is pressed while modifiers are down.
+    package mutating func keyPressed(mode: TalkMode) -> Change? {
+        guard !previous.isEmpty || active || armed else { return nil }
+        tainted = true
+        armed = false
+        if mode == .hold, active {
             active = false
-            return .released
-        }
-        if current == required, previous.isStrictSubset(of: required) {
-            active = true
-            return .pressed
+            return .cancelled
         }
         return nil
+    }
+
+    package mutating func update(_ held: [TalkKey.Modifier], mode: TalkMode) -> Change? {
+        let current = Set(held)
+        defer {
+            previous = current
+            if current.isEmpty { tainted = false }
+        }
+        switch mode {
+        case .hold:
+            if active {
+                if current == required { return nil }
+                active = false
+                if current.isSuperset(of: required) {
+                    tainted = true
+                    return .cancelled
+                }
+                return .released
+            }
+            if !tainted, current == required, previous.isStrictSubset(of: required) {
+                active = true
+                return .pressed
+            }
+            return nil
+        case .toggle:
+            if armed {
+                if current == required { return nil }
+                armed = false
+                if current.isStrictSubset(of: required) {
+                    return .toggled
+                }
+                tainted = true
+                return nil
+            }
+            if !tainted, current == required, previous.isStrictSubset(of: required) {
+                armed = true
+            }
+            return nil
+        }
     }
 }

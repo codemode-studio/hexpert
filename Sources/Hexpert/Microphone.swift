@@ -17,12 +17,16 @@ nonisolated struct AudioInput: Identifiable, Hashable {
     }
 
     private static func input(_ device: AudioDeviceID) -> AudioInput? {
-        guard hasInput(device), let id = string(device, kAudioDevicePropertyDeviceUID),
+        guard hasInput(device), !isHidden(device), let id = string(device, kAudioDevicePropertyDeviceUID),
             !id.hasPrefix(SystemAudioTap.uidPrefix), let name = string(device, kAudioObjectPropertyName)
         else { return nil }
         let temporaryPrefix = "CADefaultDeviceAggregate-"
         guard !id.hasPrefix(temporaryPrefix), !name.hasPrefix(temporaryPrefix) else { return nil }
         return AudioInput(id: id, name: name)
+    }
+
+    static func observeChanges(_ onChange: @escaping @Sendable () -> Void) -> AudioDeviceObserver {
+        AudioDeviceObserver(onChange: onChange)
     }
 
     static func defaultDevice(_ selector: AudioObjectPropertySelector = kAudioHardwarePropertyDefaultInputDevice) -> AudioDeviceID? {
@@ -44,6 +48,15 @@ nonisolated struct AudioInput: Identifiable, Hashable {
         return devices
     }
 
+    private static func isHidden(_ device: AudioDeviceID) -> Bool {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyIsHidden, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        guard AudioObjectHasProperty(device, &address) else { return false }
+        var hidden: UInt32 = 0
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        return AudioObjectGetPropertyData(device, &address, 0, nil, &size, &hidden) == noErr && hidden != 0
+    }
+
     private static func hasInput(_ device: AudioDeviceID) -> Bool {
         var address = AudioObjectPropertyAddress(
             mSelector: kAudioDevicePropertyStreams, mScope: kAudioObjectPropertyScopeInput, mElement: kAudioObjectPropertyElementMain)
@@ -60,6 +73,23 @@ nonisolated struct AudioInput: Identifiable, Hashable {
     }
 }
 
+/// Watches Core Audio for microphones being connected or disconnected while Settings is open.
+nonisolated final class AudioDeviceObserver {
+    private let listener: AudioObjectPropertyListenerBlock
+    private var address = AudioObjectPropertyAddress(
+        mSelector: kAudioHardwarePropertyDevices, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+
+    init(onChange: @escaping @Sendable () -> Void) {
+        let block: AudioObjectPropertyListenerBlock = { _, _ in onChange() }
+        listener = block
+        AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, DispatchQueue.main, block)
+    }
+
+    deinit {
+        AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, DispatchQueue.main, listener)
+    }
+}
+
 /// Records the microphone as 16 kHz mono samples, the format Hex's engine reads.
 nonisolated final class Microphone {
     private var active: (engine: AVAudioEngine, recording: Recording)?
@@ -67,6 +97,8 @@ nonisolated final class Microphone {
     var isRunning: Bool { active != nil }
 
     var samples: [Float] { active?.recording.samples.withLock { $0 } ?? [] }
+
+    var meter: AudioMeter { active?.recording.meter.withLock { $0 } ?? .silent }
 
     func drain() throws -> [Float] {
         guard let recording = active?.recording else { return [] }
@@ -93,7 +125,7 @@ nonisolated final class Microphone {
             throw HexEngineError(message: "No microphone is available. Choose one in Speech.")
         }
         let recording = try Recording(from: format)
-        input.installTap(onBus: 0, bufferSize: 4096, format: nil, block: recording.tap)
+        input.installTap(onBus: 0, bufferSize: 1024, format: nil, block: recording.tap)
         engine.prepare()
         do {
             try engine.start()
@@ -117,6 +149,7 @@ nonisolated final class Microphone {
 /// Converts each buffer the input tap delivers on its audio thread and keeps the samples.
 nonisolated private final class Recording: @unchecked Sendable {
     let samples = Mutex<[Float]>([])
+    let meter = Mutex<AudioMeter>(.silent)
     let issue = Mutex<String?>(nil)
     // Only the tap's audio thread uses the converter.
     private let resampler: AudioResampler
@@ -130,6 +163,7 @@ nonisolated private final class Recording: @unchecked Sendable {
             do {
                 let converted = try resampler.convert(buffer)
                 samples.withLock { $0.append(contentsOf: converted) }
+                meter.withLock { $0.ingest(converted) }
             } catch {
                 issue.withLock { $0 = error.localizedDescription }
             }

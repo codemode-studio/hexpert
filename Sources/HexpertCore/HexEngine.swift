@@ -207,19 +207,26 @@ public actor HexEngine {
 
 package struct SpeechPreview: Sendable {
     private let count: Int
+    private let threshold: Float
     private let task: Task<String, any Error>
 
     package init?(samples: [Float], transcribe: @escaping @Sendable ([Float]) async throws -> String) {
-        guard samples.count >= WAV.sampleRate / 2,
-            Self.quiet(samples.suffix(WAV.sampleRate / 5)),
-            samples.contains(where: { abs($0) > 0.01 })
-        else { return nil }
+        guard samples.count >= WAV.sampleRate / 2 else { return nil }
+        let peak = samples.reduce(Float(0)) { max($0, abs($1)) }
+        guard peak > 0.015 else { return nil }
+        let quietThreshold = max(0.004, min(0.012, peak * 0.12))
+        guard Self.quiet(samples.suffix(WAV.sampleRate / 5), threshold: quietThreshold) else { return nil }
         count = samples.count
+        threshold = quietThreshold
         task = Task { try await transcribe(samples) }
     }
 
-    private static func quiet(_ audio: ArraySlice<Float>) -> Bool {
-        audio.allSatisfy { abs($0) < 0.001 }
+    /// Checks RMS energy rather than single-sample peak so ambient microphone floor doesn't block previews.
+    private static func quiet(_ audio: ArraySlice<Float>, threshold: Float) -> Bool {
+        guard !audio.isEmpty else { return true }
+        var sum: Float = 0
+        for sample in audio { sum += sample * sample }
+        return (sum / Float(audio.count)).squareRoot() < threshold
     }
 
     package func result(for samples: [Float]) async -> String? {
@@ -227,7 +234,7 @@ package struct SpeechPreview: Sendable {
         let text = await withTaskCancellationHandler {
             try? await task.value
         } onCancel: { task.cancel() }
-        guard samples.count >= count, Self.quiet(samples[count...]), let text, !text.isEmpty else { return nil }
+        guard samples.count >= count, Self.quiet(samples[count...], threshold: threshold), let text, !text.isEmpty else { return nil }
         return text
     }
 

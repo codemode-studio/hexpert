@@ -225,8 +225,6 @@ package struct ComputerWindow: Equatable, Sendable {
             let request = ApprovalRequest(summary: action.approval.summary, verb: action.approval.verb, requestID: requestID)
             guard await approve(request) else { throw ToolError("Action declined. Stop here.") }
             try await check(turn)
-            inputActive(true)
-            defer { if self.turn == turn { inputActive(false) } }
             let config = try await validate(snapshot.window, turn: turn)
             // Cua's cursor window uses NSWindowSharingReadOnly, even when its host hides from sharing.
             let showCursor = settings.showCursor && !config.hideFromSharing
@@ -235,6 +233,9 @@ package struct ComputerWindow: Equatable, Sendable {
             let fresh = try await read(snapshot.window, query: snapshot.query)
             let input = try action.input(in: fresh)
             try await validate(snapshot.window, turn: turn)
+            // Watch for manual takeover only while input is being delivered, not during post-approval setup.
+            inputActive(true)
+            defer { if self.turn == turn { inputActive(false) } }
             let result = try await driver.call(action.tool, arguments: input)
             try await check(turn)
             return [

@@ -235,9 +235,7 @@ private struct AssistantPage: View {
                 }
             }
             Section("Overlay") {
-                LabeledContent { KeyCaps(["⌃", "⌥", "O"]) } label: {
-                    RowLabel("Show or Hide Overlay", symbol: "rectangle.on.rectangle")
-                }
+                ShortcutRecorderRow(coordinator: coordinator, slot: .overlay)
                 Picker(selection: coordinator.binding(\.position)) {
                     ForEach(OverlayPosition.allCases, id: \.self) { Text($0.title).tag($0) }
                 } label: {
@@ -261,6 +259,7 @@ private struct MeetingsPage: View {
                         SettingsTile(symbol: SettingsPage.meetings.symbol, color: SettingsPage.meetings.color, size: SettingsRow.iconWidth)
                         Text("Meetings").fontWeight(.semibold)
                     }
+                    .frame(minHeight: SettingsRow.height)
                 }
                 .toggleStyle(.switch)
                 .accessibilityLabel("Meetings")
@@ -308,9 +307,7 @@ private struct MeetingsPage: View {
                     }
                 }
                 Section {
-                    LabeledContent { KeyCaps(["⌃", "⌥", "Space"]) } label: {
-                        RowLabel("Suggest Now", symbol: "sparkles")
-                    }
+                    ShortcutRecorderRow(coordinator: coordinator, slot: .suggest)
                     Toggle(isOn: coordinator.binding(\.autoSuggest)) { RowLabel("Suggest answers automatically", symbol: "text.bubble") }
                     Toggle(isOn: coordinator.binding(\.searchMeetings)) {
                         RowLabel("Let providers search past meetings", symbol: "clock.arrow.circlepath")
@@ -414,6 +411,7 @@ private struct ProviderRow: View {
                     .toggleStyle(.switch)
                     .labelsHidden()
             }
+            .frame(minHeight: SettingsRow.height)
             .contentShape(.rect)
             .onTapGesture(perform: select)
             if expanded { detail }
@@ -500,7 +498,7 @@ private struct ProviderRow: View {
                 }
             }
         }
-        .padding(.leading, 40)
+        .padding(.leading, SettingsRow.iconWidth + SettingsRow.spacing)
     }
 }
 
@@ -557,6 +555,7 @@ private struct PresetsPage: View {
                     Image(systemName: "checkmark").fontWeight(.semibold).foregroundStyle(.tint)
                 }
             }
+            .frame(minHeight: SettingsRow.height)
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
@@ -758,6 +757,7 @@ private struct SourceRow: View {
                     Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
             }
+            .frame(minHeight: SettingsRow.height)
         }
         .contextMenu {
             Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
