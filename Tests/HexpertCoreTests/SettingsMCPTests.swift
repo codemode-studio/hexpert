@@ -83,12 +83,18 @@ final class SettingsMCPTests {
             "dictationKey": ["key": "Modifiers", "modifiers": ["command", "control"]],
             "overlayKey": ["key": "H", "modifiers": ["control", "option"]],
             "suggestKey": ["key": "S", "modifiers": ["control", "option"]],
+            "localRouting": false,
+            "decisionModelPath": "/tmp/d1-2B.gguf",
+            "llamaServerPath": "/tmp/llama-server",
         ])
         #expect(chord["isError"] == nil)
         let updated = try store.load()
         #expect(updated.dictationKey.symbols == ["⌃", "⌘"])
         #expect(updated.overlayKey.symbols == ["⌃", "⌥", "H"])
         #expect(updated.suggestKey.symbols == ["⌃", "⌥", "S"])
+        #expect(!updated.localRouting)
+        #expect(updated.decisionModelPath == "/tmp/d1-2B.gguf")
+        #expect(updated.llamaServerPath == "/tmp/llama-server")
     }
 
     @Test func `a bad setting fails the call and saves nothing`() async throws {

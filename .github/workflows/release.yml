@@ -79,6 +79,11 @@ jobs:
     runs-on: blacksmith-6vcpu-macos-26
     steps:
       - uses: actions/checkout@v4
+      - name: Rust tests
+        run: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          command -v cargo >/dev/null || curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+          cargo test --workspace
       - name: Build
         run: swift build --build-tests -Xswiftc -warnings-as-errors
       - name: Tests
@@ -119,7 +124,10 @@ jobs:
           VERSION: ${{ needs.prepare.outputs.version }}
           APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
-        run: scripts/release "$VERSION"
+        run: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          command -v cargo >/dev/null || curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+          scripts/release "$VERSION"
       - uses: actions/upload-artifact@v4
         with:
           name: release

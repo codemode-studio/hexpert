@@ -152,6 +152,7 @@ final class Coordinator {
     @ObservationIgnored private var trigger: QuestionTrigger
     @ObservationIgnored private var sessions: [String: AgentSession] = [:]
     @ObservationIgnored private var engine: HexEngine?
+    @ObservationIgnored private var decider: DecisionEngine?
     @ObservationIgnored private var assistant: AgentSession?
     @ObservationIgnored private var assistantStartup: Task<Void, Never>?
     @ObservationIgnored private var knowledgeLoad: Task<Void, Never>?
@@ -234,6 +235,7 @@ final class Coordinator {
         }
         if config.setupComplete {
             startEngine()
+            syncDecisionEngine()
             startAssistant()
         }
         var tick = 0
@@ -335,6 +337,12 @@ final class Coordinator {
             reloadSpeechModel()
         }
         if !config.setupComplete, old.setupComplete { startAssistant() }
+        if config.setupComplete,
+            !old.setupComplete || config.localRouting != old.localRouting
+                || config.decisionModelPath != old.decisionModelPath || config.llamaServerPath != old.llamaServerPath
+        {
+            syncDecisionEngine()
+        }
         if config.setupComplete,
             !old.setupComplete || assistantAgent != oldAgent || changed.assistant != old.assistant || config.name != old.name || config.about != old.about
                 || config.facts != old.facts || config.macIntegrations != old.macIntegrations || config.meetingsEnabled != old.meetingsEnabled
@@ -473,6 +481,35 @@ final class Coordinator {
         }
     }
 
+    private func syncDecisionEngine() {
+        guard config.setupComplete, config.localRouting else {
+            if let decider { Task { await decider.stop() } }
+            decider = nil
+            return
+        }
+        let executable = ConfigFile.decisionExecutable
+        guard FileManager.default.isExecutableFile(atPath: executable.path) else { return }
+        if decider == nil {
+            do {
+                decider = try DecisionEngine(executable: executable)
+            } catch {
+                logger.error("Decision engine failed to start: \(error.localizedDescription, privacy: .public)")
+                return
+            }
+        }
+        guard let decider else { return }
+        let server = config.llamaServerPath
+        let model = config.decisionModelPath
+        Task {
+            do {
+                let ready = try await decider.configure(llamaServerPath: server, modelPath: model)
+                if ready { logger.info("Local decision model ready") }
+            } catch {
+                logger.error("Local decision model unavailable: \(error.localizedDescription, privacy: .public)")
+            }
+        }
+    }
+
     // MARK: - Assistant
 
     /// Starts the provider that carries out spoken requests and primes it, so a request costs one prompt.
@@ -566,6 +603,94 @@ final class Coordinator {
     }
 
     private func askAssistant(
+        _ text: String, focused: Task<ComputerWindow?, Never>?, voice: HistoryEvent.Attempt.Speech? = nil, retrying: Card? = nil
+    ) {
+        if retrying == nil, config.localRouting, assistantRequest == nil, let decider {
+            let started = ContinuousClock.now
+            let apps = MacApps.list()
+            let recordingActive = recordingPhase == .recording
+            let meetingsEnabled = config.meetingsEnabled
+            Task {
+                let outcome = await decider.decide(
+                    text: text, apps: apps, recordingActive: recordingActive, meetingsEnabled: meetingsEnabled)
+                let handled = await handleLocalDecision(outcome, text: text, voice: voice, started: started)
+                if !handled {
+                    dispatchToAssistant(text, focused: focused, voice: voice, retrying: nil)
+                }
+            }
+            return
+        }
+        dispatchToAssistant(text, focused: focused, voice: voice, retrying: retrying)
+    }
+
+    private func handleLocalDecision(
+        _ outcome: DecisionResult, text: String, voice: HistoryEvent.Attempt.Speech?, started: ContinuousClock.Instant
+    ) async -> Bool {
+        func showLocal(_ answer: Answer, reply: String) {
+            let latency = ContinuousClock.now - started
+            var card = Card(meeting: assistantLog(), request: .task(text), answers: ["local": answer], voice: voice)
+            card.arrived = ["local"]
+            card.latency = ["local": latency]
+            cards.append(card)
+            showOverlay()
+            record(.request(.init(id: card.id, request: card.request, reasons: [], agents: ["local"])), meeting: card.meeting)
+            let outcomeKind: HistoryEvent.Attempt.Outcome = if case .failed = answer { .failed } else { .answered }
+            let errText: String? = if case .failed(let msg) = answer { msg } else { nil }
+            record(.attempt(.init(
+                request: card.id, agent: "local", options: ["source": outcome.source], prompt: text,
+                outcome: outcomeKind, text: reply, error: errText, firstWords: latency, duration: latency, speech: voice)),
+                meeting: card.meeting)
+        }
+
+        switch outcome.decision {
+        case .delegate:
+            return false
+        case .ignore:
+            return true
+        case .openApp(let id, let name):
+            do {
+                try await MacApps.open(bundleID: id)
+                showLocal(.done("Opened \(name)."), reply: "Opened \(name).")
+            } catch {
+                showLocal(.failed(error.localizedDescription), reply: "")
+            }
+            return true
+        case .quitApp(let id, let name, let force):
+            let request = ApprovalRequest(
+                summary: "Stop \(name) from running?", verb: "Stop", requestID: UUID().uuidString)
+            guard await requestApproval(request, fromAssistant: false) else { return true }
+            do {
+                let stopped = try await MacApps.quit(bundleID: id, force: force)
+                let message = stopped ? "Stopped \(name)." : "\(name) wasn’t running."
+                showLocal(.done(message), reply: message)
+            } catch {
+                showLocal(.failed(error.localizedDescription), reply: "")
+            }
+            return true
+        case .startRecording:
+            guard config.meetingsEnabled else { return false }
+            if recordingPhase == .recording {
+                showLocal(.done("Already recording."), reply: "Already recording.")
+                return true
+            }
+            let request = ApprovalRequest(
+                summary: "Start recording this meeting?", verb: "Record", requestID: UUID().uuidString)
+            guard await requestApproval(request, fromAssistant: false) else { return true }
+            toggleRecording()
+            return true
+        case .stopRecording:
+            guard config.meetingsEnabled else { return false }
+            if recordingPhase == .recording {
+                stopRecording()
+                showLocal(.done("Stopped recording."), reply: "Stopped recording.")
+            } else {
+                showLocal(.done("No active recording."), reply: "No active recording.")
+            }
+            return true
+        }
+    }
+
+    private func dispatchToAssistant(
         _ text: String, focused: Task<ComputerWindow?, Never>?, voice: HistoryEvent.Attempt.Speech? = nil, retrying: Card? = nil
     ) {
         dismissHighlight()
@@ -1169,6 +1294,8 @@ final class Coordinator {
         for id in Array(sessions.keys) { stopAgent(id) }
         if let assistant { Task { await assistant.stop() } }
         assistant = nil
+        if let decider { Task { await decider.stop() } }
+        decider = nil
         if let engine { Task { await engine.stop() } }
         approvalListener?.stop()
     }

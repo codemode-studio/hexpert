@@ -98,6 +98,12 @@ public struct OverlayConfig: Codable, Sendable, Equatable {
     public var agents: [AgentSpec]
     /// The id of the provider that carries out spoken requests, or nil for the first enabled one.
     public var assistant: String?
+    /// Handle clear local actions (open/quit apps, start/stop recording) in Rust before calling an ACP provider.
+    public var localRouting: Bool
+    /// Optional path to a local System One GGUF model (such as d1-2B) for `hexpert-decide`.
+    public var decisionModelPath: String?
+    /// Optional path to a `llama-server` executable that supports `/v1/systemone`.
+    public var llamaServerPath: String?
     public var macIntegrations: [MacIntegration: Bool]
     public var computerUse: ComputerUseSettings
     /// The speech model Hex's engine transcribes with, by its id in the engine's catalog.
@@ -133,6 +139,9 @@ public struct OverlayConfig: Codable, Sendable, Equatable {
             hexPath: "/Applications/Hex.app/Contents/MacOS/hex",
             agents: [.claude, .codex],
             assistant: nil,
+            localRouting: true,
+            decisionModelPath: nil,
+            llamaServerPath: nil,
             macIntegrations: MacIntegration.defaults,
             computerUse: ComputerUseSettings(),
             speechModel: "parakeet_unified_en",
@@ -196,6 +205,9 @@ extension OverlayConfig {
         hexPath = try value(.hexPath, defaults.hexPath)
         agents = try value(.agents, defaults.agents)
         assistant = try container.decodeIfPresent(String.self, forKey: .assistant)
+        localRouting = try value(.localRouting, defaults.localRouting)
+        decisionModelPath = try container.decodeIfPresent(String.self, forKey: .decisionModelPath)
+        llamaServerPath = try container.decodeIfPresent(String.self, forKey: .llamaServerPath)
         macIntegrations = try defaults.macIntegrations.merging(value(.macIntegrations, [:])) { _, saved in saved }
         computerUse = try value(.computerUse, defaults.computerUse)
         speechModel = try value(.speechModel, defaults.speechModel)

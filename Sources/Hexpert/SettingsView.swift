@@ -217,6 +217,9 @@ private struct AssistantPage: View {
                 LabeledContent { KeyCaps(["esc", "esc"]) } label: {
                     RowLabel("Stop Request", symbol: "stop.circle")
                 }
+                Toggle(isOn: coordinator.binding(\.localRouting)) {
+                    RowLabel("Fast Local Actions", symbol: "bolt", detail: "Open or stop apps and control recording locally without calling a provider.")
+                }
             } footer: {
                 if provider.wrappedValue == nil, coordinator.config.agents.filter(\.enabled).count > 1 {
                     Text("If a provider fails or reaches its usage limit, Automatic can switch to the next enabled provider and share your request, profile and knowledge.")

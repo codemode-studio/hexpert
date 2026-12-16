@@ -1,0 +1,592 @@
+use crate::types::{Action, AppInfo, DecideRequest};
+
+/// Fast deterministic local router for unambiguous OS/app/recording commands in English and Portuguese.
+/// Returns `Some(Action)` only when the intent and target are clear and safe; otherwise returns `None`
+/// so Tier 1 (System One model) or ACP handles the request.
+pub fn decide(req: &DecideRequest) -> Option<Action> {
+    let raw = req.text.trim();
+    if raw.is_empty() {
+        return Some(Action::Ignore);
+    }
+
+    let norm = normalize(raw);
+    if norm.is_empty() {
+        return Some(Action::Ignore);
+    }
+
+    // Hard safety guards: negations, cancellations, past tense reports, and how/what/why questions.
+    if is_cancellation_or_negation(&norm) {
+        return None;
+    }
+    if is_informational_question(&norm) {
+        return None;
+    }
+
+    // Recording commands (when meetings are enabled).
+    if req.meetings_enabled {
+        if let Some(rec) = match_recording(&norm, req.recording_active) {
+            return Some(rec);
+        }
+    }
+
+    // App quit / stop-in-background commands (must match a currently running app).
+    if let Some((query, force)) = extract_quit_target(&norm) {
+        if let Some(app) = resolve_app(&query, &req.apps, true) {
+            return Some(Action::QuitApp {
+                app_id: app.id.clone(),
+                app_name: app.name.clone(),
+                force,
+            });
+        }
+        return None;
+    }
+
+    // App open / switch / bring-to-front commands (running or installed apps).
+    if let Some(query) = extract_open_target(&norm) {
+        if let Some(app) = resolve_app(&query, &req.apps, false) {
+            return Some(Action::OpenApp {
+                app_id: app.id.clone(),
+                app_name: app.name.clone(),
+            });
+        }
+        return None;
+    }
+
+    None
+}
+
+pub fn normalize(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut prev_space = true;
+    for ch in text.chars() {
+        let mapped = strip_diacritic(ch.to_ascii_lowercase());
+        if mapped.is_alphanumeric() {
+            out.push(mapped);
+            prev_space = false;
+        } else if !prev_space {
+            out.push(' ');
+            prev_space = true;
+        }
+    }
+    out.trim().to_string()
+}
+
+fn strip_diacritic(ch: char) -> char {
+    match ch {
+        'á' | 'à' | 'â' | 'ã' | 'ä' | 'Á' | 'À' | 'Â' | 'Ã' | 'Ä' => 'a',
+        'é' | 'è' | 'ê' | 'ë' | 'É' | 'È' | 'Ê' | 'Ë' => 'e',
+        'í' | 'ì' | 'î' | 'ï' | 'Í' | 'Ì' | 'Î' | 'Ï' => 'i',
+        'ó' | 'ò' | 'ô' | 'õ' | 'ö' | 'Ó' | 'Ò' | 'Ô' | 'Õ' | 'Ö' => 'o',
+        'ú' | 'ù' | 'û' | 'ü' | 'Ú' | 'Ù' | 'Û' | 'Ü' => 'u',
+        'ç' | 'Ç' => 'c',
+        'ñ' | 'Ñ' => 'n',
+        other => other.to_lowercase().next().unwrap_or(other),
+    }
+}
+
+fn has_phrase(haystack: &str, phrase: &str) -> bool {
+    let padded = format!(" {haystack} ");
+    padded.contains(&format!(" {phrase} "))
+}
+
+fn is_cancellation_or_negation(norm: &str) -> bool {
+    const NEGATIONS: &[&str] = &[
+        "don t",
+        "dont",
+        "do not",
+        "never mind",
+        "nevermind",
+        "cancel that",
+        "leave it alone",
+        "changed my mind",
+        "no need",
+        "i already",
+        "already opened",
+        "already closed",
+        "already stopped",
+        "if i ever",
+        "my colleague said",
+        "he said",
+        "she said",
+        "nao ",
+        "deixa pra la",
+        "deixa para la",
+        "cancela",
+        "mudei de ideia",
+        "ja abri",
+        "ja fechei",
+        "ja parei",
+        "nao precisa",
+        "se eu precisar",
+        "disse pra",
+        "disse para",
+        "eu ia pedir",
+    ];
+    let padded = format!(" {norm} ");
+    NEGATIONS.iter().any(|p| {
+        if p.ends_with(' ') {
+            padded.contains(&format!(" {p}"))
+        } else {
+            padded.contains(&format!(" {p} "))
+        }
+    })
+}
+
+fn is_informational_question(norm: &str) -> bool {
+    const PREFIXES: &[&str] = &[
+        "how do i ",
+        "how can i ",
+        "how to ",
+        "what is ",
+        "whats ",
+        "what s ",
+        "why ",
+        "where ",
+        "when ",
+        "who ",
+        "is it ",
+        "explain ",
+        "translate ",
+        "como faco ",
+        "como eu ",
+        "qual e ",
+        "qual o ",
+        "qual a ",
+        "por que ",
+        "porque ",
+        "onde ",
+        "quando ",
+        "quem ",
+        "e uma boa ",
+        "explica ",
+        "traduz ",
+    ];
+    PREFIXES.iter().any(|p| norm.starts_with(p))
+}
+
+fn match_recording(norm: &str, recording_active: bool) -> Option<Action> {
+    // Reject mixed/ambiguous utterances like "start or stop recording".
+    if has_phrase(norm, "or") || has_phrase(norm, "ou") {
+        return None;
+    }
+
+    const STOP_PHRASES: &[&str] = &[
+        "stop recording",
+        "end recording",
+        "end the recording",
+        "end the meeting recording",
+        "finish recording",
+        "turn off the recorder",
+        "turn off recording",
+        "para de gravar",
+        "parar de gravar",
+        "encerra a gravacao",
+        "encerrar a gravacao",
+        "encerra gravacao",
+        "termina a gravacao",
+        "desliga o gravador",
+        "desliga a gravacao",
+    ];
+    if STOP_PHRASES.iter().any(|p| has_phrase(norm, p)) {
+        return if recording_active {
+            Some(Action::StopRecording)
+        } else {
+            Some(Action::StopRecording)
+        };
+    }
+
+    const START_PHRASES: &[&str] = &[
+        "start recording",
+        "begin recording",
+        "record this meeting",
+        "record this call",
+        "record the meeting",
+        "record the call",
+        "capture the rest of this call",
+        "get this call on the record",
+        "comeca a gravar",
+        "comecar a gravar",
+        "inicia a gravacao",
+        "iniciar a gravacao",
+        "grava essa reuniao",
+        "grava esta reuniao",
+        "grava essa chamada",
+        "grava essa ligacao",
+        "grava o resto dessa ligacao",
+    ];
+    if START_PHRASES.iter().any(|p| has_phrase(norm, p)) {
+        return Some(Action::StartRecording);
+    }
+
+    None
+}
+
+fn strip_leading_polite(mut s: &str) -> &str {
+    const LEADING: &[&str] = &[
+        "hey hexpert ",
+        "hexpert ",
+        "actually ",
+        "na verdade ",
+        "please ",
+        "por favor ",
+        "can you please ",
+        "could you please ",
+        "can you ",
+        "could you ",
+        "would you ",
+        "pode ",
+        "voce pode ",
+        "por favor pode ",
+        "i want to ",
+        "i need to ",
+        "i need ",
+        "quero ",
+        "preciso ",
+    ];
+    loop {
+        let mut changed = false;
+        for prefix in LEADING {
+            if let Some(rest) = s.strip_prefix(prefix) {
+                s = rest.trim_start();
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    s
+}
+
+fn strip_instead_of(s: &str) -> &str {
+    for sep in [" instead of ", " not ", " em vez de ", " em vez do ", " em vez da "] {
+        if let Some((head, _)) = s.split_once(sep) {
+            return head.trim();
+        }
+    }
+    s
+}
+
+fn looks_compound(tail: &str) -> bool {
+    const CONJUNCTIONS: &[&str] = &[
+        " and send ",
+        " and write ",
+        " and type ",
+        " and tell ",
+        " and search ",
+        " and find ",
+        " and check ",
+        " and run ",
+        " and ask ",
+        " then ",
+        " saying ",
+        " e manda ",
+        " e envia ",
+        " e escreve ",
+        " e procura ",
+        " depois ",
+        " dizendo ",
+    ];
+    let padded = format!(" {tail} ");
+    CONJUNCTIONS.iter().any(|c| padded.contains(c))
+}
+
+fn clean_app_query(raw: &str) -> String {
+    let mut s = strip_instead_of(raw).trim().to_string();
+    const TRAILING: &[&str] = &[
+        " from running in the background via dock icon",
+        " from running in background via dock icon",
+        " from running in the background",
+        " from running in background",
+        " running in the background",
+        " running in background",
+        " in the background",
+        " in background",
+        " via dock icon",
+        " via the dock",
+        " from the dock",
+        " from dock",
+        " em segundo plano",
+        " rodando em segundo plano",
+        " no fundo",
+        " to the front",
+        " up on screen",
+        " on screen",
+        " pra frente",
+        " para frente",
+        " na tela",
+        " for me",
+        " pra mim",
+        " para mim",
+        " please",
+        " por favor",
+        " right now",
+        " now",
+        " agora",
+        " app",
+        " application",
+        " aplicativo",
+        " window",
+        " janela",
+    ];
+    loop {
+        let mut changed = false;
+        for suffix in TRAILING {
+            if let Some(head) = s.strip_suffix(suffix) {
+                s = head.trim().to_string();
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    for prefix in ["the ", "o ", "a ", "do ", "da ", "pro ", "pra ", "no ", "na ", "app "] {
+        if let Some(rest) = s.strip_prefix(prefix) {
+            s = rest.trim().to_string();
+        }
+    }
+    s
+}
+
+fn extract_quit_target(norm: &str) -> Option<(String, bool)> {
+    let s = strip_leading_polite(norm);
+    if looks_compound(s) {
+        return None;
+    }
+
+    const FORCE_PREFIXES: &[&str] = &[
+        "force quit ",
+        "force close ",
+        "force stop ",
+        "kill ",
+        "mata ",
+        "matar ",
+        "forca fechar ",
+        "forcar fechar ",
+    ];
+    for p in FORCE_PREFIXES {
+        if let Some(rest) = s.strip_prefix(p) {
+            let query = clean_app_query(rest);
+            if !query.is_empty() && !is_generic_noun(&query) {
+                return Some((query, true));
+            }
+        }
+    }
+
+    const QUIT_PREFIXES: &[&str] = &[
+        "quit ",
+        "close ",
+        "stop ",
+        "shut down ",
+        "shutdown ",
+        "exit ",
+        "terminate ",
+        "fecha ",
+        "fechar ",
+        "para ",
+        "parar ",
+        "encerra ",
+        "encerrar ",
+        "sai do ",
+        "sai da ",
+        "sair do ",
+        "sair da ",
+        "desliga ",
+        "desligar ",
+    ];
+    for p in QUIT_PREFIXES {
+        if let Some(rest) = s.strip_prefix(p) {
+            let query = clean_app_query(rest);
+            if !query.is_empty() && !is_generic_noun(&query) {
+                return Some((query, false));
+            }
+        }
+    }
+
+    None
+}
+
+fn extract_open_target(norm: &str) -> Option<String> {
+    let s = strip_leading_polite(norm);
+    if looks_compound(s) {
+        return None;
+    }
+
+    const OPEN_PREFIXES: &[&str] = &[
+        "open ",
+        "launch ",
+        "switch to ",
+        "bring up ",
+        "bring ",
+        "focus ",
+        "go to ",
+        "show me ",
+        "show ",
+        "abre ",
+        "abrir ",
+        "muda pro ",
+        "muda pra ",
+        "muda para ",
+        "mudar pro ",
+        "mudar pra ",
+        "mudar para ",
+        "vai pro ",
+        "vai pra ",
+        "vai para ",
+        "traz ",
+        "trazer ",
+        "mostra ",
+    ];
+    for p in OPEN_PREFIXES {
+        if let Some(rest) = s.strip_prefix(p) {
+            let query = clean_app_query(rest);
+            if !query.is_empty() && !is_generic_noun(&query) {
+                return Some(query);
+            }
+        }
+    }
+
+    // Natural phrasing: "I need Spotify up on screen" / "Quero o Spotify na tela"
+    if s.ends_with(" up on screen") || s.ends_with(" na tela") {
+        let query = clean_app_query(s);
+        if !query.is_empty() && !is_generic_noun(&query) {
+            return Some(query);
+        }
+    }
+
+    None
+}
+
+fn is_generic_noun(query: &str) -> bool {
+    const GENERIC: &[&str] = &[
+        "it",
+        "this",
+        "that",
+        "that one",
+        "this one",
+        "him",
+        "her",
+        "them",
+        "recording",
+        "the recording",
+        "request",
+        "my",
+        "ele",
+        "ela",
+        "isso",
+        "aquilo",
+        "aquele ali",
+        "gravacao",
+        "tudo",
+        "everything",
+        "all",
+    ];
+    GENERIC.contains(&query) || query.split_whitespace().count() > 5
+}
+
+pub fn resolve_app<'a>(query: &str, apps: &'a [AppInfo], require_running: bool) -> Option<&'a AppInfo> {
+    let q_norm = canonicalize_query(query);
+    if q_norm.is_empty() {
+        return None;
+    }
+    let q_compact = q_norm.replace(' ', "");
+
+    let mut best: Option<(&AppInfo, u32)> = None;
+    let mut second_score: u32 = 0;
+
+    for app in apps {
+        if require_running && !app.running {
+            continue;
+        }
+        let score = score_app(&q_norm, &q_compact, app);
+        if score == 0 {
+            continue;
+        }
+        match best {
+            None => best = Some((app, score)),
+            Some((_, best_score)) => {
+                if score > best_score {
+                    second_score = best_score;
+                    best = Some((app, score));
+                } else if score > second_score {
+                    second_score = score;
+                }
+            }
+        }
+    }
+
+    let (winner, score) = best?;
+    // Require high confidence and a clear margin over any runner-up so we never guess ambiguously.
+    if score >= 80 && score >= second_score + 4 {
+        Some(winner)
+    } else {
+        None
+    }
+}
+
+fn canonicalize_query(query: &str) -> String {
+    let norm = normalize(query)
+        .replace("t three", "t3")
+        .replace("t tres", "t3")
+        .replace("tea three", "t3")
+        .replace("vs code", "visual studio code")
+        .replace("vscode", "visual studio code");
+    match norm.as_str() {
+        "calendario" => "calendar".into(),
+        "calculadora" => "calculator".into(),
+        "notas" => "notes".into(),
+        "mensagens" => "messages".into(),
+        "ajustes" | "configuracoes" | "preferencias" => "system settings".into(),
+        "navegador" => "safari".into(),
+        _ => norm,
+    }
+}
+
+fn score_app(q_norm: &str, q_compact: &str, app: &AppInfo) -> u32 {
+    let name_norm = normalize(&app.name);
+    let name_compact = name_norm.replace(' ', "");
+    let id_last = normalize(app.id.rsplit('.').next().unwrap_or(""));
+    let id_compact = id_last.replace(' ', "");
+
+    let mut score = if q_norm == name_norm {
+        100
+    } else if !q_compact.is_empty() && q_compact == name_compact {
+        // Handles "open code" -> "OpenCode", "t 3 code" -> "T3 Code".
+        96
+    } else if !id_compact.is_empty() && (q_compact == id_compact || q_norm == id_last) {
+        92
+    } else if name_norm.split_whitespace().any(|tok| tok == q_norm) && q_norm.len() >= 4 {
+        // Handles "chrome" -> "Google Chrome", "teams" -> "Microsoft Teams".
+        86
+    } else if q_compact.len() >= 5 && edit_distance(q_compact, &name_compact) <= 1 {
+        82
+    } else {
+        0
+    };
+
+    // Slightly prefer already-running apps when two installed apps share a similar name.
+    if score > 0 && app.running {
+        score += 2;
+    }
+    score
+}
+
+fn edit_distance(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    if a.len().abs_diff(b.len()) > 2 {
+        return 3;
+    }
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    let mut curr = vec![0; b.len() + 1];
+    for (i, &ca) in a.iter().enumerate() {
+        curr[0] = i + 1;
+        for (j, &cb) in b.iter().enumerate() {
+            let cost = usize::from(ca != cb);
+            curr[j + 1] = (prev[j + 1] + 1).min(curr[j] + 1).min(prev[j] + cost);
+        }
+        std::mem::swap(&mut prev, &mut curr);
+    }
+    prev[b.len()]
+}

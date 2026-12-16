@@ -3,6 +3,7 @@
 # Usage: scripts/build-app.sh [release|debug]
 # scripts/release sets HEXPERT_VERSION, like 0.1.0, to stamp the bundle.
 set -eu
+export PATH="$HOME/.cargo/bin:$PATH"
 cd "$(dirname "$0")/.."
 config=${1:-release}
 
@@ -16,6 +17,14 @@ cua_team=YCK386LBJ7
 
 swift build -c "$config" --product Hexpert
 bin=$(swift build -c "$config" --show-bin-path)
+
+if [ "$config" = release ]; then
+  cargo build --release --bin hexpert-decide
+  decide_bin=target/release/hexpert-decide
+else
+  cargo build --bin hexpert-decide
+  decide_bin=target/debug/hexpert-decide
+fi
 
 cache=build/cache
 zip=$cache/hex-$hex_version-macos-arm64.zip
@@ -44,6 +53,7 @@ app=build/Hexpert.app
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Helpers" "$app/Contents/Resources/Hex" "$app/Contents/Resources/Cua"
 cp "$bin/Hexpert" "$app/Contents/MacOS/Hexpert"
+cp "$decide_bin" "$app/Contents/Helpers/hexpert-decide"
 cp "$hex/Hex.app/Contents/MacOS/hex" "$app/Contents/Helpers/hex"
 cp "$hex/Hex.app/Contents/Resources/LICENSE" "$hex/Hex.app/Contents/Resources/THIRD_PARTY_NOTICES.md" "$app/Contents/Resources/Hex/"
 lipo "$cache/$cua/cua-driver" -thin arm64 -output "$app/Contents/Helpers/cua-driver"
@@ -58,5 +68,6 @@ if [ -n "${HEXPERT_VERSION:-}" ]; then
 fi
 codesign --force --sign - --identifier dev.donnes.hexpert.engine "$app/Contents/Helpers/hex"
 codesign --force --sign - --identifier dev.donnes.hexpert.computer "$app/Contents/Helpers/cua-driver"
+codesign --force --sign - --identifier dev.donnes.hexpert.decide "$app/Contents/Helpers/hexpert-decide"
 codesign --force --sign - "$app"
 echo "$PWD/$app"

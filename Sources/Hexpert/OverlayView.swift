@@ -543,7 +543,7 @@ private struct ProviderChip: View {
         Button(action: choose) {
             HStack(spacing: 5) {
                 ProviderIcon(id: id, size: 14)
-                Text(agent?.name ?? id).fontWeight(selected ? .semibold : .regular)
+                Text(agent?.name ?? (id == "local" ? "Local" : id)).fontWeight(selected ? .semibold : .regular)
                 if stopped {
                     Text("Stopped").foregroundStyle(.white.opacity(0.4))
                 } else if let latency {

@@ -39,12 +39,16 @@ struct ProviderIcon: View {
         case "gemini": ("gemini", Color(red: 0.10, green: 0.45, blue: 0.91))
         case "copilot": ("copilot", Color(red: 0.14, green: 0.16, blue: 0.18))
         case "cursor": ("cursor", .black)
+        case "local": (nil, .orange)
         case let id where id.hasPrefix("acp-"): (nil, .teal)
         default: (nil, Color(white: 0.28))
         }
     }
 
-    private static func symbol(_ id: String) -> String { id.hasPrefix("acp-") ? "puzzlepiece.extension" : "terminal" }
+    private static func symbol(_ id: String) -> String {
+        if id == "local" { return "bolt.fill" }
+        return id.hasPrefix("acp-") ? "puzzlepiece.extension" : "terminal"
+    }
 
     private static var logos: [String: NSImage] = [:]
 

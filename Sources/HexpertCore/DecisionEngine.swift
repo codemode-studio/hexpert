@@ -1,0 +1,209 @@
+import Foundation
+
+public struct DecisionApp: Codable, Sendable, Equatable {
+    public let id: String
+    public let name: String
+    public let running: Bool
+    public let background: Bool
+
+    public init(id: String, name: String, running: Bool, background: Bool = false) {
+        self.id = id
+        self.name = name
+        self.running = running
+        self.background = background
+    }
+
+    var json: JSONValue {
+        [
+            "id": .string(id),
+            "name": .string(name),
+            "running": .bool(running),
+            "background": .bool(background),
+        ]
+    }
+}
+
+public enum LocalDecision: Sendable, Equatable {
+    case openApp(id: String, name: String)
+    case quitApp(id: String, name: String, force: Bool)
+    case startRecording
+    case stopRecording
+    case ignore
+    case delegate
+}
+
+public struct DecisionResult: Sendable, Equatable {
+    public let decision: LocalDecision
+    public let source: String
+    public let confidence: Double
+    public let latencyMs: Double
+
+    public static let delegateFallback = DecisionResult(decision: .delegate, source: "fallback", confidence: 0, latencyMs: 0)
+
+    public init(decision: LocalDecision, source: String, confidence: Double, latencyMs: Double) {
+        self.decision = decision
+        self.source = source
+        self.confidence = confidence
+        self.latencyMs = latencyMs
+    }
+
+    static func parse(_ result: JSONValue) -> DecisionResult {
+        let source = result["source"]?.stringValue ?? "fallback"
+        let confidence: Double = if case .number(let n) = result["confidence"] { n } else { 0 }
+        let latencyMs: Double = if case .number(let n) = result["latencyMs"] { n } else { 0 }
+        let decision: LocalDecision =
+            switch result["action"]?.stringValue {
+            case "open_app":
+                if let id = result["appId"]?.stringValue, let name = result["appName"]?.stringValue {
+                    .openApp(id: id, name: name)
+                } else { .delegate }
+            case "quit_app":
+                if let id = result["appId"]?.stringValue, let name = result["appName"]?.stringValue {
+                    .quitApp(id: id, name: name, force: result["force"]?.boolValue == true)
+                } else { .delegate }
+            case "start_recording": .startRecording
+            case "stop_recording": .stopRecording
+            case "ignore": .ignore
+            default: .delegate
+            }
+        return DecisionResult(decision: decision, source: source, confidence: confidence, latencyMs: latencyMs)
+    }
+}
+
+/// Drives the bundled Rust `hexpert-decide` helper over newline-delimited JSON-RPC on stdio.
+/// Exits cleanly when stdin closes, and always falls back to `.delegate` on timeout or error.
+public actor DecisionEngine {
+    private let process: Process
+    private let input: FileHandle
+    private let output: FileHandle
+    private var nextID = 1
+    private var pending: [Int: CheckedContinuation<JSONValue, any Error>] = [:]
+    private var stopped = false
+
+    public init(executable: URL) throws {
+        let process = Process()
+        process.executableURL = executable
+        let stdin = Pipe()
+        let stdout = Pipe()
+        process.standardInput = stdin
+        process.standardOutput = stdout
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        self.process = process
+        self.input = stdin.fileHandleForWriting
+        self.output = stdout.fileHandleForReading
+        Task { await self.readLoop() }
+    }
+
+    public func configure(llamaServerPath: String?, modelPath: String?) async throws -> Bool {
+        let result = try await request("configure", [
+            "llamaServerPath": llamaServerPath.map(JSONValue.string) ?? .null,
+            "modelPath": modelPath.map(JSONValue.string) ?? .null,
+        ], timeout: .seconds(35))
+        return result["modelReady"]?.boolValue == true
+    }
+
+    public func decide(
+        text: String,
+        apps: [DecisionApp],
+        recordingActive: Bool,
+        meetingsEnabled: Bool,
+        timeout: Duration = .milliseconds(800)
+    ) async -> DecisionResult {
+        guard !stopped else { return .delegateFallback }
+        do {
+            let result = try await request("decide", [
+                "text": .string(text),
+                "apps": .array(apps.map(\.json)),
+                "recordingActive": .bool(recordingActive),
+                "meetingsEnabled": .bool(meetingsEnabled),
+            ], timeout: timeout)
+            return DecisionResult.parse(result)
+        } catch {
+            return .delegateFallback
+        }
+    }
+
+    public func stop() {
+        guard !stopped else { return }
+        stopped = true
+        for (_, continuation) in pending {
+            continuation.resume(throwing: CancellationError())
+        }
+        pending.removeAll()
+        try? input.close()
+        if process.isRunning { process.terminate() }
+    }
+
+    private func request(_ method: String, _ params: JSONValue, timeout: Duration) async throws -> JSONValue {
+        guard !stopped else { throw CancellationError() }
+        let id = nextID
+        nextID += 1
+        let timer = Task {
+            try? await Task.sleep(for: timeout)
+            guard !Task.isCancelled else { return }
+            self.failRequest(id)
+        }
+        defer { timer.cancel() }
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                pending[id] = continuation
+                do {
+                    var data = try JSONValue.object([
+                        "id": .number(Double(id)),
+                        "method": .string(method),
+                        "params": params,
+                    ]).encoded()
+                    data.append(0x0A)
+                    try input.write(contentsOf: data)
+                } catch {
+                    pending.removeValue(forKey: id)
+                    continuation.resume(throwing: error)
+                }
+            }
+        } onCancel: {
+            Task { await self.failRequest(id) }
+        }
+    }
+
+    private func failRequest(_ id: Int) {
+        pending.removeValue(forKey: id)?.resume(throwing: CancellationError())
+    }
+
+    private func readLoop() async {
+        // FileHandle.bytes holds pipe output back until its buffer fills, so read via readabilityHandler.
+        let chunks = AsyncStream<Data> { continuation in
+            output.readabilityHandler = { handle in
+                let data = handle.availableData
+                if data.isEmpty {
+                    handle.readabilityHandler = nil
+                    continuation.finish()
+                } else {
+                    continuation.yield(data)
+                }
+            }
+        }
+        var buffer = Data()
+        for await chunk in chunks {
+            buffer.append(chunk)
+            while let newline = buffer.firstIndex(of: 0x0A) {
+                receive(Data(buffer[buffer.startIndex..<newline]))
+                buffer.removeSubrange(buffer.startIndex...newline)
+            }
+        }
+        stop()
+    }
+
+    private func receive(_ data: Data) {
+        guard let message = try? JSONValue.decode(data),
+            case .number(let number)? = message["id"],
+            let id = Int(exactly: number),
+            let continuation = pending.removeValue(forKey: id)
+        else { return }
+        if let error = message["error"]?["message"]?.stringValue {
+            continuation.resume(throwing: HexEngineError(message: error))
+        } else {
+            continuation.resume(returning: message["result"] ?? .null)
+        }
+    }
+}

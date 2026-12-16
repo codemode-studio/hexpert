@@ -81,7 +81,16 @@ public struct SettingsMCP: MCPStdioServer {
                         ],
                         "assistant": [
                             "type": ["string", "null"],
-                            "description": "The provider ID from get_settings for spoken and typed assistant requests, or null for Automatic. Automatic starts with the first enabled provider and can switch to another enabled provider on a usage limit.",
+                            "description": "The provider ID from get_settings for spoken and typed assistant requests, or null for Automatic. Automatic starts with the first enabled provider and can switch to another enabled provider on a failure before output.",
+                        ],
+                        "localRouting": flag("Route clear local commands (open/quit apps, start/stop recording) through the local Rust router before calling an ACP provider."),
+                        "decisionModelPath": [
+                            "type": ["string", "null"],
+                            "description": "Optional path to a local System One GGUF model (such as d1-2B) used by hexpert-decide, or null to disable.",
+                        ],
+                        "llamaServerPath": [
+                            "type": ["string", "null"],
+                            "description": "Optional path to a llama-server executable supporting /v1/systemone, or null to disable.",
                         ],
                         "macIntegrations": [
                             "type": "object",
@@ -256,6 +265,11 @@ public struct SettingsMCP: MCPStdioServer {
             } else {
                 throw ToolError("No provider \(value.stringValue ?? "that"). Providers: \(config.agents.map(\.id).joined(separator: ", ")).")
             }
+        case "localRouting": config.localRouting = try flag()
+        case "decisionModelPath":
+            config.decisionModelPath = value == .null || value == "" ? nil : try text()
+        case "llamaServerPath":
+            config.llamaServerPath = value == .null || value == "" ? nil : try text()
         case "macIntegrations":
             guard case .object(let switches) = value else { throw ToolError("Pass macIntegrations as an object.") }
             for (name, setting) in switches {
@@ -339,6 +353,9 @@ public struct SettingsMCP: MCPStdioServer {
                 ["id": .string($0.id), "name": .string($0.name), "enabled": .bool($0.enabled)]
             }),
             "assistant": config.assistant.map(JSONValue.string) ?? .null,
+            "localRouting": .bool(config.localRouting),
+            "decisionModelPath": config.decisionModelPath.map(JSONValue.string) ?? .null,
+            "llamaServerPath": config.llamaServerPath.map(JSONValue.string) ?? .null,
             "macIntegrations": .object(Dictionary(uniqueKeysWithValues: config.macIntegrations.map { ($0.key.rawValue, .bool($0.value)) })),
             "computerUse": [
                 "enabled": .bool(config.computerUse.enabled), "allowedApps": .array(config.computerUse.allowedApps.map(JSONValue.string)),

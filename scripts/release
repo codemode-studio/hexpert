@@ -29,6 +29,7 @@ else
 fi
 codesign --force --options runtime "$timestamp" --sign "$identity" --identifier dev.donnes.hexpert.engine "$app/Contents/Helpers/hex"
 codesign --force --options runtime "$timestamp" --sign "$identity" --identifier dev.donnes.hexpert.computer "$app/Contents/Helpers/cua-driver"
+codesign --force --options runtime "$timestamp" --sign "$identity" --identifier dev.donnes.hexpert.decide "$app/Contents/Helpers/hexpert-decide"
 codesign --force --options runtime "$timestamp" --sign "$identity" --entitlements Support/Hexpert.entitlements "$app"
 codesign --verify --strict "$app"
 

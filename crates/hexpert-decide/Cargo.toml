@@ -1,0 +1,9 @@
+[package]
+name = "hexpert-decide"
+version = "0.1.0"
+edition = "2024"
+description = "Cross-platform local decision router for Hexpert (fast rules + llama-server System One)"
+
+[[bin]]
+name = "hexpert-decide"
+path = "src/main.rs"

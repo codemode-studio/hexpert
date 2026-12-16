@@ -13,6 +13,7 @@ enum ConfigFile {
     /// Hex's engine keeps its speech models and logs here.
     static let engineFolder = home.appending(path: "Library/Application Support/Hexpert/engine")
     static let engineExecutable = Bundle.main.bundleURL.appending(path: "Contents/Helpers/hex")
+    static let decisionExecutable = Bundle.main.bundleURL.appending(path: "Contents/Helpers/hexpert-decide")
 
     static func logURL(for name: String) -> URL {
         home.appending(path: "Library/Logs/Hexpert/\(name).log")
