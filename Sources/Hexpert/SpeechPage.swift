@@ -26,7 +26,7 @@ enum ShortcutSlot: CaseIterable, Hashable {
     var symbol: String {
         switch self {
         case .talk: "sparkles"
-        case .dictation: "keyboard"
+        case .dictation: "mic"
         case .overlay: "rectangle.on.rectangle"
         case .suggest: "sparkles"
         }

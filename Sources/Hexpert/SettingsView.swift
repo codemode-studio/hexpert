@@ -219,7 +219,7 @@ private struct AssistantPage: View {
                 }
             } footer: {
                 if provider.wrappedValue == nil, coordinator.config.agents.filter(\.enabled).count > 1 {
-                    Text("If a provider reaches its usage limit, Automatic can share your request, profile and knowledge with the next enabled provider.")
+                    Text("If a provider fails or reaches its usage limit, Automatic can switch to the next enabled provider and share your request, profile and knowledge.")
                 }
             }
             Section("Profile") {

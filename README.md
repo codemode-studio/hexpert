@@ -50,7 +50,7 @@ To use **⌃⌘** for dictation, click the shortcut next to **Dictate Text**, ho
 
 ## Ask Hexpert
 
-Hold **⌃⌥D**, speak and release. A floating panel called the island shows what your assistant is doing and displays the reply as it arrives. You can also click the microphone or hover over the island and type in **Ask Hexpert**. Drag the waveform, timer or question to move the island to a corner or the center of the top or bottom edge.
+Hold **⌃⌥D**, speak and release. A floating panel called the island shows what your assistant is doing and displays the reply as it arrives. You can also click the sparkles button or hover over the island and type in **Ask Hexpert**. Drag the waveform, timer or question to move the island to a corner or the center of the top or bottom edge.
 
 **To correct a request**, hold **⌃⌥D** again and say “Use the version from Tuesday instead.” Hexpert pauses pending actions when you start speaking and sends your words when you finish. If the provider supports live corrections, the same reply continues. Otherwise Hexpert stops that reply and sends a new prompt. After a disconnect, it retries only a correction it knows never reached the provider, quoting the interrupted request for context.
 
@@ -64,7 +64,7 @@ Your assistant remembers recent requests. After five idle minutes, Hexpert start
 
 ### Dictate text
 
-Hold **⌃⌥V** anywhere and speak. Allow microphone access when macOS asks. If you released the shortcut during the permission prompt, hold it again. The island's keyboard button and **Dictate Text** in the menu bar also start dictation. Click **×** beside the waveform to cancel.
+Hold **⌃⌥V** anywhere and speak. Allow microphone access when macOS asks. If you released the shortcut during the permission prompt, hold it again. The island's microphone button and **Dictate Text** in the menu bar also start dictation. Click **×** beside the waveform to cancel.
 
 With Accessibility access in **Settings → Speech**, Hexpert pastes your words at the cursor in the active app (restoring your clipboard afterward for text inputs). Otherwise, or in password fields and non-editable views, it copies the transcript to the clipboard. Hexpert never pastes into password fields or presses Send.
 
@@ -80,7 +80,7 @@ For registry agents, **Connect** opens an ACP session without a prompt or tools.
 
 ### What your agents receive
 
-- **Assistant** uses one provider. Pick a provider under **Settings → Assistant** to keep it pinned. **Automatic** starts with the first enabled provider. If it reports a usage limit, Hexpert switches to the next enabled provider, which receives your profile and enabled knowledge. Hexpert retries a new request only before any reply or tool activity. It never replays a spoken correction on another provider.
+- **Assistant** uses one provider. Pick a provider under **Settings → Assistant** to keep it pinned. **Automatic** starts with the first enabled provider. If it fails or reports a usage limit before replying, Hexpert switches to the next enabled provider, which receives your profile and enabled knowledge. Hexpert retries a new request only before any reply or tool activity. It never replays a spoken correction on another provider.
 - **Knowledge Base** accepts quick facts, files and folders of text or PDFs. Hexpert shares your profile and enabled knowledge with the assistant when its session starts or those settings change. This can happen before you ask a question.
 - **Meetings** share your profile, enabled knowledge and meeting context with *every enabled provider*, including one you enable during a recording.
 - **Dictation** uses the speech engine on your Mac. Hexpert inserts the text in the app you choose without sending it to an ACP provider.

@@ -205,7 +205,7 @@ struct PermissionPolicyTests {
         #expect(choices == ["allow", "reject"])
     }
 
-    @Test(arguments: ["rejected", "tool", "partial", "other"])
+    @Test(arguments: ["rejected", "weekly", "tool", "partial", "other"])
     func `only an explicit usage limit before any output permits a retry`(_ kind: String) async throws {
         let folder = FileManager.default.temporaryDirectory.appending(path: "limit-\(UUID())")
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -216,6 +216,7 @@ struct PermissionPolicyTests {
             echo '{"id":2,"result":{"sessionId":"s"}}'
             read -r prompt
             case "$1" in
+                weekly) echo '{"id":3,"error":{"code":-32603,"message":"Internal error: You'\''ve hit your weekly limit · resets Dec 18 at 1am (America/Sao_Paulo) · out of usage credits"}}'; exit 0 ;;
                 tool) echo '{"method":"session/update","params":{"update":{"sessionUpdate":"tool_call","toolCallId":"a"}}}' ;;
                 partial) echo '{"method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Hi"}}}}' ;;
                 other) echo '{"id":3,"error":{"code":-32603,"message":"Connection lost"}}'; exit 0 ;;
@@ -230,8 +231,13 @@ struct PermissionPolicyTests {
             Issue.record("Expected the provider error")
         } catch AgentError.usageLimit(let message, let canRetry) {
             #expect(kind != "other")
-            #expect(message == "Usage limit reached")
-            #expect(canRetry == (kind == "rejected"))
+            if kind == "weekly" {
+                #expect(message.contains("weekly limit"))
+                #expect(canRetry)
+            } else {
+                #expect(message == "Usage limit reached")
+                #expect(canRetry == (kind == "rejected"))
+            }
         } catch AgentError.rpc(let message) {
             #expect(kind == "other" && message == "Connection lost")
         }

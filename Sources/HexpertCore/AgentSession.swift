@@ -426,9 +426,22 @@ public actor AgentSession {
 
     private static func isUsageLimit(_ reason: String) -> Bool {
         let text = reason.lowercased().replacingOccurrences(of: "_", with: " ").replacingOccurrences(of: "-", with: " ")
-        return ["rate limit", "usage limit", "hit your limit", "reached your limit", "quota exceeded", "exceeded your current quota",
-                "insufficient quota", "out of credits", "too many requests", "quota exhausted", "credit balance is too low"]
-            .contains { text.contains($0) }
+        return text.contains(/\b(rate|usage|weekly|daily|monthly|hourly|session|spending|credit)\s+limit\b/)
+            || text.contains(/\b(hit|reached|exceeded)\b.*\blimit\b/)
+            || text.contains(/\bout\s+of\b.*\bcredits?\b/)
+            || text.contains(/\bquota\b.*\b(exceeded|exhausted|reached|limit)\b/)
+            || text.contains(/\b(insufficient|exceeded)\b.*\b(quota|credits?)\b/)
+            || text.contains("too many requests")
+            || text.contains("credit balance is too low")
+    }
+
+    private static func strings(in value: JSONValue?) -> [String] {
+        switch value {
+        case .string(let s): [s]
+        case .array(let items): items.flatMap { strings(in: $0) }
+        case .object(let fields): fields.values.flatMap { strings(in: $0) }
+        default: []
+        }
     }
 
     private func handleResponse(_ id: Int, _ message: JSONValue) {
@@ -436,11 +449,11 @@ public actor AgentSession {
             let data = error["data"]
             let message = error["message"]?.stringValue ?? "The agent returned an error."
             let detail = data?["message"]?.stringValue ?? data?.stringValue
-            let reasons = [message, detail, data?["code"]?.stringValue, data?["type"]?.stringValue].compactMap { $0 }
+            let reasons = [message] + Self.strings(in: data)
             if error["code"] == 429 || data?["status"] == 429 || data?["code"] == 429 || reasons.contains(where: Self.isUsageLimit) {
                 return .usageLimit(detail ?? message, canRetry: id != turnRequestID || !producedOutput)
             }
-            return .rpc(message)
+            return .rpc(detail ?? message)
         }
         if id == turnRequestID {
             let cancelled = message["result"]?["stopReason"]?.stringValue == "cancelled"

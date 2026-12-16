@@ -153,13 +153,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func applyShortcut(_ key: TalkKey, to item: NSMenuItem) {
         if key.keyCode == nil {
-            item.title = "\(item.title) (\(key.symbols.joined()))"
+            guard let last = key.modifiers.last else { return }
+            item.keyEquivalent = last.symbol
+            item.keyEquivalentModifierMask = NSEvent.ModifierFlags(key.modifiers.dropLast().map(\.flags))
             return
         }
-        let equivalent = key.key == "Space" ? " " : key.key.count == 1 ? key.key.lowercased() : ""
-        guard !equivalent.isEmpty else { return }
+        guard let equivalent = Self.menuKeyEquivalent(for: key.key) else { return }
         item.keyEquivalent = equivalent
         item.keyEquivalentModifierMask = NSEvent.ModifierFlags(key.modifiers.map(\.flags))
+    }
+
+    private static func menuKeyEquivalent(for key: String) -> String? {
+        switch key {
+        case "Space": return " "
+        case "Tab": return "\t"
+        case "Return": return "\r"
+        case "Delete": return "\u{08}"
+        case "Forward Delete": return String(UnicodeScalar(NSDeleteFunctionKey)!)
+        case "Up": return String(UnicodeScalar(NSUpArrowFunctionKey)!)
+        case "Down": return String(UnicodeScalar(NSDownArrowFunctionKey)!)
+        case "Left": return String(UnicodeScalar(NSLeftArrowFunctionKey)!)
+        case "Right": return String(UnicodeScalar(NSRightArrowFunctionKey)!)
+        case "Home": return String(UnicodeScalar(NSHomeFunctionKey)!)
+        case "End": return String(UnicodeScalar(NSEndFunctionKey)!)
+        case "Page Up": return String(UnicodeScalar(NSPageUpFunctionKey)!)
+        case "Page Down": return String(UnicodeScalar(NSPageDownFunctionKey)!)
+        default:
+            if key.first == "F", let n = Int(key.dropFirst()), (1...20).contains(n),
+                let scalar = UnicodeScalar(NSF1FunctionKey + n - 1)
+            {
+                return String(scalar)
+            }
+            return key.count == 1 ? key.lowercased() : nil
+        }
     }
 
     @objc private func toggleOverlay() {

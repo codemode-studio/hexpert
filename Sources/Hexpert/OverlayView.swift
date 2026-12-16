@@ -174,7 +174,7 @@ private struct SpeechButton: View {
     var body: some View {
         let shortcut = coordinator.config[keyPath: action.shortcut].symbols.joined()
         IconButton(
-            symbol: action == .assistant ? "mic" : "keyboard", size: 26,
+            symbol: action == .assistant ? "sparkles" : "mic", size: 26,
             label: "\(action.title) (\(shortcut))", filled: true
         ) { coordinator.startSpeech(action) }
     }

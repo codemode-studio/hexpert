@@ -112,7 +112,7 @@ final class Coordinator {
     private(set) var assistantState = AgentState.off
     private static let limitCooldown: TimeInterval = 600
     private var limitedProviders: [String: Date] = [:]
-    private var startupLimit: AgentError?
+    private var startupFailure: (any Error)?
     private var activeLimitedProviders: Set<String> {
         let now = Date.now
         return Set(limitedProviders.compactMap { $0.value > now ? $0.key : nil })
@@ -493,7 +493,7 @@ final class Coordinator {
     }
 
     private func connectAssistant() {
-        startupLimit = nil
+        startupFailure = nil
         conversation.resetBudget()
         control.clear()
         assistantStartup?.cancel()
@@ -544,8 +544,8 @@ final class Coordinator {
                 logger.info("Assistant \(spec.id, privacy: .public) ready after \(ContinuousClock.now - started, privacy: .public)")
             } catch {
                 guard !Task.isCancelled else { return }
-                if case AgentError.usageLimit = error {
-                    startupLimit = error as? AgentError
+                if !Self.isCancellation(error) {
+                    startupFailure = error
                     if assistantRequest == nil, selectBackup(after: spec) {
                         connectAssistant()
                         return
@@ -569,7 +569,7 @@ final class Coordinator {
         _ text: String, focused: Task<ComputerWindow?, Never>?, voice: HistoryEvent.Attempt.Speech? = nil, retrying: Card? = nil
     ) {
         dismissHighlight()
-        if retrying == nil, startupLimit != nil, config.assistant == nil {
+        if retrying == nil, startupFailure != nil, config.assistant == nil {
             limitedProviders.removeAll()
             connectAssistant()
         }
@@ -603,7 +603,7 @@ final class Coordinator {
         let recovering = assistantState == .starting
         func bindSession() throws -> AgentSession {
             guard !Task.isCancelled, assistantRequest?.id == card.id else { throw AgentError.cancelled }
-            if let startupLimit { throw startupLimit }
+            if let startupFailure { throw startupFailure }
             if case .failed(let message) = assistantState { throw AgentError.rpc(message) }
             guard let assistant, assistantState == .ready else { throw AgentError.cancelled }
             if conversation.allowsTools(request.toolID) { computer?.beginTurn(requestID: request.toolID, focused: focused) }
@@ -614,7 +614,8 @@ final class Coordinator {
             await previous?.value
             if assistantState == .starting { await assistantStartup?.value }
             conversation.start(card.id)
-            var limit: AgentError?
+            var failure: (any Error)?
+            var producedOutput = false
             do {
                 var session = try bindSession()
                 let updates: AsyncThrowingStream<AgentSession.Update, any Error>
@@ -629,26 +630,30 @@ final class Coordinator {
                     updates = try await session.prompt(prompt)
                 }
                 conversation.submitted(text, for: card.id)
-                limit = await stream(prompt, to: session, card: card, agent: id, asked: asked, assistantUpdates: updates)
+                let outcome = await stream(prompt, to: session, card: card, agent: id, asked: asked, assistantUpdates: updates)
+                failure = outcome.error
+                producedOutput = outcome.producedOutput
             } catch {
-                limit = error as? AgentError
+                failure = error
                 let answer: Answer
-                if Task.isCancelled { answer = .stopped("") }
-                else if case AgentError.cancelled = error { answer = .stopped("") }
+                if Task.isCancelled || Self.isCancellation(error) { answer = .stopped("") }
                 else { answer = .failed(error.localizedDescription) }
                 finish(answer, card: card, agent: id, prompt: prompt, options: spec.options, text: "", firstWords: nil, asked: asked)
             }
-            if case .usageLimit(let message, let canRetry) = limit, !Task.isCancelled,
+            if let failure, !Self.isCancellation(failure), !Task.isCancelled,
                 let active = assistantRequest, active.id == card.id, !active.suspended, config.assistant == nil {
+                let allowRetry: Bool =
+                    if case AgentError.usageLimit(_, let canRetry) = failure { canRetry }
+                    else { !producedOutput }
                 endAssistantRequest(card.id)
                 if selectBackup(after: spec) {
                     connectAssistant()
-                    if canRetry, prior == nil, !active.usedTools {
+                    if allowRetry, prior == nil, !active.usedTools {
                         askAssistant(text, focused: focused, voice: voice, retrying: card)
                     }
                 } else {
-                    startupLimit = limit
-                    assistantState = .failed(message)
+                    startupFailure = failure
+                    assistantState = .failed(failure.localizedDescription)
                 }
                 return
             }
@@ -993,11 +998,22 @@ final class Coordinator {
         }
     }
 
+    private static func isCancellation(_ error: any Error) -> Bool {
+        if error is CancellationError { return true }
+        if case AgentError.cancelled = error { return true }
+        return false
+    }
+
+    private struct StreamOutcome {
+        let error: (any Error)?
+        let producedOutput: Bool
+    }
+
     private func stream(
         _ prompt: String, to session: AgentSession, card: Card, agent: String, asked: ContinuousClock.Instant,
         assistantUpdates: AsyncThrowingStream<AgentSession.Update, any Error>? = nil
-    ) async -> AgentError? {
-        var failure: AgentError?
+    ) async -> StreamOutcome {
+        var failure: (any Error)?
         var text = ""
         var firstWords: Duration?
         var firstActivity: Duration?
@@ -1029,11 +1045,11 @@ final class Coordinator {
         } catch AgentError.cancelled {
             answer = .stopped(text)
         } catch {
-            failure = error as? AgentError
+            failure = error
             answer = Task.isCancelled || !isCurrent(session) ? .stopped(text) : .failed(error.localizedDescription)
         }
         finish(answer, card: card, agent: agent, prompt: prompt, options: options, text: text, firstWords: firstWords, asked: asked, firstActivity: firstActivity)
-        return failure
+        return StreamOutcome(error: failure, producedOutput: firstWords != nil || firstActivity != nil)
     }
 
     private func finish(
