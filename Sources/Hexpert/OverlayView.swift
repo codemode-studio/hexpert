@@ -87,7 +87,7 @@ private struct Island: View {
                             .lineLimit(5)
                             .padding(.top, 4)
                         if let text = coordinator.speechIssue?.text {
-                            Chip(title: "Copy Text") {
+                            Chip(title: "Copy Text", help: "Copy transcript to clipboard") {
                                 NSPasteboard.general.clearContents()
                                 if NSPasteboard.general.setString(text, forType: .string) { coordinator.speechIssue = nil }
                             }
@@ -226,7 +226,6 @@ private struct StatusRow: View {
                 .help("Suggest something to say (\(coordinator.config.suggestKey.symbols.joined()))")
             }
             if coordinator.speech == .idle {
-                if coordinator.meeting == nil { SpeechButton(coordinator: coordinator, action: .dictation) }
                 SpeechButton(coordinator: coordinator, action: .assistant)
             } else {
                 IconButton(symbol: "xmark", size: 26, label: "Cancel", action: coordinator.cancelSpeech)
@@ -244,7 +243,7 @@ private struct StatusRow: View {
                 }
                 .buttonStyle(.pressable)
                 .accessibilityLabel("Stop Request")
-                .help("Stop Request")
+                .help("Stop Request (Esc Esc)")
             }
         }
         .font(.system(size: 12.5))
@@ -394,7 +393,9 @@ private struct ReminderBody: View {
             HStack(spacing: 8) {
                 Spacer(minLength: 0)
                 IslandAction(title: "Join") { coordinator.join(call, record: false) }
+                    .help("Open the meeting link")
                 IslandAction(title: "Record & Join", primary: true, records: true) { coordinator.join(call, record: true) }
+                    .help("Open the meeting link and start recording")
             }
             .padding(.top, 12)
         }
@@ -560,6 +561,7 @@ private struct ProviderChip: View {
         }
         .buttonStyle(.pressable)
         .accessibilityAddTraits(selected ? .isSelected : [])
+        .help("Show \(agent?.name ?? (id == "local" ? "Local" : id))’s answer")
     }
 }
 
@@ -640,6 +642,7 @@ private struct PresetList: View {
         }
         .buttonStyle(.pressable)
         .accessibilityAddTraits(selected ? .isSelected : [])
+        .help(preset?.summary ?? "Only your own instructions")
     }
 }
 
@@ -662,8 +665,8 @@ private struct Tray: View {
         VStack(spacing: 8) {
             if inMeeting {
                 HStack(spacing: 4) {
-                    Chip(title: "Follow-ups") { coordinator.ask(.followUps) }
-                    Chip(title: "Recap") { coordinator.ask(.recap) }
+                    Chip(title: "Follow-ups", help: "Suggest follow-up questions") { coordinator.ask(.followUps) }
+                    Chip(title: "Recap", help: "Recap the call so far") { coordinator.ask(.recap) }
                     Spacer(minLength: 0)
                     let preset = InstructionPreset.named(coordinator.config.preset)
                     Button(action: choosePreset) {
@@ -680,6 +683,7 @@ private struct Tray: View {
                     .buttonStyle(.pressable)
                     .accessibilityLabel("Meeting Presets")
                     .accessibilityValue(preset?.name ?? "No Preset")
+                    .help("Choose meeting preset")
                 }
             }
             HStack(spacing: 4) {
@@ -698,7 +702,7 @@ private struct Tray: View {
                 .frame(height: 30)
                 .background(.white.opacity(0.06), in: .rect(cornerRadius: 9))
                 providers
-                if inMeeting, coordinator.speech == .idle { SpeechButton(coordinator: coordinator, action: .dictation) }
+                if coordinator.speech == .idle { SpeechButton(coordinator: coordinator, action: .dictation) }
                 if coordinator.config.meetingsEnabled, !inMeeting, coordinator.recordingPhase == .idle {
                     IconButton(symbol: "record.circle", size: 26, label: "Start Recording", action: coordinator.toggleRecording)
                 }
@@ -821,6 +825,7 @@ private struct IconButton: View {
 
 private struct Chip: View {
     let title: String
+    var help: String? = nil
     let action: () -> Void
     @State private var hovering = false
 
@@ -835,6 +840,7 @@ private struct Chip: View {
         }
         .buttonStyle(.pressable)
         .onHover { hovering = $0 }
+        .help(help ?? title)
     }
 }
 

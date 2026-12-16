@@ -64,7 +64,7 @@ Your assistant remembers recent requests. After five idle minutes, Hexpert start
 
 ### Dictate text
 
-Hold **⌃⌥V** anywhere and speak. Allow microphone access when macOS asks. If you released the shortcut during the permission prompt, hold it again. The island's microphone button and **Dictate Text** in the menu bar also start dictation. Click **×** beside the waveform to cancel.
+Hold **⌃⌥V** anywhere and speak. Allow microphone access when macOS asks. If you released the shortcut during the permission prompt, hold it again. Hovering over the island reveals the microphone button, and **Dictate Text** in the menu bar also starts dictation. Click **×** beside the waveform to cancel.
 
 With Accessibility access in **Settings → Speech**, Hexpert pastes your words at the cursor in the active app (restoring your clipboard afterward for text inputs). Otherwise, or in password fields and non-editable views, it copies the transcript to the clipboard. Hexpert never pastes into password fields or presses Send.
 
@@ -80,7 +80,7 @@ For registry agents, **Connect** opens an ACP session without a prompt or tools.
 
 ### What your agents receive
 
-- **Fast local actions** run through Hexpert's bundled Rust router (`hexpert-decide`) before calling an ACP provider. Clear commands like opening/switching apps, stopping a running or background app (with confirmation), and starting/stopping a recording run locally in milliseconds—even offline or when cloud providers are out of quota. Optionally set `llamaServerPath` and `decisionModelPath` (e.g. a `d1-2B` GGUF) to enable local System One routing via `/v1/systemone`.
+- **Fast local actions** run through Hexpert's bundled Rust router (`hexpert-decide`) before calling an ACP provider. Clear commands like opening/switching apps, stopping a running or background app (with confirmation), and starting/stopping a recording run locally in milliseconds—even offline or when cloud providers are out of quota. In **Settings → Assistant**, choose **Download d1-2B (1.1 GB)** to install `llama-server` and Liquid AI's local `d1-2B` decision model for messy or indirect phrasing via `/v1/systemone`, or point `llamaServerPath` and `decisionModelPath` at your own files.
 - **Assistant** uses one provider. Pick a provider under **Settings → Assistant** to keep it pinned. **Automatic** starts with the first enabled provider. If it fails or reports a usage limit before replying, Hexpert switches to the next enabled provider, which receives your profile and enabled knowledge. Hexpert retries a new request only before any reply or tool activity. It never replays a spoken correction on another provider.
 - **Knowledge Base** accepts quick facts, files and folders of text or PDFs. Hexpert shares your profile and enabled knowledge with the assistant when its session starts or those settings change. This can happen before you ask a question.
 - **Meetings** share your profile, enabled knowledge and meeting context with *every enabled provider*, including one you enable during a recording.
@@ -211,6 +211,7 @@ hexpert=/Applications/Hexpert.app/Contents/MacOS/Hexpert
 | `~/Library/Application Support/Hexpert/history/` | One JSON Lines file per meeting and one per day of assistant requests, including prompts, replies, outcomes, model options, time to first activity and first words, and speech timings when available |
 | `~/Library/Application Support/Hexpert/meetings/<UUID>/` | `meeting.json`, `transcript.rolling.ndjson` and separate 16 kHz mono audio tracks in `microphone.wav` and `system.wav` |
 | `~/Library/Application Support/Hexpert/engine/` | Downloaded speech models (Parakeet Unified English is 731 MB) and the engine's own logs |
+| `~/Library/Application Support/Hexpert/decision/` | Optional local `llama-server` and `d1-2B` decision model (1.1 GB) downloaded from Settings for semantic local routing |
 | `~/Library/Application Support/Hexpert/providers/` | Native ACP executables downloaded after confirmation |
 | `~/Library/Caches/Hexpert/icons/` | ACP Registry icons |
 | `~/Library/Caches/Hexpert/provider-options.json` | Cached model and reasoning options for each provider |
@@ -218,7 +219,7 @@ hexpert=/Applications/Hexpert.app/Contents/MacOS/Hexpert
 
 ## Development
 
-Building from source requires Xcode 26 or later (Swift 6.2).
+Building from source requires Xcode 26 or later (Swift 6.2) and Rust (`cargo`).
 
 ```sh
 git clone https://github.com/codemode-studio/hexpert.git

@@ -108,7 +108,7 @@ public actor DecisionEngine {
         apps: [DecisionApp],
         recordingActive: Bool,
         meetingsEnabled: Bool,
-        timeout: Duration = .milliseconds(800)
+        timeout: Duration = .milliseconds(1500)
     ) async -> DecisionResult {
         guard !stopped else { return .delegateFallback }
         do {

@@ -42,6 +42,15 @@ enum EngineState: Equatable {
     case failed(String)
 }
 
+enum DecisionModelState: Equatable {
+    case notInstalled
+    case downloading(stage: String, fraction: Double)
+    case verifying(stage: String)
+    case loading
+    case ready
+    case failed(String)
+}
+
 enum SpeechAction: CaseIterable {
     case assistant, dictation
 
@@ -102,6 +111,7 @@ final class Coordinator {
     private(set) var calendarIssue: String?
     private(set) var agentStates: [String: AgentState] = [:]
     private(set) var engineState = EngineState.off
+    private(set) var decisionModelState = DecisionModelState.notInstalled
     /// The speech models Hex's engine offers, once it has started.
     private(set) var speechModels: [HexEngine.Model] = []
 
@@ -153,6 +163,8 @@ final class Coordinator {
     @ObservationIgnored private var sessions: [String: AgentSession] = [:]
     @ObservationIgnored private var engine: HexEngine?
     @ObservationIgnored private var decider: DecisionEngine?
+    @ObservationIgnored private var decisionInstallTask: Task<Void, Never>?
+    @ObservationIgnored private var decisionSyncTask: Task<Void, Never>?
     @ObservationIgnored private var assistant: AgentSession?
     @ObservationIgnored private var assistantStartup: Task<Void, Never>?
     @ObservationIgnored private var knowledgeLoad: Task<Void, Never>?
@@ -481,10 +493,108 @@ final class Coordinator {
         }
     }
 
+    var hasLocalDecisionModelFiles: Bool { ConfigFile.decisionModels.installed != nil }
+
+    var decisionModelDetail: String {
+        switch decisionModelState {
+        case .notInstalled: "Understands messy phrasing locally with zero cloud calls."
+        case .downloading(let stage, let fraction):
+            "Downloading \(stage) · \(fraction.formatted(.percent.precision(.fractionLength(0))))"
+        case .verifying(let stage): "Verifying \(stage)…"
+        case .loading: "Starting \(DecisionModelSpec.d1_2B.name)…"
+        case .ready: "\(DecisionModelSpec.d1_2B.name) running locally on Apple silicon."
+        case .failed(let message): message
+        }
+    }
+
+    private func resolvedDecisionPaths() -> (llamaServer: String, model: String)? {
+        if let server = config.llamaServerPath?.trimmingCharacters(in: .whitespacesAndNewlines), !server.isEmpty,
+            let model = config.decisionModelPath?.trimmingCharacters(in: .whitespacesAndNewlines), !model.isEmpty
+        {
+            return ((server as NSString).expandingTildeInPath, (model as NSString).expandingTildeInPath)
+        }
+        if let installed = ConfigFile.decisionModels.installed {
+            return (installed.llamaServer.path, installed.model.path)
+        }
+        return nil
+    }
+
+    func installDecisionModel() {
+        guard decisionInstallTask == nil else { return }
+        if !config.localRouting { update { $0.localRouting = true } }
+        decisionSyncTask?.cancel()
+        decisionModelState = .downloading(stage: "llama-server", fraction: 0)
+        decisionInstallTask = Task {
+            defer { decisionInstallTask = nil }
+            do {
+                let installed = try await ConfigFile.decisionModels.install { progress in
+                    Task { @MainActor in
+                        guard self.decisionInstallTask != nil else { return }
+                        switch progress {
+                        case .downloading(let stage, let fraction):
+                            self.decisionModelState = .downloading(stage: stage, fraction: fraction)
+                        case .verifying(let stage):
+                            self.decisionModelState = .verifying(stage: stage)
+                        }
+                    }
+                }
+                let home = FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL.path
+                func abbreviate(_ url: URL) -> String {
+                    let path = url.standardizedFileURL.path
+                    return path.hasPrefix(home + "/") ? "~" + path.dropFirst(home.count) : path
+                }
+                let server = abbreviate(installed.llamaServer)
+                let model = abbreviate(installed.model)
+                let changed = config.llamaServerPath != server || config.decisionModelPath != model
+                decisionInstallTask = nil
+                update {
+                    $0.localRouting = true
+                    $0.llamaServerPath = server
+                    $0.decisionModelPath = model
+                }
+                if !changed { syncDecisionEngine() }
+            } catch is CancellationError {
+                decisionModelState = .notInstalled
+            } catch {
+                decisionModelState = .failed(error.localizedDescription)
+                logger.error("Local decision model install failed: \(error.localizedDescription, privacy: .public)")
+            }
+        }
+    }
+
+    func cancelDecisionModelInstall() {
+        decisionInstallTask?.cancel()
+        decisionInstallTask = nil
+        decisionModelState = .notInstalled
+    }
+
+    func removeDecisionModel() {
+        decisionInstallTask?.cancel()
+        decisionInstallTask = nil
+        decisionSyncTask?.cancel()
+        if let decider {
+            Task { _ = try? await decider.configure(llamaServerPath: nil, modelPath: nil) }
+        }
+        do {
+            try ConfigFile.decisionModels.remove()
+        } catch {
+            logger.error("Couldn't remove local decision model: \(error.localizedDescription, privacy: .public)")
+        }
+        update {
+            $0.llamaServerPath = nil
+            $0.decisionModelPath = nil
+        }
+        decisionModelState = .notInstalled
+    }
+
     private func syncDecisionEngine() {
+        decisionSyncTask?.cancel()
         guard config.setupComplete, config.localRouting else {
+            decisionInstallTask?.cancel()
+            decisionInstallTask = nil
             if let decider { Task { await decider.stop() } }
             decider = nil
+            decisionModelState = .notInstalled
             return
         }
         let executable = ConfigFile.decisionExecutable
@@ -497,14 +607,22 @@ final class Coordinator {
                 return
             }
         }
-        guard let decider else { return }
-        let server = config.llamaServerPath
-        let model = config.decisionModelPath
-        Task {
+        guard let decider, decisionInstallTask == nil else { return }
+        let paths = resolvedDecisionPaths()
+        if paths != nil {
+            decisionModelState = .loading
+        } else {
+            decisionModelState = .notInstalled
+        }
+        decisionSyncTask = Task {
             do {
-                let ready = try await decider.configure(llamaServerPath: server, modelPath: model)
+                let ready = try await decider.configure(llamaServerPath: paths?.llamaServer, modelPath: paths?.model)
+                guard !Task.isCancelled else { return }
+                decisionModelState = ready ? .ready : .notInstalled
                 if ready { logger.info("Local decision model ready") }
             } catch {
+                guard !Task.isCancelled else { return }
+                if paths != nil { decisionModelState = .failed(error.localizedDescription) }
                 logger.error("Local decision model unavailable: \(error.localizedDescription, privacy: .public)")
             }
         }
@@ -1294,6 +1412,8 @@ final class Coordinator {
         for id in Array(sessions.keys) { stopAgent(id) }
         if let assistant { Task { await assistant.stop() } }
         assistant = nil
+        decisionInstallTask?.cancel()
+        decisionSyncTask?.cancel()
         if let decider { Task { await decider.stop() } }
         decider = nil
         if let engine { Task { await engine.stop() } }

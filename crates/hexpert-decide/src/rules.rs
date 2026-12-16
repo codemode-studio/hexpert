@@ -15,10 +15,7 @@ pub fn decide(req: &DecideRequest) -> Option<Action> {
     }
 
     // Hard safety guards: negations, cancellations, past tense reports, and how/what/why questions.
-    if is_cancellation_or_negation(&norm) {
-        return None;
-    }
-    if is_informational_question(&norm) {
+    if blocks_normalized(&norm) || is_general_negation(&norm) {
         return None;
     }
 
@@ -89,17 +86,45 @@ fn has_phrase(haystack: &str, phrase: &str) -> bool {
     padded.contains(&format!(" {phrase} "))
 }
 
-fn is_cancellation_or_negation(norm: &str) -> bool {
-    const NEGATIONS: &[&str] = &[
-        "don t",
-        "dont",
-        "do not",
+/// Returns true when the utterance is an explicit cancellation, prohibition, reported speech, or
+/// informational question that must never trigger a local action (even in Tier 1 `d1-2B`).
+pub fn blocks_local_action(raw: &str) -> bool {
+    let norm = normalize(raw);
+    !norm.is_empty() && blocks_normalized(&norm)
+}
+
+fn blocks_normalized(norm: &str) -> bool {
+    is_explicit_cancel_or_prohibition(norm) || is_informational_question(norm)
+}
+
+fn is_explicit_cancel_or_prohibition(norm: &str) -> bool {
+    const PHRASES: &[&str] = &[
         "never mind",
         "nevermind",
         "cancel that",
         "leave it alone",
         "changed my mind",
-        "no need",
+        "don t open",
+        "dont open",
+        "do not open",
+        "don t quit",
+        "dont quit",
+        "do not quit",
+        "don t stop",
+        "dont stop",
+        "do not stop",
+        "don t close",
+        "dont close",
+        "do not close",
+        "don t kill",
+        "dont kill",
+        "do not kill",
+        "don t start",
+        "dont start",
+        "do not start",
+        "don t record",
+        "dont record",
+        "do not record",
         "i already",
         "already opened",
         "already closed",
@@ -108,20 +133,48 @@ fn is_cancellation_or_negation(norm: &str) -> bool {
         "my colleague said",
         "he said",
         "she said",
-        "nao ",
         "deixa pra la",
         "deixa para la",
+        "deixa quieto",
+        "esquece",
         "cancela",
         "mudei de ideia",
         "ja abri",
         "ja fechei",
         "ja parei",
-        "nao precisa",
+        "nao abra",
+        "nao abre",
+        "nao feche",
+        "nao fecha",
+        "nao pare",
+        "nao para",
+        "nao mate",
+        "nao grave",
+        "nao comeca",
+        "nao comece",
         "se eu precisar",
         "disse pra",
         "disse para",
         "eu ia pedir",
     ];
+    let padded = format!(" {norm} ");
+    if PHRASES.iter().any(|p| padded.contains(&format!(" {p} "))) {
+        return true;
+    }
+    // Catch "leave <app> alone" / "deixa o <app> quieto" patterns.
+    if padded.contains(" leave ") && padded.contains(" alone ") {
+        return true;
+    }
+    if (padded.contains(" deixa ") || padded.contains(" deixe ")) && padded.contains(" quieto ") {
+        return true;
+    }
+    false
+}
+
+/// Broader negation guard used only for Tier 0 rules so indirect utterances like
+/// "I don't need OpenCode lingering around anymore" fall through to Tier 1 `d1-2B`.
+fn is_general_negation(norm: &str) -> bool {
+    const NEGATIONS: &[&str] = &["don t", "dont", "do not", "no need", "nao ", "nao precisa"];
     let padded = format!(" {norm} ");
     NEGATIONS.iter().any(|p| {
         if p.ends_with(' ') {

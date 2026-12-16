@@ -80,6 +80,14 @@ fn run_decide(req: &DecideRequest, engine: &mut SystemOneEngine) -> Decision {
             latency_ms: started.elapsed().as_secs_f64() * 1000.0,
         };
     }
+    if rules::blocks_local_action(&req.text) {
+        return Decision {
+            action: Action::Delegate,
+            source: "rules",
+            confidence: 1.0,
+            latency_ms: started.elapsed().as_secs_f64() * 1000.0,
+        };
+    }
     if let Some((action, confidence)) = engine.decide(req) {
         return Decision {
             action,
@@ -268,11 +276,12 @@ mod tests {
     #[test]
     fn validates_systemone_response_against_live_apps() {
         let r = req("shut down opencode");
+        let selected: Vec<usize> = (0..r.apps.len()).collect();
         let resp = parse(
-            r#"{"answers":{"route":{"answer":"quit_app","probabilities":{"quit_app":0.92}},"app":{"answer":"app_0","probabilities":{"app_0":0.89}}}}"#,
+            r#"{"answers":{"route":{"type":"choice","choice":"quit_app","probabilities":{"quit_app":0.92},"confidence":0.92},"app":{"type":"choice","choice":"app_0","probabilities":{"app_0":0.89},"confidence":0.89}}}"#,
         )
         .unwrap();
-        let (action, conf) = systemone::interpret_response(&resp, &r).unwrap();
+        let (action, conf) = systemone::interpret_response(&resp, &r, &selected).unwrap();
         assert_eq!(
             action,
             Action::QuitApp {
@@ -285,10 +294,46 @@ mod tests {
 
         // Quitting a non-running app (Spotify = app_2) is rejected in code.
         let bad = parse(
-            r#"{"answers":{"route":{"answer":"quit_app","probabilities":{"quit_app":0.95}},"app":{"answer":"app_2","probabilities":{"app_2":0.95}}}}"#,
+            r#"{"answers":{"route":{"type":"choice","choice":"quit_app","probabilities":{"quit_app":0.95},"confidence":0.95},"app":{"type":"choice","choice":"app_2","probabilities":{"app_2":0.95},"confidence":0.95}}}"#,
         )
         .unwrap();
-        assert_eq!(systemone::interpret_response(&bad, &r), None);
+        assert_eq!(systemone::interpret_response(&bad, &r, &selected), None);
+    }
+
+    #[test]
+    fn prioritizes_mentioned_apps_beyond_24_and_blocks_explicit_cancels() {
+        let mut apps = Vec::new();
+        for i in 0..35 {
+            apps.push(AppInfo {
+                id: format!("com.example.app{i}"),
+                name: format!("App {i}"),
+                running: false,
+                background: false,
+            });
+        }
+        apps.push(AppInfo {
+            id: "com.spotify.client".into(),
+            name: "Spotify".into(),
+            running: false,
+            background: false,
+        });
+        let r = DecideRequest {
+            text: "Hey pull up my music player Spotify".into(),
+            apps,
+            recording_active: false,
+            meetings_enabled: true,
+        };
+        let selected = systemone::select_candidate_apps(&r, 24);
+        assert_eq!(selected.len(), 24);
+        assert_eq!(r.apps[selected[0]].id, "com.spotify.client");
+
+        assert!(rules::blocks_local_action("Actually never mind, leave OpenCode alone"));
+        assert!(rules::blocks_local_action("Don't stop recording"));
+        assert!(!rules::blocks_local_action("I don't need OpenCode lingering around anymore"));
+        assert_eq!(
+            systemone::decode_chunked("4\r\nWiki\r\n5\r\npedia\r\n0\r\n\r\n").unwrap(),
+            "Wikipedia"
+        );
     }
 
     #[test]

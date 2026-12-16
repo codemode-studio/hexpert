@@ -13,6 +13,9 @@ enum ConfigFile {
     /// Hex's engine keeps its speech models and logs here.
     static let engineFolder = home.appending(path: "Library/Application Support/Hexpert/engine")
     static let engineExecutable = Bundle.main.bundleURL.appending(path: "Contents/Helpers/hex")
+    /// Managed `llama-server` and local decision model (`d1-2B`) live here.
+    static let decisionFolder = home.appending(path: "Library/Application Support/Hexpert/decision")
+    static let decisionModels = DecisionModelStore(root: decisionFolder)
     static let decisionExecutable = Bundle.main.bundleURL.appending(path: "Contents/Helpers/hexpert-decide")
 
     static func logURL(for name: String) -> URL {

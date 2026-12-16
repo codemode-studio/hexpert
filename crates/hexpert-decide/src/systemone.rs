@@ -1,4 +1,5 @@
 use crate::json::{Value, obj, parse};
+use crate::rules::normalize;
 use crate::types::{Action, AppInfo, DecideRequest};
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
@@ -109,7 +110,7 @@ impl SystemOneEngine {
                     return Err(format!("llama-server exited early ({status})"));
                 }
             }
-            if http_get_health(self.port) {
+            if http_get_health(self.port, &self.token) {
                 return Ok(true);
             }
             std::thread::sleep(Duration::from_millis(80));
@@ -134,11 +135,12 @@ impl SystemOneEngine {
         if !self.is_ready() {
             return None;
         }
-        let payload = build_payload(req);
+        let selected = select_candidate_apps(req, 12);
+        let payload = build_payload(req, &selected);
         let body = payload.encode();
         let response_text = http_post_json(self.port, "/v1/systemone", &self.token, &body).ok()?;
         let parsed = parse(&response_text).ok()?;
-        interpret_response(&parsed, req)
+        interpret_response(&parsed, req, &selected)
     }
 }
 
@@ -148,15 +150,51 @@ impl Drop for SystemOneEngine {
     }
 }
 
-pub fn build_payload(req: &DecideRequest) -> Value {
+/// Picks up to `limit` app indices from `req.apps`, prioritizing any app whose name matches
+/// words in `req.text`, followed by running apps, so installed apps past index 24 still match.
+pub fn select_candidate_apps(req: &DecideRequest, limit: usize) -> Vec<usize> {
+    let text_norm = normalize(&req.text);
+    let text_compact = text_norm.replace(' ', "");
+    let text_words: Vec<&str> = text_norm.split_whitespace().collect();
+
+    let mut ranked: Vec<(u8, usize)> = req
+        .apps
+        .iter()
+        .enumerate()
+        .map(|(idx, app)| {
+            let name_norm = normalize(&app.name);
+            let name_compact = name_norm.replace(' ', "");
+            let text_match = !name_compact.is_empty()
+                && (text_compact.contains(&name_compact)
+                    || name_norm
+                        .split_whitespace()
+                        .any(|w| w.len() >= 3 && text_words.iter().any(|tw| *tw == w || tw.starts_with(w) || w.starts_with(*tw))));
+            let tier = if text_match && app.running {
+                0
+            } else if text_match {
+                1
+            } else if app.running {
+                2
+            } else {
+                3
+            };
+            (tier, idx)
+        })
+        .collect();
+    ranked.sort_by_key(|&(tier, idx)| (tier, idx));
+    ranked.into_iter().take(limit).map(|(_, idx)| idx).collect()
+}
+
+pub fn build_payload(req: &DecideRequest, selected: &[usize]) -> Value {
     let mut app_criteria = BTreeMap::new();
-    for (idx, app) in req.apps.iter().take(24).enumerate() {
+    for (slot, &app_idx) in selected.iter().enumerate() {
+        let app = &req.apps[app_idx];
         let status = if app.running {
             if app.background { " (running in background)" } else { " (running)" }
         } else {
             ""
         };
-        app_criteria.insert(format!("app_{idx}"), Value::String(format!("{}{status}", app.name)));
+        app_criteria.insert(format!("app_{slot}"), Value::String(format!("{}{status}", app.name)));
     }
     app_criteria.insert(
         "none".into(),
@@ -212,10 +250,11 @@ pub fn build_payload(req: &DecideRequest) -> Value {
 }
 
 /// Validates a `/v1/systemone` response in deterministic Rust code before authorizing a local action.
-pub fn interpret_response(resp: &Value, req: &DecideRequest) -> Option<(Action, f64)> {
+pub fn interpret_response(resp: &Value, req: &DecideRequest, selected: &[usize]) -> Option<(Action, f64)> {
+    const MIN_CONFIDENCE: f64 = 0.72;
     let answers = resp.get("answers")?;
     let (route_label, route_prob) = top_choice(answers.get("route")?)?;
-    if route_prob < 0.72 {
+    if route_prob < MIN_CONFIDENCE {
         return None;
     }
 
@@ -225,11 +264,12 @@ pub fn interpret_response(resp: &Value, req: &DecideRequest) -> Option<(Action, 
         "stop_recording" if req.meetings_enabled => Some((Action::StopRecording, route_prob)),
         "open_app" | "quit_app" => {
             let (app_key, app_prob) = top_choice(answers.get("app")?)?;
-            if app_prob < 0.72 || app_key == "none" {
+            if app_prob < MIN_CONFIDENCE || app_key == "none" {
                 return None;
             }
-            let idx: usize = app_key.strip_prefix("app_")?.parse().ok()?;
-            let app: &AppInfo = req.apps.get(idx)?;
+            let slot: usize = app_key.strip_prefix("app_")?.parse().ok()?;
+            let &app_idx = selected.get(slot)?;
+            let app: &AppInfo = req.apps.get(app_idx)?;
             if route_label == "quit_app" {
                 if !app.running {
                     return None;
@@ -280,7 +320,7 @@ fn make_token() -> String {
     format!("hexpert-{}-{nanos:x}", std::process::id())
 }
 
-fn http_get_health(port: u16) -> bool {
+fn http_get_health(port: u16, token: &str) -> bool {
     let Ok(mut stream) = TcpStream::connect_timeout(
         &format!("127.0.0.1:{port}").parse().unwrap(),
         Duration::from_millis(300),
@@ -288,7 +328,9 @@ fn http_get_health(port: u16) -> bool {
         return false;
     };
     let _ = stream.set_read_timeout(Some(Duration::from_millis(300)));
-    let req = format!("GET /health HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
+    let req = format!(
+        "GET /health HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n"
+    );
     if stream.write_all(req.as_bytes()).is_err() {
         return false;
     }
@@ -307,7 +349,7 @@ fn http_post_json(port: u16, path: &str, token: &str, body: &str) -> Result<Stri
         .map_err(|_| "bad addr".to_string())?;
     let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(500))
         .map_err(|e| format!("connect: {e}"))?;
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(2500)));
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(3500)));
     let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
     let header = format!(
         "POST {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -324,5 +366,31 @@ fn http_post_json(port: u16, path: &str, token: &str, body: &str) -> Result<Stri
     if !head.starts_with("HTTP/1.1 200") && !head.starts_with("HTTP/1.0 200") {
         return Err(format!("http error: {}", head.lines().next().unwrap_or("")));
     }
-    Ok(rest.to_string())
+    let chunked = head
+        .lines()
+        .any(|line| line.to_ascii_lowercase().contains("transfer-encoding:") && line.to_ascii_lowercase().contains("chunked"));
+    if chunked {
+        decode_chunked(rest)
+    } else {
+        Ok(rest.to_string())
+    }
+}
+
+pub fn decode_chunked(mut input: &str) -> Result<String, String> {
+    let mut out = String::new();
+    loop {
+        let Some((size_line, rest)) = input.split_once("\r\n") else {
+            return Err("malformed chunked response".into());
+        };
+        let hex = size_line.split(';').next().unwrap_or("").trim();
+        let size = usize::from_str_radix(hex, 16).map_err(|_| "invalid chunk size".to_string())?;
+        if size == 0 {
+            return Ok(out);
+        }
+        if rest.len() < size + 2 {
+            return Err("truncated chunk".into());
+        }
+        out.push_str(&rest[..size]);
+        input = &rest[size + 2..];
+    }
 }

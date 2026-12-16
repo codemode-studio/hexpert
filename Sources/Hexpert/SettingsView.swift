@@ -58,7 +58,7 @@ enum SettingsPage: Identifiable {
 
     var keywords: String {
         switch self {
-        case .assistant: "name about profile provider screen sharing spaces position overlay general keyboard shortcuts hotkey stop escape automatic"
+        case .assistant: "name about profile provider screen sharing spaces position overlay general keyboard shortcuts hotkey stop escape automatic local routing decision model d1 llama"
         case .integrations: "actions permissions finder files spotlight search contacts mail messages imessage shortcuts automation"
         case .computer: "cua accessibility screen recording screenshots cursor allowed apps click type scroll permissions controls"
         case .meetings: "hex recording microphone system audio calendar reminders video join earlier search suggest automatically keyboard shortcuts hotkey"
@@ -219,6 +219,42 @@ private struct AssistantPage: View {
                 }
                 Toggle(isOn: coordinator.binding(\.localRouting)) {
                     RowLabel("Fast Local Actions", symbol: "bolt", detail: "Open or stop apps and control recording locally without calling a provider.")
+                }
+                if coordinator.config.localRouting {
+                    LabeledContent {
+                        switch coordinator.decisionModelState {
+                        case .notInstalled:
+                            Button("Download \(DecisionModelSpec.d1_2B.name) (1.1 GB)") {
+                                coordinator.installDecisionModel()
+                            }
+                        case .downloading(_, let fraction):
+                            HStack(spacing: 8) {
+                                ProgressView(value: fraction).frame(width: 110)
+                                Button("Cancel", action: coordinator.cancelDecisionModelInstall)
+                            }
+                        case .verifying:
+                            HStack(spacing: 8) {
+                                ProgressView().controlSize(.small)
+                                Button("Cancel", action: coordinator.cancelDecisionModelInstall)
+                            }
+                        case .loading:
+                            ProgressView().controlSize(.small)
+                        case .ready:
+                            HStack(spacing: 10) {
+                                Label("Ready", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                                Button("Remove", role: .destructive, action: coordinator.removeDecisionModel)
+                            }
+                        case .failed:
+                            HStack(spacing: 8) {
+                                Button("Try Again") { coordinator.installDecisionModel() }
+                                if coordinator.hasLocalDecisionModelFiles {
+                                    Button("Remove", role: .destructive, action: coordinator.removeDecisionModel)
+                                }
+                            }
+                        }
+                    } label: {
+                        RowLabel("Local Decision Model", symbol: "cpu", detail: coordinator.decisionModelDetail)
+                    }
                 }
             } footer: {
                 if provider.wrappedValue == nil, coordinator.config.agents.filter(\.enabled).count > 1 {

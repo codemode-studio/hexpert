@@ -22,6 +22,7 @@ final class OverlayPanel: NSPanel {
         )
         isFloatingPanel = true
         becomesKeyOnlyIfNeeded = true
+        allowsToolTipsWhenApplicationIsInactive = true
         level = .floating
         hidesOnDeactivate = false
         backgroundColor = .clear
