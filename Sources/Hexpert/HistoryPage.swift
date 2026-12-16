@@ -114,15 +114,14 @@ private struct AttemptRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 7) {
-                ProviderIcon(id: attempt.agent, size: 18)
+            HStack(spacing: SettingsRow.spacing) {
+                ProviderIcon(id: attempt.agent, size: SettingsRow.iconWidth)
                 Text(name).fontWeight(.semibold)
                 Spacer()
                 Text(status).font(.caption).foregroundStyle(.secondary).monospacedDigit()
             }
             content
         }
-        .padding(.vertical, 4)
     }
 
     private var status: String {

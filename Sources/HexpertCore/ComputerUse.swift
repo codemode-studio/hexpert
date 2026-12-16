@@ -35,6 +35,7 @@ package struct ComputerWindow: Equatable, Sendable {
     private let store: ConfigStore
     private let settings: ComputerUseSettings
     private let provider: AgentSpec
+    private let limitedProviders: Set<String>
     private let windows: (_ screenshot: Bool) async throws -> [ComputerWindow]
     private let approve: (ApprovalRequest) async -> Bool
     package var highlight: ((ComputerWindow, CGRect) throws -> Void)?
@@ -52,19 +53,20 @@ package struct ComputerWindow: Equatable, Sendable {
     private var snapshot: WindowSnapshot?
 
     package convenience init(
-        config: OverlayConfig, executable: URL, windows: @escaping (Bool) async throws -> [ComputerWindow],
+        config: OverlayConfig, limitedProviders: Set<String>, executable: URL, windows: @escaping (Bool) async throws -> [ComputerWindow],
         approve: @escaping (ApprovalRequest) async -> Bool
     ) throws {
-        try self.init(store: .standard, config: config, driver: CuaDriver(executable: executable), windows: windows, approve: approve)
+        try self.init(store: .standard, config: config, limitedProviders: limitedProviders, driver: CuaDriver(executable: executable), windows: windows, approve: approve)
     }
 
     init(
-        store: ConfigStore, config: OverlayConfig, driver: any WindowDriver,
+        store: ConfigStore, config: OverlayConfig, limitedProviders: Set<String> = [], driver: any WindowDriver,
         windows: @escaping (Bool) async throws -> [ComputerWindow], approve: @escaping (ApprovalRequest) async -> Bool
     ) throws {
-        guard let provider = config.assistantAgent else { throw ToolError("Choose a provider to use Computer Use.") }
+        guard let provider = config.assistantAgent(skipping: limitedProviders) else { throw ToolError("Choose a provider to use Computer Use.") }
         self.store = store
         self.provider = provider
+        self.limitedProviders = limitedProviders
         settings = config.computerUse
         self.driver = driver
         self.windows = windows
@@ -116,7 +118,7 @@ package struct ComputerWindow: Equatable, Sendable {
 
     @discardableResult private func check(_ id: UUID) async throws -> OverlayConfig {
         let config = try await loadConfig()
-        guard turn == id, config.setupComplete, config.assistantAgent == provider, config.computerUse == settings else {
+        guard turn == id, config.setupComplete, config.assistantAgent(skipping: limitedProviders) == provider, config.computerUse == settings else {
             throw ToolError("The request ended or assistant settings changed.")
         }
         return config

@@ -37,6 +37,16 @@ public actor HexEngine {
         public let downloadBytes: Int?
         public let languages: [String]
         public let detectsLanguage: Bool
+
+        package func supports(_ code: String) -> Bool {
+            code == "auto" ? detectsLanguage : languages.contains(code)
+        }
+
+        package static func preferred(for code: String, current: Model?, models: [Model]) -> Model? {
+            if let current, current.supports(code) { return current }
+            let compatible = models.filter { $0.supports(code) }
+            return compatible.first(where: \.installed) ?? compatible.first
+        }
     }
 
     public static let defaultModel = "parakeet_unified_en"

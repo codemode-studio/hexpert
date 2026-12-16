@@ -9,7 +9,8 @@ package struct AssistantConversation {
         package fileprivate(set) var activity: String?
         package fileprivate(set) var lastSubmitted: String?
 
-        package var toolID: String { String(id.uuidString.replacingOccurrences(of: "-", with: "").prefix(16)) }
+        package let toolID = String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(16))
+        package fileprivate(set) var usedTools = false
     }
 
     package private(set) var current: Request?
@@ -40,6 +41,12 @@ package struct AssistantConversation {
     }
 
     package mutating func suspend() { current?.suspended = true }
+
+    package mutating func authorizeTool(_ id: String?) -> Bool {
+        guard allowsTools(id) else { return false }
+        current?.usedTools = true
+        return true
+    }
 
     package func allowsTools(_ id: String?) -> Bool {
         guard let current else { return false }

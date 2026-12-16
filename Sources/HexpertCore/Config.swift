@@ -153,7 +153,12 @@ public struct OverlayConfig: Codable, Sendable, Equatable {
 
     /// The provider that carries out spoken requests: the chosen one while it's enabled, else the first enabled one.
     public var assistantAgent: AgentSpec? {
-        agents.first { $0.id == assistant && $0.enabled } ?? agents.first(where: \.enabled)
+        assistantAgent(skipping: [])
+    }
+
+    package func assistantAgent(skipping limited: Set<String>) -> AgentSpec? {
+        if let chosen = agents.first(where: { $0.id == assistant && $0.enabled }) { return chosen }
+        return agents.first { $0.enabled && !limited.contains($0.id) }
     }
 
     public var myNames: [String] {

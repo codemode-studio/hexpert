@@ -3,13 +3,13 @@ import HexpertCore
 import SwiftUI
 
 enum SettingsPage: Identifiable {
-    case assistant, speech, providers, integrations, computer, knowledge, meetings, presets, history, shortcuts
+    case assistant, speech, providers, integrations, computer, knowledge, meetings, presets, history
 
     static let groups: [[Self]] = [
         [.assistant, .speech, .providers],
         [.integrations, .computer, .knowledge],
         [.meetings, .presets],
-        [.history, .shortcuts],
+        [.history],
     ]
 
     var id: Self { self }
@@ -25,7 +25,6 @@ enum SettingsPage: Identifiable {
         case .presets: "Meeting Presets"
         case .knowledge: "Knowledge Base"
         case .history: "History"
-        case .shortcuts: "Keyboard Shortcuts"
         }
     }
 
@@ -40,7 +39,6 @@ enum SettingsPage: Identifiable {
         case .presets: "text.book.closed.fill"
         case .knowledge: "book.fill"
         case .history: "clock.fill"
-        case .shortcuts: "command"
         }
     }
 
@@ -55,22 +53,20 @@ enum SettingsPage: Identifiable {
         case .presets: Color(red: 0.75, green: 0.35, blue: 0.95)
         case .knowledge: .orange
         case .history: .blue
-        case .shortcuts: Color(white: 0.39)
         }
     }
 
     var keywords: String {
         switch self {
-        case .assistant: "name about profile provider screen sharing spaces position overlay general"
+        case .assistant: "name about profile provider screen sharing spaces position overlay general keyboard shortcuts hotkey stop escape automatic"
         case .integrations: "actions permissions finder files spotlight search contacts mail messages imessage shortcuts automation"
         case .computer: "cua accessibility screen recording screenshots cursor allowed apps click type scroll permissions controls"
-        case .meetings: "hex recording microphone system audio calendar reminders video join earlier search suggest automatically"
-        case .speech: "dictation dictate text talk voice microphone model parakeet whisper language shortcut push to talk hold accessibility"
+        case .meetings: "hex recording microphone system audio calendar reminders video join earlier search suggest automatically keyboard shortcuts hotkey"
+        case .speech: "dictation dictate text talk voice microphone model parakeet whisper language auto keyboard shortcuts hotkey push to talk hold accessibility"
         case .providers: "claude codex grok gemini antigravity copilot cursor acp registry harness model effort test agent"
         case .presets: (["instructions"] + InstructionPreset.all.map(\.name)).joined(separator: " ")
         case .knowledge: "memories files folders facts context resume notes"
         case .history: "meetings calls questions answers past previous transcript"
-        case .shortcuts: "keyboard hotkey"
         }
     }
 }
@@ -109,7 +105,6 @@ struct SettingsView: View {
                 case .presets: PresetsPage(coordinator: coordinator)
                 case .knowledge: KnowledgePage(coordinator: coordinator)
                 case .history: HistoryPage(coordinator: coordinator)
-                case .shortcuts: ShortcutsPage(config: coordinator.config)
                 }
             }
             .formStyle(.grouped)
@@ -137,25 +132,40 @@ struct SettingsView: View {
 }
 
 /// The name of a setting, dimmed so the values beside it stand out.
+enum SettingsRow {
+    static let height: CGFloat = 24
+    static let iconWidth: CGFloat = 24
+    static let spacing: CGFloat = 8
+}
+
 struct RowLabel: View {
     let text: String
     let symbol: String?
+    let detail: String?
 
-    init(_ text: String, symbol: String? = nil) {
+    init(_ text: String, symbol: String? = nil, detail: String? = nil) {
         self.text = text
         self.symbol = symbol
+        self.detail = detail
     }
 
     var body: some View {
-        if let symbol {
-            Label {
-                Text(text).foregroundStyle(Color.primary.opacity(0.7))
-            } icon: {
-                Image(systemName: symbol).foregroundStyle(.secondary)
+        HStack(alignment: .firstTextBaseline, spacing: SettingsRow.spacing) {
+            if let symbol {
+                Image(systemName: symbol)
+                    .frame(width: SettingsRow.iconWidth)
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
             }
-        } else {
-            Text(text).foregroundStyle(Color.primary.opacity(0.7))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(text).foregroundStyle(Color.primary.opacity(0.7))
+                if let detail {
+                    Text(detail).font(.callout).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
         }
+        .frame(minHeight: SettingsRow.height)
     }
 }
 
@@ -201,8 +211,15 @@ private struct AssistantPage: View {
                     Text("Automatic").tag(String?.none)
                     ForEach(coordinator.config.agents.filter(\.enabled)) { Text($0.name).tag(String?.some($0.id)) }
                 } label: {
-                    RowLabel("Provider", symbol: "sparkles")
-                    Text(coordinator.assistantState.help(coordinator.config.assistantAgent?.name ?? "The assistant"))
+                    RowLabel("Provider", symbol: "sparkles",
+                             detail: coordinator.assistantState.help(coordinator.assistantAgent?.name ?? "The assistant"))
+                }
+                LabeledContent { KeyCaps(["esc", "esc"]) } label: {
+                    RowLabel("Stop Request", symbol: "stop.circle")
+                }
+            } footer: {
+                if provider.wrappedValue == nil, coordinator.config.agents.filter(\.enabled).count > 1 {
+                    Text("If a provider reaches its usage limit, Automatic can share your request, profile and knowledge with the next enabled provider.")
                 }
             }
             Section("Profile") {
@@ -218,6 +235,9 @@ private struct AssistantPage: View {
                 }
             }
             Section("Overlay") {
+                LabeledContent { KeyCaps(["⌃", "⌥", "O"]) } label: {
+                    RowLabel("Show or Hide Overlay", symbol: "rectangle.on.rectangle")
+                }
                 Picker(selection: coordinator.binding(\.position)) {
                     ForEach(OverlayPosition.allCases, id: \.self) { Text($0.title).tag($0) }
                 } label: {
@@ -237,8 +257,8 @@ private struct MeetingsPage: View {
         Form {
             Section {
                 Toggle(isOn: coordinator.binding(\.meetingsEnabled)) {
-                    HStack(spacing: 10) {
-                        SettingsTile(symbol: SettingsPage.meetings.symbol, color: SettingsPage.meetings.color, size: 28)
+                    HStack(spacing: SettingsRow.spacing) {
+                        SettingsTile(symbol: SettingsPage.meetings.symbol, color: SettingsPage.meetings.color, size: SettingsRow.iconWidth)
                         Text("Meetings").fontWeight(.semibold)
                     }
                 }
@@ -288,6 +308,9 @@ private struct MeetingsPage: View {
                     }
                 }
                 Section {
+                    LabeledContent { KeyCaps(["⌃", "⌥", "Space"]) } label: {
+                        RowLabel("Suggest Now", symbol: "sparkles")
+                    }
                     Toggle(isOn: coordinator.binding(\.autoSuggest)) { RowLabel("Suggest answers automatically", symbol: "text.bubble") }
                     Toggle(isOn: coordinator.binding(\.searchMeetings)) {
                         RowLabel("Let providers search past meetings", symbol: "clock.arrow.circlepath")
@@ -376,8 +399,8 @@ private struct ProviderRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 12) {
-                ProviderIcon(id: agent.id, size: 28)
+            HStack(spacing: SettingsRow.spacing) {
+                ProviderIcon(id: agent.id, size: SettingsRow.iconWidth)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(agent.name).fontWeight(.semibold)
                     if let subtitle {
@@ -410,7 +433,7 @@ private struct ProviderRow: View {
     }
 
     private var providerState: AgentState {
-        if coordinator.meeting == nil, coordinator.config.assistantAgent?.id == agent.id { return coordinator.assistantState }
+        if coordinator.meeting == nil, coordinator.assistantAgent?.id == agent.id { return coordinator.assistantState }
         return coordinator.agentStates[agent.id] ?? .off
     }
 
@@ -523,8 +546,8 @@ private struct PresetsPage: View {
         return Button {
             coordinator.update { $0.preset = preset?.id }
         } label: {
-            HStack(spacing: 12) {
-                PresetIcon(preset: preset, size: 28)
+            HStack(spacing: SettingsRow.spacing) {
+                PresetIcon(preset: preset, size: SettingsRow.iconWidth)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(preset?.name ?? "No Preset").fontWeight(.semibold)
                     Text(preset?.summary ?? "Only your own instructions").font(.caption).foregroundStyle(.secondary)
@@ -728,8 +751,8 @@ private struct SourceRow: View {
 
     var body: some View {
         Toggle(isOn: Binding(get: { source.enabled }, set: { on in update { $0.enabled = on } })) {
-            HStack(spacing: 10) {
-                SettingsTile(symbol: isFolder ? "folder.fill" : "doc.text.fill", color: color)
+            HStack(spacing: SettingsRow.spacing) {
+                SettingsTile(symbol: isFolder ? "folder.fill" : "doc.text.fill", color: color, size: SettingsRow.iconWidth)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(name(source)).lineLimit(1)
                     Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
@@ -801,31 +824,5 @@ private struct FlowLayout: Layout {
             widest = max(widest, x - spacing)
         }
         return (origins, CGSize(width: widest, height: y + rowHeight))
-    }
-}
-
-// MARK: - Shortcuts
-
-private struct ShortcutsPage: View {
-    let config: OverlayConfig
-
-    var body: some View {
-        Form {
-            Section {
-                ForEach(SpeechAction.allCases, id: \.self) { action in
-                    shortcut(action.title, config[keyPath: action.shortcut].symbols)
-                }
-                if config.meetingsEnabled { shortcut("Suggest Now", ["⌃", "⌥", "Space"]) }
-                shortcut("Show or Hide Overlay", ["⌃", "⌥", "O"])
-            }
-        }
-    }
-
-    private func shortcut(_ title: String, _ keys: [String]) -> some View {
-        LabeledContent {
-            KeyCaps(keys)
-        } label: {
-            RowLabel(title)
-        }
     }
 }

@@ -73,7 +73,15 @@ private struct Island: View {
                     }
                 case .issue:
                     HStack(alignment: .top, spacing: 8) {
-                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(approvalTint).padding(.top, 5)
+                        if coordinator.speechIssue?.copied == true {
+                            Image(systemName: "checkmark.circle.fill").foregroundStyle(.green).padding(.top, 5)
+                                .task {
+                                    do { try await Task.sleep(for: .seconds(2)) } catch { return }
+                                    if coordinator.speechIssue?.copied == true { coordinator.speechIssue = nil }
+                                }
+                        } else {
+                            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(approvalTint).padding(.top, 5)
+                        }
                         Text(coordinator.speechIssue?.message ?? coordinator.recordingIssue ?? "")
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .lineLimit(5)
@@ -651,7 +659,7 @@ private struct Tray: View {
     private var providers: some View {
         HStack(spacing: 3) {
             ForEach(coordinator.config.agents.filter(\.enabled)) { agent in
-                let state = coordinator.meeting == nil && agent.id == coordinator.config.assistantAgent?.id
+                let state = coordinator.meeting == nil && agent.id == coordinator.assistantAgent?.id
                     ? coordinator.assistantState : coordinator.agentStates[agent.id] ?? .off
                 ProviderIcon(id: agent.id, size: 16)
                     .overlay(alignment: .bottomTrailing) {

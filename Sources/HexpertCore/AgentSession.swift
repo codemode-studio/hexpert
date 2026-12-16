@@ -58,6 +58,7 @@ public struct SessionOption: Codable, Sendable, Hashable, Identifiable {
 public enum AgentError: Error, LocalizedError {
     case exited(String)
     case rpc(String)
+    case usageLimit(String, canRetry: Bool)
     case busy
     case notStarted
     case cancelled
@@ -65,7 +66,7 @@ public enum AgentError: Error, LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .exited(let detail): "The agent stopped. \(detail)"
-        case .rpc(let message): message
+        case .rpc(let message), .usageLimit(let message, _): message
         case .busy: "The agent is still answering."
         case .notStarted: "The agent hasn't started."
         case .cancelled: "The agent stopped before finishing."
@@ -96,6 +97,7 @@ public actor AgentSession {
     private var canSteer = false
     private var steeringID: Int?
     private var turnRequestID: Int?
+    private var producedOutput = false
     private var turn: AsyncThrowingStream<Update, any Error>.Continuation?
     private var idleWaiters: [CheckedContinuation<Void, Never>] = []
     private var cancellationTimeout: Task<Void, Never>?
@@ -199,6 +201,7 @@ public actor AgentSession {
         let id = takeID()
         turn = continuation
         turnRequestID = id
+        producedOutput = false
         do {
             try send(["jsonrpc": "2.0", "id": .number(Double(id)), "method": "session/prompt",
                       "params": ["sessionId": .string(sessionID), "prompt": [["type": "text", "text": .string(text)]]]])
@@ -372,6 +375,7 @@ public actor AgentSession {
     }
 
     private func respond(to method: String, id: JSONValue, params: JSONValue) {
+        if method == "session/request_permission" { producedOutput = true }
         let callID = params["toolCall"]?["toolCallId"]?.stringValue
         let reply: JSONValue =
             if method == "session/request_permission", turn == nil {
@@ -389,10 +393,12 @@ public actor AgentSession {
         guard turn != nil, let update else { return }
         switch update["sessionUpdate"]?.stringValue {
         case "agent_message_chunk":
+            producedOutput = true
             if update["content"]?["type"] == "text", let text = update["content"]?["text"]?.stringValue, !text.isEmpty {
                 turn?.yield(.text(text))
             }
         case "tool_call", "tool_call_update":
+            producedOutput = true
             guard let id = update["toolCallId"]?.stringValue else { return }
             let previous = activity.current
             let status = update["status"]?.stringValue
@@ -418,8 +424,24 @@ public actor AgentSession {
         }
     }
 
+    private static func isUsageLimit(_ reason: String) -> Bool {
+        let text = reason.lowercased().replacingOccurrences(of: "_", with: " ").replacingOccurrences(of: "-", with: " ")
+        return ["rate limit", "usage limit", "hit your limit", "reached your limit", "quota exceeded", "exceeded your current quota",
+                "insufficient quota", "out of credits", "too many requests", "quota exhausted", "credit balance is too low"]
+            .contains { text.contains($0) }
+    }
+
     private func handleResponse(_ id: Int, _ message: JSONValue) {
-        let error = message["error"].map { AgentError.rpc($0["message"]?.stringValue ?? "The agent returned an error.") }
+        let error = message["error"].map { error -> AgentError in
+            let data = error["data"]
+            let message = error["message"]?.stringValue ?? "The agent returned an error."
+            let detail = data?["message"]?.stringValue ?? data?.stringValue
+            let reasons = [message, detail, data?["code"]?.stringValue, data?["type"]?.stringValue].compactMap { $0 }
+            if error["code"] == 429 || data?["status"] == 429 || data?["code"] == 429 || reasons.contains(where: Self.isUsageLimit) {
+                return .usageLimit(detail ?? message, canRetry: id != turnRequestID || !producedOutput)
+            }
+            return .rpc(message)
+        }
         if id == turnRequestID {
             let cancelled = message["result"]?["stopReason"]?.stringValue == "cancelled"
             endTurn(throwing: error ?? (cancelled ? AgentError.cancelled : nil))

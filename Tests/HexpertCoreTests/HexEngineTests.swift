@@ -28,6 +28,11 @@ struct HexEngineTests {
              {"id":"whisper_large_v3_turbo","name":"Whisper large-v3-turbo","installed":true,"downloadBytes":886381824,"languages":["*","auto"],"supportsLanguageDetection":true}]
             """#.utf8))
         #expect(models.map(\.id) == ["parakeet_unified_en", "parakeet_v3", "whisper_large_v3_turbo"])
+        #expect(HexEngine.Model.preferred(for: "auto", current: models[0], models: models) == models[2])
+        #expect(HexEngine.Model.preferred(for: "pt", current: models[0], models: models) == models[2])
+        #expect(HexEngine.Model.preferred(for: "en", current: models[0], models: models) == models[0])
+        #expect(HexEngine.Model.preferred(for: "auto", current: models[0], models: Array(models.prefix(2))) == models[1])
+        #expect(HexEngine.Model.preferred(for: "auto", current: models[0], models: [models[0]]) == nil)
         #expect(models[2].languages.contains("pt") && !models[2].languages.contains("*"))
         #expect(models[0].installed && models[0].downloadBytes == 731_000_000)
         #expect(models[1].languages == ["pt", "en"] && models[1].detectsLanguage && models[1].downloadBytes == nil)

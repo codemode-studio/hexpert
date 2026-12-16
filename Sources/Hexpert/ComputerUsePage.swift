@@ -34,7 +34,7 @@ struct ComputerUsePage: View {
             }
             Section("Allowed Apps") {
                 ForEach(settings.allowedApps, id: \.self) { appRow($0) }
-                Button(action: chooseApps) { Label("Add Apps…", systemImage: "plus") }
+                Button(action: chooseApps) { RowLabel("Add Apps…", symbol: "plus") }
                     .buttonStyle(.borderless)
                 if let issue { Text(issue).foregroundStyle(.secondary) }
             }
@@ -58,11 +58,11 @@ struct ComputerUsePage: View {
             let displayName = FileManager.default.displayName(atPath: $0.path)
             return displayName.hasSuffix(".app") ? String(displayName.dropLast(4)) : displayName
         } ?? id
-        return HStack(spacing: 10) {
+        return HStack(spacing: SettingsRow.spacing) {
             if let url {
-                Image(nsImage: NSWorkspace.shared.icon(forFile: url.path)).resizable().frame(width: 26, height: 26)
+                Image(nsImage: NSWorkspace.shared.icon(forFile: url.path)).resizable().frame(width: SettingsRow.iconWidth, height: SettingsRow.iconWidth)
             } else {
-                Image(systemName: "app.dashed").frame(width: 26)
+                Image(systemName: "app.dashed").frame(width: SettingsRow.iconWidth, height: SettingsRow.height)
             }
             Text(name)
             Spacer()
@@ -118,8 +118,8 @@ struct PermissionRow: View {
                 .accessibilityLabel("Allow \(permission.rawValue)")
             }
         } label: {
-            RowLabel(permission.rawValue, symbol: permission == .accessibility ? "accessibility" : "rectangle.dashed.badge.record")
-            if permission == .recording { Text("Only needed for screenshots") }
+            RowLabel(permission.rawValue, symbol: permission == .accessibility ? "accessibility" : "rectangle.dashed.badge.record",
+                     detail: permission == .recording ? "Only needed for screenshots" : nil)
         }
         .onAppear { granted = permission.granted }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in

@@ -32,7 +32,7 @@ private struct IntegrationRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 12) {
+            HStack(spacing: SettingsRow.spacing) {
                 icon
                 VStack(alignment: .leading, spacing: 2) {
                     Text(integration.name).fontWeight(.semibold)
@@ -48,7 +48,7 @@ private struct IntegrationRow: View {
                     .labelsHidden()
             }
             if enabled, let problem {
-                Text(problem).font(.callout).foregroundStyle(.secondary).padding(.leading, 44)
+                Text(problem).font(.callout).foregroundStyle(.secondary).padding(.leading, SettingsRow.iconWidth + SettingsRow.spacing)
             }
         }
         .task(id: enabled) {
@@ -81,9 +81,9 @@ private struct IntegrationRow: View {
 
     @ViewBuilder private var icon: some View {
         if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: integration.bundleIdentifier) {
-            Image(nsImage: NSWorkspace.shared.icon(forFile: url.path)).resizable().frame(width: 32, height: 32)
+            Image(nsImage: NSWorkspace.shared.icon(forFile: url.path)).resizable().frame(width: SettingsRow.iconWidth, height: SettingsRow.iconWidth)
         } else {
-            SettingsTile(symbol: integration == .spotlight ? "magnifyingglass" : "app", color: .blue, size: 32)
+            SettingsTile(symbol: integration == .spotlight ? "magnifyingglass" : "app", color: .blue, size: SettingsRow.iconWidth)
         }
     }
 

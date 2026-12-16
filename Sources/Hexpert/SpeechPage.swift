@@ -4,6 +4,8 @@ import SwiftUI
 
 struct SpeechPage: View {
     let coordinator: Coordinator
+    @State private var download: HexEngine.Model?
+    @State private var requestedLanguage = ""
     @State private var inputs = AudioInput.all()
 
     var body: some View {
@@ -28,10 +30,12 @@ struct SpeechPage: View {
                     RowLabel("Model", symbol: "waveform")
                 }
                 .disabled(models.isEmpty || recording)
-                Picker(selection: coordinator.binding(\.speechLanguage)) {
-                    if current?.detectsLanguage == true { Text("Automatic").tag("auto") }
-                    ForEach(current?.languages ?? [coordinator.config.speechLanguage], id: \.self) { code in
-                        Text(Locale.current.localizedString(forLanguageCode: code) ?? code).tag(code)
+                Picker(selection: language) {
+                    if models.contains(where: \.detectsLanguage) || coordinator.config.speechLanguage == "auto" {
+                        Text("Auto").tag("auto")
+                    }
+                    ForEach(languages, id: \.self) { code in
+                        Text(languageName(code)).tag(code)
                     }
                 } label: {
                     RowLabel("Language", symbol: "character.bubble")
@@ -46,10 +50,8 @@ struct SpeechPage: View {
                     case .starting, .loading: ProgressView().controlSize(.small)
                     }
                 } label: {
-                    RowLabel("Status", symbol: "checkmark.seal")
-                    if coordinator.engineState != .ready, coordinator.engineState != .off {
-                        Text(coordinator.engineState.detail(model: coordinator.speechModelName))
-                    }
+                    RowLabel("Status", symbol: "checkmark.seal", detail: coordinator.engineState == .ready || coordinator.engineState == .off
+                        ? nil : coordinator.engineState.detail(model: coordinator.speechModelName))
                 }
             }
             Section("Shortcuts") {
@@ -65,23 +67,59 @@ struct SpeechPage: View {
             Section {
                 PermissionRow(permission: .accessibility)
             } footer: {
-                Text("Hexpert needs Accessibility to insert dictated text in other apps.")
+                Text("Accessibility lets Hexpert insert dictation into text fields. Otherwise it copies the text to the clipboard.")
             }
         }
         .onAppear { inputs = AudioInput.all() }
+        .alert("Download \(download?.name ?? "Speech Model")?", isPresented: Binding(
+            get: { download != nil }, set: { if !$0 { download = nil } }
+        ), presenting: download) { model in
+            Button("Cancel", role: .cancel) {}
+            Button(model.downloadBytes == nil ? "Download" : "Download \(size(model))") {
+                select(model, language: requestedLanguage)
+            }
+        } message: { model in
+            Text("\(languageName(requestedLanguage)) requires a different speech model. Hexpert will switch to \(model.name).")
+        }
     }
 
     private var models: [HexEngine.Model] { coordinator.speechModels }
     private var current: HexEngine.Model? { models.first { $0.id == coordinator.config.speechModel } }
 
+    private func languageName(_ code: String) -> String {
+        code == "auto" ? "Auto" : Locale.current.localizedString(forLanguageCode: code) ?? code
+    }
+
+    private var languages: [String] {
+        Set(models.flatMap(\.languages) + [coordinator.config.speechLanguage])
+            .subtracting(["auto"]).sorted { languageName($0).localizedStandardCompare(languageName($1)) == .orderedAscending }
+    }
+
+    private var language: Binding<String> {
+        Binding(get: { coordinator.config.speechLanguage }) { code in
+            guard let model = HexEngine.Model.preferred(for: code, current: current, models: models) else { return }
+            if model.id == current?.id || model.installed {
+                select(model, language: code)
+            } else {
+                requestedLanguage = code
+                download = model
+            }
+        }
+    }
+
+    private func select(_ model: HexEngine.Model, language: String) {
+        coordinator.update { config in
+            config.speechModel = model.id
+            config.speechLanguage = language
+        }
+    }
+
     /// Picking a model keeps the language when the model speaks it, else switches to detection or its first language.
     private var model: Binding<String> {
         Binding(get: { coordinator.config.speechModel }) { id in
-            coordinator.update { config in
-                config.speechModel = id
-                guard let model = models.first(where: { $0.id == id }), !model.languages.contains(config.speechLanguage) else { return }
-                config.speechLanguage = model.detectsLanguage ? "auto" : model.languages.first ?? config.speechLanguage
-            }
+            guard let model = models.first(where: { $0.id == id }) else { return }
+            let code = coordinator.config.speechLanguage
+            select(model, language: model.supports(code) ? code : model.detectsLanguage ? "auto" : model.languages.first ?? code)
         }
     }
 
@@ -125,7 +163,7 @@ private struct SpeechShortcuts: View {
                         KeyCaps(key.symbols)
                     }
                 }
-                .padding(.vertical, 4)
+                .frame(minHeight: SettingsRow.height)
                 .padding(.horizontal, active ? 4 : 0)
                 .background(.quaternary.opacity(active ? 0.6 : 0), in: .rect(cornerRadius: 9))
                 .contentShape(.rect)

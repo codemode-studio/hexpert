@@ -9,22 +9,36 @@ struct DictationTarget {
     private let label: String?
     private let electron: Bool
 
-    init() throws {
-        guard ComputerAccess.accessibility.granted else {
-            throw HexEngineError(message: "Allow Accessibility in Settings › Speech to dictate.")
-        }
-        let noField = HexEngineError(message: "Click in an editable text field before dictating.")
-        guard let (app, field) = Self.focusedField(), let selection = field.selection else { throw noField }
+    init?() {
+        guard ComputerAccess.accessibility.granted,
+            let (app, field) = Self.focusedField(), let selection = field.selection else { return nil }
         electron = app.isElectron
         guard field.canSet(electron ? kAXValueAttribute : kAXSelectedTextAttribute),
-            let original = field.string(kAXValueAttribute) else { throw noField }
+            let original = field.string(kAXValueAttribute) else { return nil }
         self.field = field
         self.selection = selection
         self.original = original
         label = field.string(kAXDescriptionAttribute)
     }
 
-    func insert(_ text: String) async throws {
+    static func deliver(_ text: String, to target: DictationTarget?, clipboard: NSPasteboard) async throws -> Bool {
+        if let target {
+            do {
+                try await target.insert(text)
+                return true
+            } catch {
+                try Task.checkCancellation()
+            }
+        }
+        try Task.checkCancellation()
+        clipboard.clearContents()
+        guard clipboard.setString(text, forType: .string) else {
+            throw HexEngineError(message: "Couldn’t copy the dictated text.")
+        }
+        return false
+    }
+
+    private func insert(_ text: String) async throws {
         guard let (_, current) = Self.focusedField(), CFEqual(field, current),
             current.string(kAXDescriptionAttribute) == label, current.selection == selection,
             current.string(kAXValueAttribute)?.utf16.elementsEqual(original.utf16) == true

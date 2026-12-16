@@ -38,11 +38,13 @@ Hexpert bundles the [Hex](https://anoma.ly/hex/) speech engine. You don't need t
 | --- | --- |
 | ⌃⌥D (hold) | Talk to Hexpert or correct a running request |
 | Esc twice | Stop the current request and cancel active speech |
-| ⌃⌥V (hold) | Dictate text into the focused field |
+| ⌃⌥V (hold) | Dictate into the focused field or copy to the clipboard |
 | ⌃⌥Space | Suggest something to say during a meeting |
 | ⌃⌥O | Show or hide the overlay |
 
-Open **Settings → Speech** from the menu bar to change the voice shortcuts, microphone, model or language. Both shortcuts use the same mode, either **Hold to Talk** or **Press to Start and Stop**. **Keyboard Shortcuts** lists your current bindings.
+Open **Settings → Speech** from the menu bar to change the voice shortcuts, microphone, model or language. Both shortcuts use the same mode, either **Hold to Talk** or **Press to Start and Stop**. Find Stop Request and Show or Hide Overlay under **Assistant**, and Suggest Now under **Meetings**.
+
+**Speech → Language** lists languages across speech models. Choose **Auto** for language detection. Hexpert keeps your current model when it supports your choice, otherwise it prefers an installed model and asks before downloading a new one.
 
 ## Ask Hexpert
 
@@ -60,9 +62,11 @@ Your assistant remembers recent requests. After five idle minutes, Hexpert start
 
 ### Dictate text
 
-In **Settings → Speech**, grant Accessibility access. Click in an editable field and hold **⌃⌥V**. Release to insert your words or replace selected text. The island's keyboard button and **Dictate Text** in the menu bar do the same. Click **×** beside the waveform to cancel.
+Hold **⌃⌥V** anywhere and speak. Allow microphone access when macOS asks. If you released the shortcut during the permission prompt, hold it again. The island's keyboard button and **Dictate Text** in the menu bar also start dictation. Click **×** beside the waveform to cancel.
 
-Dictation works with Computer Use off and leaves an ongoing assistant reply alone. Hexpert never presses Send, skips password fields and keeps dictation out of History. If you change fields or edit the draft during transcription, choose **Copy Text** to paste the result yourself. Hexpert also offers this option when inserting text would overwrite formatting in an Electron app.
+With Accessibility access in **Settings → Speech**, Hexpert inserts your words at the cursor or replaces the selected text. Otherwise it copies the transcript to the clipboard. This also happens if there's no editable field, the selection or draft changed, or insertion could overwrite formatting. Hexpert never inserts into password fields or presses Send.
+
+Dictation runs locally, works with Computer Use off, and leaves ongoing assistant replies alone. Dictated text stays out of History and is never sent to an ACP provider.
 
 ## Providers
 
@@ -74,7 +78,7 @@ For registry agents, **Connect** opens an ACP session without a prompt or tools.
 
 ### What your agents receive
 
-- **Assistant** uses one provider. Pick it under **Settings → Assistant** or leave **Automatic** to use the first enabled provider. It receives your requests and the results of tools it uses.
+- **Assistant** uses one provider. Pick a provider under **Settings → Assistant** to keep it pinned. **Automatic** starts with the first enabled provider. If it reports a usage limit, Hexpert switches to the next enabled provider, which receives your profile and enabled knowledge. Hexpert retries a new request only before any reply or tool activity. It never replays a spoken correction on another provider.
 - **Knowledge Base** accepts quick facts, files and folders of text or PDFs. Hexpert shares your profile and enabled knowledge with the assistant when its session starts or those settings change. This can happen before you ask a question.
 - **Meetings** share your profile, enabled knowledge and meeting context with *every enabled provider*, including one you enable during a recording.
 - **Dictation** uses the speech engine on your Mac. Hexpert inserts the text in the app you choose without sending it to an ACP provider.
@@ -144,7 +148,7 @@ For other agents, run `/Applications/Hexpert.app/Contents/MacOS/Hexpert` with th
 | Tool | What it does |
 | --- | --- |
 | `get_settings` | Reads `agents` (provider IDs, names and enabled states), the assistant, speech, Mac integrations, `computerUse`, profile, knowledge, meeting, preset and overlay settings |
-| `update_settings` | Changes only the supplied settings, including `assistant` (a provider ID or `null` for Automatic), `talkKey`, `dictationKey`, `talkMode`, `computerUse`, `meetingsEnabled`, `meetingReminders`, `autoSuggest`, `searchMeetings` and `followHexMeetings`. For example, `{"macIntegrations":{"messages":false}}` disables Messages and preserves the other switches |
+| `update_settings` | Changes only the supplied settings, including `assistant` (a provider ID or `null` for Automatic), `talkKey`, `dictationKey`, `talkMode`, `speechModel`, `speechLanguage`, `computerUse`, `meetingsEnabled`, `meetingReminders`, `autoSuggest`, `searchMeetings` and `followHexMeetings`. For example, `{"macIntegrations":{"messages":false}}` disables Messages and preserves the other switches |
 | `add_knowledge` | Adds files or folders to the knowledge base |
 | `remove_knowledge` | Removes files or folders from the knowledge base |
 | `write_note` | Saves a Markdown note, such as research about the company, to `~/.config/hexpert/notes/` and adds that folder to the knowledge base |
@@ -158,6 +162,8 @@ For other agents, run `/Applications/Hexpert.app/Contents/MacOS/Hexpert` with th
 ### Settings reference
 
 The settings server edits `~/.config/hexpert/config.json`. A running Hexpert picks up changes within a couple of seconds. Meetings start enabled, with reminders off. Disable `meetingsEnabled` to turn off the meeting tools or `searchMeetings` to disable listing, reading and searching transcripts through MCP and the CLI.
+
+For language detection, pass a compatible model and language together, for example `{"speechModel":"parakeet_v3","speechLanguage":"auto"}`. Hexpert downloads the specified model if needed.
 
 Use distinct shortcuts for `talkKey` and `dictationKey`, for example `{"dictationKey":{"key":"V","modifiers":["control","option"]},"talkMode":"hold"}`. The mode can be `hold` or `toggle`. If your existing assistant shortcut is ⌃⌥V, dictation defaults to ⌃⌥D.
 

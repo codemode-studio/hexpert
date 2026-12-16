@@ -205,6 +205,39 @@ struct PermissionPolicyTests {
         #expect(choices == ["allow", "reject"])
     }
 
+    @Test(arguments: ["rejected", "tool", "partial", "other"])
+    func `only an explicit usage limit before any output permits a retry`(_ kind: String) async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "limit-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let provider = #"""
+            read -r init
+            echo '{"id":1,"result":{}}'
+            read -r new
+            echo '{"id":2,"result":{"sessionId":"s"}}'
+            read -r prompt
+            case "$1" in
+                tool) echo '{"method":"session/update","params":{"update":{"sessionUpdate":"tool_call","toolCallId":"a"}}}' ;;
+                partial) echo '{"method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Hi"}}}}' ;;
+                other) echo '{"id":3,"error":{"code":-32603,"message":"Connection lost"}}'; exit 0 ;;
+            esac
+            echo '{"id":3,"error":{"code":-32603,"message":"Internal error","data":{"message":"Usage limit reached"}}}'
+            """#
+        let spec = AgentSpec(id: "test", name: "Test", command: "/bin/sh", args: ["-c", provider, "test", kind], enabled: true)
+        let session = try AgentSession(spec: spec, environment: [:], logURL: folder.appending(path: "log"))
+        _ = try await session.start(cwd: folder, mcpServers: [])
+        do {
+            for try await _ in try await session.prompt("Test") {}
+            Issue.record("Expected the provider error")
+        } catch AgentError.usageLimit(let message, let canRetry) {
+            #expect(kind != "other")
+            #expect(message == "Usage limit reached")
+            #expect(canRetry == (kind == "rejected"))
+        } catch AgentError.rpc(let message) {
+            #expect(kind == "other" && message == "Connection lost")
+        }
+        await session.stop()
+    }
+
     @Test func `cancelling a turn drops late text and permissions and leaves the next prompt usable`() async throws {
         let folder = FileManager.default.temporaryDirectory.appending(path: "acp-\(UUID())")
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -363,7 +396,15 @@ struct AssistantConversationTests {
         #expect(prompt.contains(latest.toolID))
         #expect(!prompt.contains(original.toolID))
         #expect(!prompt.contains(pending.toolID))
-        #expect(conversation.begin(UUID(), agent: "other", replacing: latest).lastSubmitted == nil)
+        let backup = conversation.begin(latest.id, agent: "other", replacing: latest)
+        #expect(backup.lastSubmitted == nil)
+        conversation.start(backup.id)
+        let stale = conversation.authorizeTool(latest.toolID)
+        #expect(!stale)
+        #expect(conversation.current?.usedTools == false)
+        let authorized = conversation.authorizeTool(backup.toolID)
+        #expect(authorized)
+        #expect(conversation.current?.usedTools == true)
     }
 
     @Test func `steering immediately retires old actions and only idle conversations refresh`() {
@@ -445,7 +486,10 @@ struct OverlayConfigTests {
 
     @Test func `spoken requests go to the chosen provider while it's on, else the first one that is`() {
         var config = OverlayConfig.defaults(name: "Donald")
+        #expect(config.assistantAgent(skipping: ["claude"])?.id == "codex")
+        #expect(config.assistantAgent(skipping: ["claude", "codex"]) == nil)
         config.assistant = "codex"
+        #expect(config.assistantAgent(skipping: ["codex"])?.id == "codex")
         #expect(config.assistantAgent?.id == "codex")
         config.agents[1].enabled = false
         #expect(config.assistantAgent?.id == "claude")

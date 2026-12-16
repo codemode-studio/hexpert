@@ -63,6 +63,7 @@ enum SpeechState: Equatable {
 struct SpeechIssue {
     let message: String
     var text: String?
+    var copied = false
 }
 
 enum RecordingPhase {
@@ -109,6 +110,9 @@ final class Coordinator {
         return config.speechModel == HexEngine.defaultModel ? "Parakeet Unified English" : config.speechModel
     }
     private(set) var assistantState = AgentState.off
+    private var limitedProviders: Set<String> = []
+    private var startupLimit: AgentError?
+    var assistantAgent: AgentSpec? { config.assistantAgent(skipping: limitedProviders) }
     private var conversation = AssistantConversation() {
         didSet { if oldValue.current?.id != assistantRequest?.id { updateStopGesture() } }
     }
@@ -191,7 +195,7 @@ final class Coordinator {
     /// Starts a throwaway session in the background to read the provider's options.
     private func loadOptions(_ spec: AgentSpec) {
         let id = spec.id
-        guard config.assistantAgent?.id != id, meeting == nil, loadingOptions.insert(id).inserted else { return }
+        guard assistantAgent?.id != id, meeting == nil, loadingOptions.insert(id).inserted else { return }
         Task {
             defer { loadingOptions.remove(id) }
             do {
@@ -307,6 +311,9 @@ final class Coordinator {
             || changed.speechModel != old.speechModel || changed.speechLanguage != old.speechLanguage || changed.microphone != old.microphone {
             cancelSpeech()
         }
+        let oldAgent = assistantAgent
+        let selectionChanged = changed.assistant != old.assistant || changed.agents.filter(\.enabled).map(\.id) != old.agents.filter(\.enabled).map(\.id)
+        if selectionChanged { limitedProviders.removeAll() }
         config = changed
         if !config.meetingsEnabled || !config.setupComplete {
             stopRecording()
@@ -325,7 +332,7 @@ final class Coordinator {
         }
         if !config.setupComplete, old.setupComplete { startAssistant() }
         if config.setupComplete,
-            !old.setupComplete || config.assistantAgent != old.assistantAgent || config.name != old.name || config.about != old.about
+            !old.setupComplete || assistantAgent != oldAgent || changed.assistant != old.assistant || config.name != old.name || config.about != old.about
                 || config.facts != old.facts || config.macIntegrations != old.macIntegrations || config.meetingsEnabled != old.meetingsEnabled
                 || config.computerUse != old.computerUse || config.knowledge != old.knowledge
         {
@@ -471,7 +478,16 @@ final class Coordinator {
         connectAssistant()
     }
 
+    private func selectBackup(after spec: AgentSpec) -> Bool {
+        guard config.assistant == nil, assistantAgent == spec else { return false }
+        let skipped = limitedProviders.union([spec.id])
+        guard config.assistantAgent(skipping: skipped) != nil else { return false }
+        limitedProviders = skipped
+        return true
+    }
+
     private func connectAssistant() {
+        startupLimit = nil
         conversation.resetBudget()
         control.clear()
         assistantStartup?.cancel()
@@ -480,7 +496,7 @@ final class Coordinator {
         computerIssue = nil
         if let assistant { Task { await assistant.stop() } }
         assistant = nil
-        guard config.setupComplete, let spec = config.assistantAgent else {
+        guard config.setupComplete, let spec = assistantAgent else {
             assistantState = .off
             return
         }
@@ -491,7 +507,7 @@ final class Coordinator {
             do {
                 let apps = config.computerUse.allowedApps
                 computer = try ComputerUse(
-                    config: config, executable: ComputerAccess.helper,
+                    config: config, limitedProviders: limitedProviders, executable: ComputerAccess.helper,
                     windows: { try await ComputerAccess.windows(in: apps, screenshot: $0) },
                     approve: { [weak self] request in await self?.requestApproval(request, fromAssistant: true) ?? false })
                 computer?.inputActive = { [weak self] active in self?.control.watchPointer(active) }
@@ -522,6 +538,13 @@ final class Coordinator {
                 logger.info("Assistant \(spec.id, privacy: .public) ready after \(ContinuousClock.now - started, privacy: .public)")
             } catch {
                 guard !Task.isCancelled else { return }
+                if case AgentError.usageLimit = error {
+                    startupLimit = error as? AgentError
+                    if assistantRequest == nil, selectBackup(after: spec) {
+                        connectAssistant()
+                        return
+                    }
+                }
                 assistantState = .failed(error.localizedDescription)
                 logger.error("Assistant \(spec.id, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
             }
@@ -536,14 +559,23 @@ final class Coordinator {
         askAssistant(text, focused: focusedWindow())
     }
 
-    private func askAssistant(_ text: String, focused: Task<ComputerWindow?, Never>?, voice: HistoryEvent.Attempt.Speech? = nil) {
+    private func askAssistant(
+        _ text: String, focused: Task<ComputerWindow?, Never>?, voice: HistoryEvent.Attempt.Speech? = nil, retrying: Card? = nil
+    ) {
         dismissHighlight()
-        let spec = config.assistantAgent
+        if retrying == nil, startupLimit != nil, config.assistant == nil {
+            limitedProviders.removeAll()
+            connectAssistant()
+        }
+        let spec = assistantAgent
         let id = spec?.id ?? "assistant"
-        let log = assistantLog()
-        let card = Card(meeting: log, request: .task(text), answers: [id: .waiting], voice: voice)
-        cards.append(card)
-        record(.request(.init(id: card.id, request: card.request, reasons: [], agents: [id])), meeting: log)
+        let card = retrying ?? Card(meeting: assistantLog(), request: .task(text), answers: [id: .waiting], voice: voice)
+        if let index = cards.lastIndex(where: { $0.id == card.id }) {
+            cards[index].answers = [id: .waiting]
+        } else {
+            cards.append(card)
+            record(.request(.init(id: card.id, request: card.request, reasons: [], agents: [id])), meeting: card.meeting)
+        }
         guard let spec, assistantState == .ready || assistantState == .starting else {
             let reason: String =
                 switch assistantState {
@@ -565,6 +597,7 @@ final class Coordinator {
         let recovering = assistantState == .starting
         func bindSession() throws -> AgentSession {
             guard !Task.isCancelled, assistantRequest?.id == card.id else { throw AgentError.cancelled }
+            if let startupLimit { throw startupLimit }
             if case .failed(let message) = assistantState { throw AgentError.rpc(message) }
             guard let assistant, assistantState == .ready else { throw AgentError.cancelled }
             if conversation.allowsTools(request.toolID) { computer?.beginTurn(requestID: request.toolID, focused: focused) }
@@ -575,6 +608,7 @@ final class Coordinator {
             await previous?.value
             if assistantState == .starting { await assistantStartup?.value }
             conversation.start(card.id)
+            var limit: AgentError?
             do {
                 var session = try bindSession()
                 let updates: AsyncThrowingStream<AgentSession.Update, any Error>
@@ -589,13 +623,28 @@ final class Coordinator {
                     updates = try await session.prompt(prompt)
                 }
                 conversation.submitted(text, for: card.id)
-                await stream(prompt, to: session, card: card, agent: id, asked: asked, assistantUpdates: updates)
+                limit = await stream(prompt, to: session, card: card, agent: id, asked: asked, assistantUpdates: updates)
             } catch {
+                limit = error as? AgentError
                 let answer: Answer
                 if Task.isCancelled { answer = .stopped("") }
                 else if case AgentError.cancelled = error { answer = .stopped("") }
                 else { answer = .failed(error.localizedDescription) }
                 finish(answer, card: card, agent: id, prompt: prompt, options: spec.options, text: "", firstWords: nil, asked: asked)
+            }
+            if case .usageLimit(let message, let canRetry) = limit, !Task.isCancelled,
+                let active = assistantRequest, active.id == card.id, !active.suspended, config.assistant == nil {
+                endAssistantRequest(card.id)
+                if selectBackup(after: spec) {
+                    connectAssistant()
+                    if canRetry, prior == nil, !active.usedTools {
+                        askAssistant(text, focused: focused, voice: voice, retrying: card)
+                    }
+                } else {
+                    startupLimit = limit
+                    assistantState = .failed(message)
+                }
+                return
             }
             endAssistantRequest(card.id)
             if assistantState == .ready, let session = assistant, await session.hasStopped, assistant === session, !Task.isCancelled {
@@ -671,7 +720,7 @@ final class Coordinator {
         let path = FileManager.default.temporaryDirectory.appending(path: "hexpert-\(getpid()).sock").path
         do {
             approvalListener = try ApprovalListener(path: path, isActive: { [weak self] id in
-                await self?.conversation.allowsTools(id) ?? false
+                await MainActor.run { self?.conversation.authorizeTool(id) ?? false }
             }) { [weak self] request in
                 await self?.requestApproval(request, fromAssistant: true) ?? false
             }
@@ -682,7 +731,7 @@ final class Coordinator {
 
     /// Shows the request in the overlay and waits for the user, declining after two minutes without an answer.
     private func requestApproval(_ request: ApprovalRequest, fromAssistant: Bool) async -> Bool {
-        if fromAssistant, !conversation.allowsTools(request.requestID) { return false }
+        if fromAssistant, !conversation.authorizeTool(request.requestID) { return false }
         let approval = Approval(request: request, assistantRequest: fromAssistant ? assistantRequest?.id : nil)
         approvals.append(approval)
         showOverlay()
@@ -719,16 +768,6 @@ final class Coordinator {
         let pressed = ContinuousClock.now
         speechIssue = nil
         showOverlay()
-        guard engineState == .ready else {
-            speechIssue = SpeechIssue(message: "The speech model isn’t ready. Check Settings › Speech.")
-            return
-        }
-        do {
-            dictationTarget = action == .dictation ? try DictationTarget() : nil
-        } catch {
-            speechIssue = SpeechIssue(message: error.localizedDescription)
-            return
-        }
         if action == .assistant {
             dismissHighlight()
             suspendAssistantTools()
@@ -739,13 +778,23 @@ final class Coordinator {
         speechTask = Task {
             do {
                 guard !Task.isCancelled else { return }
-                let granted = await AVCaptureDevice.requestAccess(for: .audio)
+                let permission = AVCaptureDevice.authorizationStatus(for: .audio)
+                let granted = permission == .notDetermined ? await AVCaptureDevice.requestAccess(for: .audio) : permission == .authorized
                 guard !Task.isCancelled else { return }
                 guard granted else {
                     throw HexEngineError(message: "Hexpert can't use the microphone. Allow it in System Settings › Privacy & Security › Microphone.")
                 }
+                guard engineState == .ready else {
+                    throw HexEngineError(message: "The speech model isn’t ready. Check Settings › Speech.")
+                }
+                if permission == .notDetermined && stopWhenListening {
+                    cancelSpeech()
+                    speechIssue = SpeechIssue(message: "Microphone enabled. Try the shortcut again.")
+                    return
+                }
                 try microphone.start(deviceID: config.microphone)
                 microphoneStart = .now - pressed
+                if action == .dictation { dictationTarget = DictationTarget() }
             } catch {
                 cancelSpeech()
                 speechIssue = SpeechIssue(message: error.localizedDescription)
@@ -811,8 +860,10 @@ final class Coordinator {
                         model: model, language: language, microphoneStart: microphoneStart, releaseToText: elapsed, reusedPreview: draft != nil))
                 case .dictation:
                     do {
-                        guard let target else { throw HexEngineError(message: "The text field is no longer available.") }
-                        try await target.insert(text)
+                        let inserted = try await DictationTarget.deliver(text, to: target, clipboard: .general)
+                        if !inserted {
+                            speechIssue = SpeechIssue(message: "Copied to clipboard", copied: true)
+                        }
                     } catch {
                         guard !Task.isCancelled else { return }
                         speechIssue = SpeechIssue(message: error.localizedDescription, text: text)
@@ -933,7 +984,7 @@ final class Coordinator {
             turns[spec.id] = Task {
                 await session.cancelTurn()
                 await previous?.value
-                await stream(prompt, to: session, card: card, agent: spec.id, asked: asked)
+                _ = await stream(prompt, to: session, card: card, agent: spec.id, asked: asked)
             }
         }
     }
@@ -941,7 +992,8 @@ final class Coordinator {
     private func stream(
         _ prompt: String, to session: AgentSession, card: Card, agent: String, asked: ContinuousClock.Instant,
         assistantUpdates: AsyncThrowingStream<AgentSession.Update, any Error>? = nil
-    ) async {
+    ) async -> AgentError? {
+        var failure: AgentError?
         var text = ""
         var firstWords: Duration?
         var firstActivity: Duration?
@@ -973,9 +1025,11 @@ final class Coordinator {
         } catch AgentError.cancelled {
             answer = .stopped(text)
         } catch {
+            failure = error as? AgentError
             answer = Task.isCancelled || !isCurrent(session) ? .stopped(text) : .failed(error.localizedDescription)
         }
         finish(answer, card: card, agent: agent, prompt: prompt, options: options, text: text, firstWords: firstWords, asked: asked, firstActivity: firstActivity)
+        return failure
     }
 
     private func finish(

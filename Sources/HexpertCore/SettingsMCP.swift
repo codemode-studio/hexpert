@@ -81,7 +81,7 @@ public struct SettingsMCP: MCPStdioServer {
                         ],
                         "assistant": [
                             "type": ["string", "null"],
-                            "description": "The provider ID from get_settings for spoken and typed assistant requests, or null for the first enabled provider.",
+                            "description": "The provider ID from get_settings for spoken and typed assistant requests, or null for Automatic. Automatic starts with the first enabled provider and can switch to another enabled provider on a usage limit.",
                         ],
                         "macIntegrations": [
                             "type": "object",
@@ -105,9 +105,9 @@ public struct SettingsMCP: MCPStdioServer {
                             ],
                         ],
                         "speechModel": text("The id of the speech model Hexpert transcribes with, such as parakeet_unified_en (English) or parakeet_v3 (25 European languages). Hexpert downloads it if needed."),
-                        "speechLanguage": text("The language the user speaks to Hexpert, as a code like en or pt, or auto for a model that detects it."),
+                        "speechLanguage": text("The language the user speaks to Hexpert, as a code like en or pt, or auto for a model that detects it. Set speechModel in the same update if the current model does not support the language."),
                         "talkKey": shortcut("Ask the assistant."),
-                        "dictationKey": shortcut("Dictate locally into the focused field."),
+                        "dictationKey": shortcut("Dictate locally into the focused field or copy to the clipboard."),
                         "talkMode": [
                             "type": "string", "enum": .array(TalkMode.allCases.map { .string($0.rawValue) }),
                             "description": "Both speech shortcuts use hold while the key is down, or toggle to press once to start and again to stop.",
