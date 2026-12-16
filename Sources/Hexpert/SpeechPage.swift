@@ -3,7 +3,7 @@ import HexpertCore
 import SwiftUI
 
 enum ShortcutSlot: CaseIterable, Hashable {
-    case talk, dictation, overlay, suggest
+    case talk, dictation, overlay, suggest, record
 
     var keyPath: WritableKeyPath<OverlayConfig, TalkKey> {
         switch self {
@@ -11,6 +11,7 @@ enum ShortcutSlot: CaseIterable, Hashable {
         case .dictation: \.dictationKey
         case .overlay: \.overlayKey
         case .suggest: \.suggestKey
+        case .record: \.recordKey
         }
     }
 
@@ -20,6 +21,7 @@ enum ShortcutSlot: CaseIterable, Hashable {
         case .dictation: "Dictate Text"
         case .overlay: "Show or Hide Overlay"
         case .suggest: "Suggest Now"
+        case .record: "Start or Stop Recording"
         }
     }
 
@@ -29,6 +31,7 @@ enum ShortcutSlot: CaseIterable, Hashable {
         case .dictation: "mic"
         case .overlay: "rectangle.on.rectangle"
         case .suggest: "sparkles"
+        case .record: "record.circle"
         }
     }
 }

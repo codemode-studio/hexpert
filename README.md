@@ -5,18 +5,21 @@
 <h1 align="center">Hexpert</h1>
 
 <p align="center">
-  <strong>A voice assistant for Mac, powered by the AI agents you already use.</strong>
+  <strong>A private, local-first voice assistant for Mac—powered by on-device models and the AI agents you already use.</strong>
 </p>
 
 <p align="center">
   <img width="512" alt="Hexpert finds Launch brief.pdf in Downloads and starts a Mail draft for Mia. A red Stop button sits at the top right." src="public/hexpert-overlay.png" />
 </p>
 
-Hold **⌃⌥D** and say **“Email Mia the launch brief.”** Hexpert can find the PDF, look up Mia in Contacts and open a draft in Mail with the file attached. You review it and press Send.
+Hold **⌃⌥D** and speak naturally: **“Open T3 Code in the Unblock thread”**, **“Hit send to the open thread”**, **“Stop OpenCode from running in background”**, or **“Email Mia the launch brief.”** Everyday navigation, app control, and dictation run **100% locally on your Mac** with zero cloud calls—and complex requests escalate to your own Claude, Codex, Gemini, or other [Agent Client Protocol (ACP)](https://agentclientprotocol.com) providers.
 
-Want to write the email yourself? Hold **⌃⌥V** and dictate into the draft. Hexpert transcribes your words on your Mac and inserts them at the cursor. Dictation stays out of your assistant conversation.
+### Private & local-first by design
 
-Hexpert runs in the menu bar and connects to your agents through the [Agent Client Protocol (ACP)](https://agentclientprotocol.com). During a call, you can also [record a meeting](#meetings), ask for suggestions and read the transcript later.
+- **100% on-device speech & dictation:** Parakeet and Whisper run locally through the bundled [Hex](https://anoma.ly/hex/) speech engine. Your voice audio never leaves your Mac, and local dictation (**⌃⌥V**) never touches History or any cloud provider.
+- **100% offline fast local actions (`d1-2B`):** Opening/stopping apps, switching threads, clicking buttons, scrolling windows, and controlling recordings run locally on Apple silicon through Hexpert's bundled Rust router (`hexpert-decide`) and Liquid AI's local `d1-2B` decision model—zero cloud tokens, zero telemetry, zero extra accounts.
+- **Your accounts stay yours:** Cloud providers use your own local sign-ins, API keys are filtered out of agent environments, and all settings, notes, transcripts, and history stay on your Mac.
+- **Explicit guardrails:** Computer Use is opt-in per app with confirmation before clicks, scrolls, text entry, and screenshots. Password fields are always excluded, and Hide from screen sharing is on by default (using macOS's `sharingType = .none` where honored).
 
 [Get started](#get-started) · [Shortcuts](#shortcuts) · [Providers](#providers) · [Mac integrations](#mac-integrations) · [Computer Use](#computer-use) · [MCP and CLI](#mcp-and-cli)
 
@@ -24,13 +27,14 @@ Hexpert runs in the menu bar and connects to your agents through the [Agent Clie
 
 [Download Hexpert for Apple silicon](https://github.com/codemode-studio/hexpert/releases/latest) and drag the app from the disk image into Applications. If you already have Hexpert, choose **Check for Updates…** from the menu bar.
 
-You'll need macOS 26 or later and one signed-in ACP provider. Providers that run through `npx`, including Claude and Codex, need Node.js. Some Python providers use `uvx`.
+You'll need macOS 26 or later on Apple silicon. You can run Hexpert **100% locally** with the on-device speech and `d1-2B` decision models, or also connect signed-in ACP providers (providers that run through `npx`, such as Claude and Codex, need Node.js; Python providers may use `uvx`).
 
 Hexpert bundles the [Hex](https://anoma.ly/hex/) speech engine. You don't need to install or open Hex to use speech or record meetings.
 
-1. In **Set Up Hexpert**, download a speech model.
-2. Enable the providers you want and choose **Check**. Sign in first if needed, for example with `claude auth login` or `codex login`. Each check sends a short test prompt.
-3. Once one provider answers, enter your name and choose **Start Using Hexpert**.
+1. In **Set Up Hexpert**, download the on-device speech model and the **recommended `d1-2B` local decision model** (1.1 GB) for instant offline Mac control.
+2. Grant **Microphone**, **Accessibility**, and **Screen & System Audio Recording**, and optionally enable **Computer Use** for the apps you want Hexpert to navigate.
+3. Optionally enable your ACP providers (sign in first if needed, e.g. `claude auth login` or `codex login`) and choose **Check**.
+4. Enter your name and choose **Start Using Hexpert**.
 
 ## Shortcuts
 
@@ -40,9 +44,10 @@ Hexpert bundles the [Hex](https://anoma.ly/hex/) speech engine. You don't need t
 | Esc twice | Stop the current request and cancel active speech |
 | ⌃⌥V (hold) | Dictate into the focused field or copy to the clipboard |
 | ⌃⌥Space | Suggest something to say during a meeting |
+| ⌃⌥R | Start or stop recording a meeting |
 | ⌃⌥O | Show or hide the overlay |
 
-Open **Settings → Speech** from the menu bar to change the voice shortcuts, microphone, model or language. Both voice shortcuts use the same mode, either **Hold to Talk** or **Press to Start and Stop**. Change **Show or Hide Overlay** under **Assistant** and **Suggest Now** under **Meetings**.
+Open **Settings → Speech** from the menu bar to change the voice shortcuts, microphone, model or language. Both voice shortcuts use the same mode, either **Hold to Talk** or **Press to Start and Stop**. Change **Show or Hide Overlay** under **Assistant**, and **Start or Stop Recording** and **Suggest Now** under **Meetings**.
 
 To use **⌃⌘** for dictation, click the shortcut next to **Dictate Text**, hold Control and Command together in either order, then release. In Hold mode, releasing either key ends dictation, and pressing another key (such as **⌃⌘F** or **⌃⌘Space**) cancels instead of dictating. In Toggle mode, release the pair cleanly to toggle. Allow Accessibility in **Speech** for modifier-only shortcuts in other apps and pasting dictation. A single modifier or bare typing key assigned globally can interfere with other apps.
 
@@ -64,7 +69,7 @@ Your assistant remembers recent requests. After five idle minutes, Hexpert start
 
 ### Dictate text
 
-Hold **⌃⌥V** anywhere and speak. Allow microphone access when macOS asks. If you released the shortcut during the permission prompt, hold it again. Hovering over the island reveals the microphone button, and **Dictate Text** in the menu bar also starts dictation. Click **×** beside the waveform to cancel.
+Hold **⌃⌥V** anywhere and speak. Allow microphone access when macOS asks. If you released the shortcut during the permission prompt, hold it again. Hovering over the island reveals **Dictate** in the top row, and **Dictate Text** in the menu bar also starts dictation. Click **×** beside the waveform to cancel.
 
 With Accessibility access in **Settings → Speech**, Hexpert pastes your words at the cursor in the active app (restoring your clipboard afterward for text inputs). Otherwise, or in password fields and non-editable views, it copies the transcript to the clipboard. Hexpert never pastes into password fields or presses Send.
 
@@ -80,7 +85,7 @@ For registry agents, **Connect** opens an ACP session without a prompt or tools.
 
 ### What your agents receive
 
-- **Fast local actions** run through Hexpert's bundled Rust router (`hexpert-decide`) before calling an ACP provider. Clear commands like opening/switching apps, stopping a running or background app (with confirmation), and starting/stopping a recording run locally in milliseconds—even offline or when cloud providers are out of quota. In **Settings → Assistant**, choose **Download d1-2B (1.1 GB)** to install `llama-server` and Liquid AI's local `d1-2B` decision model for messy or indirect phrasing via `/v1/systemone`, or point `llamaServerPath` and `decisionModelPath` at your own files.
+- **Fast local actions** run through Hexpert's bundled Rust router (`hexpert-decide`) before calling an ACP provider. Clear commands like opening/switching apps, navigating to a thread/channel/control inside an allowed Computer Use app (such as “open T3 Code in the Unblock thread” or “click Unblock”, with click approval), stopping a running or background app (with confirmation), and starting/stopping a recording run locally without calling a cloud provider—even offline or when cloud providers are out of quota. In **Settings → Assistant**, choose **Download d1-2B (1.1 GB)** to install `llama-server` and Liquid AI's local `d1-2B` decision model for messy or indirect phrasing via `/v1/systemone`, or point `llamaServerPath` and `decisionModelPath` at your own files.
 - **Assistant** uses one provider. Pick a provider under **Settings → Assistant** to keep it pinned. **Automatic** starts with the first enabled provider. If it fails or reports a usage limit before replying, Hexpert switches to the next enabled provider, which receives your profile and enabled knowledge. Hexpert retries a new request only before any reply or tool activity. It never replays a spoken correction on another provider.
 - **Knowledge Base** accepts quick facts, files and folders of text or PDFs. Hexpert shares your profile and enabled knowledge with the assistant when its session starts or those settings change. This can happen before you ask a question.
 - **Meetings** share your profile, enabled knowledge and meeting context with *every enabled provider*, including one you enable during a recording.
@@ -119,7 +124,7 @@ Hexpert can record your microphone and system audio on separate tracks and trans
 
 ### Start a recording
 
-Get everyone’s permission before recording. Choose **Start Recording** from the menu bar, **Settings → Meetings** or the controls that appear when you hover over the island. You can also ask the assistant to start or stop a recording and confirm in the island. macOS may request Microphone and Screen & System Audio Recording access. The system track can include other apps playing sound.
+Get everyone’s permission before recording. Press **⌃⌥R**, choose **Start Recording** from the menu bar or **Settings → Meetings**, or click **Record & Join** when an upcoming call reminder appears. You can also ask the assistant to start or stop a recording and confirm in the island. macOS may request Microphone and Screen & System Audio Recording access. The system track can include other apps playing sound.
 
 For calendar reminders, turn on **Remind me 1 minute before video calls** in **Settings → Meetings**. macOS requires Full Calendar Access to read events. Hexpert checks nearby events locally and never edits them. It looks for Google Meet, Zoom, Microsoft Teams, Webex, Slack Huddle and FaceTime links. **Join** opens the call. **Record & Join** also starts recording. Dismiss the reminder with × or let it expire. A calendar event alone never starts recording.
 
@@ -151,7 +156,7 @@ For other agents, run `/Applications/Hexpert.app/Contents/MacOS/Hexpert` with th
 | Tool | What it does |
 | --- | --- |
 | `get_settings` | Reads `agents` (provider IDs, names and enabled states), the assistant, speech, Mac integrations, `computerUse`, profile, knowledge, meeting, preset and overlay settings |
-| `update_settings` | Changes only the supplied settings, including `assistant` (a provider ID or `null` for Automatic), `localRouting`, `decisionModelPath`, `llamaServerPath`, `talkKey`, `dictationKey`, `overlayKey`, `suggestKey`, `talkMode`, `speechModel`, `speechLanguage`, `computerUse`, `meetingsEnabled`, `meetingReminders`, `autoSuggest`, `searchMeetings` and `followHexMeetings`. For example, `{"macIntegrations":{"messages":false}}` disables Messages and preserves the other switches |
+| `update_settings` | Changes only the supplied settings, including `assistant` (a provider ID or `null` for Automatic), `localRouting`, `decisionModelPath`, `llamaServerPath`, `talkKey`, `dictationKey`, `overlayKey`, `suggestKey`, `recordKey`, `talkMode`, `speechModel`, `speechLanguage`, `computerUse`, `meetingsEnabled`, `meetingReminders`, `autoSuggest`, `searchMeetings` and `followHexMeetings`. For example, `{"macIntegrations":{"messages":false}}` disables Messages and preserves the other switches |
 | `add_knowledge` | Adds files or folders to the knowledge base |
 | `remove_knowledge` | Removes files or folders from the knowledge base |
 | `write_note` | Saves a Markdown note, such as research about the company, to `~/.config/hexpert/notes/` and adds that folder to the knowledge base |
@@ -168,7 +173,7 @@ The settings server edits `~/.config/hexpert/config.json`. A running Hexpert pic
 
 For language detection, pass a compatible model and language together, for example `{"speechModel":"parakeet_v3","speechLanguage":"auto"}`. Hexpert downloads the specified model if needed.
 
-Use distinct shortcuts for `talkKey`, `dictationKey`, `overlayKey` and `suggestKey`, for example `{"dictationKey":{"key":"V","modifiers":["control","option"]},"talkMode":"hold"}`. For a modifier-only shortcut use `{"dictationKey":{"key":"Modifiers","modifiers":["control","command"]}}`. The mode can be `hold` or `toggle`. If your existing assistant shortcut is ⌃⌥V, dictation defaults to ⌃⌥D.
+Use distinct shortcuts for `talkKey`, `dictationKey`, `overlayKey`, `suggestKey` and `recordKey`, for example `{"dictationKey":{"key":"V","modifiers":["control","option"]},"talkMode":"hold"}`. For a modifier-only shortcut use `{"dictationKey":{"key":"Modifiers","modifiers":["control","command"]}}`. The mode can be `hold` or `toggle`. If your existing assistant shortcut is ⌃⌥V, dictation defaults to ⌃⌥D.
 
 The `macIntegrations` keys are `finder`, `spotlight`, `contacts`, `mail`, `messages` and `shortcuts`. Each takes `true` or `false`. Keys missing from `config.json` default to `true`.
 

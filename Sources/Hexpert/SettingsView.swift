@@ -346,6 +346,7 @@ private struct MeetingsPage: View {
                     }
                 }
                 Section {
+                    ShortcutRecorderRow(coordinator: coordinator, slot: .record)
                     ShortcutRecorderRow(coordinator: coordinator, slot: .suggest)
                     Toggle(isOn: coordinator.binding(\.autoSuggest)) { RowLabel("Suggest answers automatically", symbol: "text.bubble") }
                     Toggle(isOn: coordinator.binding(\.searchMeetings)) {

@@ -5,8 +5,8 @@ import SwiftUI
 /// The window keeps one size the whole time, because resizing it while SwiftUI animates makes the island
 /// jump. Clicks pass through its transparent area.
 struct OverlayView: View {
-    /// Transparent space around the island that leaves room for its shadow.
-    static let margins = EdgeInsets(top: 28, leading: 44, bottom: 60, trailing: 44)
+    /// Transparent space around the island that leaves room for its shadow and floating tooltip pill.
+    static let margins = EdgeInsets(top: 38, leading: 44, bottom: 60, trailing: 44)
     /// How far the island sits from the edges of the screen.
     static let screenGap: CGFloat = 12
     static let width: CGFloat = 360
@@ -53,14 +53,22 @@ private struct Island: View {
     @State private var viewing: UUID?
     @State private var question = ""
     @FocusState private var typing: Bool
+    @State private var tooltip = IslandTooltip()
+    @State private var pointer: CGPoint?
+    @State private var tipTargets: [IslandTipTarget] = []
+    @State private var islandWidth: CGFloat = 0
+    @State private var tipWidth: CGFloat = 0
 
     var body: some View {
         let compact = bodySection == nil && !showsTray
+        let isTop = coordinator.config.position.isTop
         VStack(spacing: 0) {
             ForEach(sections, id: \.self) { section in
                 switch section {
                 case .status:
-                    StatusRow(coordinator: coordinator, card: bodySection == .answer ? shownCard : nil, wide: !compact)
+                    StatusRow(
+                        coordinator: coordinator, card: bodySection == .answer ? shownCard : nil,
+                        wide: !compact, expanded: showsTray)
                 case .presets:
                     PresetList(coordinator: coordinator, openSettings: openSettings) { choosingPreset = false }
                 case .approval:
@@ -115,13 +123,57 @@ private struct Island: View {
         .fixedSize(horizontal: compact, vertical: true)
         .font(.system(size: 13))
         .foregroundStyle(.white)
-        .background(IslandMouseArea(hover: hover))
+        .coordinateSpace(name: "island")
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { islandWidth = $0 }
+        .onPreferenceChange(IslandTipKey.self) { targets in
+            tipTargets = targets
+            updateTooltip()
+        }
+        .background(IslandMouseArea(hover: hover) { point in
+            pointer = point
+            updateTooltip()
+        })
         .glass(RoundedRectangle(cornerRadius: 20, style: .continuous), outline: coordinator.approvals.isEmpty ? nil : approvalTint)
+        .overlay(alignment: isTop ? .bottomLeading : .topLeading) {
+            if let tip = tooltip.current {
+                TooltipPill(text: tip.text, shortcut: tip.shortcut)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { tipWidth = $0 }
+                    .opacity(tipWidth > 0 ? 1 : 0)
+                    .offset(
+                        x: clampedTipX(anchor: tip.anchorX, tipWidth: tipWidth, islandWidth: islandWidth),
+                        y: isTop ? 32 : -32
+                    )
+                    .allowsHitTesting(false)
+                    .transition(.opacity.combined(with: .scale(scale: 0.96)))
+            }
+        }
+        .environment(\.islandPointer, pointer)
         .animation(.smooth(duration: 0.24), value: sections)
         .onChange(of: coordinator.cards.last?.id) {
             choosingPreset = false
             viewing = nil
         }
+        .onChange(of: sections) { tooltip.clear() }
+    }
+
+    private func updateTooltip() {
+        guard let pointer, let hit = tipTargets.last(where: { $0.frame.contains(pointer) }) else {
+            tooltip.hide()
+            return
+        }
+        tooltip.show(hit.text, shortcut: hit.shortcut, anchorX: hit.frame.midX)
+    }
+
+    private func clampedTipX(anchor: CGFloat, tipWidth: CGFloat, islandWidth: CGFloat) -> CGFloat {
+        guard tipWidth > 0 else { return 0 }
+        if tipWidth >= islandWidth {
+            return switch coordinator.config.position.column {
+            case .left: 0
+            case .center: (islandWidth - tipWidth) / 2
+            case .right: islandWidth - tipWidth
+            }
+        }
+        return min(islandWidth - tipWidth, max(0, anchor - tipWidth / 2))
     }
 
     private var sections: [Section] {
@@ -160,7 +212,10 @@ private struct Island: View {
         if inside { return hovering = true }
         leaving = Task {
             try? await Task.sleep(for: .milliseconds(350))
-            if !Task.isCancelled { hovering = false }
+            if !Task.isCancelled {
+                hovering = false
+                tooltip.clear()
+            }
         }
     }
 }
@@ -175,17 +230,47 @@ private struct SpeechButton: View {
         let shortcut = coordinator.config[keyPath: action.shortcut].symbols.joined()
         IconButton(
             symbol: action == .assistant ? "sparkles" : "mic", size: 26,
-            label: "\(action.title) (\(shortcut))", filled: true
+            label: action.title, shortcut: shortcut, filled: true
         ) { coordinator.startSpeech(action) }
     }
 }
 
-/// The island's top line: what Hexpert is doing, the question being answered, Suggest during a call, and the mic.
+private struct SpeechPill: View {
+    let coordinator: Coordinator
+    let action: SpeechAction
+    @Environment(\.islandPointer) private var pointer
+    @State private var frame = CGRect.zero
+
+    var body: some View {
+        let shortcut = coordinator.config[keyPath: action.shortcut].symbols.joined()
+        let tip = action == .assistant ? "Talk to Hexpert" : "Dictate into active app"
+        let hovering = pointer.map { frame.contains($0) } ?? false
+        Button { coordinator.startSpeech(action) } label: {
+            HStack(spacing: 5) {
+                Image(systemName: action == .assistant ? "sparkles" : "mic").font(.system(size: 11))
+                Text(action == .assistant ? "Ask" : "Dictate").font(.system(size: 12, weight: .medium))
+            }
+            .foregroundStyle(.white.opacity(hovering ? 0.98 : 0.86))
+            .padding(.horizontal, 10)
+            .frame(height: 26)
+            .background(.white.opacity(hovering ? 0.16 : 0.1), in: .capsule)
+            .contentShape(.capsule)
+        }
+        .buttonStyle(.pressable)
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("island")) } action: { frame = $0 }
+        .accessibilityLabel("\(action.title) (\(shortcut))")
+        .islandTip(tip, shortcut: shortcut)
+    }
+}
+
+/// The island's top line: what Hexpert is doing, the question being answered, Suggest during a call, and voice actions.
 private struct StatusRow: View {
     let coordinator: Coordinator
     let card: Card?
     /// Whether the island is showing more than this row, so the row spans its width.
     let wide: Bool
+    /// Whether the hover tray is open.
+    let expanded: Bool
 
     var body: some View {
         HStack(spacing: 8) {
@@ -196,7 +281,7 @@ private struct StatusRow: View {
                 }
                 .buttonStyle(.pressable)
                 .accessibilityLabel("Stop Recording")
-                .help("Stop Recording")
+                .islandTip("Stop Recording", shortcut: coordinator.config.recordKey.symbols.joined())
             }
             Group {
                 state
@@ -212,6 +297,7 @@ private struct StatusRow: View {
             }
             .allowsHitTesting(false)
             if coordinator.meeting != nil, coordinator.speech == .idle, coordinator.recordingPhase != .finishing {
+                let suggestShortcut = coordinator.config.suggestKey.symbols.joined()
                 Button(action: { coordinator.ask(.suggest) }) {
                     HStack(spacing: 5) {
                         Image(systemName: "sparkles").font(.system(size: 11))
@@ -223,10 +309,15 @@ private struct StatusRow: View {
                     .background(.white.opacity(0.1), in: .capsule)
                 }
                 .buttonStyle(.pressable)
-                .help("Suggest something to say (\(coordinator.config.suggestKey.symbols.joined()))")
+                .islandTip("Suggest something to say", shortcut: suggestShortcut)
             }
             if coordinator.speech == .idle {
-                SpeechButton(coordinator: coordinator, action: .assistant)
+                if coordinator.meeting == nil, card == nil, expanded {
+                    SpeechPill(coordinator: coordinator, action: .dictation)
+                    SpeechPill(coordinator: coordinator, action: .assistant)
+                } else {
+                    SpeechButton(coordinator: coordinator, action: .assistant)
+                }
             } else {
                 IconButton(symbol: "xmark", size: 26, label: "Cancel", action: coordinator.cancelSpeech)
                 if case .listening(let action) = coordinator.speech {
@@ -243,7 +334,7 @@ private struct StatusRow: View {
                 }
                 .buttonStyle(.pressable)
                 .accessibilityLabel("Stop Request")
-                .help("Stop Request (Esc Esc)")
+                .islandTip("Stop Request", shortcut: "Esc Esc")
             }
         }
         .font(.system(size: 12.5))
@@ -393,9 +484,9 @@ private struct ReminderBody: View {
             HStack(spacing: 8) {
                 Spacer(minLength: 0)
                 IslandAction(title: "Join") { coordinator.join(call, record: false) }
-                    .help("Open the meeting link")
+                    .islandTip("Open the meeting link")
                 IslandAction(title: "Record & Join", primary: true, records: true) { coordinator.join(call, record: true) }
-                    .help("Open the meeting link and start recording")
+                    .islandTip("Open the meeting link and start recording")
             }
             .padding(.top, 12)
         }
@@ -475,7 +566,7 @@ private struct AnswerBody: View {
                             ProgressView().controlSize(.mini)
                         }
                         .padding(.horizontal, 6)
-                        .help("\(agent.name) is still answering")
+                        .islandTip("\(agent.name) is still answering")
                     }
                 }
                 Spacer(minLength: 0)
@@ -561,7 +652,7 @@ private struct ProviderChip: View {
         }
         .buttonStyle(.pressable)
         .accessibilityAddTraits(selected ? .isSelected : [])
-        .help("Show \(agent?.name ?? (id == "local" ? "Local" : id))’s answer")
+        .islandTip("Show \(agent?.name ?? (id == "local" ? "Local" : id))’s answer")
     }
 }
 
@@ -683,7 +774,7 @@ private struct Tray: View {
                     .buttonStyle(.pressable)
                     .accessibilityLabel("Meeting Presets")
                     .accessibilityValue(preset?.name ?? "No Preset")
-                    .help("Choose meeting preset")
+                    .islandTip("Choose meeting preset")
                 }
             }
             HStack(spacing: 4) {
@@ -702,10 +793,6 @@ private struct Tray: View {
                 .frame(height: 30)
                 .background(.white.opacity(0.06), in: .rect(cornerRadius: 9))
                 providers
-                if coordinator.speech == .idle { SpeechButton(coordinator: coordinator, action: .dictation) }
-                if coordinator.config.meetingsEnabled, !inMeeting, coordinator.recordingPhase == .idle {
-                    IconButton(symbol: "record.circle", size: 26, label: "Start Recording", action: coordinator.toggleRecording)
-                }
                 if canShowAnswer { IconButton(symbol: "text.bubble", size: 26, label: "Show Answer", action: showAnswer) }
                 IconButton(symbol: "gearshape", size: 26, label: "Settings", action: openSettings)
             }
@@ -727,7 +814,9 @@ private struct Tray: View {
                             .overlay { Circle().stroke(Color(red: 0.055, green: 0.055, blue: 0.063), lineWidth: 1.2) }
                             .offset(x: 1, y: 1)
                     }
-                    .help(state.help(agent.name))
+                    .frame(width: 20, height: 22)
+                    .contentShape(.rect)
+                    .islandTip(state.help(agent.name))
             }
         }
         .padding(.horizontal, 4)
@@ -803,13 +892,17 @@ private struct IconButton: View {
     let symbol: String
     var size: CGFloat = 28
     let label: String
+    var shortcut: String? = nil
     var filled = false
     let action: () -> Void
     @Environment(\.isEnabled) private var isEnabled
-    @State private var hovering = false
+    @Environment(\.islandPointer) private var pointer
+    @State private var frame = CGRect.zero
 
     var body: some View {
+        let hovering = pointer.map { frame.contains($0) } ?? false
         let highlighted = hovering && isEnabled
+        let fullLabel = shortcut.map { "\(label) (\($0))" } ?? label
         Button(action: action) {
             Image(systemName: symbol)
                 .frame(width: size, height: size)
@@ -817,9 +910,9 @@ private struct IconButton: View {
                 .background(.white.opacity(filled ? (highlighted ? 0.16 : 0.1) : highlighted ? 0.1 : 0), in: .circle)
         }
         .buttonStyle(.pressable)
-        .onHover { hovering = $0 }
-        .accessibilityLabel(label)
-        .help(label)
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("island")) } action: { frame = $0 }
+        .accessibilityLabel(fullLabel)
+        .islandTip(label, shortcut: shortcut)
     }
 }
 
@@ -827,9 +920,11 @@ private struct Chip: View {
     let title: String
     var help: String? = nil
     let action: () -> Void
-    @State private var hovering = false
+    @Environment(\.islandPointer) private var pointer
+    @State private var frame = CGRect.zero
 
     var body: some View {
+        let hovering = pointer.map { frame.contains($0) } ?? false
         Button(action: action) {
             Text(title)
                 .font(.system(size: 12.5))
@@ -839,8 +934,128 @@ private struct Chip: View {
                 .background(.white.opacity(hovering ? 0.14 : 0.07), in: .capsule)
         }
         .buttonStyle(.pressable)
-        .onHover { hovering = $0 }
-        .help(help ?? title)
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("island")) } action: { frame = $0 }
+        .islandTip(help ?? title)
+    }
+}
+
+private struct IslandPointerKey: EnvironmentKey {
+    static let defaultValue: CGPoint? = nil
+}
+
+extension EnvironmentValues {
+    fileprivate var islandPointer: CGPoint? {
+        get { self[IslandPointerKey.self] }
+        set { self[IslandPointerKey.self] = newValue }
+    }
+}
+
+private struct IslandTipTarget: Equatable {
+    let text: String
+    let shortcut: String?
+    let frame: CGRect
+}
+
+private struct IslandTipKey: PreferenceKey {
+    static let defaultValue: [IslandTipTarget] = []
+    static func reduce(value: inout [IslandTipTarget], nextValue: () -> [IslandTipTarget]) {
+        value.append(contentsOf: nextValue())
+    }
+}
+
+@Observable
+private final class IslandTooltip {
+    struct Item: Equatable {
+        let text: String
+        let shortcut: String?
+        let anchorX: CGFloat
+    }
+
+    private(set) var current: Item?
+    private var pendingText: String?
+    private var showTask: Task<Void, Never>?
+    private var hideTask: Task<Void, Never>?
+
+    func show(_ text: String, shortcut: String?, anchorX: CGFloat) {
+        hideTask?.cancel()
+        let item = Item(text: text, shortcut: shortcut, anchorX: anchorX)
+        if current != nil {
+            showTask?.cancel()
+            pendingText = nil
+            if current != item {
+                withAnimation(.easeOut(duration: 0.12)) { current = item }
+            }
+            return
+        }
+        if pendingText == text { return }
+        showTask?.cancel()
+        pendingText = text
+        showTask = Task {
+            try? await Task.sleep(for: .milliseconds(150))
+            guard !Task.isCancelled else { return }
+            pendingText = nil
+            withAnimation(.easeOut(duration: 0.14)) { current = item }
+        }
+    }
+
+    func hide() {
+        showTask?.cancel()
+        pendingText = nil
+        guard current != nil else { return }
+        hideTask?.cancel()
+        hideTask = Task {
+            try? await Task.sleep(for: .milliseconds(45))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.12)) { current = nil }
+        }
+    }
+
+    func clear() {
+        showTask?.cancel()
+        hideTask?.cancel()
+        pendingText = nil
+        current = nil
+    }
+}
+
+private struct TooltipPill: View {
+    let text: String
+    let shortcut: String?
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text(text)
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(.white.opacity(0.92))
+            if let shortcut, !shortcut.isEmpty {
+                Text(shortcut)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.55))
+            }
+        }
+        .fixedSize()
+        .padding(.horizontal, 10)
+        .frame(height: 24)
+        .background {
+            Capsule().fill(.ultraThinMaterial)
+            Capsule().fill(Color(red: 0.055, green: 0.055, blue: 0.063).opacity(0.92))
+        }
+        .overlay { Capsule().strokeBorder(.white.opacity(0.12)) }
+        .shadow(color: .black.opacity(0.35), radius: 8, y: 4)
+    }
+}
+
+extension View {
+    fileprivate func islandTip(_ text: String, shortcut: String? = nil) -> some View {
+        background {
+            GeometryReader { proxy in
+                Color.clear.preference(
+                    key: IslandTipKey.self,
+                    value: [IslandTipTarget(text: text, shortcut: shortcut, frame: proxy.frame(in: .named("island")))]
+                )
+            }
+        }
+        .help(shortcut.map { "\(text) (\($0))" } ?? text)
     }
 }
 

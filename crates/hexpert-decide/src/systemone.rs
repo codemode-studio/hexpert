@@ -1,6 +1,6 @@
 use crate::json::{Value, obj, parse};
-use crate::rules::normalize;
-use crate::types::{Action, AppInfo, DecideRequest};
+use crate::rules::{is_interactive_role, normalize};
+use crate::types::{Action, AppInfo, ControlInfo, DecideRequest, PickControlRequest};
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -142,6 +142,22 @@ impl SystemOneEngine {
         let parsed = parse(&response_text).ok()?;
         interpret_response(&parsed, req, &selected)
     }
+
+    /// Evaluates ambiguous or semantically phrased control targets via `/v1/systemone`.
+    pub fn pick_control(&mut self, req: &PickControlRequest) -> Option<(i64, String, f64)> {
+        if !self.is_ready() || req.controls.is_empty() {
+            return None;
+        }
+        let selected = select_candidate_controls(req, 16);
+        if selected.is_empty() {
+            return None;
+        }
+        let payload = build_control_payload(req, &selected);
+        let body = payload.encode();
+        let response_text = http_post_json(self.port, "/v1/systemone", &self.token, &body).ok()?;
+        let parsed = parse(&response_text).ok()?;
+        interpret_control_response(&parsed, req, &selected)
+    }
 }
 
 impl Drop for SystemOneEngine {
@@ -201,21 +217,64 @@ pub fn build_payload(req: &DecideRequest, selected: &[usize]) -> Value {
         Value::String("No matching application named".into()),
     );
 
-    let route_criteria = obj([
-        ("open_app", Value::String("Launch or switch to a named application.".into())),
-        ("quit_app", Value::String("Quit, close, stop or terminate a running application, including in the background.".into())),
-        ("start_recording", Value::String("Begin recording a meeting or call now.".into())),
-        ("stop_recording", Value::String("End an active meeting recording now.".into())),
-        ("delegate", Value::String("Any question, multi-step task, message, file search, email, coding or ambiguous request for the full AI agent.".into())),
-        ("ignore", Value::String("Negation, cancellation, reported speech or already completed action.".into())),
-    ]);
+    let mut route_map = BTreeMap::new();
+    route_map.insert(
+        "open_app".into(),
+        Value::String("Just launch or focus a named application without clicking inside it.".into()),
+    );
+    route_map.insert(
+        "quit_app".into(),
+        Value::String("Quit, close, stop or terminate a running or background application.".into()),
+    );
+    if req.computer_use_allowed {
+        route_map.insert(
+            "ui_action".into(),
+            Value::String("Click, hit, press, submit, select or open a specific button, thread, tab or UI control inside the focused app or a named app.".into()),
+        );
+        route_map.insert(
+            "scroll_down".into(),
+            Value::String("Scroll down in the focused window or a named app.".into()),
+        );
+        route_map.insert(
+            "scroll_up".into(),
+            Value::String("Scroll up in the focused window or a named app.".into()),
+        );
+    }
+    route_map.insert(
+        "start_recording".into(),
+        Value::String("Begin recording a meeting or call now.".into()),
+    );
+    route_map.insert(
+        "stop_recording".into(),
+        Value::String("End an active meeting recording now.".into()),
+    );
+    route_map.insert(
+        "delegate".into(),
+        Value::String("Write or compose text, answer a question, search files, code, or any multi-step task for the AI agent.".into()),
+    );
+    route_map.insert(
+        "ignore".into(),
+        Value::String("Negation, cancellation, reported speech or already completed action.".into()),
+    );
+    let route_criteria = Value::Object(route_map);
 
+    let focused_line = match &req.focused_app {
+        Some(name) if req.computer_use_allowed => format!("\nFocused app: {name} (UI clicks allowed)"),
+        Some(name) => format!("\nFocused app: {name}"),
+        None => String::new(),
+    };
     let state = format!(
-        "Voice transcript: {}\nMeetings enabled: {}\nRecording active: {}",
+        "Voice transcript: {}{focused_line}\nMeetings enabled: {}\nRecording active: {}",
         req.text,
         if req.meetings_enabled { "yes" } else { "no" },
         if req.recording_active { "yes" } else { "no" }
     );
+
+    let route_instructions = if req.computer_use_allowed {
+        "Choose the single route that matches the speaker's final intent. Pick ui_action when the speaker wants to click, press, hit, submit, select or switch to a visible button, thread, tab or control in the focused app or a named app. Pick delegate whenever the speaker asks to write/compose text, answer a question, search, code, or do a multi-step task."
+    } else {
+        "Choose the single route that matches the speaker's final intent. Use delegate whenever unsure or when the request asks to do something inside an app."
+    };
 
     obj([
         ("state", Value::String(state)),
@@ -226,10 +285,7 @@ pub fn build_payload(req: &DecideRequest, selected: &[usize]) -> Value {
                     "route",
                     obj([
                         ("type", Value::String("choice".into())),
-                        (
-                            "instructions",
-                            Value::String("Choose the single route that matches the speaker's final intent. Use delegate whenever unsure or when the request asks to do something inside an app.".into()),
-                        ),
+                        ("instructions", Value::String(route_instructions.into())),
                         ("criteria", route_criteria),
                     ]),
                 ),
@@ -239,7 +295,7 @@ pub fn build_payload(req: &DecideRequest, selected: &[usize]) -> Value {
                         ("type", Value::String("choice".into())),
                         (
                             "instructions",
-                            Value::String("Which application did the speaker name? Allow phonetic spelling. Pick none if no single app was named.".into()),
+                            Value::String("Which application did the speaker explicitly name (even if it is already focused)? Allow phonetic spelling. Pick none if no app was named.".into()),
                         ),
                         ("criteria", Value::Object(app_criteria)),
                     ]),
@@ -262,6 +318,51 @@ pub fn interpret_response(resp: &Value, req: &DecideRequest, selected: &[usize])
         "ignore" => Some((Action::Ignore, route_prob)),
         "start_recording" if req.meetings_enabled => Some((Action::StartRecording, route_prob)),
         "stop_recording" if req.meetings_enabled => Some((Action::StopRecording, route_prob)),
+        "ui_action" if req.computer_use_allowed => {
+            if let Some((app_key, app_prob)) = answers.get("app").and_then(top_choice) {
+                if app_prob >= MIN_CONFIDENCE && app_key != "none" {
+                    if let Some(app) = app_key
+                        .strip_prefix("app_")
+                        .and_then(|s| s.parse::<usize>().ok())
+                        .and_then(|slot| selected.get(slot))
+                        .and_then(|&idx| req.apps.get(idx))
+                    {
+                        return Some((
+                            Action::OpenInApp {
+                                app_id: app.id.clone(),
+                                app_name: app.name.clone(),
+                                target: req.text.clone(),
+                            },
+                            route_prob.min(app_prob),
+                        ));
+                    }
+                }
+            }
+            Some((
+                Action::ClickControl {
+                    target: req.text.clone(),
+                },
+                route_prob,
+            ))
+        }
+        "scroll_down" | "scroll_up" if req.computer_use_allowed => {
+            let direction = if route_label == "scroll_up" { "up" } else { "down" }.to_string();
+            let app = answers
+                .get("app")
+                .and_then(top_choice)
+                .filter(|(k, p)| *p >= MIN_CONFIDENCE && k != "none")
+                .and_then(|(k, _)| k.strip_prefix("app_").and_then(|s| s.parse::<usize>().ok()))
+                .and_then(|slot| selected.get(slot))
+                .and_then(|&idx| req.apps.get(idx));
+            Some((
+                Action::ScrollWindow {
+                    app_id: app.map(|a| a.id.clone()),
+                    app_name: app.map(|a| a.name.clone()),
+                    direction,
+                },
+                route_prob,
+            ))
+        }
         "open_app" | "quit_app" => {
             let (app_key, app_prob) = top_choice(answers.get("app")?)?;
             if app_prob < MIN_CONFIDENCE || app_key == "none" {
@@ -294,6 +395,94 @@ pub fn interpret_response(resp: &Value, req: &DecideRequest, selected: &[usize])
         }
         _ => Some((Action::Delegate, route_prob)),
     }
+}
+
+pub fn select_candidate_controls(req: &PickControlRequest, limit: usize) -> Vec<usize> {
+    const STOP: &[&str] = &[
+        "the", "to", "in", "on", "at", "for", "of", "and", "or", "a", "an", "this", "that", "open",
+        "hit", "click", "press", "tap", "push", "select", "go", "switch", "jump", "thread", "button",
+        "tab", "window", "no", "na", "em", "de", "da", "do", "pra", "pro", "para", "o", "os", "as",
+        "uma", "um", "ver", "botao", "abre", "vai", "clica",
+    ];
+    let query_norm = normalize(&req.query);
+    let query_words: Vec<&str> = query_norm
+        .split_whitespace()
+        .filter(|w| w.len() >= 2 && !STOP.contains(w))
+        .collect();
+
+    let mut ranked: Vec<(u8, usize)> = req
+        .controls
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| c.role != "AXWindow" && c.role != "AXMenuBar" && !c.label.trim().is_empty())
+        .map(|(idx, c)| {
+            let label_norm = normalize(&c.label);
+            let word_match = query_words.iter().any(|qw| label_norm.contains(qw));
+            let interactive = is_interactive_role(&c.role);
+            let tier = match (interactive, word_match) {
+                (true, true) => 0,
+                (true, false) => 1,
+                (false, true) => 2,
+                (false, false) => 3,
+            };
+            (tier, idx)
+        })
+        .collect();
+    ranked.sort_by_key(|&(tier, idx)| (tier, idx));
+    ranked.into_iter().take(limit).map(|(_, idx)| idx).collect()
+}
+
+pub fn build_control_payload(req: &PickControlRequest, selected: &[usize]) -> Value {
+    let mut criteria = BTreeMap::new();
+    for (slot, &ctrl_idx) in selected.iter().enumerate() {
+        let ctrl: &ControlInfo = &req.controls[ctrl_idx];
+        criteria.insert(format!("ctrl_{slot}"), Value::String(ctrl.label.clone()));
+    }
+    criteria.insert("none".into(), Value::String("None".into()));
+
+    obj([
+        ("state", Value::String(format!("Command: {}", req.query))),
+        (
+            "questions",
+            obj([(
+                "control",
+                obj([
+                    ("type", Value::String("choice".into())),
+                    (
+                        "instructions",
+                        Value::String("Select the UI control that best matches the user's command. Choose None only if no control is relevant.".into()),
+                    ),
+                    ("criteria", Value::Object(criteria)),
+                ]),
+            )]),
+        ),
+    ])
+}
+
+pub fn interpret_control_response(
+    resp: &Value,
+    req: &PickControlRequest,
+    selected: &[usize],
+) -> Option<(i64, String, f64)> {
+    let answers = resp.get("answers")?;
+    let control = answers.get("control")?;
+    let (key, prob) = top_choice(control)?;
+    if key == "none" {
+        return None;
+    }
+    let none_prob = control
+        .get("probabilities")
+        .and_then(|p| p.get("none"))
+        .and_then(Value::as_f64)
+        .unwrap_or(0.0);
+    // Every click still goes through 1-click island approval, so accept clear winners over `none`.
+    if prob < 0.42 || prob < none_prob + 0.08 {
+        return None;
+    }
+    let slot: usize = key.strip_prefix("ctrl_")?.parse().ok()?;
+    let &ctrl_idx = selected.get(slot)?;
+    let ctrl = req.controls.get(ctrl_idx)?;
+    Some((ctrl.index, ctrl.label.clone(), prob))
 }
 
 fn top_choice(answer: &Value) -> Option<(String, f64)> {

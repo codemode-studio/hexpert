@@ -119,6 +119,7 @@ public struct SettingsMCP: MCPStdioServer {
                         "dictationKey": shortcut("Dictate locally into the focused field or copy to the clipboard."),
                         "overlayKey": shortcut("Show or hide the overlay."),
                         "suggestKey": shortcut("Suggest something to say during a meeting."),
+                        "recordKey": shortcut("Start or stop recording a meeting."),
                         "talkMode": [
                             "type": "string", "enum": .array(TalkMode.allCases.map { .string($0.rawValue) }),
                             "description": "Both speech shortcuts use hold while the key is down, or toggle to press once to start and again to stop.",
@@ -195,7 +196,7 @@ public struct SettingsMCP: MCPStdioServer {
         case .updateSettings:
             guard case .object(let changes) = arguments else { throw ToolError("Pass the settings to change as an object.") }
             for (key, value) in changes { try Self.set(key, to: value, in: &config) }
-            let shortcuts = [config.talkKey, config.dictationKey, config.overlayKey, config.suggestKey]
+            let shortcuts = [config.talkKey, config.dictationKey, config.overlayKey, config.suggestKey, config.recordKey]
             guard Set(shortcuts).count == shortcuts.count else {
                 throw ToolError("Choose different shortcuts for each action.")
             }
@@ -280,7 +281,7 @@ public struct SettingsMCP: MCPStdioServer {
         case "computerUse": try config.computerUse.update(value)
         case "speechModel": config.speechModel = try text()
         case "speechLanguage": config.speechLanguage = try text()
-        case "talkKey", "dictationKey", "overlayKey", "suggestKey":
+        case "talkKey", "dictationKey", "overlayKey", "suggestKey", "recordKey":
             guard let shortcut = try? JSONDecoder().decode(TalkKey.self, from: value.encoded()) else {
                 throw ToolError("\(key) needs a valid key or Modifiers with at least one modifier.")
             }
@@ -289,7 +290,8 @@ public struct SettingsMCP: MCPStdioServer {
             case "talkKey": config.talkKey = shortcut
             case "dictationKey": config.dictationKey = shortcut
             case "overlayKey": config.overlayKey = shortcut
-            default: config.suggestKey = shortcut
+            case "suggestKey": config.suggestKey = shortcut
+            default: config.recordKey = shortcut
             }
         case "talkMode":
             guard let mode = value.stringValue.flatMap(TalkMode.init(rawValue:)) else {
@@ -367,6 +369,7 @@ public struct SettingsMCP: MCPStdioServer {
             "dictationKey": config.dictationKey.json,
             "overlayKey": config.overlayKey.json,
             "suggestKey": config.suggestKey.json,
+            "recordKey": config.recordKey.json,
             "talkMode": .string(config.talkMode.rawValue),
             "microphone": config.microphone.map(JSONValue.string) ?? .null,
             "meetingsEnabled": .bool(config.meetingsEnabled),

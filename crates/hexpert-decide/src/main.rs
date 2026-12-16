@@ -5,7 +5,7 @@ mod types;
 
 use crate::json::{Value, obj, parse};
 use crate::systemone::SystemOneEngine;
-use crate::types::{Action, DecideRequest, Decision};
+use crate::types::{Action, DecideRequest, Decision, PickControlDecision, PickControlRequest};
 use std::io::{self, BufRead, Write};
 use std::time::Instant;
 
@@ -66,6 +66,17 @@ fn handle_line(line: &str, engine: &mut SystemOneEngine) -> Value {
             let decision = run_decide(&decide_req, engine);
             ok_reply(id, decision.to_json())
         }
+        "pick_control" => {
+            let Some(params) = params else {
+                return error_reply(id, -32602, "missing params");
+            };
+            let pick_req = match PickControlRequest::from_json(params) {
+                Ok(r) => r,
+                Err(err) => return error_reply(id, -32602, &err),
+            };
+            let decision = run_pick_control(&pick_req, engine);
+            ok_reply(id, decision.to_json())
+        }
         other => error_reply(id, -32601, &format!("unknown method {other}")),
     }
 }
@@ -100,6 +111,35 @@ fn run_decide(req: &DecideRequest, engine: &mut SystemOneEngine) -> Decision {
         action: Action::Delegate,
         source: "fallback",
         confidence: 1.0,
+        latency_ms: started.elapsed().as_secs_f64() * 1000.0,
+    }
+}
+
+fn run_pick_control(req: &PickControlRequest, engine: &mut SystemOneEngine) -> PickControlDecision {
+    let started = Instant::now();
+    if let Some((index, label, confidence)) = rules::pick_control(req) {
+        return PickControlDecision {
+            element_index: Some(index),
+            label: Some(label),
+            source: "rules",
+            confidence,
+            latency_ms: started.elapsed().as_secs_f64() * 1000.0,
+        };
+    }
+    if let Some((index, label, confidence)) = engine.pick_control(req) {
+        return PickControlDecision {
+            element_index: Some(index),
+            label: Some(label),
+            source: "systemone",
+            confidence,
+            latency_ms: started.elapsed().as_secs_f64() * 1000.0,
+        };
+    }
+    PickControlDecision {
+        element_index: None,
+        label: None,
+        source: "fallback",
+        confidence: 0.0,
         latency_ms: started.elapsed().as_secs_f64() * 1000.0,
     }
 }
@@ -147,8 +187,8 @@ mod tests {
                 background: false,
             },
             AppInfo {
-                id: "com.t3code.desktop".into(),
-                name: "T3 Code".into(),
+                id: "com.t3tools.t3code".into(),
+                name: "T3 Code (Nightly)".into(),
                 running: true,
                 background: false,
             },
@@ -171,6 +211,8 @@ mod tests {
         DecideRequest {
             text: text.into(),
             apps: sample_apps(),
+            focused_app: Some("T3 Code (Nightly)".into()),
+            computer_use_allowed: true,
             recording_active: false,
             meetings_enabled: true,
         }
@@ -220,8 +262,8 @@ mod tests {
         assert_eq!(
             rules::decide(&req("Abre o T três Code")),
             Some(Action::OpenApp {
-                app_id: "com.t3code.desktop".into(),
-                app_name: "T3 Code".into(),
+                app_id: "com.t3tools.t3code".into(),
+                app_name: "T3 Code (Nightly)".into(),
             })
         );
         assert_eq!(
@@ -298,6 +340,48 @@ mod tests {
         )
         .unwrap();
         assert_eq!(systemone::interpret_response(&bad, &r, &selected), None);
+
+        // Model-driven ui_action routes arbitrary natural phrasing to focused app or named app without hardcoded verbs.
+        let hit_send = req("Hit send to the open thread.");
+        let ui_focused = parse(
+            r#"{"answers":{"route":{"type":"choice","choice":"ui_action","probabilities":{"ui_action":0.96},"confidence":0.96},"app":{"type":"choice","choice":"none","probabilities":{"none":0.88},"confidence":0.88}}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            systemone::interpret_response(&ui_focused, &hit_send, &selected).map(|x| x.0),
+            Some(Action::ClickControl {
+                target: "Hit send to the open thread.".into(),
+            })
+        );
+
+        let pick_req = PickControlRequest {
+            query: "Hit send to the open thread.".into(),
+            controls: vec![
+                crate::types::ControlInfo { index: 5, label: "Send message".into(), role: "AXButton".into() },
+                crate::types::ControlInfo { index: 6, label: "Settings".into(), role: "AXButton".into() },
+            ],
+        };
+        let pick_resp = parse(
+            r#"{"answers":{"control":{"type":"choice","choice":"ctrl_0","probabilities":{"ctrl_0":0.93,"none":0.02},"confidence":0.93}}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            systemone::interpret_control_response(&pick_resp, &pick_req, &[0, 1]).map(|x| x.0),
+            Some(5)
+        );
+
+        let scroll_resp = parse(
+            r#"{"answers":{"route":{"type":"choice","choice":"scroll_down","probabilities":{"scroll_down":0.94},"confidence":0.94},"app":{"type":"choice","choice":"none","probabilities":{"none":0.91},"confidence":0.91}}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            systemone::interpret_response(&scroll_resp, &req("Scroll down a bit"), &selected).map(|x| x.0),
+            Some(Action::ScrollWindow {
+                app_id: None,
+                app_name: None,
+                direction: "down".into(),
+            })
+        );
     }
 
     #[test]
@@ -320,6 +404,8 @@ mod tests {
         let r = DecideRequest {
             text: "Hey pull up my music player Spotify".into(),
             apps,
+            focused_app: None,
+            computer_use_allowed: false,
             recording_active: false,
             meetings_enabled: true,
         };
@@ -354,5 +440,85 @@ mod tests {
             decide.get("result").and_then(|r| r.get("appName")).and_then(Value::as_str),
             Some("OpenCode")
         );
+    }
+
+    #[test]
+    fn routes_open_in_app_and_click_control_and_picks_interactive_elements() {
+        for phrase in [
+            "open t3 code in the Unblock thread",
+            "Go to the Unblock thread in T3 Code",
+            "Abre o T3 Code na thread Unblock",
+            "Vai pra thread Unblock no T3 Code",
+        ] {
+            assert_eq!(
+                rules::decide(&req(phrase)),
+                Some(Action::OpenInApp {
+                    app_id: "com.t3tools.t3code".into(),
+                    app_name: "T3 Code (Nightly)".into(),
+                    target: "unblock".into(),
+                }),
+                "failed for: {phrase}"
+            );
+        }
+
+        assert_eq!(
+            rules::decide(&req("Open Slack in #general")),
+            Some(Action::OpenInApp {
+                app_id: "com.tinyspeck.slackmacgap".into(),
+                app_name: "Slack".into(),
+                target: "general".into(),
+            })
+        );
+
+        assert_eq!(
+            rules::decide(&req("Click the Unblock thread")),
+            Some(Action::ClickControl {
+                target: "unblock".into(),
+            })
+        );
+
+        // Multi-step write tasks still delegate to the full ACP agent.
+        assert_eq!(rules::decide(&req("Open T3 Code in the Unblock thread and send hello")), None);
+        assert_eq!(rules::decide(&req("Open Slack in general and message Ana")), None);
+
+        // Prefer AXButton over AXStaticText, and tolerate ASR spacing ("on block" -> "Unblock").
+        let controls = vec![
+            crate::types::ControlInfo {
+                index: 0,
+                label: "T3 Code (Nightly)".into(),
+                role: "AXWindow".into(),
+            },
+            crate::types::ControlInfo {
+                index: 21,
+                label: "Unblock, Working, ade".into(),
+                role: "AXButton".into(),
+            },
+            crate::types::ControlInfo {
+                index: 26,
+                label: "Unblock".into(),
+                role: "AXStaticText".into(),
+            },
+        ];
+        let picked = rules::pick_control(&PickControlRequest {
+            query: "unblock".into(),
+            controls: controls.clone(),
+        });
+        assert_eq!(picked.as_ref().map(|p| p.0), Some(21));
+
+        let asr = rules::pick_control(&PickControlRequest {
+            query: "on block".into(),
+            controls,
+        });
+        assert_eq!(asr.as_ref().map(|p| p.0), Some(21));
+
+        // Ambiguous siblings tie cleanly and return None for Tier 1 / delegation.
+        let ambiguous = rules::pick_control(&PickControlRequest {
+            query: "unblock".into(),
+            controls: vec![
+                crate::types::ControlInfo { index: 10, label: "Unblock BE".into(), role: "AXButton".into() },
+                crate::types::ControlInfo { index: 11, label: "Unblock FE".into(), role: "AXButton".into() },
+            ],
+        });
+        assert_eq!(ambiguous, None);
     }
 }

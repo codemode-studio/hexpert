@@ -196,6 +196,9 @@ final class Coordinator {
         }
         refreshKnowledge()
         refreshStaleOptions()
+        if !config.setupComplete, ConfigFile.decisionModels.installed != nil {
+            decisionModelState = .ready
+        }
     }
 
     // MARK: - Provider options
@@ -552,7 +555,11 @@ final class Coordinator {
                     $0.llamaServerPath = server
                     $0.decisionModelPath = model
                 }
-                if !changed { syncDecisionEngine() }
+                if !config.setupComplete {
+                    decisionModelState = .ready
+                } else if !changed {
+                    syncDecisionEngine()
+                }
             } catch is CancellationError {
                 decisionModelState = .notInstalled
             } catch {
@@ -713,7 +720,8 @@ final class Coordinator {
     }
 
     private func focusedWindow() -> Task<ComputerWindow?, Never>? {
-        computer == nil ? nil : ComputerAccess.focused(in: config.computerUse.allowedApps)
+        guard config.computerUse.enabled, !config.computerUse.allowedApps.isEmpty else { return nil }
+        return ComputerAccess.focused(in: config.computerUse.allowedApps)
     }
 
     func askAssistant(_ text: String) {
@@ -726,12 +734,16 @@ final class Coordinator {
         if retrying == nil, config.localRouting, assistantRequest == nil, let decider {
             let started = ContinuousClock.now
             let apps = MacApps.list()
+            let focusedApp = NSWorkspace.shared.frontmostApplication?.localizedName
+            let computerUseAllowed = config.computerUse.enabled && config.computerUse.allowInteraction && !config.computerUse.allowedApps.isEmpty
             let recordingActive = recordingPhase == .recording
             let meetingsEnabled = config.meetingsEnabled
             Task {
                 let outcome = await decider.decide(
-                    text: text, apps: apps, recordingActive: recordingActive, meetingsEnabled: meetingsEnabled)
-                let handled = await handleLocalDecision(outcome, text: text, voice: voice, started: started)
+                    text: text, apps: apps, focusedApp: focusedApp, computerUseAllowed: computerUseAllowed,
+                    recordingActive: recordingActive, meetingsEnabled: meetingsEnabled)
+                let handled = await handleLocalDecision(
+                    outcome, text: text, focused: focused, voice: voice, started: started, decider: decider)
                 if !handled {
                     dispatchToAssistant(text, focused: focused, voice: voice, retrying: nil)
                 }
@@ -742,9 +754,10 @@ final class Coordinator {
     }
 
     private func handleLocalDecision(
-        _ outcome: DecisionResult, text: String, voice: HistoryEvent.Attempt.Speech?, started: ContinuousClock.Instant
+        _ outcome: DecisionResult, text: String, focused: Task<ComputerWindow?, Never>?,
+        voice: HistoryEvent.Attempt.Speech?, started: ContinuousClock.Instant, decider: DecisionEngine
     ) async -> Bool {
-        func showLocal(_ answer: Answer, reply: String) {
+        func showLocal(_ answer: Answer, reply: String, source: String = outcome.source) {
             let latency = ContinuousClock.now - started
             var card = Card(meeting: assistantLog(), request: .task(text), answers: ["local": answer], voice: voice)
             card.arrived = ["local"]
@@ -755,7 +768,7 @@ final class Coordinator {
             let outcomeKind: HistoryEvent.Attempt.Outcome = if case .failed = answer { .failed } else { .answered }
             let errText: String? = if case .failed(let msg) = answer { msg } else { nil }
             record(.attempt(.init(
-                request: card.id, agent: "local", options: ["source": outcome.source], prompt: text,
+                request: card.id, agent: "local", options: ["source": source], prompt: text,
                 outcome: outcomeKind, text: reply, error: errText, firstWords: latency, duration: latency, speech: voice)),
                 meeting: card.meeting)
         }
@@ -773,6 +786,107 @@ final class Coordinator {
                 showLocal(.failed(error.localizedDescription), reply: "")
             }
             return true
+        case .openInApp(let id, let name, let target):
+            guard config.computerUse.enabled, config.computerUse.allowInteraction,
+                config.computerUse.allowedApps.contains(id), ComputerUseSettings.canAdd(id)
+            else { return false }
+            do {
+                try await MacApps.open(bundleID: id)
+                var window: ComputerWindow?
+                for attempt in 0..<4 {
+                    let list = try await ComputerAccess.windows(in: [id], screenshot: false)
+                    if let first = list.first {
+                        window = first
+                        break
+                    }
+                    if attempt < 3 { try? await Task.sleep(for: .milliseconds(150)) }
+                }
+                guard let window else { return false }
+                let clickOutcome = try await LocalComputerAction.click(
+                    window: window, query: target, settings: config.computerUse, hideFromSharing: config.hideFromSharing,
+                    executable: ComputerAccess.helper,
+                    pick: { q, controls in await decider.pickControl(query: q, controls: controls) },
+                    windows: { try await ComputerAccess.windows(in: [id], screenshot: false) },
+                    approve: { [weak self] request in await self?.requestApproval(request, fromAssistant: false) ?? false },
+                    inputActive: { [weak self] active in self?.control.watchPointer(active) })
+                switch clickOutcome {
+                case .clicked(let label, _, let source):
+                    let reply = "Opened \(name) → \(label)."
+                    showLocal(.done(reply), reply: reply, source: source)
+                    return true
+                case .declined:
+                    return true
+                case .notAllowed, .noMatch:
+                    return false
+                }
+            } catch {
+                logger.error("Local navigation in \(name, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
+                return false
+            }
+        case .clickControl(let target):
+            guard config.computerUse.enabled, config.computerUse.allowInteraction else { return false }
+            let window: ComputerWindow?
+            if let captured = await focused?.value {
+                window = captured
+            } else {
+                window = await ComputerAccess.focused(in: config.computerUse.allowedApps)?.value
+            }
+            guard let window else { return false }
+            do {
+                let clickOutcome = try await LocalComputerAction.click(
+                    window: window, query: target, settings: config.computerUse, hideFromSharing: config.hideFromSharing,
+                    executable: ComputerAccess.helper,
+                    pick: { q, controls in await decider.pickControl(query: q, controls: controls) },
+                    windows: { try await ComputerAccess.windows(in: [window.bundleID], screenshot: false) },
+                    approve: { [weak self] request in await self?.requestApproval(request, fromAssistant: false) ?? false },
+                    inputActive: { [weak self] active in self?.control.watchPointer(active) })
+                switch clickOutcome {
+                case .clicked(let label, let windowName, let source):
+                    let reply = "Clicked “\(label)” in \(windowName)."
+                    showLocal(.done(reply), reply: reply, source: source)
+                    return true
+                case .declined:
+                    return true
+                case .notAllowed, .noMatch:
+                    return false
+                }
+            } catch {
+                logger.error("Local click failed: \(error.localizedDescription, privacy: .public)")
+                return false
+            }
+        case .scrollWindow(let appID, let appName, let direction):
+            guard config.computerUse.enabled, config.computerUse.allowInteraction else { return false }
+            do {
+                let window: ComputerWindow?
+                if let appID, config.computerUse.allowedApps.contains(appID), ComputerUseSettings.canAdd(appID) {
+                    try await MacApps.open(bundleID: appID)
+                    window = try await ComputerAccess.windows(in: [appID], screenshot: false).first
+                } else if let captured = await focused?.value {
+                    window = captured
+                } else {
+                    window = await ComputerAccess.focused(in: config.computerUse.allowedApps)?.value
+                }
+                guard let window else { return false }
+                let scrollOutcome = try await LocalComputerAction.scroll(
+                    window: window, direction: direction, settings: config.computerUse, hideFromSharing: config.hideFromSharing,
+                    executable: ComputerAccess.helper,
+                    windows: { try await ComputerAccess.windows(in: [window.bundleID], screenshot: false) },
+                    approve: { [weak self] request in await self?.requestApproval(request, fromAssistant: false) ?? false },
+                    inputActive: { [weak self] active in self?.control.watchPointer(active) })
+                switch scrollOutcome {
+                case .clicked(_, let windowName, let source):
+                    let reply = "Scrolled \(direction) in \(appName ?? windowName)."
+                    showLocal(.done(reply), reply: reply, source: source)
+                    return true
+                case .declined:
+                    return true
+                case .notAllowed, .noMatch:
+                    return false
+                }
+            } catch {
+                logger.error("Local scroll failed: \(error.localizedDescription, privacy: .public)")
+                return false
+            }
         case .quitApp(let id, let name, let force):
             let request = ApprovalRequest(
                 summary: "Stop \(name) from running?", verb: "Stop", requestID: UUID().uuidString)

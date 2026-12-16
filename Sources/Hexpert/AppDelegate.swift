@@ -14,6 +14,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let dictation: TalkKey
         let overlay: TalkKey
         let suggest: TalkKey
+        let record: TalkKey
         let meetingsEnabled: Bool
     }
 
@@ -136,7 +137,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if coordinator.config.meetingsEnabled, coordinator.config.setupComplete {
             menu.addItem(.separator())
             if coordinator.meeting == nil || coordinator.recordingPhase != .idle {
-                menu.addItem(withTitle: coordinator.recordingPhase.action, action: coordinator.canToggleRecording ? #selector(toggleRecording) : nil, keyEquivalent: "")
+                let record = menu.addItem(withTitle: coordinator.recordingPhase.action, action: coordinator.canToggleRecording ? #selector(toggleRecording) : nil, keyEquivalent: "")
+                applyShortcut(coordinator.config.recordKey, to: record)
             }
             if coordinator.meeting != nil, coordinator.recordingPhase != .finishing {
                 let suggest = menu.addItem(withTitle: "Suggest Now", action: #selector(suggestNow), keyEquivalent: "")
@@ -214,7 +216,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let config = coordinator.config
         let state = ShortcutState(
             talk: config.talkKey, dictation: config.dictationKey, overlay: config.overlayKey,
-            suggest: config.suggestKey, meetingsEnabled: config.meetingsEnabled)
+            suggest: config.suggestKey, record: config.recordKey, meetingsEnabled: config.meetingsEnabled)
         guard state != shortcutState else { return }
         shortcutState = state
         hotKeys.removeAll()
@@ -224,6 +226,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         register(state.overlay, mode: { .toggle }, press: { [weak self] in self?.toggleOverlay() }, release: {}, cancel: {}, toggle: { [weak self] in self?.toggleOverlay() })
         if state.meetingsEnabled {
             register(state.suggest, mode: { .toggle }, press: { [coordinator] in coordinator.ask(.suggest) }, release: {}, cancel: {}, toggle: { [coordinator] in coordinator.ask(.suggest) })
+            let recordToggle = { [coordinator] in if coordinator.canToggleRecording { coordinator.toggleRecording() } }
+            register(state.record, mode: { .toggle }, press: recordToggle, release: {}, cancel: {}, toggle: recordToggle)
         }
         for action in SpeechAction.allCases {
             let key = config[keyPath: action.shortcut]
@@ -304,11 +308,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let window = NSWindow()
         window.sharingType = coordinator.config.hideFromSharing ? .none : .readOnly
         window.contentViewController = NSHostingController(rootView: SetupView(coordinator: coordinator) { [weak self] in self?.finishSetup() })
-        window.styleMask = [.titled, .closable, .fullSizeContentView]
+        window.styleMask = [.titled, .closable, .resizable, .fullSizeContentView]
         window.titlebarAppearsTransparent = true
         window.title = "Set Up Hexpert"
         window.titleVisibility = .hidden
-        window.setContentSize(NSSize(width: 560, height: 450))
+        window.setContentSize(NSSize(width: 620, height: 660))
+        window.contentMinSize = NSSize(width: 540, height: 520)
         window.isReleasedWhenClosed = false
         window.center()
         setupWindow = window

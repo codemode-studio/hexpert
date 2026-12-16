@@ -1,14 +1,14 @@
 # Hexpert
 
-Hexpert is a Mac assistant that lives in the menu bar. People can speak or type requests to their chosen Agent Client Protocol (ACP) provider, work with Mac apps and dictate directly into a text field. Meetings are optional. Hexpert records and transcribes calls itself and shows suggestions from multiple providers in the floating island. It bundles the [Hex](https://anoma.ly/hex/) speech engine. The separate Hex app is optional.
+Hexpert is a private, local-first desktop assistant that lets people navigate their computer and get things done as they speak. Speech recognition, local dictation, and fast desktop routing run on-device via the bundled [Hex](https://anoma.ly/hex/) speech engine and a shared cross-platform Rust decision core (`crates/hexpert-decide` + Liquid AI `d1-2B` over local `llama-server`). Complex, creative, or multi-step requests escalate to the user's own Agent Client Protocol (ACP) providers (Claude, Codex, Gemini, etc.). Meetings are optional.
 
-Hexpert uses AppKit and SwiftUI, builds with SwiftPM and runs on macOS 26 or later on Apple silicon.
+The architecture is a shared Rust core (`crates/`) paired with thin native UI shells: AppKit and SwiftUI built with SwiftPM for macOS 26 or later on Apple silicon today, with Linux/Wayland planned on the same Rust core (Windows is not a current target).
 
 ## Non-negotiables
 
-1. **Keep the assistant ready.** Hexpert primes the selected provider before a request. Dictation stays local and independent of assistant activity. When a meeting starts, Hexpert primes every enabled provider in parallel. Answers stream into the island as they arrive. Each card shows the time to first words. Don't add a step between a detected question and the prompts.
-2. **Invisible on the call.** The panel is a non-activating panel, so it never takes focus from the call app, and with Hide from screen sharing on (the default) it sets `sharingType = .none`, which keeps it out of screen shares and recordings where macOS honors that setting. Apple calls it a legacy setting that newer capture APIs may ignore, so don't promise more than that. A change that makes the panel take focus, or drops `sharingType = .none` from a window, is a bug.
-3. **The user's accounts and data stay theirs.** Agents use the user's own logins. Keep the API key filtering in `ShellEnvironment.forAgents()`. Store settings, notes and history on this Mac. The assistant and meeting providers receive the profile and enabled knowledge when their sessions start. Keep Computer Use opt-in and limited to allowed apps, with approval for each screenshot and interaction. Updates install only when they're signed by the same Developer ID team (`CodeSignatureVerifier`).
+1. **Local-first and fast.** Speech, dictation, and everyday desktop control run on-device before waking a cloud provider: Tier 0 rules decide in `< 1 ms` and local `d1-2B` (`/v1/systemone`) in `~250 ms`. Prefer exposing clean capabilities and live context to the decision model over hardcoding brittle verb lists. Prime the selected ACP provider ahead of time (and all enabled providers in parallel when a meeting starts) so escalated answers stream with visible time-to-first-words. Keep dictation local and independent of assistant activity.
+2. **Invisible when hidden, interruptible when driving.** The island is a non-activating panel so it never takes focus, and with Hide from screen sharing on (default) every window sets `sharingType = .none` (a legacy macOS setting newer capture APIs may ignore—don't promise more). Dropping `sharingType = .none` or making the panel steal focus is a bug. Whenever Hexpert drives the desktop—whether supervised or autonomous—moving the mouse (`AssistantControl.watchPointer`) or pressing `Esc` twice stops it immediately, and password fields plus protected security apps (`ComputerUseSettings.canAdd`) are always off-limits.
+3. **Private by design: accounts and data stay local.** Audio, dictation, local models, settings, notes, transcripts, and history stay on this Mac with zero telemetry. ACP providers use the user's own sign-ins; keep API key stripping in `ShellEnvironment.forAgents()`. Computer Use is opt-in during onboarding or Settings and supports both Supervised mode (per-app allowlist + per-action approval) and Autonomous / Full Desktop mode (all non-protected apps with live cursor/HUD and instant takeover). Updates install only when signed by the same Developer ID team (`CodeSignatureVerifier`).
 
 ## How we build
 
@@ -20,78 +20,79 @@ Treat these as defaults. When one gets in the way of the task, say which and why
 
 - **you** means the agent reading this file.
 - **user** means the person using Hexpert.
-- **agent** means a coding agent that sets Hexpert up through `Hexpert mcp`. Depending on context, that may include you.
-- **provider** means an ACP agent that answers questions, like Claude or Codex: an `AgentSpec` in the config, run by `AgentSession`.
-- **assistant** means the provider session for spoken and typed assistant requests. It has its own tools, approvals and history.
+- **agent** means a coding agent that configures Hexpert through `Hexpert mcp`. Depending on context, that may include you.
+- **decision engine** means the bundled Rust stdio helper (`crates/hexpert-decide`, driven by `DecisionEngine`) that routes requests locally before calling a cloud provider.
+- **decision model** means the optional on-device System One GGUF (`d1-2B`, installed via `DecisionModelStore` and served over loopback `/v1/systemone` by `llama-server`).
+- **provider** means an ACP agent like Claude or Codex: an `AgentSpec` in config, run by `AgentSession`.
+- **assistant** means the active provider session for escalated spoken and typed requests, with its own tools, approvals, and history.
+- **autonomy mode** means the Computer Use execution policy in `ComputerUseSettings` (Supervised vs Autonomous / Full Desktop).
 - **meeting** means a recording in Hexpert, or a call followed through the separate Hex app when enabled. Both produce a rolling transcript.
 - **Them** and **You** are transcript speakers: system audio is everyone else, the microphone is the user.
-- **primer** means the first prompt of a provider session. It includes the profile, instructions and knowledge.
-- **request** means a question or task sent to the assistant, or a meeting question sent to all enabled providers. Each provider's reply to it is an **attempt**.
-- **card** means one request and its answers in the overlay. The arrows step through a meeting's cards.
-- **preset** means a built-in set of instructions, like Engineering Interview (`InstructionPreset`).
-- **knowledge** means the files and folders whose text goes into the primer (`KnowledgeSource`).
+- **primer** means the first prompt of a provider session (profile, instructions, and enabled knowledge).
+- **request** means a spoken or typed command sent to the local router/assistant, or a meeting question sent to enabled providers. Each reply is an **attempt**.
+- **card** means one request and its answers in the island.
+- **preset** means a built-in set of meeting instructions (`InstructionPreset`).
+- **knowledge** means files and folders included in the primer (`KnowledgeSource`).
 
 ## Sharp edges
 
-1. **Killing by pattern.** Never `pkill`, `killall` or kill a PID found by name. The user's installed Hexpert at `/Applications/Hexpert.app` is usually running, with the same name and bundle id `dev.donnes.hexpert`, and it starts their agents. Start your build with `&`, keep `$!`, and stop only that PID.
-2. **Writing the live state.** Every build reads and writes the user's real files: `~/.config/hexpert/config.json` (which the running app reloads within seconds), `notes/` beside it, `~/Library/Application Support/Hexpert/history/`, `~/Library/Logs/Hexpert/` and `~/Library/Caches/Hexpert/`. Run dev builds with `CFFIXED_USER_HOME=<scratch folder>`, which moves all of them, and Hex's meetings folder, into that folder. Never add sample files to the real history or edit the real config to test.
-3. **Starting a real meeting.** Recording in Hexpert or following a recording in Hex can start the user's agents on their subscriptions and write the call to History. Ask before recording. To see the overlay with answers, use a fake provider or a simulated meeting (see Verifying).
-4. **Taking the user's screen.** Posting mouse or keyboard events moves the user's real cursor and types into whatever they're using. Drive the app with `cua-driver` instead, and capture a window with `screencapture -l <window id>`, never the full screen, which shows the user's other work. Settings and Set Up Hexpert activate the app and take keyboard focus, so ask before opening them while the user works.
-5. **Publishing a release.** `gh workflow run release.yml` signs, notarizes and publishes a version that every signed installed copy offers to install at its next daily update check. Run it only when asked. `scripts/release <version>` builds the same disk image locally, signed ad hoc, and publishes nothing.
+1. **Killing by pattern.** Never `pkill`, `killall`, or kill a PID found by name. The user's installed `/Applications/Hexpert.app` (`dev.donnes.hexpert`) is usually running with its own agents and `llama-server`. Start dev builds with `&`, keep `$!`, and stop only that PID.
+2. **Writing the live state.** Every build reads and writes `~/.config/hexpert/config.json` (auto-reloaded by the running app), `notes/`, `~/Library/Application Support/Hexpert/{history,meetings,engine,decision,providers}/`, `~/Library/Logs/Hexpert/`, and `~/Library/Caches/Hexpert/`. Run dev builds with `CFFIXED_USER_HOME=<scratch folder>` so all state stays isolated. Never edit real config or history to test.
+3. **Starting a real meeting.** Recording in Hexpert or following Hex can start the user's cloud providers on their quota and write to History. Ask before recording; use a fake provider or simulated meeting instead.
+4. **Taking the user's screen.** Posting real mouse or keyboard events moves the user's cursor and types into their work. Drive dev builds with `cua-driver` or read-only Accessibility queries, and capture windows with `screencapture -l <window id>`, never full-screen captures. Settings and Set Up Hexpert activate the app and take focus, so ask before opening them while the user works.
+5. **Publishing a release.** `gh workflow run release.yml` signs, notarizes, and publishes an update to every installed copy. Run it only when asked. Use `scripts/release <version>` for local ad-hoc DMG builds.
 
 ## Done means everywhere
 
 A change usually breaks by working where you tried it and nowhere else. Before you call it done, go through this list and say which entries the change touched:
 
-- **Settings and MCP.** A setting the Settings window changes should also be reachable through the `update_settings` tool in `SettingsMCP`, survive a hand edit of `config.json`, and appear in the README's MCP table.
-- **Entry points.** Check the island's controls, talk and dictation shortcuts, double Esc, ⌃⌥Space and ⌃⌥O, the menu bar and the typed question field. A new action needs a decision for each.
-- **Providers.** Behavior that touches ACP has to work with Claude and Codex and degrade gracefully when an agent offers no config options, lacks steering or never answers.
-- **Contracts.** `config.json`, the history JSON Lines and the MCP tools' names and schemas are read by other versions, other tools and other agents. Add fields with defaults; never rename or remove them. `ConfigStoreTests`, `HistoryTests` and `SettingsMCPTests` cover them.
-- **Failure paths.** Check missing speech models, denied permissions, no meeting, and providers that fail to start, need sign-in, error mid-answer or get cut off by a newer question. Show problems on the card or in Settings. The assistant must work without the separate Hex app.
-- **Reverse states.** A way in needs a way out and a way to see it: collapse and expand, show and hide, a stopped answer labelled Stopped.
-- **Screen sharing.** New windows and panels follow Hide from screen sharing.
+- **Onboarding, Settings, and MCP.** New settings or permissions belong in `SettingsView` (and `SetupView` when needed on day one), `update_settings` / `get_settings` in `SettingsMCP`, hand-edited `config.json`, and the README's MCP table.
+- **Entry points.** Check the island (compact pill, hover tray, floating glass tooltips), voice shortcuts (`talkKey`, `dictationKey`, `overlayKey`, `suggestKey`, `recordKey`, double `Esc`), the menu bar, and the typed ask field.
+- **Local router & providers.** Keep Tier 0 rules, Tier 1 `d1-2B` (`/v1/systemone`), and ACP providers (Claude, Codex) degrading gracefully when `d1-2B` isn't installed, an agent lacks options or steering, or a provider fails/hits a limit.
+- **Contracts.** `config.json`, history JSONL, `hexpert-decide` JSON-RPC, and MCP tool schemas are read across versions and tools. Add fields with defaults; never rename or remove them. `ConfigStoreTests`, `HistoryTests`, `DecisionEngineTests`, and `SettingsMCPTests` cover them.
+- **Failure paths.** Check missing speech/decision models, denied permissions, protected apps, password fields, failed providers, and mid-action mouse takeover or `Esc Esc` stop. Show problems clearly on the card or in Settings.
+- **Reverse states.** Every action needs a way out and a visible state: install/cancel/remove models, enable/disable autonomy, collapse/expand, show/hide, stopped answers labelled Stopped.
+- **Screen sharing.** Every window, panel, and floating HUD/cursor overlay honors Hide from screen sharing.
 
 ## Layout
 
-- `Sources/HexpertCore` contains the ACP client (`AgentSession`), assistant conversation, MCP servers, speech and recording logic, transcript parsing, config, knowledge, history and update checks. Keep logic here so it tests without launching the app.
-- `Sources/Hexpert` is the app, isolated to the main actor by default. `Coordinator` manages the assistant, speech, dictation and meetings. `OverlayPanel` and `OverlayView` present the island. `Updater/` downloads and installs releases. Keep views thin and put app coordination in the coordinator.
-- `Tests/HexpertCoreTests` tests the core only.
-- `Support/` holds the bundle's `Info.plist`, the icon `scripts/make-icon.swift` writes and the provider and status icons. `assets/` and `public/` hold the README's logo and screenshot.
-- `scripts/` builds the app bundle, the release disk image and the release notes.
+- `crates/hexpert-decide/` is the zero-dependency Rust cross-platform local decision core (`rules.rs` Tier 0 fast path, `systemone.rs` loopback `llama-server` `/v1/systemone` client, stdio JSON-RPC). Keep platform-independent routing and matching here so macOS and future Linux shells share one brain.
+- `Sources/HexpertCore/` holds macOS/Swift core logic: ACP client (`AgentSession`), assistant conversation, `DecisionEngine`, `DecisionModelStore`, `ComputerUse` / `LocalComputerAction` / `CuaDriver`, MCP servers, speech/recording, config, knowledge, history, and updater. Keep logic here so it tests without launching the app.
+- `Sources/Hexpert/` is the thin macOS app shell (main-actor isolated): `Coordinator`, `OverlayPanel`, `OverlayView`, `SetupView`, `SettingsView`, `MacApps`, `ComputerAccess`, and `Updater/`. Keep views thin and put coordination in `Coordinator`.
+- `Tests/HexpertCoreTests/` tests Swift core; `crates/hexpert-decide/src/main.rs` holds Rust unit tests.
+- `Support/`, `assets/`, `public/`, and `scripts/` hold bundle metadata, icons, README media, and build/release scripts.
 
 ## Running
 
-- `scripts/build-app.sh debug` builds `build/Hexpert.app`. Omit `debug` for a release build.
-- Start it isolated and keep the PID. Write `<scratch>/home/.config/hexpert/config.json` first with `{"setupComplete":true,"agents":[],"followHexMeetings":false}` and launch with `CFFIXED_USER_HOME=<scratch>/home build/Hexpert.app/Contents/MacOS/Hexpert &`. Setup takes focus and the default providers use real logins. A completed setup also loads the speech model, downloading it if missing. Use fake providers when you need answers.
-- With the installed app running, the ⌃⌥Space and ⌃⌥O hotkeys belong to it. Trigger a dev build through its transcript or `cua-driver`, not the hotkeys.
-- `build/Hexpert.app/Contents/MacOS/Hexpert mcp` runs the settings MCP server on stdio. It edits the same config, so give it the same `CFFIXED_USER_HOME`.
-- Logs: `/usr/bin/log stream --level info --predicate 'subsystem == "dev.donnes.hexpert"'`, plus one file per provider in `Library/Logs/Hexpert/` under the home it runs with. Use the full path: zsh has a `log` builtin.
-- Stop what you started, by its PID. Agent processes exit with the app.
+- `scripts/build-app.sh debug` builds `build/Hexpert.app` including `Contents/Helpers/hexpert-decide`. Omit `debug` for a release build.
+- Launch isolated and keep `$!`: write `<scratch>/home/.config/hexpert/config.json` with `{"setupComplete":true,"agents":[],"followHexMeetings":false}` and run `CFFIXED_USER_HOME=<scratch>/home build/Hexpert.app/Contents/MacOS/Hexpert &`.
+- With `/Applications/Hexpert.app` running, global hotkeys belong to it; drive dev builds via `cua-driver`, `hexpert-decide` stdio, or transcript fixtures.
+- `CFFIXED_USER_HOME=<scratch>/home build/Hexpert.app/Contents/MacOS/Hexpert mcp` runs the settings MCP server on stdio against the same isolated config.
+- Logs: `/usr/bin/log stream --level info --predicate 'subsystem == "dev.donnes.hexpert"'` (full path; zsh has a `log` builtin) plus provider logs under `Library/Logs/Hexpert/`. Stop only the PIDs you started; `hexpert-decide`, `llama-server`, and agents exit with the app.
 
 ## Verifying
 
-- CI runs only inside the manual release workflow, so run what it runs before you push: `swift build --build-tests -Xswiftc -warnings-as-errors` and `swift test -Xswiftc -warnings-as-errors`. While iterating, `swift test --filter <Suite>`.
-- Test behavior that can break: question detection, transcript parsing, config and history decoding, prompts, ACP handling, MCP tools and update checks. Skip tests for views, layout, copy and wiring.
-- Extend an existing test before adding one. A bug fix's test must fail before the fix, for the reason the bug describes. No sleeps, polling or wall-clock assertions; tests write to a temporary folder, never the user's.
-- For an assistant demo, point the isolated provider's `command` at a script that speaks ACP over stdio. Answer `initialize`, `session/new` and `session/prompt`, streaming `agent_message_chunk` updates. Use the island's text field. For a simulated meeting, also set `followHexMeetings` to true, set `hexPath` to a script that answers `meetings list --json` with one meeting whose `in_progress` is true, and append `system` lines to `<home>/Library/Application Support/hex/meetings/<id>/transcript.rolling.ndjson`. Set `hideFromSharing` to false in that config for window captures.
-- Drive the running build with `cua-driver` and check results through its accessibility tree. Visual changes get a before and after `screencapture -l <window id>` of the panel or window.
-- After changing the icon drawing, run `swift scripts/make-icon.swift` and commit `Support/AppIcon.icns` and `assets/hexpert-1024.png` together.
+- Run what CI runs before every push: `cargo test --workspace`, `swift build --build-tests -Xswiftc -warnings-as-errors`, and `swift test -Xswiftc -warnings-as-errors`. While iterating, use `swift test --filter <Suite>`.
+- Test behavior that can break: local decision routing (`rules` + `systemone` response validation + `pick_control`), `DecisionModelStore` checksum/extract/remove, `LocalComputerAction` / `ComputerUse` safety guards, config/history decoding, ACP handling, MCP tools, and update checks. Skip tests for layout and copy.
+- Extend an existing test before adding one. A bug fix's test must fail before the fix. No sleeps, polling, or wall-clock assertions; tests write only to temporary folders.
+- Verify decision-model changes against a real local `d1-2B` GGUF via `hexpert-decide` stdio and report real latency numbers. For visual changes, capture before/after `screencapture -l <window id>` with `hideFromSharing` set to `false` in the isolated config.
+- After editing icon drawing, run `swift scripts/make-icon.swift` and commit `Support/AppIcon.icns` and `assets/hexpert-1024.png` together.
 
 ## Conventions
 
-- Complexity belongs at the boundary: ACP quirks in `AgentSession`, Hex's CLI and files in `Hex`, AppKit window behavior in `OverlayPanel`. The coordinator and views stay simple.
-- MCP tools decode their arguments, change the config through `ConfigStore`, and reply in a short line.
-- Prefer inferred types. No force unwraps or `try!` on user, disk or agent input.
-- Default to no comment. Write one for a constraint, an external quirk or an invariant the code can't show, in a line or two.
-- A user-facing message says what happened in a short sentence, like "The agent stopped before finishing." Pass an agent's own error text through instead of hiding it.
+- Complexity belongs at the boundary: ACP quirks in `AgentSession`, `llama-server` HTTP in `systemone.rs`, Hex CLI/files in `Hex`, AppKit panel behavior in `OverlayPanel`. Keep coordinators and views thin.
+- MCP tools decode arguments, update config via `ConfigStore`, and return a short reply.
+- Prefer inferred types. No force unwraps or `try!` on user, disk, or agent input.
+- Default to no comments; write one line only for a constraint, external quirk, or invariant the code can't show.
+- User-facing errors state what happened in a short sentence and pass through the provider's own error text.
 
 ## Commits and pull requests
 
-- Work lands on `main`. The ruleset asks for pull requests, and the user pushes directly as an admin. Push only when asked, and open a PR only when asked.
-- Conventional commit subjects in plain language, like `fix: keep the overlay bar still when answers expand or collapse`. `scripts/release-notes` builds the notes from `feat` and `fix` subjects.
-- A PR body states the problem, then the fix, then how it was verified. UI changes need before and after images; motion needs a short video. Never commit evidence.
+- Work lands on `main`. Push only when asked, and open a PR only when asked.
+- Use plain-language conventional commits, e.g. `feat: add decision-model UI routing and autonomous desktop mode`. `scripts/release-notes` builds release notes from `feat` and `fix` subjects.
+- A PR body states the problem, the fix, and how it was verified. UI changes include before/after screenshots; motion includes a short video. Never commit evidence.
 - One request is one commit or PR.
 
 ## Documentation
 
-Most changes need no documentation. Agents can read the code. The README is the user's manual: update its settings, shortcuts, MCP tools and file tables in the same change as the behavior. Add a doc only for a decision that spans components and that the code can't show. Keep plans, research notes and scratch files out of the repo.
+Most changes need no documentation; agents can read the code. Update `README.md` in the same change whenever settings, shortcuts, onboarding, privacy guarantees, MCP tools, or file paths change. Keep plans, research notes, and scratch files out of the repo (use `build/` only for gitignored local build outputs).

@@ -3,7 +3,7 @@ import Foundation
 package struct ComputerWindow: Equatable, Sendable {
     package let id: UInt32
     package let pid: Int32
-    let bundleID: String
+    package let bundleID: String
     let app: String
     let title: String
     let isElectron: Bool

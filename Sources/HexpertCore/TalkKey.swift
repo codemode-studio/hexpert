@@ -44,6 +44,7 @@ public struct TalkKey: Codable, Sendable, Hashable {
     public static let dictation = TalkKey(key: "V", modifiers: [.control, .option])!
     public static let overlay = TalkKey(key: "O", modifiers: [.control, .option])!
     public static let suggest = TalkKey(key: "Space", modifiers: [.control, .option])!
+    public static let record = TalkKey(key: "R", modifiers: [.control, .option])!
 
     /// Shortcuts Hexpert reserves and cannot reassign.
     public static let taken: Set<TalkKey> = [TalkKey(key: "Escape", modifiers: [])!]

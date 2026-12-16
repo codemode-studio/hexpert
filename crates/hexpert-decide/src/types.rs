@@ -23,6 +23,8 @@ impl AppInfo {
 pub struct DecideRequest {
     pub text: String,
     pub apps: Vec<AppInfo>,
+    pub focused_app: Option<String>,
+    pub computer_use_allowed: bool,
     pub recording_active: bool,
     pub meetings_enabled: bool,
 }
@@ -39,6 +41,15 @@ impl DecideRequest {
             .and_then(Value::as_array)
             .map(|items| items.iter().filter_map(AppInfo::from_json).collect())
             .unwrap_or_default();
+        let focused_app = v
+            .get("focusedApp")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let computer_use_allowed = v
+            .get("computerUseAllowed")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         let recording_active = v
             .get("recordingActive")
             .and_then(Value::as_bool)
@@ -50,6 +61,8 @@ impl DecideRequest {
         Ok(Self {
             text,
             apps,
+            focused_app,
+            computer_use_allowed,
             recording_active,
             meetings_enabled,
         })
@@ -62,6 +75,19 @@ pub enum Action {
         app_id: String,
         app_name: String,
     },
+    OpenInApp {
+        app_id: String,
+        app_name: String,
+        target: String,
+    },
+    ClickControl {
+        target: String,
+    },
+    ScrollWindow {
+        app_id: Option<String>,
+        app_name: Option<String>,
+        direction: String,
+    },
     QuitApp {
         app_id: String,
         app_name: String,
@@ -71,6 +97,81 @@ pub enum Action {
     StopRecording,
     Ignore,
     Delegate,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ControlInfo {
+    pub index: i64,
+    pub label: String,
+    pub role: String,
+}
+
+impl ControlInfo {
+    pub fn from_json(v: &Value) -> Option<Self> {
+        let index = v.get("index").and_then(Value::as_f64)? as i64;
+        let label = v.get("label")?.as_str()?.to_string();
+        let role = v
+            .get("role")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        Some(Self { index, label, role })
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct PickControlRequest {
+    pub query: String,
+    pub controls: Vec<ControlInfo>,
+}
+
+impl PickControlRequest {
+    pub fn from_json(v: &Value) -> Result<Self, String> {
+        let query = v
+            .get("query")
+            .and_then(Value::as_str)
+            .ok_or("missing query")?
+            .to_string();
+        let controls = v
+            .get("controls")
+            .and_then(Value::as_array)
+            .map(|items| items.iter().filter_map(ControlInfo::from_json).collect())
+            .unwrap_or_default();
+        Ok(Self { query, controls })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PickControlDecision {
+    pub element_index: Option<i64>,
+    pub label: Option<String>,
+    pub source: &'static str,
+    pub confidence: f64,
+    pub latency_ms: f64,
+}
+
+impl PickControlDecision {
+    pub fn to_json(&self) -> Value {
+        let mut map = match obj([
+            ("source", Value::String(self.source.to_string())),
+            ("confidence", Value::Number(self.confidence)),
+            ("latencyMs", Value::Number((self.latency_ms * 100.0).round() / 100.0)),
+        ]) {
+            Value::Object(m) => m,
+            _ => unreachable!(),
+        };
+        if let Some(index) = self.element_index {
+            map.insert("elementIndex".into(), Value::Number(index as f64));
+        } else {
+            map.insert("elementIndex".into(), Value::Null);
+        }
+        if let Some(label) = &self.label {
+            map.insert("label".into(), Value::String(label.clone()));
+        } else {
+            map.insert("label".into(), Value::Null);
+        }
+        Value::Object(map)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -96,6 +197,34 @@ impl Decision {
                 map.insert("action".into(), Value::String("open_app".into()));
                 map.insert("appId".into(), Value::String(app_id.clone()));
                 map.insert("appName".into(), Value::String(app_name.clone()));
+            }
+            Action::OpenInApp {
+                app_id,
+                app_name,
+                target,
+            } => {
+                map.insert("action".into(), Value::String("open_in_app".into()));
+                map.insert("appId".into(), Value::String(app_id.clone()));
+                map.insert("appName".into(), Value::String(app_name.clone()));
+                map.insert("target".into(), Value::String(target.clone()));
+            }
+            Action::ClickControl { target } => {
+                map.insert("action".into(), Value::String("click_control".into()));
+                map.insert("target".into(), Value::String(target.clone()));
+            }
+            Action::ScrollWindow {
+                app_id,
+                app_name,
+                direction,
+            } => {
+                map.insert("action".into(), Value::String("scroll_window".into()));
+                map.insert("direction".into(), Value::String(direction.clone()));
+                if let Some(id) = app_id {
+                    map.insert("appId".into(), Value::String(id.clone()));
+                }
+                if let Some(name) = app_name {
+                    map.insert("appName".into(), Value::String(name.clone()));
+                }
             }
             Action::QuitApp {
                 app_id,

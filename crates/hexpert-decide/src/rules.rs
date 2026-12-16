@@ -1,4 +1,4 @@
-use crate::types::{Action, AppInfo, DecideRequest};
+use crate::types::{Action, AppInfo, ControlInfo, DecideRequest, PickControlRequest};
 
 /// Fast deterministic local router for unambiguous OS/app/recording commands in English and Portuguese.
 /// Returns `Some(Action)` only when the intent and target are clear and safe; otherwise returns `None`
@@ -46,7 +46,20 @@ pub fn decide(req: &DecideRequest) -> Option<Action> {
                 app_name: app.name.clone(),
             });
         }
-        return None;
+    }
+
+    // Open an app and navigate to a named control/thread/channel/tab inside it.
+    if let Some((app, target)) = extract_open_in_app(&norm, &req.apps) {
+        return Some(Action::OpenInApp {
+            app_id: app.id,
+            app_name: app.name,
+            target,
+        });
+    }
+
+    // Explicit click / select on a named control in the frontmost allowed window.
+    if let Some(target) = extract_click_control(&norm) {
+        return Some(Action::ClickControl { target });
     }
 
     None
@@ -511,6 +524,373 @@ fn extract_open_target(norm: &str) -> Option<String> {
     None
 }
 
+fn looks_write_or_complex(norm: &str) -> bool {
+    if looks_compound(norm) {
+        return true;
+    }
+    const FORBIDDEN: &[&str] = &[
+        " send ",
+        " write ",
+        " type ",
+        " reply ",
+        " email ",
+        " message ",
+        " draft ",
+        " tell ",
+        " ask ",
+        " explain ",
+        " fix ",
+        " delete ",
+        " remove ",
+        " trash ",
+        " search for ",
+        " manda ",
+        " envia ",
+        " escreve ",
+        " responde ",
+        " pergunta ",
+        " explica ",
+        " apaga ",
+    ];
+    let padded = format!(" {norm} ");
+    FORBIDDEN.iter().any(|w| padded.contains(w))
+}
+
+fn clean_target_query(raw: &str) -> String {
+    let mut s = raw.trim().to_string();
+    const TRAILING_POLITE: &[&str] = &[
+        " please",
+        " por favor",
+        " pra mim",
+        " for me",
+        " right now",
+        " agora",
+        " now",
+    ];
+    loop {
+        let mut changed = false;
+        for suffix in TRAILING_POLITE {
+            if let Some(head) = s.strip_suffix(suffix) {
+                s = head.trim().to_string();
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+
+    const LEADING_FILLER: &[&str] = &[
+        "the ",
+        "a ",
+        "an ",
+        "my ",
+        "o ",
+        "a ",
+        "os ",
+        "as ",
+        "um ",
+        "uma ",
+        "meu ",
+        "minha ",
+        "thread ",
+        "channel ",
+        "tab ",
+        "conversation ",
+        "chat ",
+        "button ",
+        "section ",
+        "page ",
+        "window ",
+        "canal ",
+        "aba ",
+        "conversa ",
+        "botao ",
+        "pagina ",
+    ];
+    const TRAILING_FILLER: &[&str] = &[
+        " thread",
+        " channel",
+        " tab",
+        " conversation",
+        " chat",
+        " button",
+        " section",
+        " page",
+        " canal",
+        " aba",
+        " conversa",
+        " botao",
+        " pagina",
+    ];
+    let original = s.clone();
+    loop {
+        let mut changed = false;
+        for prefix in LEADING_FILLER {
+            if let Some(rest) = s.strip_prefix(prefix) {
+                let candidate = rest.trim();
+                if !candidate.is_empty() {
+                    s = candidate.to_string();
+                    changed = true;
+                }
+            }
+        }
+        for suffix in TRAILING_FILLER {
+            if let Some(head) = s.strip_suffix(suffix) {
+                let candidate = head.trim();
+                if !candidate.is_empty() {
+                    s = candidate.to_string();
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    if s.is_empty() {
+        original
+    } else {
+        s
+    }
+}
+
+fn extract_open_in_app(norm: &str, apps: &[AppInfo]) -> Option<(AppInfo, String)> {
+    let s = strip_leading_polite(norm);
+    if looks_write_or_complex(s) {
+        return None;
+    }
+
+    const NAV_PREFIXES: &[&str] = &[
+        "open ",
+        "launch ",
+        "switch to ",
+        "bring up ",
+        "focus ",
+        "go to ",
+        "show me ",
+        "show ",
+        "select ",
+        "click ",
+        "click on ",
+        "abre ",
+        "abrir ",
+        "muda pro ",
+        "muda pra ",
+        "muda para ",
+        "vai pro ",
+        "vai pra ",
+        "vai para ",
+        "clica em ",
+        "clica no ",
+        "clica na ",
+        "seleciona ",
+    ];
+    let rest = NAV_PREFIXES.iter().find_map(|p| s.strip_prefix(p))?.trim();
+    if rest.is_empty() {
+        return None;
+    }
+
+    // Pattern A: "open <app> in/on/to/at <target>" (e.g. "open t3 code in the Unblock thread").
+    const APP_THEN_TARGET_SEPS: &[&str] = &[
+        " in ",
+        " on ",
+        " to ",
+        " at ",
+        " into ",
+        " and go to ",
+        " and open ",
+        " and select ",
+        " na ",
+        " no ",
+        " em ",
+        " pra ",
+        " pro ",
+        " para ",
+        " e vai pra ",
+        " e vai pro ",
+        " e abre ",
+    ];
+    for sep in APP_THEN_TARGET_SEPS {
+        let mut search_start = 0;
+        while let Some(rel) = rest[search_start..].find(sep) {
+            let idx = search_start + rel;
+            let left = clean_app_query(&rest[..idx]);
+            let right = clean_target_query(&rest[idx + sep.len()..]);
+            if !left.is_empty()
+                && !right.is_empty()
+                && !is_generic_noun(&right)
+                && right.split_whitespace().count() <= 6
+            {
+                if let Some(app) = resolve_app(&left, apps, false) {
+                    return Some((app.clone(), right));
+                }
+            }
+            search_start = idx + 1;
+        }
+    }
+
+    // Pattern B: "go to <target> in/on <app>" (e.g. "go to the Unblock thread in T3 Code").
+    const TARGET_THEN_APP_SEPS: &[&str] = &[" in ", " on ", " inside ", " from ", " no ", " na ", " em "];
+    for sep in TARGET_THEN_APP_SEPS {
+        let mut search_end = rest.len();
+        while let Some(idx) = rest[..search_end].rfind(sep) {
+            let left = clean_target_query(&rest[..idx]);
+            let right = clean_app_query(&rest[idx + sep.len()..]);
+            if !left.is_empty()
+                && !right.is_empty()
+                && !is_generic_noun(&left)
+                && left.split_whitespace().count() <= 6
+            {
+                if let Some(app) = resolve_app(&right, apps, false) {
+                    return Some((app.clone(), left));
+                }
+            }
+            search_end = idx;
+        }
+    }
+
+    None
+}
+
+fn extract_click_control(norm: &str) -> Option<String> {
+    let s = strip_leading_polite(norm);
+    if looks_write_or_complex(s) {
+        return None;
+    }
+    const CLICK_PREFIXES: &[&str] = &[
+        "click on ",
+        "click ",
+        "tap on ",
+        "tap ",
+        "press ",
+        "select ",
+        "clica em ",
+        "clica no ",
+        "clica na ",
+        "clicar em ",
+        "seleciona ",
+        "selecionar ",
+    ];
+    let rest = CLICK_PREFIXES.iter().find_map(|p| s.strip_prefix(p))?.trim();
+    let target = clean_target_query(rest);
+    if target.is_empty() || is_generic_noun(&target) || target.split_whitespace().count() > 6 {
+        return None;
+    }
+    Some(target)
+}
+
+pub fn is_interactive_role(role: &str) -> bool {
+    matches!(
+        role,
+        "AXButton"
+            | "AXLink"
+            | "AXMenuItem"
+            | "AXTab"
+            | "AXRadioButton"
+            | "AXRow"
+            | "AXOutlineRow"
+            | "AXCell"
+            | "AXCheckBox"
+            | "AXPopUpButton"
+            | "AXDisclosureTriangle"
+    )
+}
+
+/// Deterministic Tier 0 matcher for clickable Accessibility controls inside a window.
+/// Strongly prefers interactive roles (e.g. `AXButton`) over passive text (`AXStaticText`)
+/// and tolerates ASR spacing/typos (e.g. "on block" -> "Unblock").
+pub fn pick_control(req: &PickControlRequest) -> Option<(i64, String, f64)> {
+    let query = normalize(&clean_target_query(&req.query));
+    if query.is_empty() {
+        return None;
+    }
+    let query_compact = query.replace(' ', "");
+    let query_tokens: Vec<&str> = query.split_whitespace().filter(|t| t.len() >= 2).collect();
+
+    let mut scored: Vec<(u32, bool, &ControlInfo)> = req
+        .controls
+        .iter()
+        .filter(|c| c.role != "AXWindow" && c.role != "AXMenuBar" && !c.label.trim().is_empty())
+        .filter_map(|c| {
+            let base = score_control_label(&query, &query_compact, &query_tokens, &c.label);
+            if base == 0 {
+                return None;
+            }
+            let interactive = is_interactive_role(&c.role);
+            let role_bonus: u32 = if interactive { 20 } else { 0 };
+            let tightness: u32 = match c.label.len() {
+                0..=24 => 4,
+                25..=48 => 2,
+                _ => 0,
+            };
+            Some((base + role_bonus + tightness, interactive, c))
+        })
+        .collect();
+
+    if scored.is_empty() {
+        return None;
+    }
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.2.label.len().cmp(&b.2.label.len())));
+
+    let (top_score, top_interactive, top) = scored[0];
+    let min_required = if top_interactive { 96 } else { 88 };
+    if top_score < min_required {
+        return None;
+    }
+    if let Some(&(second_score, second_interactive, _)) = scored.get(1) {
+        // Require a clear margin against another control of the same interactivity tier so ambiguous
+        // siblings (like "Unblock BE" vs "Unblock FE") fall through to d1-2B or delegation.
+        if top_interactive == second_interactive && top_score < second_score + 6 {
+            return None;
+        }
+    }
+    let confidence = ((top_score.min(124) as f64) / 124.0).clamp(0.8, 1.0);
+    Some((top.index, top.label.clone(), confidence))
+}
+
+fn score_control_label(query: &str, query_compact: &str, query_tokens: &[&str], label: &str) -> u32 {
+    let label_norm = normalize(label);
+    if label_norm.is_empty() {
+        return 0;
+    }
+    if label_norm == query {
+        return 100;
+    }
+    let label_tokens: Vec<&str> = label_norm.split_whitespace().collect();
+    if label_norm.starts_with(&format!("{query} ")) {
+        return 94;
+    }
+    if has_phrase(&label_norm, query) {
+        return 88;
+    }
+    if !query_tokens.is_empty()
+        && query_tokens.iter().all(|qt| {
+            label_tokens.iter().any(|lt| {
+                *lt == *qt
+                    || (qt.len() >= 3 && lt.starts_with(*qt))
+                    || (qt.len() >= 5 && edit_distance(qt, lt) <= 1)
+            })
+        })
+    {
+        return 84;
+    }
+    // Handles ASR split words like "on block" / "un block" -> "unblock".
+    if query_compact.len() >= 5 {
+        if label_tokens
+            .iter()
+            .any(|lt| *lt == query_compact || (lt.len() >= 5 && edit_distance(query_compact, lt) <= 1))
+        {
+            return 80;
+        }
+        let label_compact = label_norm.replace(' ', "");
+        if label_compact.starts_with(query_compact) {
+            return 78;
+        }
+    }
+    0
+}
+
 fn is_generic_noun(query: &str) -> bool {
     const GENERIC: &[&str] = &[
         "it",
@@ -599,6 +979,8 @@ fn canonicalize_query(query: &str) -> String {
 fn score_app(q_norm: &str, q_compact: &str, app: &AppInfo) -> u32 {
     let name_norm = normalize(&app.name);
     let name_compact = name_norm.replace(' ', "");
+    let base_name_norm = normalize(app.name.split('(').next().unwrap_or(&app.name));
+    let base_compact = base_name_norm.replace(' ', "");
     let id_last = normalize(app.id.rsplit('.').next().unwrap_or(""));
     let id_compact = id_last.replace(' ', "");
 
@@ -607,6 +989,9 @@ fn score_app(q_norm: &str, q_compact: &str, app: &AppInfo) -> u32 {
     } else if !q_compact.is_empty() && q_compact == name_compact {
         // Handles "open code" -> "OpenCode", "t 3 code" -> "T3 Code".
         96
+    } else if !base_name_norm.is_empty() && (q_norm == base_name_norm || (!q_compact.is_empty() && q_compact == base_compact)) {
+        // Handles "t3 code" -> "T3 Code (Nightly)".
+        95
     } else if !id_compact.is_empty() && (q_compact == id_compact || q_norm == id_last) {
         92
     } else if name_norm.split_whitespace().any(|tok| tok == q_norm) && q_norm.len() >= 4 {

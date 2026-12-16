@@ -1,24 +1,52 @@
 import AppKit
+import AVFoundation
 import HexpertCore
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct SetupView: View {
     let coordinator: Coordinator
     let finish: () -> Void
     @State private var addingProvider = false
+    @State private var micStatus = AVCaptureDevice.authorizationStatus(for: .audio)
+    @State private var accessibilityGranted = ComputerAccess.accessibility.granted
+    @State private var accessibilityRequested = false
+    @State private var recordingGranted = ComputerAccess.recording.granted
+    @State private var recordingRequested = false
+    @State private var appsIssue: String?
 
     private static let loginCommands = ["claude": "claude auth login", "codex": "codex login"]
 
     var body: some View {
         Form {
             Section {
-                HStack(spacing: 14) {
+                HStack(alignment: .top, spacing: 14) {
                     Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 52, height: 52)
-                    Text("Set Up Hexpert").font(.title2.weight(.semibold))
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Set Up Hexpert").font(.title2.weight(.semibold))
+                        Text("Private and local-first. Speech, dictation, and fast local actions run 100% on your Mac—no telemetry, no extra cloud account, and no API keys.")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
+                .padding(.vertical, 2)
+            }
+            Section("On-Device Models") {
+                speechRow
+                decisionModelRow
             }
             Section {
-                speechRow
+                microphoneRow
+                accessibilityRow
+                screenRecordingRow
+                computerUseRow
+            } header: {
+                Text("Permissions for Full Mac Control")
+            } footer: {
+                Text("Permissions stay on your Mac. Hexpert asks before clicking, scrolling, or taking screenshots, and skips password fields.")
+            }
+            Section("Providers & Profile") {
                 providersRow
                 StepRow(status: coordinator.config.name.isEmpty ? .todo : .done, title: "Your Name") {
                     TextField("Your Name", text: coordinator.binding(\.name)).labelsHidden().textFieldStyle(.roundedBorder).frame(width: 180)
@@ -29,15 +57,32 @@ struct SetupView: View {
         .sheet(isPresented: $addingProvider) {
             AddProviderSheet(coordinator: coordinator)
         }
-        .safeAreaInset(edge: .bottom) {
-            Button("Start Using Hexpert", action: finish)
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
-                .keyboardShortcut(.defaultAction)
-                .disabled(!ready)
-                .frame(maxWidth: .infinity, alignment: .trailing)
-                .padding([.horizontal, .bottom], 20)
+        .onAppear(perform: refreshPermissions)
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            refreshPermissions()
         }
+        .safeAreaInset(edge: .bottom) {
+            HStack {
+                Label("Audio, models, and history stay on this Mac.", systemImage: "lock.shield.fill")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button("Start Using Hexpert", action: finish)
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(!ready)
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 14)
+            .background(.bar)
+        }
+    }
+
+    private func refreshPermissions() {
+        micStatus = AVCaptureDevice.authorizationStatus(for: .audio)
+        accessibilityGranted = ComputerAccess.accessibility.granted
+        recordingGranted = ComputerAccess.recording.granted
     }
 
     private var speechRow: some View {
@@ -57,6 +102,152 @@ struct SetupView: View {
         }
     }
 
+    private var decisionModelRow: some View {
+        let installed = coordinator.decisionModelState == .ready || coordinator.hasLocalDecisionModelFiles
+        let status: StepStatus =
+            switch coordinator.decisionModelState {
+            case .ready: .done
+            case .downloading, .verifying, .loading: .waiting
+            case .failed: .failed
+            case .notInstalled: installed ? .done : .todo
+            }
+        let detail: String =
+            switch coordinator.decisionModelState {
+            case .notInstalled:
+                "Highly recommended. Navigates apps, clicks buttons, switches threads, and stops apps offline on Apple silicon in ~250 ms."
+            default:
+                coordinator.decisionModelDetail
+            }
+        return StepRow(status: status, title: "Local Decision Model (\(DecisionModelSpec.d1_2B.name))", badge: "Recommended", detail: detail) {
+            switch coordinator.decisionModelState {
+            case .notInstalled where !installed:
+                Button("Download 1.1 GB") { coordinator.installDecisionModel() }
+                    .buttonStyle(.borderedProminent)
+            case .downloading(_, let fraction):
+                HStack(spacing: 8) {
+                    ProgressView(value: fraction).frame(width: 96)
+                    Button("Cancel", action: coordinator.cancelDecisionModelInstall)
+                }
+            case .verifying:
+                Button("Cancel", action: coordinator.cancelDecisionModelInstall)
+            case .failed:
+                Button("Try Again") { coordinator.installDecisionModel() }
+            default:
+                EmptyView()
+            }
+        }
+    }
+
+    private var microphoneRow: some View {
+        let status: StepStatus =
+            switch micStatus {
+            case .authorized: .done
+            case .denied, .restricted: .failed
+            default: .todo
+            }
+        return StepRow(status: status, title: "Microphone", detail: "Listen for voice commands and local on-device dictation.") {
+            switch micStatus {
+            case .authorized:
+                EmptyView()
+            case .notDetermined:
+                Button("Allow…") {
+                    Task {
+                        _ = await AVCaptureDevice.requestAccess(for: .audio)
+                        refreshPermissions()
+                    }
+                }
+            default:
+                Button("Open Settings") {
+                    if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone") {
+                        NSWorkspace.shared.open(url)
+                    }
+                }
+            }
+        }
+    }
+
+    private var accessibilityRow: some View {
+        StepRow(
+            status: accessibilityGranted ? .done : .todo,
+            title: "Accessibility",
+            detail: "Paste dictation into any app, use global shortcuts, and click or scroll inside apps."
+        ) {
+            if !accessibilityGranted {
+                Button(accessibilityRequested ? "Open Settings" : "Allow…") {
+                    if accessibilityRequested { ComputerAccess.accessibility.openSettings() }
+                    else { ComputerAccess.accessibility.request() }
+                    accessibilityRequested = true
+                    refreshPermissions()
+                }
+            }
+        }
+    }
+
+    private var screenRecordingRow: some View {
+        StepRow(
+            status: recordingGranted ? .done : .todo,
+            title: "Screen & System Audio Recording",
+            detail: "Capture window screenshots on demand and record meeting audio locally."
+        ) {
+            if !recordingGranted {
+                Button(recordingRequested ? "Open Settings" : "Allow…") {
+                    if recordingRequested { ComputerAccess.recording.openSettings() }
+                    else { ComputerAccess.recording.request() }
+                    recordingRequested = true
+                    refreshPermissions()
+                }
+            }
+        }
+    }
+
+    private var computerUseRow: some View {
+        let settings = coordinator.config.computerUse
+        let status: StepStatus = settings.enabled && !settings.allowedApps.isEmpty ? .done : .todo
+        return StepRow(
+            status: status,
+            title: "Computer Use Apps",
+            detail: settings.allowedApps.isEmpty
+                ? "Opt in and choose apps Hexpert can navigate and click inside (such as T3 Code, Chrome, or Slack)."
+                : "\(settings.allowedApps.count) app\(settings.allowedApps.count == 1 ? "" : "s") allowed."
+        ) {
+            HStack(spacing: 8) {
+                if settings.enabled {
+                    Button("Choose Apps…", action: chooseApps)
+                }
+                Toggle("Enable Computer Use", isOn: coordinator.binding(\.computerUse.enabled))
+                    .toggleStyle(.switch)
+                    .labelsHidden()
+            }
+        } below: {
+            if let appsIssue {
+                Text(appsIssue).font(.callout).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func chooseApps() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.application]
+        panel.allowsMultipleSelection = true
+        panel.directoryURL = URL(fileURLWithPath: "/Applications")
+        panel.sharingType = coordinator.config.hideFromSharing ? .none : .readOnly
+        panel.prompt = "Allow Apps"
+        guard panel.runModal() == .OK else { return }
+        appsIssue = nil
+        coordinator.update { config in
+            config.computerUse.enabled = true
+            for url in panel.urls {
+                guard let id = Bundle(url: url)?.bundleIdentifier, id != Bundle.main.bundleIdentifier,
+                    ComputerUseSettings.canAdd(id)
+                else {
+                    appsIssue = "Protected apps and apps in Mac Integrations can’t be added."
+                    continue
+                }
+                if !config.computerUse.allowedApps.contains(id) { config.computerUse.allowedApps.append(id) }
+            }
+        }
+    }
+
     private var providersRow: some View {
         let agents = coordinator.config.agents.filter(\.enabled)
         let results = agents.map { coordinator.probes[$0.id] }
@@ -65,7 +256,10 @@ struct SetupView: View {
             else if !agents.isEmpty, results.allSatisfy({ if case .answered = $0 { true } else { false } }) { .done }
             else if results.contains(where: { if case .failed = $0 { true } else { false } }) { .failed }
             else { .todo }
-        return StepRow(status: status, title: "Connect Providers") {
+        let detail = hasDecisionModel
+            ? "Optional for local-only use. Connect Claude, Codex, or another ACP provider for complex reasoning and coding."
+            : "Uses your own local sign-ins (no API keys stored in Hexpert)."
+        return StepRow(status: status, title: "Connect Cloud Providers", detail: detail) {
             if status == .todo || status == .failed {
                 Button(status == .todo ? "Check" : "Check Again") { check(agents) }
                     .disabled(agents.isEmpty)
@@ -113,11 +307,15 @@ struct SetupView: View {
         .font(.callout)
     }
 
+    private var hasDecisionModel: Bool {
+        coordinator.decisionModelState == .ready || coordinator.hasLocalDecisionModelFiles
+    }
+
     private var ready: Bool {
         let anyProvider = coordinator.config.agents.contains { agent in
-            agent.enabled && { if case .answered = coordinator.probes[agent.id] { true } else { false } }()
+            agent.enabled && { if case .answered = $0 { true } else { false } }(coordinator.probes[agent.id])
         }
-        return coordinator.engineState == .ready && anyProvider && !coordinator.config.name.isEmpty
+        return coordinator.engineState == .ready && !coordinator.config.name.isEmpty && (anyProvider || hasDecisionModel)
     }
 
     private func check(_ agents: [AgentSpec]) {
@@ -134,6 +332,7 @@ private enum StepStatus { case todo, waiting, done, failed }
 private struct StepRow<Action: View, Below: View>: View {
     let status: StepStatus
     let title: String
+    var badge: String?
     var detail: String?
     @ViewBuilder let action: Action
     @ViewBuilder var below: Below
@@ -142,8 +341,21 @@ private struct StepRow<Action: View, Below: View>: View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
             mark.frame(width: 18)
             VStack(alignment: .leading, spacing: 6) {
-                Text(title).fontWeight(.medium)
-                if let detail { Text(detail).font(.callout).foregroundStyle(.secondary) }
+                HStack(spacing: 6) {
+                    Text(title).fontWeight(.medium)
+                    if let badge {
+                        Text(badge)
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.green)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(.green.opacity(0.14), in: .capsule)
+                    }
+                }
+                if let detail {
+                    Text(detail).font(.callout).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 below
             }
             Spacer(minLength: 12)
@@ -163,7 +375,7 @@ private struct StepRow<Action: View, Below: View>: View {
 }
 
 extension StepRow where Below == EmptyView {
-    init(status: StepStatus, title: String, detail: String? = nil, @ViewBuilder action: () -> Action) {
-        self.init(status: status, title: title, detail: detail, action: action, below: { EmptyView() })
+    init(status: StepStatus, title: String, badge: String? = nil, detail: String? = nil, @ViewBuilder action: () -> Action) {
+        self.init(status: status, title: title, badge: badge, detail: detail, action: action, below: { EmptyView() })
     }
 }

@@ -26,6 +26,36 @@ struct WindowSnapshot {
         ["snapshot": .string(id), "window": window.summary, "tree": .string(tree), "truncated": .bool(truncated)]
     }
 
+    static func displayLabel(of element: JSONValue) -> String? {
+        ["title", "description", "placeholder", "label"].compactMap { element[$0]?.stringValue }
+            .first { !$0.isEmpty }?.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
+
+    func clickableControls() -> [DecisionControl] {
+        elements.compactMap { element in
+            guard case .number(let number) = element["element_index"], let index = Int(exactly: number),
+                element["enabled"] != false, let role = element["role"]?.stringValue,
+                role != "AXWindow", role != "AXMenuBar",
+                element["subrole"] != "AXSecureTextField", element["secure"] != true, role != "AXSecureTextField",
+                let label = Self.displayLabel(of: element), !label.isEmpty, label.count <= 120
+            else { return nil }
+            return DecisionControl(index: index, label: label, role: role)
+        }
+    }
+
+    func scrollableElementIndex() -> Int? {
+        let preferredRoles = ["AXScrollArea", "AXWebArea", "AXOutline", "AXTable", "AXList", "AXGroup", "AXWindow"]
+        for wanted in preferredRoles {
+            if let el = elements.first(where: {
+                $0["role"]?.stringValue == wanted && $0["enabled"] != false
+                    && $0["subrole"] != "AXSecureTextField" && $0["secure"] != true
+            }), case .number(let n) = el["element_index"], let idx = Int(exactly: n) {
+                return idx
+            }
+        }
+        return nil
+    }
+
     private func control(_ arguments: JSONValue) throws -> JSONValue {
         guard case .number(let index) = arguments["element"], Int(exactly: index) != nil,
             let element = elements.first(where: { $0["element_index"] == .number(index) }),
@@ -61,8 +91,7 @@ struct WindowSnapshot {
     func action(_ tool: ComputerMCP.Tool, arguments: JSONValue) throws -> Action {
         let element = try control(arguments)
         guard let role = element["role"]?.stringValue else { throw Self.stale }
-        let label = ["title", "description", "placeholder", "label"].compactMap { element[$0]?.stringValue }
-            .first { !$0.isEmpty }?.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        let label = Self.displayLabel(of: element)
         let target = window.displayName
         switch tool {
         case .click:

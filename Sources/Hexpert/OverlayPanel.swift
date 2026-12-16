@@ -23,6 +23,7 @@ final class OverlayPanel: NSPanel {
         isFloatingPanel = true
         becomesKeyOnlyIfNeeded = true
         allowsToolTipsWhenApplicationIsInactive = true
+        acceptsMouseMovedEvents = true
         level = .floating
         hidesOnDeactivate = false
         backgroundColor = .clear
@@ -141,15 +142,20 @@ final class OverlayPanel: NSPanel {
     }
 }
 
-/// Tracks hover even when the panel isn't key and receives drags on the island's background.
+/// Tracks hover and pointer movement even when the panel isn't key and receives drags on the island's background.
 struct IslandMouseArea: NSViewRepresentable {
     let hover: (Bool) -> Void
+    let move: (CGPoint?) -> Void
 
     func makeNSView(context: Context) -> MouseView { MouseView() }
-    func updateNSView(_ view: MouseView, context: Context) { view.hover = hover }
+    func updateNSView(_ view: MouseView, context: Context) {
+        view.hover = hover
+        view.move = move
+    }
 
     final class MouseView: NSView {
         var hover: (Bool) -> Void = { _ in }
+        var move: (CGPoint?) -> Void = { _ in }
 
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
         override func mouseDown(with event: NSEvent) {
@@ -159,11 +165,28 @@ struct IslandMouseArea: NSViewRepresentable {
         override func updateTrackingAreas() {
             super.updateTrackingAreas()
             for area in trackingAreas { removeTrackingArea(area) }
-            addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
+            addTrackingArea(NSTrackingArea(
+                rect: .zero, options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect], owner: self))
         }
 
-        override func mouseEntered(with event: NSEvent) { hover(true) }
-        override func mouseExited(with event: NSEvent) { hover(false) }
+        private func swiftUIPoint(for event: NSEvent) -> CGPoint {
+            let local = convert(event.locationInWindow, from: nil)
+            return CGPoint(x: local.x, y: isFlipped ? local.y : bounds.height - local.y)
+        }
+
+        override func mouseEntered(with event: NSEvent) {
+            hover(true)
+            move(swiftUIPoint(for: event))
+        }
+
+        override func mouseMoved(with event: NSEvent) {
+            move(swiftUIPoint(for: event))
+        }
+
+        override func mouseExited(with event: NSEvent) {
+            move(nil)
+            hover(false)
+        }
     }
 }
 

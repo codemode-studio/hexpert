@@ -23,13 +23,63 @@ public struct DecisionApp: Codable, Sendable, Equatable {
     }
 }
 
+public struct DecisionControl: Codable, Sendable, Equatable {
+    public let index: Int
+    public let label: String
+    public let role: String
+
+    public init(index: Int, label: String, role: String) {
+        self.index = index
+        self.label = label
+        self.role = role
+    }
+
+    var json: JSONValue {
+        [
+            "index": .number(Double(index)),
+            "label": .string(label),
+            "role": .string(role),
+        ]
+    }
+}
+
 public enum LocalDecision: Sendable, Equatable {
     case openApp(id: String, name: String)
+    case openInApp(id: String, name: String, target: String)
+    case clickControl(target: String)
+    case scrollWindow(appID: String?, appName: String?, direction: String)
     case quitApp(id: String, name: String, force: Bool)
     case startRecording
     case stopRecording
     case ignore
     case delegate
+}
+
+public struct ControlPickResult: Sendable, Equatable {
+    public let index: Int?
+    public let label: String?
+    public let source: String
+    public let confidence: Double
+    public let latencyMs: Double
+
+    public static let none = ControlPickResult(index: nil, label: nil, source: "fallback", confidence: 0, latencyMs: 0)
+
+    public init(index: Int?, label: String?, source: String, confidence: Double, latencyMs: Double) {
+        self.index = index
+        self.label = label
+        self.source = source
+        self.confidence = confidence
+        self.latencyMs = latencyMs
+    }
+
+    static func parse(_ result: JSONValue) -> ControlPickResult {
+        let source = result["source"]?.stringValue ?? "fallback"
+        let confidence: Double = if case .number(let n) = result["confidence"] { n } else { 0 }
+        let latencyMs: Double = if case .number(let n) = result["latencyMs"] { n } else { 0 }
+        let index: Int? = if case .number(let n) = result["elementIndex"] { Int(exactly: n) } else { nil }
+        let label = result["label"]?.stringValue
+        return ControlPickResult(index: index, label: label, source: source, confidence: confidence, latencyMs: latencyMs)
+    }
 }
 
 public struct DecisionResult: Sendable, Equatable {
@@ -56,6 +106,20 @@ public struct DecisionResult: Sendable, Equatable {
             case "open_app":
                 if let id = result["appId"]?.stringValue, let name = result["appName"]?.stringValue {
                     .openApp(id: id, name: name)
+                } else { .delegate }
+            case "open_in_app":
+                if let id = result["appId"]?.stringValue, let name = result["appName"]?.stringValue,
+                    let target = result["target"]?.stringValue, !target.isEmpty
+                {
+                    .openInApp(id: id, name: name, target: target)
+                } else { .delegate }
+            case "click_control":
+                if let target = result["target"]?.stringValue, !target.isEmpty {
+                    .clickControl(target: target)
+                } else { .delegate }
+            case "scroll_window":
+                if let direction = result["direction"]?.stringValue, ["up", "down", "left", "right"].contains(direction) {
+                    .scrollWindow(appID: result["appId"]?.stringValue, appName: result["appName"]?.stringValue, direction: direction)
                 } else { .delegate }
             case "quit_app":
                 if let id = result["appId"]?.stringValue, let name = result["appName"]?.stringValue {
@@ -106,6 +170,8 @@ public actor DecisionEngine {
     public func decide(
         text: String,
         apps: [DecisionApp],
+        focusedApp: String? = nil,
+        computerUseAllowed: Bool = false,
         recordingActive: Bool,
         meetingsEnabled: Bool,
         timeout: Duration = .milliseconds(1500)
@@ -115,12 +181,31 @@ public actor DecisionEngine {
             let result = try await request("decide", [
                 "text": .string(text),
                 "apps": .array(apps.map(\.json)),
+                "focusedApp": focusedApp.map(JSONValue.string) ?? .null,
+                "computerUseAllowed": .bool(computerUseAllowed),
                 "recordingActive": .bool(recordingActive),
                 "meetingsEnabled": .bool(meetingsEnabled),
             ], timeout: timeout)
             return DecisionResult.parse(result)
         } catch {
             return .delegateFallback
+        }
+    }
+
+    public func pickControl(
+        query: String,
+        controls: [DecisionControl],
+        timeout: Duration = .milliseconds(1500)
+    ) async -> ControlPickResult {
+        guard !stopped, !controls.isEmpty else { return .none }
+        do {
+            let result = try await request("pick_control", [
+                "query": .string(query),
+                "controls": .array(controls.map(\.json)),
+            ], timeout: timeout)
+            return ControlPickResult.parse(result)
+        } catch {
+            return .none
         }
     }
 

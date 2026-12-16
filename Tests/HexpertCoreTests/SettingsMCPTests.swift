@@ -83,6 +83,7 @@ final class SettingsMCPTests {
             "dictationKey": ["key": "Modifiers", "modifiers": ["command", "control"]],
             "overlayKey": ["key": "H", "modifiers": ["control", "option"]],
             "suggestKey": ["key": "S", "modifiers": ["control", "option"]],
+            "recordKey": ["key": "K", "modifiers": ["control", "option"]],
             "localRouting": false,
             "decisionModelPath": "/tmp/d1-2B.gguf",
             "llamaServerPath": "/tmp/llama-server",
@@ -92,6 +93,7 @@ final class SettingsMCPTests {
         #expect(updated.dictationKey.symbols == ["⌃", "⌘"])
         #expect(updated.overlayKey.symbols == ["⌃", "⌥", "H"])
         #expect(updated.suggestKey.symbols == ["⌃", "⌥", "S"])
+        #expect(updated.recordKey.symbols == ["⌃", "⌥", "K"])
         #expect(!updated.localRouting)
         #expect(updated.decisionModelPath == "/tmp/d1-2B.gguf")
         #expect(updated.llamaServerPath == "/tmp/llama-server")

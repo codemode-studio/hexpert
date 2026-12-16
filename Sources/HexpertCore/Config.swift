@@ -114,6 +114,7 @@ public struct OverlayConfig: Codable, Sendable, Equatable {
     public var dictationKey: TalkKey
     public var overlayKey: TalkKey
     public var suggestKey: TalkKey
+    public var recordKey: TalkKey
     public var talkMode: TalkMode
     /// The microphone's Core Audio unique id, or nil for the system's default input.
     public var microphone: String?
@@ -150,6 +151,7 @@ public struct OverlayConfig: Codable, Sendable, Equatable {
             dictationKey: .dictation,
             overlayKey: .overlay,
             suggestKey: .suggest,
+            recordKey: .record,
             talkMode: .hold,
             microphone: nil,
             setupComplete: false
@@ -221,16 +223,22 @@ extension OverlayConfig {
         func firstFree(_ candidates: [TalkKey], excluding used: Set<TalkKey>) -> TalkKey {
             candidates.first { !used.contains($0) } ?? candidates[0]
         }
-        let defaultsList: [TalkKey] = [.standard, .dictation, .overlay, .suggest]
+        let defaultsList: [TalkKey] = [.standard, .dictation, .overlay, .suggest, .record]
         let rawOverlay = shortcut(.overlayKey)
         let rawSuggest = shortcut(.suggestKey)
+        let rawRecord = shortcut(.recordKey)
         let rawTalk = shortcut(.talkKey)
         let rawDictation = shortcut(.dictationKey)
         // Preserve existing behavior: if talkKey was set to a default shortcut, the other defaults step aside cleanly.
         var used: Set<TalkKey> = []
         if let rawOverlay { overlayKey = rawOverlay; used.insert(rawOverlay) } else { overlayKey = .overlay }
         if let rawSuggest, !used.contains(rawSuggest) { suggestKey = rawSuggest; used.insert(rawSuggest) } else { suggestKey = .suggest }
-        let reservedDefaults = Set([rawOverlay == nil ? TalkKey.overlay : nil, rawSuggest == nil ? TalkKey.suggest : nil].compactMap { $0 })
+        if let rawRecord, !used.contains(rawRecord) { recordKey = rawRecord; used.insert(rawRecord) } else { recordKey = .record }
+        let reservedDefaults = Set([
+            rawOverlay == nil ? TalkKey.overlay : nil,
+            rawSuggest == nil ? TalkKey.suggest : nil,
+            rawRecord == nil ? TalkKey.record : nil,
+        ].compactMap { $0 })
         if let rawTalk, !used.contains(rawTalk), !reservedDefaults.contains(rawTalk) {
             talkKey = rawTalk
         } else {
@@ -240,15 +248,19 @@ extension OverlayConfig {
         if let rawDictation, !used.contains(rawDictation), !reservedDefaults.contains(rawDictation) {
             dictationKey = rawDictation
         } else {
-            dictationKey = firstFree([.dictation, .standard, .overlay, .suggest], excluding: used.union(reservedDefaults))
+            dictationKey = firstFree([.dictation, .standard, .overlay, .suggest, .record], excluding: used.union(reservedDefaults))
         }
         used.insert(dictationKey)
         if rawOverlay == nil {
-            overlayKey = firstFree([.overlay, .suggest, .standard, .dictation], excluding: used)
+            overlayKey = firstFree([.overlay, .suggest, .record, .standard, .dictation], excluding: used)
             used.insert(overlayKey)
         }
         if rawSuggest == nil {
-            suggestKey = firstFree([.suggest, .overlay, .standard, .dictation], excluding: used)
+            suggestKey = firstFree([.suggest, .overlay, .record, .standard, .dictation], excluding: used)
+            used.insert(suggestKey)
+        }
+        if rawRecord == nil {
+            recordKey = firstFree([.record, .suggest, .overlay, .standard, .dictation], excluding: used)
         }
         talkMode = (try? container.decodeIfPresent(TalkMode.self, forKey: .talkMode)) ?? defaults.talkMode
         microphone = try container.decodeIfPresent(String.self, forKey: .microphone)

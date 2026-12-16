@@ -25,6 +25,15 @@ struct DecisionEngineTests {
         #expect(DecisionResult.parse(["action": "ignore"]).decision == .ignore)
         #expect(DecisionResult.parse(["action": "quit_app"]).decision == .delegate)
         #expect(DecisionResult.parse(["action": "delegate"]).decision == .delegate)
+
+        let openInApp = DecisionResult.parse([
+            "action": "open_in_app", "appId": "com.t3tools.t3code", "appName": "T3 Code (Nightly)", "target": "unblock",
+            "source": "rules", "confidence": .number(1.0), "latencyMs": .number(0.1),
+        ])
+        #expect(openInApp.decision == .openInApp(id: "com.t3tools.t3code", name: "T3 Code (Nightly)", target: "unblock"))
+        #expect(DecisionResult.parse(["action": "click_control", "target": "unblock"]).decision == .clickControl(target: "unblock"))
+        #expect(DecisionResult.parse(["action": "scroll_window", "direction": "down"]).decision == .scrollWindow(appID: nil, appName: nil, direction: "down"))
+        #expect(DecisionResult.parse(["action": "open_in_app", "appId": "com.t3tools.t3code", "appName": "T3 Code"]).decision == .delegate)
     }
 
     @Test func `communicates with a stdio decision helper and falls back cleanly after stop`() async throws {
@@ -134,6 +143,73 @@ struct DecisionEngineTests {
         #expect(store.installed == nil)
     }
 
+    @MainActor @Test func `local computer action falls back to full tree on ASR typo, excludes passwords, and clicks after approval`() async throws {
+        let window = ComputerWindow(id: 10041, pid: 99907, bundleID: "com.t3tools.t3code", app: "T3 Code (Nightly)", title: "T3 Code (Nightly)", isElectron: true)
+        var allowed = ComputerUseSettings()
+        allowed.enabled = true
+        allowed.allowedApps = [window.bundleID]
+        allowed.allowInteraction = true
+        allowed.showCursor = true
+        let driver = FakeLocalDriver(window: window)
+
+        // Blocked app never starts the driver.
+        var otherApp = ComputerUseSettings()
+        otherApp.enabled = true
+        otherApp.allowedApps = ["com.apple.Notes"]
+        otherApp.allowInteraction = true
+        otherApp.showCursor = false
+        let blocked = try await LocalComputerAction.click(
+            window: window, query: "unblock",
+            settings: otherApp,
+            hideFromSharing: true, driver: driver,
+            pick: { _, _ in .none }, windows: { [window] }, approve: { _ in true })
+        #expect(blocked == .notAllowed)
+        #expect(driver.calls.isEmpty)
+
+        // ASR typo ("on block") returns empty on filtered query, retries with full tree, skips password field, asks approval, clicks button #21.
+        var seenControls: [DecisionControl] = []
+        var approvalPrompt: String?
+        let outcome = try await LocalComputerAction.click(
+            window: window, query: "on block", settings: allowed, hideFromSharing: true, driver: driver,
+            pick: { _, controls in
+                seenControls = controls
+                return ControlPickResult(index: 21, label: "Unblock, Working, ade", source: "rules", confidence: 0.96, latencyMs: 0.1)
+            },
+            windows: { [window] },
+            approve: { req in
+                approvalPrompt = req.summary
+                return true
+            })
+        #expect(outcome == .clicked(label: "Unblock, Working, ade", windowName: "T3 Code (Nightly)", source: "rules"))
+        #expect(approvalPrompt == "Click “Unblock, Working, ade” in T3 Code (Nightly)?")
+        #expect(!seenControls.contains(where: { $0.label.contains("Password") }))
+        #expect(driver.calls.filter { $0.tool == "click" }.count == 1)
+
+        // Declined approval stops without sending click.
+        let declinedDriver = FakeLocalDriver(window: window)
+        let declined = try await LocalComputerAction.click(
+            window: window, query: "unblock", settings: allowed, hideFromSharing: true, driver: declinedDriver,
+            pick: { _, _ in ControlPickResult(index: 21, label: "Unblock, Working, ade", source: "rules", confidence: 0.96, latencyMs: 0.1) },
+            windows: { [window] },
+            approve: { _ in false })
+        #expect(declined == .declined)
+        #expect(declinedDriver.calls.filter { $0.tool == "click" }.isEmpty)
+
+        // Local scroll targets AXWebArea/AXScrollArea and asks approval before scrolling.
+        let scrollDriver = FakeLocalDriver(window: window)
+        var scrollApproval: String?
+        let scrolled = try await LocalComputerAction.scroll(
+            window: window, direction: "down", settings: allowed, hideFromSharing: true, driver: scrollDriver,
+            windows: { [window] },
+            approve: { req in
+                scrollApproval = req.summary
+                return true
+            })
+        #expect(scrolled == .clicked(label: "Scrolled down", windowName: "T3 Code (Nightly)", source: "systemone"))
+        #expect(scrollApproval == "Scroll down in T3 Code (Nightly)?")
+        #expect(scrollDriver.calls.filter { $0.tool == "scroll" }.count == 1)
+    }
+
     private func sha256Hex(_ data: Data) -> String {
         SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
@@ -237,4 +313,57 @@ private final class LocalHTTPFixture: @unchecked Sendable {
             Darwin.close(client)
         }
     }
+}
+
+@MainActor private final class FakeLocalDriver: WindowDriver {
+    struct Call { let tool: String; let arguments: [String: JSONValue] }
+    let window: ComputerWindow
+    private(set) var isRunning = false
+    private(set) var calls: [Call] = []
+    private var revision = 0
+
+    init(window: ComputerWindow) { self.window = window }
+
+    func start(window: ComputerWindow, input: String?, showCursor: Bool) async throws {
+        isRunning = true
+    }
+
+    func call(_ tool: String, arguments: [String: JSONValue]) async throws -> JSONValue {
+        calls.append(Call(tool: tool, arguments: arguments))
+        if tool == "get_window_state" {
+            revision += 1
+            let query = arguments["query"]?.stringValue
+            let elements: [JSONValue]
+            if query == "on block" {
+                elements = []
+            } else {
+                elements = [
+                    [
+                        "element_index": .number(1), "role": "AXWebArea", "label": "T3 Code (Nightly)",
+                        "enabled": true, "element_token": .string("web-\(revision)"),
+                    ],
+                    [
+                        "element_index": .number(21), "role": "AXButton", "description": "Unblock, Working, ade",
+                        "label": "Unblock, Working, ade", "enabled": true, "element_token": .string("tok-\(revision)"),
+                    ],
+                    [
+                        "element_index": .number(22), "role": "AXSecureTextField", "label": "Password",
+                        "enabled": true, "secure": true, "element_token": .string("sec-\(revision)"),
+                    ],
+                ]
+            }
+            return [
+                "structuredContent": [
+                    "pid": .number(Double(window.pid)),
+                    "window_id": .number(Double(window.id)),
+                    "tree_markdown": "button Unblock, Working, ade",
+                    "ui_tree_revision": .number(Double(revision)),
+                    "elements": .array(elements),
+                ]
+            ]
+        }
+        return ["structuredContent": ["effect": "ok"]]
+    }
+
+    func stop() { isRunning = false }
 }
