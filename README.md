@@ -22,19 +22,11 @@ Hexpert runs in the menu bar and connects to your agents through the [Agent Clie
 
 ## Get started
 
-> [!NOTE]
-> Build from `main` to try the assistant. The [v0.1.5 download](https://github.com/codemode-studio/hexpert/releases/tag/v0.1.5) is the earlier meeting companion.
+[Download Hexpert for Apple silicon](https://github.com/codemode-studio/hexpert/releases/latest) and drag the app from the disk image into Applications. If you already have Hexpert, choose **Check for Updates…** from the menu bar.
 
-You'll need an Apple silicon Mac running macOS 26 or later, Xcode 26 or later (Swift 6.2) and one signed-in ACP provider. Providers that run through `npx`, including Claude and Codex, need Node.js. Some Python providers use `uvx`.
+You'll need macOS 26 or later and one signed-in ACP provider. Providers that run through `npx`, including Claude and Codex, need Node.js. Some Python providers use `uvx`.
 
-```sh
-git clone https://github.com/codemode-studio/hexpert.git
-cd hexpert
-scripts/build-app.sh
-open build/Hexpert.app
-```
-
-Quit any installed copy before opening a local build. They share settings, history and keyboard shortcuts. The build bundles the [Hex](https://anoma.ly/hex/) speech engine. You don't need to install or open Hex to use speech or record meetings.
+Hexpert bundles the [Hex](https://anoma.ly/hex/) speech engine. You don't need to install or open Hex to use speech or record meetings.
 
 1. In **Set Up Hexpert**, download a speech model.
 2. Enable the providers you want and choose **Check**. Sign in first if needed, for example with `claude auth login` or `codex login`. Each check sends a short test prompt.
@@ -217,6 +209,17 @@ hexpert=/Applications/Hexpert.app/Contents/MacOS/Hexpert
 
 ## Development
 
+Building from source requires Xcode 26 or later (Swift 6.2).
+
+```sh
+git clone https://github.com/codemode-studio/hexpert.git
+cd hexpert
+scripts/build-app.sh
+open build/Hexpert.app
+```
+
+Quit any installed copy before opening a local build. They share settings, history and keyboard shortcuts.
+
 `scripts/build-app.sh debug` builds a debug app in `build/`. To keep a local build, copy it to Applications. Rebuild from source to update it.
 
 ```sh
@@ -227,7 +230,7 @@ swift scripts/make-icon.swift   # regenerates Support/AppIcon.icns and assets/he
 
 ## Releases
 
-To install a signed release, open its disk image and drag Hexpert into Applications. Hexpert checks GitHub daily for updates. You can also choose **Check for Updates…** from the menu bar. Updates must be signed by the same Developer ID team.
+Hexpert checks GitHub daily for updates. You can also choose **Check for Updates…** from the menu bar. Updates must be signed by the same Developer ID team.
 
 Maintainers can publish from the **Release** workflow in GitHub Actions or run the following command.
 

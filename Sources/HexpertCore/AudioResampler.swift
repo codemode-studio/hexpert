@@ -1,4 +1,5 @@
 import AVFAudio
+import os
 import Synchronization
 
 package final class AudioResampler {
@@ -24,27 +25,22 @@ package final class AudioResampler {
         guard let output = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: capacity) else {
             throw HexEngineError(message: "Couldn't allocate an audio buffer.")
         }
-        var consumed: AVAudioFrameCount = 0
+        let input = OSAllocatedUnfairLock(uncheckedState: (buffer: buffer, consumed: AVAudioFrameCount(0)))
         var error: NSError?
-        let result = converter.convert(to: output, error: &error) { requested, status in
-            let count = min(requested, buffer.frameLength - consumed)
-            guard count > 0 else {
-                status.pointee = .noDataNow
-                return nil
+        let result = converter.convert(to: output, error: &error) { @Sendable requested, status in
+            let packet = input.withLockUnchecked { state -> AVAudioPCMBuffer? in
+                let count = min(requested, state.buffer.frameLength - state.consumed)
+                guard count > 0 else { return nil }
+                let packet = count == state.buffer.frameLength
+                    ? state.buffer
+                    : Self.slice(state.buffer, offset: state.consumed, count: count)
+                if packet != nil { state.consumed += count }
+                return packet
             }
-            let packet: AVAudioPCMBuffer
-            if count == buffer.frameLength {
-                packet = buffer
-            } else if let part = Self.slice(buffer, offset: consumed, count: count) {
-                packet = part
-            } else {
-                status.pointee = .noDataNow
-                return nil
-            }
-            consumed += count
-            status.pointee = .haveData
+            status.pointee = packet == nil ? .noDataNow : .haveData
             return packet
         }
+        let consumed = input.withLock { $0.consumed }
         guard result != .error, consumed == buffer.frameLength, let channel = output.floatChannelData?[0] else {
             throw HexEngineError(message: error?.localizedDescription ?? "Audio conversion failed.")
         }
