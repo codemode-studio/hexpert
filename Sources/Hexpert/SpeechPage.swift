@@ -12,7 +12,7 @@ struct SpeechPage: View {
         let recording = coordinator.recordingPhase != .idle || coordinator.speech != .idle
         Form {
             Section("Speech Recognition") {
-                Picker(selection: coordinator.binding(\.microphone)) {
+                Picker(selection: microphone) {
                     Text("System Default").tag(String?.none)
                     ForEach(inputs) { Text($0.name).tag(String?.some($0.id)) }
                 } label: {
@@ -81,6 +81,12 @@ struct SpeechPage: View {
         } message: { model in
             Text("\(languageName(requestedLanguage)) requires a different speech model. Hexpert will switch to \(model.name).")
         }
+    }
+
+    private var microphone: Binding<String?> {
+        Binding(
+            get: { inputs.first { $0.id == coordinator.config.microphone }?.id },
+            set: { id in coordinator.update { $0.microphone = id } })
     }
 
     private var models: [HexEngine.Model] { coordinator.speechModels }

@@ -8,18 +8,21 @@ nonisolated struct AudioInput: Identifiable, Hashable {
     let id: String
     let name: String
 
-    /// Every device with an input, such as built-in and USB microphones and AirPods.
     static func all() -> [AudioInput] {
-        devices().compactMap { device in
-            guard hasInput(device), let id = string(device, kAudioDevicePropertyDeviceUID),
-                !id.hasPrefix(SystemAudioTap.uidPrefix), let name = string(device, kAudioObjectPropertyName)
-            else { return nil }
-            return AudioInput(id: id, name: name)
-        }
+        devices().compactMap(input)
     }
 
     static func device(withID id: String) -> AudioDeviceID? {
-        devices().first { string($0, kAudioDevicePropertyDeviceUID) == id }
+        devices().first { input($0)?.id == id }
+    }
+
+    private static func input(_ device: AudioDeviceID) -> AudioInput? {
+        guard hasInput(device), let id = string(device, kAudioDevicePropertyDeviceUID),
+            !id.hasPrefix(SystemAudioTap.uidPrefix), let name = string(device, kAudioObjectPropertyName)
+        else { return nil }
+        let temporaryPrefix = "CADefaultDeviceAggregate-"
+        guard !id.hasPrefix(temporaryPrefix), !name.hasPrefix(temporaryPrefix) else { return nil }
+        return AudioInput(id: id, name: name)
     }
 
     static func defaultDevice(_ selector: AudioObjectPropertySelector = kAudioHardwarePropertyDefaultInputDevice) -> AudioDeviceID? {
