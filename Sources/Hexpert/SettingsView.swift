@@ -395,24 +395,61 @@ private struct ProvidersPage: View {
     @State private var selected: String?
     @State private var adding = false
 
+    private var activeID: String? {
+        if let selected, coordinator.config.agents.contains(where: { $0.id == selected }) { return selected }
+        return coordinator.config.agents.first?.id
+    }
+
+    private var activeAgent: AgentSpec? {
+        guard let activeID else { return nil }
+        return coordinator.config.agents.first { $0.id == activeID }
+    }
+
     var body: some View {
-        Form {
-            Section {
-                ForEach(coordinator.config.agents) { agent in
-                    ProviderRow(coordinator: coordinator, agent: agent, expanded: selected == agent.id) {
-                        withAnimation(.snappy(duration: 0.2)) { selected = selected == agent.id ? nil : agent.id }
+        HStack(spacing: 0) {
+            VStack(spacing: 0) {
+                ScrollView {
+                    LazyVStack(spacing: 4) {
+                        ForEach(coordinator.config.agents) { agent in
+                            ProviderListItem(
+                                coordinator: coordinator,
+                                agent: agent,
+                                selected: agent.id == activeID
+                            ) {
+                                selected = agent.id
+                            }
+                        }
+                        Button { adding = true } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: "plus")
+                                    .font(.system(size: 12, weight: .medium))
+                                Text("Add provider")
+                                    .font(.callout)
+                                Spacer()
+                            }
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 8)
+                            .contentShape(.rect)
+                        }
+                        .buttonStyle(.plain)
                     }
+                    .padding(10)
                 }
-            } header: {
-                HStack {
-                    Text("Your providers")
-                    Spacer()
-                    addButton
+            }
+            .frame(width: 225)
+            Divider()
+            if let agent = activeAgent {
+                ProviderDetailPane(coordinator: coordinator, agent: agent) {
+                    if selected == agent.id { selected = nil }
                 }
-            } footer: {
-                if coordinator.config.meetingsEnabled {
-                    Text("Your assistant uses one provider. All enabled providers receive meeting context, even if you turn them on mid-call.")
-                }
+            } else {
+                ContentUnavailableView(
+                    "No Providers",
+                    systemImage: "sparkles",
+                    description: Text("Add an ACP provider or run Hexpert 100% locally with the on-device decision model.")
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .sheet(isPresented: $adding) {
@@ -421,115 +458,164 @@ private struct ProvidersPage: View {
             }
         }
     }
+}
 
-    private var addButton: some View {
-        Button("Add Provider", systemImage: "plus") { adding = true }
-            .fixedSize()
+private struct ProviderListItem: View {
+    let coordinator: Coordinator
+    let agent: AgentSpec
+    let selected: Bool
+    let select: () -> Void
+
+    private var status: ProviderStatus { ProviderStatus.resolve(for: agent, coordinator: coordinator) }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            ProviderIcon(id: agent.id, size: 20)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(agent.name)
+                    .font(.callout.weight(.semibold))
+                    .lineLimit(1)
+                Text(status.shortLabel)
+                    .font(.caption)
+                    .foregroundStyle(status.isError ? .red : .secondary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 4)
+            Toggle("Enable \(agent.name)", isOn: Binding(
+                get: { agent.enabled },
+                set: { on in coordinator.updateAgent(agent.id) { $0.enabled = on } }
+            ))
+            .toggleStyle(.switch)
+            .controlSize(.small)
+            .labelsHidden()
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(selected ? Color.accentColor.opacity(0.14) : Color.clear)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(selected ? Color.accentColor.opacity(0.7) : Color.clear, lineWidth: 1)
+        )
+        .contentShape(.rect)
+        .onTapGesture(perform: select)
     }
 }
 
-private struct ProviderRow: View {
+private struct ProviderDetailPane: View {
     let coordinator: Coordinator
     let agent: AgentSpec
-    let expanded: Bool
-    let select: () -> Void
+    let onRemoved: () -> Void
+
+    private static let loginHints: [String: String] = [
+        "claude": "Run `claude auth login` in Terminal, then refresh.",
+        "codex": "Run `codex login` in Terminal, then refresh.",
+        "grok": "Run `grok` in Terminal to sign in, then refresh.",
+    ]
+
+    private var status: ProviderStatus { ProviderStatus.resolve(for: agent, coordinator: coordinator) }
+    private var options: [SessionOption] {
+        coordinator.agentOptions[agent.id]?.filter { $0.category == "model" || $0.category == "thought_level" } ?? []
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: SettingsRow.spacing) {
-                ProviderIcon(id: agent.id, size: SettingsRow.iconWidth)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(agent.name).fontWeight(.semibold)
-                    if let subtitle {
-                        Text(subtitle).font(.caption).foregroundStyle(.secondary)
-                    }
-                }
-                Spacer()
-                state
-                Toggle("Ask \(agent.name)", isOn: Binding(
-                    get: { agent.enabled }, set: { on in coordinator.updateAgent(agent.id) { $0.enabled = on } }))
-                    .toggleStyle(.switch)
-                    .labelsHidden()
-            }
-            .frame(minHeight: SettingsRow.height)
-            .contentShape(.rect)
-            .onTapGesture(perform: select)
-            if expanded { detail }
-        }
-    }
-
-    private var options: [SessionOption]? {
-        coordinator.agentOptions[agent.id]?.filter { $0.category == "model" || $0.category == "thought_level" }
-    }
-
-    private func value(of option: SessionOption) -> String { agent.options[option.id] ?? option.currentValue }
-
-    private var subtitle: String? {
-        guard agent.enabled else { return "Off" }
-        let names = (options ?? []).compactMap { option in option.choices.first { $0.value == value(of: option) }?.name }
-        return names.isEmpty ? nil : names.joined(separator: " · ")
-    }
-
-    private var providerState: AgentState {
-        if coordinator.meeting == nil, coordinator.assistantAgent?.id == agent.id { return coordinator.assistantState }
-        return coordinator.agentStates[agent.id] ?? .off
-    }
-
-    @ViewBuilder private var state: some View {
-        switch providerState {
-        case .off: EmptyView()
-        case .starting: Text("Starting").font(.caption).foregroundStyle(.secondary)
-        case .ready: Label("Ready", systemImage: "checkmark.circle.fill").font(.caption).foregroundStyle(.green)
-        case .failed(let message):
-            Label("Failed", systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.red).help(message)
-        }
-    }
-
-    private var detail: some View {
-        Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 14, verticalSpacing: 10) {
-            if let options {
-                ForEach(options) { option in
-                    GridRow {
-                        RowLabel(option.name)
-                        Picker(option.name, selection: Binding(
-                            get: { value(of: option) },
-                            set: { new in coordinator.updateAgent(agent.id) { $0.options[option.id] = new } }
-                        )) {
-                            ForEach(option.choices, id: \.value) { Text($0.name).tag($0.value) }
-                        }
-                        .labelsHidden()
-                        .fixedSize()
-                    }
-                }
-            } else if agent.enabled, let message = coordinator.optionErrors[agent.id], !coordinator.loadingOptions.contains(agent.id) {
-                GridRow {
-                    RowLabel("Model")
-                    Text(message).font(.caption).foregroundStyle(.red).lineLimit(3)
-                }
-            } else if providerState == .starting || coordinator.loadingOptions.contains(agent.id) {
-                GridRow {
-                    RowLabel("Model")
-                    ProgressView().controlSize(.small)
-                }
-            }
-            GridRow {
-                RowLabel("Connection")
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
                 HStack(spacing: 10) {
-                    Button("Test", systemImage: "bolt.fill") { coordinator.test(agent.id) }
-                        .disabled(coordinator.probes[agent.id] == .running)
-                    switch coordinator.probes[agent.id] {
-                    case .running: ProgressView().controlSize(.small)
-                    case .answered(let latency):
-                        Label(
-                            "Answered in \(latency.responseTime)",
-                            systemImage: "checkmark"
-                        )
-                        .foregroundStyle(.green)
-                    case .failed(let message): Text(message).font(.caption).foregroundStyle(.red).lineLimit(3)
-                    case nil: EmptyView()
+                    ProviderIcon(id: agent.id, size: 22)
+                    Text(agent.name)
+                        .font(.title3.weight(.semibold))
+                    Spacer()
+                    Button {
+                        coordinator.refreshProvider(agent.id)
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 12, weight: .medium))
                     }
+                    .buttonStyle(.borderless)
+                    .foregroundStyle(.secondary)
+                    .disabled(status.isLoading || !agent.enabled)
+                    .help("Refresh provider status and models")
+                    .accessibilityLabel("Refresh \(agent.name)")
+                }
+
+                Divider()
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Status")
+                        .font(.subheadline.weight(.semibold))
+                    HStack(spacing: 8) {
+                        if status.isLoading {
+                            ProgressView().controlSize(.small)
+                        } else if status.isReady {
+                            Circle().fill(.green).frame(width: 7, height: 7)
+                        } else if status.isError {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.caption)
+                                .foregroundStyle(.red)
+                        } else {
+                            Circle().fill(.secondary.opacity(0.4)).frame(width: 7, height: 7)
+                        }
+                        Text(status.detail)
+                            .font(.callout)
+                            .foregroundStyle(status.isError ? .red : .secondary)
+                            .textSelection(.enabled)
+                    }
+                    if status.isError, let hint = Self.loginHints[agent.id] {
+                        Text(hint)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                Divider()
+
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Models")
+                        .font(.subheadline.weight(.semibold))
+                    if !options.isEmpty {
+                        ForEach(options) { option in
+                            LabeledContent(option.name) {
+                                Picker(option.name, selection: Binding(
+                                    get: { agent.options[option.id] ?? option.currentValue },
+                                    set: { new in coordinator.updateAgent(agent.id) { $0.options[option.id] = new } }
+                                )) {
+                                    ForEach(option.choices, id: \.value) { Text($0.name).tag($0.value) }
+                                }
+                                .labelsHidden()
+                                .fixedSize()
+                            }
+                        }
+                    } else if status.isLoading {
+                        Text("Loading available models…")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    } else if !agent.enabled {
+                        Text("Turn on \(agent.name) to load its available models.")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Text("Using the provider's default model.")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                if coordinator.config.meetingsEnabled {
+                    Divider()
+                    Text("Your assistant uses one provider. All enabled providers receive meeting context during a call.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                Divider()
+
+                HStack {
                     Spacer()
                     Button("Remove Provider", role: .destructive) {
+                        onRemoved()
                         coordinator.update { config in
                             config.agents.removeAll { $0.id == agent.id }
                             if config.assistant == agent.id { config.assistant = nil }
@@ -537,8 +623,47 @@ private struct ProviderRow: View {
                     }
                 }
             }
+            .padding(20)
         }
-        .padding(.leading, SettingsRow.iconWidth + SettingsRow.spacing)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+}
+
+private struct ProviderStatus {
+    let shortLabel: String
+    let detail: String
+    let isReady: Bool
+    let isLoading: Bool
+    let isError: Bool
+
+    static func resolve(for agent: AgentSpec, coordinator: Coordinator) -> Self {
+        guard agent.enabled else {
+            return Self(shortLabel: "Off", detail: "Disabled", isReady: false, isLoading: false, isError: false)
+        }
+        let runtimeState: AgentState =
+            if coordinator.meeting == nil, coordinator.assistantAgent?.id == agent.id { coordinator.assistantState }
+            else { coordinator.agentStates[agent.id] ?? .off }
+        let loading = coordinator.loadingOptions.contains(agent.id) || runtimeState == .starting
+        if loading {
+            return Self(shortLabel: "Checking…", detail: "Connecting to \(agent.name)…", isReady: false, isLoading: true, isError: false)
+        }
+        if case .failed(let message) = runtimeState {
+            return Self(shortLabel: "Not connected", detail: message, isReady: false, isLoading: false, isError: true)
+        }
+        if let message = coordinator.optionErrors[agent.id] {
+            return Self(shortLabel: "Not connected", detail: message, isReady: false, isLoading: false, isError: true)
+        }
+        let options = coordinator.agentOptions[agent.id]?.filter { $0.category == "model" || $0.category == "thought_level" } ?? []
+        let modelName = options.first(where: { $0.category == "model" }).flatMap { opt in
+            let current = agent.options[opt.id] ?? opt.currentValue
+            return opt.choices.first(where: { $0.value == current })?.name
+        }
+        if runtimeState == .ready || !options.isEmpty {
+            let short = modelName.map { "Ready · \($0)" } ?? "Ready"
+            let detail = modelName.map { "Connected · \($0)" } ?? "Connected and ready"
+            return Self(shortLabel: short, detail: detail, isReady: true, isLoading: false, isError: false)
+        }
+        return Self(shortLabel: "Enabled", detail: "Enabled · connects automatically when needed", isReady: true, isLoading: false, isError: false)
     }
 }
 

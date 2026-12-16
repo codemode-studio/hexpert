@@ -81,7 +81,7 @@ Hexpert supports Claude, Codex, Grok Build, Antigravity, Gemini CLI and GitHub C
 
 For a registry agent, choose **Add**, review its source and version, then choose **Connect**. Only connect agents you trust. They run under your Mac account. Hexpert uses the listed package version and checks native downloads against the registry's SHA-256 checksum. If the registry supplies no checksum for a binary, Hexpert looks for a copy you already have.
 
-For registry agents, **Connect** opens an ACP session without a prompt or tools. New providers start switched off. Enable a provider to use it, choose its model and reasoning level when available, or choose **Test** to send a short prompt. Expand its row and choose **Remove Provider** to disconnect it.
+For registry agents, **Connect** opens an ACP session without a prompt or tools. New providers start switched off. Enable a provider to use it, choose its model and reasoning level when available, or refresh its status. Choose **Remove Provider** in the detail pane to disconnect it.
 
 ### What your agents receive
 
@@ -193,6 +193,7 @@ Only the active assistant gets the `hexpert-computer` server. Assistant tools re
 | `computer_screenshot` | Captures an image of the window |
 | `computer_click`, `computer_type`, `computer_scroll` | Interact with a control from the latest read when interaction is enabled |
 | `computer_click_point`, `computer_key`, `computer_drag` | Click screenshot coordinates, press keys/hotkeys, or drag inside a window when interaction is enabled |
+| `computer_batch` | Runs multiple UI steps (click, type with optional submit, key, scroll, wait) in a single fast call in Autonomous mode |
 
 `Hexpert actions` exposes Mac integrations over stdio. The assistant gets the enabled tools automatically. Another agent can use this server too, but only the running Hexpert can ask you to approve a message, moving files to the Trash or running a shortcut.
 

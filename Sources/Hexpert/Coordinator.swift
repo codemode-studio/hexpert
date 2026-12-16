@@ -1131,10 +1131,10 @@ final class Coordinator {
     func audioMeter() -> AudioMeter { microphone.meter }
 
     func toggleSpeech(_ action: SpeechAction) {
-        if speech == .idle { startSpeech(action) } else { finishSpeech(action) }
+        if speech == .idle { startSpeech(action, autoSubmit: action == .assistant) } else { finishSpeech(action) }
     }
 
-    func startSpeech(_ action: SpeechAction) {
+    func startSpeech(_ action: SpeechAction, autoSubmit: Bool = false) {
         guard speech == .idle else { return }
         let pressed = ContinuousClock.now
         speechIssue = nil
@@ -1174,11 +1174,26 @@ final class Coordinator {
             guard let engine else { return }
             let model = config.speechModel
             let language = config.speechLanguage
-            while speechPreview == nil, recordingPhase == .idle, meeting == nil {
+            while speech == .listening(action) && (autoSubmit || (speechPreview == nil && recordingPhase == .idle && meeting == nil)) {
                 do { try await Task.sleep(for: .milliseconds(80)) } catch { return }
-                guard !Task.isCancelled, recordingPhase == .idle, meeting == nil else { return }
-                speechPreview = SpeechPreview(samples: microphone.samples) { samples in
-                    try await engine.transcribe(samples: samples, model: model, language: language)
+                guard !Task.isCancelled, speech == .listening(action) else { return }
+                let samples = microphone.samples
+                if speechPreview == nil, recordingPhase == .idle, meeting == nil {
+                    speechPreview = SpeechPreview(samples: samples) { captured in
+                        try await engine.transcribe(samples: captured, model: model, language: language)
+                    }
+                }
+                if autoSubmit {
+                    switch VoiceEndpointDetector.evaluate(samples: samples) {
+                    case .ended:
+                        finishSpeech(action)
+                        return
+                    case .timedOut:
+                        cancelSpeech()
+                        return
+                    case .waiting, .speaking:
+                        break
+                    }
                 }
             }
         }
@@ -1492,6 +1507,19 @@ final class Coordinator {
             Task { await session.stop() }
         }
         agentStates[id] = .off
+    }
+
+    /// Reloads a provider's live status and model options without a separate Test prompt.
+    func refreshProvider(_ id: String) {
+        guard let spec = config.agents.first(where: { $0.id == id }) else { return }
+        optionErrors[id] = nil
+        probes[id] = nil
+        if assistantAgent?.id == id, meeting == nil, spec.enabled {
+            limitedProviders.removeValue(forKey: id)
+            connectAssistant()
+            return
+        }
+        loadOptions(spec)
     }
 
     /// Times a one-word answer from a fresh session.

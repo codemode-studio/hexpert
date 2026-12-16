@@ -294,6 +294,26 @@ import Testing
         await #expect(throws: ToolError.self) {
             try await server.call("computer_type", arguments: ["snapshot": secureSnapshot, "element": 5, "text": "secret"])
         }
+
+        // Batch tool runs multi-step click + type(submit:true) in one call while still blocking password fields.
+        let batchResult = try await server.call("computer_batch", arguments: [
+            "window_id": 16,
+            "steps": [
+                ["action": "click", "query": "Save"],
+                ["action": "type", "query": "Message", "text": "Hello from batch", "submit": true],
+            ],
+        ])
+        #expect(batchResult?["completed"] == 2)
+        #expect(driver.inputs.contains(where: { $0["text"] == "Hello from batch" }))
+        #expect(driver.inputs.contains(where: { $0["key"] == "return" }))
+        let freshSnap = try #require(batchResult?["snapshot"])
+        await #expect(throws: ToolError.self) {
+            try await server.call("computer_batch", arguments: [
+                "window_id": 16,
+                "snapshot": freshSnap,
+                "steps": [["action": "type", "element": 5, "text": "secret"]],
+            ])
+        }
         host.endTurn()
         #expect(!driver.isRunning)
     }

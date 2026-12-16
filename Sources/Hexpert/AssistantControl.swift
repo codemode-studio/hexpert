@@ -45,6 +45,8 @@ final class AssistantControl {
         let origin = NSEvent.mouseLocation
         mouse = monitors([.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged, .leftMouseDown, .rightMouseDown, .scrollWheel]) {
             [weak self] event in
+            // Ignore synthetic CGEvents posted by our own cua-driver; only physical HID input takes over.
+            if let cg = event.cgEvent, cg.getIntegerValueField(.eventSourceUnixProcessID) != 0 { return }
             let current = NSEvent.mouseLocation
             if event.type != .mouseMoved || hypot(current.x - origin.x, current.y - origin.y) >= 24 { self?.stop() }
         }

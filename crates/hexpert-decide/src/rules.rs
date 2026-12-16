@@ -107,7 +107,38 @@ pub fn blocks_local_action(raw: &str) -> bool {
 }
 
 fn blocks_normalized(norm: &str) -> bool {
-    is_explicit_cancel_or_prohibition(norm) || is_informational_question(norm)
+    is_explicit_cancel_or_prohibition(norm)
+        || is_informational_question(norm)
+        || is_compound_or_compose_request(norm)
+}
+
+fn is_compound_or_compose_request(norm: &str) -> bool {
+    const PHRASES: &[&str] = &[
+        "and then",
+        "and send",
+        "and write",
+        "and type",
+        "and ask",
+        "and tell",
+        "and reply",
+        "and message",
+        "and post",
+        "and email",
+        "send a message",
+        "send message",
+        "with the following",
+        "asking for",
+        "saying",
+        "e depois",
+        "e manda",
+        "e envia",
+        "e escreve",
+        "e responde",
+        "manda uma mensagem",
+        "envia uma mensagem",
+        "dizendo",
+    ];
+    PHRASES.iter().any(|p| has_phrase(norm, p))
 }
 
 fn is_explicit_cancel_or_prohibition(norm: &str) -> bool {

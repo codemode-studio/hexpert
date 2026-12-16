@@ -231,7 +231,7 @@ private struct SpeechButton: View {
         IconButton(
             symbol: action == .assistant ? "sparkles" : "mic", size: 26,
             label: action.title, shortcut: shortcut, filled: true
-        ) { coordinator.startSpeech(action) }
+        ) { coordinator.startSpeech(action, autoSubmit: action == .assistant) }
     }
 }
 
@@ -245,7 +245,7 @@ private struct SpeechPill: View {
         let shortcut = coordinator.config[keyPath: action.shortcut].symbols.joined()
         let tip = action == .assistant ? "Talk to Hexpert" : "Dictate into active app"
         let hovering = pointer.map { frame.contains($0) } ?? false
-        Button { coordinator.startSpeech(action) } label: {
+        Button { coordinator.startSpeech(action, autoSubmit: action == .assistant) } label: {
             HStack(spacing: 5) {
                 Image(systemName: action == .assistant ? "sparkles" : "mic").font(.system(size: 11))
                 Text(action == .assistant ? "Ask" : "Dictate").font(.system(size: 12, weight: .medium))
@@ -320,8 +320,10 @@ private struct StatusRow: View {
                 }
             } else {
                 IconButton(symbol: "xmark", size: 26, label: "Cancel", action: coordinator.cancelSpeech)
-                if case .listening(let action) = coordinator.speech {
-                    IconButton(symbol: "checkmark", size: 26, label: action.stopTitle, filled: true) { coordinator.finishSpeech(action) }
+                if case .listening(.dictation) = coordinator.speech {
+                    IconButton(symbol: "checkmark", size: 26, label: SpeechAction.dictation.stopTitle, filled: true) {
+                        coordinator.finishSpeech(.dictation)
+                    }
                 }
             }
             if let request = coordinator.assistantRequest {

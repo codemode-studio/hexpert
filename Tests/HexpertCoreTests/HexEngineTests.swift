@@ -83,4 +83,16 @@ struct HexEngineTests {
         meter.ingest([Float](repeating: 0, count: 512))
         #expect(meter.level < peak && meter.level > 0)
     }
+
+    @Test func `voice endpoint detector ignores ambient noise and clicks, ends after trailing silence, and times out when silent`() {
+        let quiet = [Float](repeating: 0.002, count: WAV.sampleRate) // 1.0s
+        let click = [Float](repeating: 0.2, count: WAV.sampleRate / 20) // 50ms transient click
+        let speech = [Float](repeating: 0.12, count: WAV.sampleRate / 2) // 0.5s speech
+
+        #expect(VoiceEndpointDetector.evaluate(samples: quiet) == .waiting)
+        #expect(VoiceEndpointDetector.evaluate(samples: quiet + click + quiet + quiet) == .waiting)
+        #expect(VoiceEndpointDetector.evaluate(samples: quiet + speech + [Float](repeating: 0.002, count: WAV.sampleRate / 2)) == .speaking)
+        #expect(VoiceEndpointDetector.evaluate(samples: quiet + speech + quiet + [Float](repeating: 0.002, count: WAV.sampleRate / 4)) == .ended)
+        #expect(VoiceEndpointDetector.evaluate(samples: [Float](repeating: 0.002, count: WAV.sampleRate * 9)) == .timedOut)
+    }
 }

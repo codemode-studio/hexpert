@@ -47,6 +47,7 @@ struct ToolActivity {
             case .key: "Pressing keys…"
             case .scroll: "Scrolling…"
             case .drag: "Dragging…"
+            case .batch: "Driving app…"
             }
         }
         return switch name {

@@ -477,9 +477,17 @@ mod tests {
             })
         );
 
-        // Multi-step write tasks still delegate to the full ACP agent.
+        // Multi-step write/compose tasks delegate immediately and are blocked from Tier 1 `d1-2B`.
         assert_eq!(rules::decide(&req("Open T3 Code in the Unblock thread and send hello")), None);
         assert_eq!(rules::decide(&req("Open Slack in general and message Ana")), None);
+        assert!(rules::blocks_local_action(
+            "Open T3 code and then send a message to the open thread asking for a video afterwards"
+        ));
+        assert!(rules::blocks_local_action(
+            "Open the tricode and send a message to the unlock thread with the following make sure you are testing everything"
+        ));
+        assert!(!rules::blocks_local_action("Hit send to the open thread"));
+        assert!(!rules::blocks_local_action("Open T3 Code in the Unblock thread"));
 
         // Prefer AXButton over AXStaticText, and tolerate ASR spacing ("on block" -> "Unblock").
         let controls = vec![

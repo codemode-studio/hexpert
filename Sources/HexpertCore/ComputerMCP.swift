@@ -65,10 +65,12 @@ public struct ComputerMCP: MCPStdioServer {
         case key = "computer_key"
         case scroll = "computer_scroll"
         case drag = "computer_drag"
+        case batch = "computer_batch"
 
         static func enabled(in settings: ComputerUseSettings) -> [Self] {
             guard settings.hasAccess else { return [] }
-            return settings.allowInteraction ? allCases : [.windows, .read, .highlight, .screenshot]
+            guard settings.allowInteraction else { return [.windows, .read, .highlight, .screenshot] }
+            return settings.autonomy == .autonomous ? allCases : allCases.filter { $0 != .batch }
         }
 
         var definition: JSONValue {
@@ -84,15 +86,20 @@ public struct ComputerMCP: MCPStdioServer {
                 description = "List open windows Hexpert can access. Never opens or activates an app."
                 fields = [:]
             case .focus:
-                description = "Bring a window from computer_windows to the front, or open/focus an allowed app by name."
+                description = "Bring a window to the front or launch/focus an allowed app by name, and return an initial snapshot of its controls in the same call."
                 fields = [
                     "window_id": window,
                     "app": ["type": "string", "description": "Optional app name to launch or bring to the front when no window_id is given."],
+                    "query": ["type": "string", "description": "Optional case-insensitive filter (supports a|b) to return matching controls immediately."],
                 ]
                 requiredOverride = []
             case .read:
-                description = "Read the allowed window in focus when the user asked. To read another window, pass a listed window_id."
-                fields = ["window_id": window, "query": ["type": "string", "description": "Optional text to find in a large window."]]
+                description = "Read the allowed window in focus when the user asked, or a listed window_id. Pass since:\"latest\" after acting for a fast diff."
+                fields = [
+                    "window_id": window,
+                    "query": ["type": "string", "description": "Optional case-insensitive filter (supports a|b) to keep the tree small and fast."],
+                    "since": ["type": "string", "description": "Pass \"latest\" to return only what changed since the previous read."],
+                ]
                 requiredOverride = []
             case .highlight:
                 description = "Briefly outline a visible control from the latest read. Does not click or take focus."
@@ -112,8 +119,11 @@ public struct ComputerMCP: MCPStdioServer {
                 ]
                 requiredOverride = ["window_id", "x", "y"]
             case .type:
-                description = "Insert literal text into a text field (or the focused editor in autonomous mode). Never enter passwords."
+                description = "Insert literal text into a text field (or the focused editor in autonomous mode). Pass submit:true to press Return right after typing. Never enter passwords."
                 fields["text"] = ["type": "string", "minLength": 1, "maxLength": 1000]
+                fields["submit"] = ["type": "boolean", "description": "Optional. When true, presses Return immediately after typing."]
+                fields["window_id"] = window
+                requiredOverride = ["text"]
             case .key:
                 description = "Press a key (return, escape, tab, delete, space, up, down, left, right) or shortcut combo (such as [\"cmd\", \"l\"] or [\"cmd\", \"return\"]) in a window."
                 fields = [
@@ -135,6 +145,35 @@ public struct ComputerMCP: MCPStdioServer {
                     "to_y": ["type": "number"],
                 ]
                 requiredOverride = ["window_id", "from_x", "from_y", "to_x", "to_y"]
+            case .batch:
+                description = "Execute multiple UI steps in one fast call (Autonomous mode): click by element or query, type into an element/query/focused field (with optional submit:true), press keys, scroll, or wait."
+                fields = [
+                    "window_id": window,
+                    "snapshot": ["type": "string", "description": "Optional snapshot ID from computer_focus or computer_read when referencing element indices."],
+                    "steps": [
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 10,
+                        "items": [
+                            "type": "object",
+                            "properties": [
+                                "action": ["type": "string", "enum": ["click", "click_point", "type", "key", "scroll", "wait"]],
+                                "element": ["type": "integer", "minimum": 0],
+                                "query": ["type": "string", "description": "Case-insensitive control label/placeholder to match without a separate read."],
+                                "text": ["type": "string", "minLength": 1, "maxLength": 1000],
+                                "submit": ["type": "boolean", "description": "Press Return immediately after typing."],
+                                "key": ["type": "string"],
+                                "modifiers": ["type": "array", "items": ["type": "string", "enum": ["cmd", "shift", "option", "ctrl"]]],
+                                "direction": ["type": "string", "enum": ["up", "down", "left", "right"]],
+                                "x": ["type": "number"],
+                                "y": ["type": "number"],
+                                "ms": ["type": "integer", "minimum": 50, "maximum": 2000],
+                            ],
+                            "required": ["action"],
+                        ],
+                    ],
+                ]
+                requiredOverride = ["window_id", "steps"]
             }
             let required = (requiredOverride ?? fields.keys.sorted()).map(JSONValue.string)
             return [

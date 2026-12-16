@@ -16,10 +16,56 @@ struct WindowSnapshot {
         else { throw ToolError("Couldn't read that window. Check Accessibility in Settings › Computer Use.") }
         self.window = window
         self.query = query
-        self.tree = String(tree.prefix(30_000))
+        self.tree = String(tree.prefix(15_000))
         self.elements = elements
         revision = state["ui_tree_revision"]
         truncated = state["truncated"] == true || tree.count > self.tree.count
+    }
+
+    var diffTree: String { tree }
+
+    func findElementIndex(matching query: String?, textInputOnly: Bool) -> Int? {
+        let needle = query?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let candidates = elements.filter { el in
+            guard el["enabled"] != false, let role = el["role"]?.stringValue,
+                role != "AXWindow", role != "AXMenuBar",
+                el["subrole"] != "AXSecureTextField", el["secure"] != true, role != "AXSecureTextField"
+            else { return false }
+            if textInputOnly {
+                return ["AXTextField", "AXTextArea", "AXComboBox"].contains(role) || el["in_web_content"] == true
+            }
+            return true
+        }
+        if let needle, !needle.isEmpty {
+            let terms = needle.split(separator: "|").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+            func score(_ el: JSONValue) -> Int {
+                let texts = ["label", "title", "description", "placeholder"].compactMap { el[$0]?.stringValue?.lowercased() }
+                var best = 0
+                for text in texts {
+                    for term in terms {
+                        if text == term { best = max(best, 100) }
+                        else if text.hasPrefix(term) { best = max(best, 70) }
+                        else if text.contains(term) { best = max(best, 50) }
+                    }
+                }
+                if textInputOnly, ["AXTextField", "AXTextArea", "AXComboBox"].contains(el["role"]?.stringValue ?? "") {
+                    best += best > 0 ? 20 : 0
+                }
+                return best
+            }
+            if let best = candidates.map({ ($0, score($0)) }).filter({ $0.1 > 0 }).max(by: { $0.1 < $1.1 })?.0,
+                case .number(let n) = best["element_index"], let idx = Int(exactly: n)
+            {
+                return idx
+            }
+        }
+        if textInputOnly {
+            let inputs = candidates.filter { ["AXTextField", "AXTextArea", "AXComboBox"].contains($0["role"]?.stringValue ?? "") }
+            if let focused = inputs.first(where: { $0["focused"] == true }),
+                case .number(let n) = focused["element_index"], let idx = Int(exactly: n) { return idx }
+            if let last = inputs.last, case .number(let n) = last["element_index"], let idx = Int(exactly: n) { return idx }
+        }
+        return nil
     }
 
     var result: JSONValue {

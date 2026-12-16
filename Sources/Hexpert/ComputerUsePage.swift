@@ -55,6 +55,7 @@ struct ComputerUsePage: View {
                         symbol: "macwindow.on.rectangle",
                         detail: "Password managers, Terminal, and System Settings are always excluded.")
                 }
+                .disabled(!settings.enabled)
             }
             Section("Mac Permissions") {
                 ForEach(ComputerAccess.allCases, id: \.self) { permission in
