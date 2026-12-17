@@ -127,7 +127,7 @@ final class SettingsMCPTests {
             ["facts": "Rate: $120/h", "talkMode": "whisper"],
             ["facts": "Rate: $120/h", "macIntegrations": ["mail": false, "unknown": false]],
             ["facts": "Rate: $120/h", "macIntegrations": ["contacts": "off"]],
-            ["computerUse": ["enabled": true, "allowedApps": ["com.apple.MobileSMS"]]],
+            ["computerUse": ["enabled": true, "allowedApps": ["com.apple.keychainaccess"]]],
             ["computerUse": ["allowedApps": ["com.apple.*"]]],
             ["computerUse": ["allowInteraction": "yes"]],
             ["computerUse": ["autonomy": "yolo"]],

@@ -803,7 +803,16 @@ final class Coordinator {
                 let handled = await handleLocalDecision(
                     outcome, text: text, focused: focused, voice: voice, started: started, decider: decider)
                 if !handled {
-                    dispatchToAssistant(text, focused: focused, voice: voice, retrying: nil)
+                    var targetFocused = focused
+                    if computerUseAllowed {
+                        let hint = await decider.speculate(text: text, apps: apps, computerUseAllowed: true)
+                        if let appID = hint.appID, self.config.computerUse.allows(appID) {
+                            targetFocused = Task {
+                                try? await self.resolveWindow(for: appID, preferred: focused, retries: 24)
+                            }
+                        }
+                    }
+                    dispatchToAssistant(text, focused: targetFocused, voice: voice, retrying: nil)
                 }
             }
             return
@@ -1450,6 +1459,9 @@ final class Coordinator {
         assistantListeningTask?.cancel()
         assistantListeningTask = nil
         assistantListening = false
+        if let active = assistantRequest {
+            stopAssistantRequest(active.id)
+        }
         if speech == .idle {
             _ = microphone.stop(keepWarm: !config.turnOffMicWhenIdle)
         }

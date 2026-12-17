@@ -19,11 +19,11 @@ final class ConfigStoreTests {
         #expect(legacy.meetingsEnabled && !legacy.meetingReminders && !legacy.followHexMeetings)
         #expect(!legacy.computerUse.enabled && legacy.computerUse.allowedApps.isEmpty)
         #expect(legacy.talkKey == .standard && legacy.dictationKey == .dictation)
-        try Data(#"{"computerUse":{"enabled":true,"allowedApps":["*","com.apple.mail","dev.donnes.hexpert","com.apple.TextEdit"]}}"#.utf8)
+        try Data(#"{"computerUse":{"enabled":true,"allowedApps":["*","com.apple.passwords","com.apple.mail","dev.donnes.hexpert","com.apple.TextEdit"]}}"#.utf8)
             .write(to: store.url)
         let access = try store.load().computerUse
         #expect(access.enabled && access.showCursor && access.allowInteraction)
-        #expect(access.allowedApps == ["com.apple.TextEdit"])
+        #expect(access.allowedApps == ["com.apple.mail", "com.apple.TextEdit"])
 
         try Data(#"{"hexPath":"/Applications/Hex.app/Contents/MacOS/hex","meetingsEnabled":false}"#.utf8).write(to: store.url)
         let withHex = try store.load()

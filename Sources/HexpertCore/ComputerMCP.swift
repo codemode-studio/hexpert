@@ -83,7 +83,7 @@ public struct ComputerMCP: MCPStdioServer {
             let description: String
             switch self {
             case .windows:
-                description = "List open windows Hexpert can access. Never opens or activates an app."
+                description = "List currently open windows Hexpert can access. If the app you need isn't open yet, call computer_focus(app: \"<App>\") or computer_batch(app: \"<App>\", steps: [...]) to launch it."
                 fields = [:]
             case .focus:
                 description = "Bring a window to the front or launch/focus an allowed app by name, and return an initial snapshot of its controls in the same call."

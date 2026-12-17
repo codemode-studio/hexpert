@@ -45,11 +45,9 @@ public struct ComputerUseSettings: Codable, Equatable, Sendable {
         let protected = [
             "dev.donnes.hexpert", "com.apple.systempreferences", "com.apple.securityagent",
             "com.apple.passwords", "com.apple.keychainaccess", "com.apple.terminal", "com.apple.scripteditor2",
-            "com.apple.ichat", "com.trycua.driver",
+            "com.trycua.driver",
         ]
-        return !protected.contains(id.lowercased()) && !MacIntegration.allCases.contains {
-            $0.bundleIdentifier.caseInsensitiveCompare(id) == .orderedSame
-        }
+        return !protected.contains(id.lowercased())
     }
 
     mutating func update(_ value: JSONValue) throws {
@@ -77,7 +75,7 @@ public struct ComputerUseSettings: Codable, Equatable, Sendable {
                 var ids: [String] = []
                 for app in apps {
                     guard let id = app.stringValue, Self.canAdd(id) else {
-                        throw ToolError("Use exact app bundle IDs. Protected apps and Mac Integrations are unavailable.")
+                        throw ToolError("Use exact app bundle IDs. Protected security and system apps are unavailable.")
                     }
                     if !ids.contains(id) { ids.append(id) }
                 }

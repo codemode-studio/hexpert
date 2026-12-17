@@ -253,7 +253,7 @@ struct SetupView: View {
                 guard let id = Bundle(url: url)?.bundleIdentifier, id != Bundle.main.bundleIdentifier,
                     ComputerUseSettings.canAdd(id)
                 else {
-                    appsIssue = "Protected apps and apps in Mac Integrations can’t be added."
+                    appsIssue = "Protected security and system apps can’t be added."
                     continue
                 }
                 if !config.computerUse.allowedApps.contains(id) { config.computerUse.allowedApps.append(id) }

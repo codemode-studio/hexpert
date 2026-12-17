@@ -403,10 +403,56 @@ import Testing
         let exactNotes = try await server.call("computer_focus", arguments: ["app": "Notes"])
         #expect(exactNotes?["focused"]?["window_id"] == 302)
     }
+
+    @Test func `computer_batch follows newly opened window after Cmd+N and Messages is allowed in Computer Use`() async throws {
+        #expect(ComputerUseSettings.canAdd("com.apple.MobileSMS"))
+        #expect(ComputerUseSettings.canAdd("com.apple.mail"))
+        #expect(!ComputerUseSettings.canAdd("com.apple.passwords"))
+        #expect(!ComputerUseSettings.canAdd("com.apple.keychainaccess"))
+
+        let oldDoc = ComputerWindow(id: 401, pid: 72, bundleID: "com.apple.TextEdit", app: "TextEdit", title: "Old Doc.rtf")
+        let newDoc = ComputerWindow(id: 402, pid: 72, bundleID: "com.apple.TextEdit", app: "TextEdit", title: "Untitled")
+        var currentWindows = [oldDoc]
+
+        var config = OverlayConfig.defaults(name: "Donald")
+        config.setupComplete = true
+        config.computerUse.enabled = true
+        config.computerUse.autonomy = .autonomous
+        config.computerUse.allowInteraction = true
+        try store.save(config)
+
+        driver.expectedWindowID = nil
+        driver.onHotkey = {
+            // Simulate Cmd+N opening a brand-new frontmost document window.
+            currentWindows = [newDoc, oldDoc]
+        }
+        let host = try ComputerUse(
+            store: store, config: config, driver: driver,
+            windows: { _ in currentWindows },
+            openApp: { _ in },
+            approve: { _ in Issue.record("Autonomous batch should not prompt"); return false })
+        defer { host.stop() }
+        let server = ComputerMCP(version: "test", store: store, environment: host.environment)
+        host.beginTurn(focused: Task { oldDoc })
+
+        let batch = try await server.call("computer_batch", arguments: [
+            "app": "TextEdit",
+            "steps": [
+                ["action": "key", "key": "n", "modifiers": ["cmd"]],
+                ["action": "type", "query": "Message", "text": "Fresh doc text"],
+            ],
+        ])
+        #expect(batch?["window"]?["window_id"] == 402)
+        // Hotkey ran on oldDoc (401), then typing automatically switched to newly created newDoc (402).
+        #expect(driver.inputs.count == 2)
+        #expect(driver.inputs[0]["window_id"] == 401)
+        #expect(driver.inputs[1]["window_id"] == 402)
+    }
 }
 
 @MainActor private final class TestDriver: WindowDriver {
     var beforeRead: (() async -> Void)?
+    var onHotkey: (() -> Void)?
     var isRunning = false
     var starts = 0
     var expectedWindowID: UInt32? = 16
@@ -444,6 +490,7 @@ import Testing
             #expect(allowedInputs.contains(tool))
             lastTool = tool
             inputs.append(.object(arguments))
+            if tool == "hotkey" { onHotkey?() }
             return ["structuredContent": ["effect": "confirmed"]]
         }
         if arguments["include_screenshot"] == true {

@@ -271,6 +271,7 @@ package struct ComputerWindow: Equatable, Sendable {
         try await check(turn)
         switch tool {
         case .windows:
+            if let pending = focused { _ = await pending.value }
             listed = try await allowedWindows(turn: turn).windows
             if let reader { keepReader = listed.contains(reader) }
             return .array(listed.map(\.summary))
@@ -459,8 +460,17 @@ package struct ComputerWindow: Equatable, Sendable {
             defer { if self.turn == turn { inputActive(false) } }
             let result = try await driver.call(driverTool, arguments: input)
             try await check(turn)
+            var out: [String: JSONValue] = ["effect": result["structuredContent"]?["effect"] ?? "unverifiable"]
+            if !modifiers.isEmpty {
+                let refreshed = try await allowedWindows(turn: turn).windows
+                listed = refreshed
+                if let latest = refreshed.first(where: { $0.bundleID == window.bundleID }), latest != window {
+                    focused = Task { latest }
+                    out["focused"] = latest.summary
+                }
+            }
             keepReader = isAutonomous
-            return ["effect": result["structuredContent"]?["effect"] ?? "unverifiable"]
+            return .object(out)
         case .drag:
             let window = try await target(arguments["window_id"], turn: turn, screenshot: false)
             guard case .number(let fx) = arguments["from_x"], case .number(let fy) = arguments["from_y"],
@@ -486,7 +496,7 @@ package struct ComputerWindow: Equatable, Sendable {
             guard isAutonomous, let steps = arguments["steps"]?.arrayValue, !steps.isEmpty, steps.count <= 10 else {
                 throw ToolError("Pass 1 to 10 steps in Autonomous mode.")
             }
-            let window: ComputerWindow
+            var window: ComputerWindow
             if let appName = arguments["app"]?.stringValue, !appName.isEmpty, arguments["window_id"] == nil {
                 guard let openApp else { throw ToolError("App launching isn't available here.") }
                 try await openApp(appName)
@@ -508,9 +518,23 @@ package struct ComputerWindow: Equatable, Sendable {
             inputActive(true)
             defer { if self.turn == turn { inputActive(false) } }
             var completed = 0
-            for step in steps {
+            var windowMayHaveChanged = false
+            func syncFrontWindowIfNeeded() async throws {
+                guard windowMayHaveChanged else { return }
+                windowMayHaveChanged = false
+                let refreshed = try await allowedWindows(turn: turn).windows
+                listed = refreshed
+                if let latest = refreshed.first(where: { $0.bundleID == window.bundleID }), latest != window {
+                    window = latest
+                    focused = Task { latest }
+                    currentSnapshot = nil
+                    try await startReader(window, turn: turn)
+                }
+            }
+            for (stepIndex, step) in steps.enumerated() {
                 try await check(turn)
                 guard let kind = step["action"]?.stringValue else { throw ToolError("Each batch step requires an action.") }
+                if kind != "wait" { try await syncFrontWindowIfNeeded() }
                 switch kind {
                 case "wait":
                     let ms: Int = if case .number(let n) = step["ms"], let i = Int(exactly: n) { min(2000, max(50, i)) } else { 250 }
@@ -537,6 +561,7 @@ package struct ComputerWindow: Equatable, Sendable {
                     let input = try action.input(in: snap)
                     _ = try await driver.call(action.tool, arguments: input)
                     currentSnapshot = nil
+                    windowMayHaveChanged = true
                 case "click_point":
                     guard case .number(let x) = step["x"], case .number(let y) = step["y"], x >= 0, y >= 0 else {
                         throw ToolError("click_point step requires non-negative x and y.")
@@ -548,6 +573,7 @@ package struct ComputerWindow: Equatable, Sendable {
                     if let cid = lastCaptureID[window.id] { input["capture_id"] = .string(cid) }
                     _ = try await driver.call("click", arguments: input)
                     currentSnapshot = nil
+                    windowMayHaveChanged = true
                 case "type":
                     guard let text = step["text"]?.stringValue, !text.isEmpty else {
                         throw ToolError("type step requires non-empty text.")
@@ -600,6 +626,13 @@ package struct ComputerWindow: Equatable, Sendable {
                     else { input["keys"] = .array((modifiers + [key]).map(JSONValue.string)) }
                     _ = try await driver.call(driverTool, arguments: input)
                     currentSnapshot = nil
+                    if !modifiers.isEmpty {
+                        windowMayHaveChanged = true
+                        let nextIsWait = stepIndex + 1 < steps.count && steps[stepIndex + 1]["action"]?.stringValue == "wait"
+                        if !nextIsWait {
+                            try await Task.sleep(for: .milliseconds(250))
+                        }
+                    }
                 case "scroll":
                     guard let direction = step["direction"]?.stringValue, ["up", "down", "left", "right"].contains(direction) else {
                         throw ToolError("scroll step requires up, down, left, or right.")
@@ -616,15 +649,21 @@ package struct ComputerWindow: Equatable, Sendable {
                 }
                 completed += 1
             }
+            try await syncFrontWindowIfNeeded()
             try await check(turn)
             keepReader = true
             let diffState = try? await read(window, query: nil, since: "latest")
             if let diffState {
                 snapshot = diffState
                 outputBytes += diffState.diffTree.utf8.count
-                return ["completed": .number(Double(completed)), "snapshot": .string(diffState.id), "diff": .string(diffState.diffTree)]
+                return [
+                    "completed": .number(Double(completed)),
+                    "window": window.summary,
+                    "snapshot": .string(diffState.id),
+                    "diff": .string(diffState.diffTree),
+                ]
             }
-            return ["completed": .number(Double(completed))]
+            return ["completed": .number(Double(completed)), "window": window.summary]
         }
     }
 

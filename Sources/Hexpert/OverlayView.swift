@@ -581,12 +581,6 @@ private struct AnswerBody: View {
                     .font(.system(size: 12.5))
                     .foregroundStyle(.white.opacity(0.72))
                     .padding(.leading, 8)
-                    if coordinator.assistantListening {
-                        StopButton(label: "Stop Request", shortcut: "Esc Esc", size: 22) {
-                            coordinator.stopAssistantRequest(request.id)
-                        }
-                        .padding(.leading, 4)
-                    }
                 } else if current == nil, waiting.isEmpty {
                     Text(card.answers.values.contains(where: \.isStopped) ? "Stopped before answering" : "Nothing to suggest")
                         .font(.system(size: 12.5))
