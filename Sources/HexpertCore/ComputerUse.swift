@@ -69,6 +69,7 @@ package struct ComputerWindow: Equatable, Sendable {
     private let openApp: ((String) async throws -> Void)?
     package var highlight: ((ComputerWindow, CGRect) throws -> Void)?
     package var inputActive: (Bool) -> Void = { _ in }
+    package var dismissDialogs: (Int32) -> Bool = { _ in false }
     package private(set) var outputBytes = 0
     private let driver: any WindowDriver
     private var listener: LocalListener?
@@ -295,6 +296,9 @@ package struct ComputerWindow: Equatable, Sendable {
                 let matched = await matchWindow(for: appName, in: listed)
                 if let matched { focused = Task { matched } }
                 if isAutonomous, let matched {
+                    if dismissDialogs(matched.pid) {
+                        try? await Task.sleep(for: .milliseconds(160))
+                    }
                     try await startReader(matched, turn: turn)
                     let state = try await read(matched, query: query)
                     try await validate(matched, turn: turn)
@@ -517,6 +521,9 @@ package struct ComputerWindow: Equatable, Sendable {
                 listed = try await allowedWindows(turn: turn).windows
                 guard let matched = await matchWindow(for: appName, in: listed) else {
                     throw ToolError("Couldn't find an open window for \(appName).")
+                }
+                if dismissDialogs(matched.pid) {
+                    try? await Task.sleep(for: .milliseconds(160))
                 }
                 focused = Task { matched }
                 window = matched

@@ -211,6 +211,139 @@ enum ComputerAccess: String, CaseIterable, LocalizedError {
         return value as? String
     }
 
+    /// Safely dismisses non-destructive blocking modal dialogs/sheets (e.g. quit confirmations, update prompts)
+    /// without touching Open File panels or destructive buttons like "Don't Save" / "Delete".
+    nonisolated static func dismissBlockingDialogs(pid: pid_t) -> Bool {
+        guard AXIsProcessTrusted() else { return false }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.15)
+        var windows: [AXUIElement] = []
+        var val: CFTypeRef?
+        if AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute as CFString, &val) == .success,
+            let el = val, CFGetTypeID(el) == AXUIElementGetTypeID()
+        {
+            windows.append(unsafeDowncast(el, to: AXUIElement.self))
+        }
+        val = nil
+        if AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &val) == .success,
+            let list = val as? [AXUIElement]
+        {
+            windows.append(contentsOf: list)
+        }
+        var containers: [AXUIElement] = []
+        for win in windows {
+            AXUIElementSetMessagingTimeout(win, 0.15)
+            if isBlockingDialog(win) {
+                containers.append(win)
+            }
+            var childrenVal: CFTypeRef?
+            if AXUIElementCopyAttributeValue(win, kAXChildrenAttribute as CFString, &childrenVal) == .success,
+                let children = childrenVal as? [AXUIElement]
+            {
+                for child in children where isSheet(child) {
+                    containers.append(child)
+                }
+            }
+        }
+        var dismissed = false
+        for dialog in containers {
+            if pressSafeDismissButton(in: dialog) {
+                dismissed = true
+            }
+        }
+        return dismissed
+    }
+
+    nonisolated private static func isBlockingDialog(_ element: AXUIElement) -> Bool {
+        var subroleVal: CFTypeRef?
+        let subrole = AXUIElementCopyAttributeValue(element, kAXSubroleAttribute as CFString, &subroleVal) == .success
+            ? (subroleVal as? String ?? "") : ""
+        if subrole == "AXDialog" || subrole == "AXSystemDialog" || subrole == "AXSheet" {
+            return true
+        }
+        var modalVal: CFTypeRef?
+        if AXUIElementCopyAttributeValue(element, kAXModalAttribute as CFString, &modalVal) == .success,
+            modalVal as? Bool == true
+        {
+            return true
+        }
+        return false
+    }
+
+    nonisolated private static func isSheet(_ element: AXUIElement) -> Bool {
+        var roleVal: CFTypeRef?
+        let role = AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &roleVal) == .success
+            ? (roleVal as? String ?? "") : ""
+        if role == "AXSheet" { return true }
+        var subroleVal: CFTypeRef?
+        let subrole = AXUIElementCopyAttributeValue(element, kAXSubroleAttribute as CFString, &subroleVal) == .success
+            ? (subroleVal as? String ?? "") : ""
+        return subrole == "AXSheet"
+    }
+
+    nonisolated private static func pressSafeDismissButton(in dialog: AXUIElement) -> Bool {
+        var idVal: CFTypeRef?
+        if AXUIElementCopyAttributeValue(dialog, kAXIdentifierAttribute as CFString, &idVal) == .success,
+            let id = idVal as? String, id == "open-panel"
+        {
+            return false
+        }
+        let safeTitles: Set<String> = ["cancel", "later", "not now", "remind me later", "dismiss"]
+        let buttons = collectButtons(in: dialog, limit: 80)
+        // Leave macOS Open File panels alone so Cmd+N / New Document handling clicks "New Document".
+        if buttons.contains(where: { axTitle(of: $0)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "new document" }) {
+            return false
+        }
+        var cancelVal: CFTypeRef?
+        if AXUIElementCopyAttributeValue(dialog, kAXCancelButtonAttribute as CFString, &cancelVal) == .success,
+            let el = cancelVal, CFGetTypeID(el) == AXUIElementGetTypeID()
+        {
+            let btn = unsafeDowncast(el, to: AXUIElement.self)
+            let title = axTitle(of: btn)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+            if title.isEmpty || safeTitles.contains(title) || title == "close" {
+                return AXUIElementPerformAction(btn, kAXPressAction as CFString) == .success
+            }
+        }
+        for btn in buttons {
+            let title = axTitle(of: btn)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+            if safeTitles.contains(title) {
+                return AXUIElementPerformAction(btn, kAXPressAction as CFString) == .success
+            }
+        }
+        return false
+    }
+
+    nonisolated private static func collectButtons(in root: AXUIElement, limit: Int) -> [AXUIElement] {
+        let skipRoles: Set<String> = ["AXScrollArea", "AXOutline", "AXTable", "AXBrowser", "AXList", "AXWebArea"]
+        var queue: [(AXUIElement, Int)] = [(root, 0)]
+        var visited = 0
+        var buttons: [AXUIElement] = []
+        while !queue.isEmpty && visited < limit {
+            let (node, depth) = queue.removeFirst()
+            visited += 1
+            var roleVal: CFTypeRef?
+            let role = AXUIElementCopyAttributeValue(node, kAXRoleAttribute as CFString, &roleVal) == .success
+                ? (roleVal as? String ?? "") : ""
+            if skipRoles.contains(role) { continue }
+            if role == "AXButton" {
+                var enabledVal: CFTypeRef?
+                let enabled = AXUIElementCopyAttributeValue(node, kAXEnabledAttribute as CFString, &enabledVal) != .success
+                    || (enabledVal as? Bool ?? true)
+                if enabled { buttons.append(node) }
+            }
+            guard depth < 4 else { continue }
+            var childrenVal: CFTypeRef?
+            if AXUIElementCopyAttributeValue(node, kAXChildrenAttribute as CFString, &childrenVal) == .success,
+                let children = childrenVal as? [AXUIElement]
+            {
+                for child in children {
+                    queue.append((child, depth + 1))
+                }
+            }
+        }
+        return buttons
+    }
+
     nonisolated private static func rectsClose(_ a: CGRect, _ b: CGRect, tolerance: CGFloat = 2) -> Bool {
         abs(a.origin.x - b.origin.x) <= tolerance
             && abs(a.origin.y - b.origin.y) <= tolerance

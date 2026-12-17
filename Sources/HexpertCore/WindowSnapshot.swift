@@ -42,6 +42,19 @@ struct WindowSnapshot {
 
     var diffTree: String { tree }
 
+    var hasTextArea: Bool {
+        elements.contains { $0["role"]?.stringValue == "AXTextArea" && $0["enabled"] != false }
+    }
+
+    var hasNonEmptyTextArea: Bool {
+        elements.contains { el in
+            guard el["role"]?.stringValue == "AXTextArea",
+                let val = el["value"]?.stringValue
+            else { return false }
+            return !val.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+    }
+
     func findElementIndex(matching query: String?, textInputOnly: Bool) -> Int? {
         let needle = query?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let candidates = elements.filter { el in

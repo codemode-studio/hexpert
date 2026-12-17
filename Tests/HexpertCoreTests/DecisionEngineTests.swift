@@ -327,6 +327,62 @@ struct DecisionEngineTests {
         #expect(withPrep.contains("Opened TextEdit → New document"))
         let withoutPrep = Prompts.task("Write a greeting", at: .now, requestID: "r1")
         #expect(!withoutPrep.contains("locally in parallel"))
+
+        // Blocking modal dialog is dismissed before Cmd+N so a real new document is created and typed into.
+        var modalActive = true
+        var modalFront = oldDoc
+        let modalDriver = FakePlanDriver(
+            currentWindow: { modalFront },
+            textValue: { modalFront == oldDoc ? "existing notes" : "" },
+            onHotkey: { if !modalActive { modalFront = newDoc } })
+        let clearedOutcome = try await LocalComputerAction.runTask(
+            steps: [
+                .openApp(id: "com.apple.TextEdit", name: "TextEdit"),
+                .hotkey(key: "n", modifiers: ["cmd"], label: "New document"),
+                .typeText(target: nil, text: "fresh draft", submit: false),
+            ],
+            initialWindow: nil,
+            settings: settings,
+            hideFromSharing: true,
+            driver: modalDriver,
+            openApp: { _ in oldDoc },
+            pick: { _, _ in .none },
+            windows: { _ in [modalFront] },
+            approve: { _ in true },
+            dismissDialogs: { _ in
+                guard modalActive else { return false }
+                modalActive = false
+                return true
+            })
+        #expect(
+            clearedOutcome == .completed(
+                summary: "Opened TextEdit → New document → Typed “fresh draft”.",
+                window: newDoc,
+                completedSteps: ["Opened TextEdit", "New document", "Typed “fresh draft”"]))
+        let clearedType = modalDriver.calls.first(where: { $0.tool == "type_text" })
+        #expect(clearedType?.arguments["window_id"] == .number(Double(newDoc.id)))
+
+        // If Cmd+N still can't create a new document and the open document has existing text, refuse to overwrite it.
+        let stuckDriver = FakePlanDriver(
+            currentWindow: { oldDoc },
+            textValue: { "existing notes" },
+            onHotkey: {})
+        let stuckOutcome = try await LocalComputerAction.runTask(
+            steps: [
+                .openApp(id: "com.apple.TextEdit", name: "TextEdit"),
+                .hotkey(key: "n", modifiers: ["cmd"], label: "New document"),
+                .typeText(target: nil, text: "should not overwrite", submit: false),
+            ],
+            initialWindow: nil,
+            settings: settings,
+            hideFromSharing: true,
+            driver: stuckDriver,
+            openApp: { _ in oldDoc },
+            pick: { _, _ in .none },
+            windows: { _ in [oldDoc] },
+            approve: { _ in true })
+        #expect(stuckOutcome == .partial(window: oldDoc, completedSteps: ["Opened TextEdit"]))
+        #expect(stuckDriver.calls.filter { $0.tool == "type_text" }.isEmpty)
     }
 
     private func sha256Hex(_ data: Data) -> String {
@@ -490,13 +546,19 @@ private final class LocalHTTPFixture: @unchecked Sendable {
 @MainActor private final class FakePlanDriver: WindowDriver {
     struct Call { let tool: String; let arguments: [String: JSONValue] }
     let currentWindow: () -> ComputerWindow
+    let textValue: () -> String
     let onHotkey: () -> Void
     private(set) var isRunning = false
     private(set) var calls: [Call] = []
     private var revision = 0
 
-    init(currentWindow: @escaping () -> ComputerWindow, onHotkey: @escaping () -> Void) {
+    init(
+        currentWindow: @escaping () -> ComputerWindow,
+        textValue: @escaping () -> String = { "" },
+        onHotkey: @escaping () -> Void
+    ) {
         self.currentWindow = currentWindow
+        self.textValue = textValue
         self.onHotkey = onHotkey
     }
 
@@ -522,6 +584,7 @@ private final class LocalHTTPFixture: @unchecked Sendable {
                     "elements": .array([
                         [
                             "element_index": .number(1), "role": "AXTextArea", "label": "Document",
+                            "value": .string(textValue()),
                             "enabled": true, "element_token": .string("doc-\(win.id)-\(revision)"),
                         ],
                     ]),

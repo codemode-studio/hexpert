@@ -692,6 +692,7 @@ final class Coordinator {
                     openApp: { name in try await MacApps.open(named: name, allows: { computerSettings.allows($0) }) },
                     approve: { [weak self] request in await self?.requestApproval(request, fromAssistant: true) ?? false })
                 computer?.inputActive = { [weak self] active in self?.control.watchPointer(active) }
+                computer?.dismissDialogs = { ComputerAccess.dismissBlockingDialogs(pid: $0) }
                 computer?.highlight = { [weak self] window, frame in
                     guard let self else { throw CancellationError() }
                     try control.highlight(window, frame: frame, hideFromSharing: config.hideFromSharing)
@@ -879,6 +880,7 @@ final class Coordinator {
                             pick: { q, controls in await decider.pickControl(query: q, controls: controls) },
                             windows: { id in try await ComputerAccess.windows(in: [id], screenshot: false) },
                             approve: { _ in true },
+                            dismissDialogs: { ComputerAccess.dismissBlockingDialogs(pid: $0) },
                             inputActive: { [weak self] active in self?.control.watchPointer(active) })
                         switch taskOutcome {
                         case .completed(_, let win, _): return win
@@ -902,6 +904,7 @@ final class Coordinator {
                     pick: { q, controls in await decider.pickControl(query: q, controls: controls) },
                     windows: { id in try await ComputerAccess.windows(in: [id], screenshot: false) },
                     approve: { [weak self] req in await self?.requestApproval(req, fromAssistant: false) ?? false },
+                    dismissDialogs: { ComputerAccess.dismissBlockingDialogs(pid: $0) },
                     inputActive: { [weak self] active in self?.control.watchPointer(active) })
                 switch taskOutcome {
                 case .completed(let summary, let win, _):

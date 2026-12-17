@@ -284,12 +284,13 @@ package enum LocalTaskOutcome: Sendable, Equatable {
         pick: (String, [DecisionControl]) async -> ControlPickResult,
         windows: (String) async throws -> [ComputerWindow],
         approve: (ApprovalRequest) async -> Bool,
+        dismissDialogs: (Int32) -> Bool = { _ in false },
         inputActive: (Bool) -> Void = { _ in }
     ) async throws -> LocalTaskOutcome {
         try await runTask(
             steps: steps, initialWindow: initialWindow, settings: settings, hideFromSharing: hideFromSharing,
             driver: CuaDriver(executable: executable), openApp: openApp, pick: pick, windows: windows,
-            approve: approve, inputActive: inputActive)
+            approve: approve, dismissDialogs: dismissDialogs, inputActive: inputActive)
     }
 
     static func runTask(
@@ -302,6 +303,7 @@ package enum LocalTaskOutcome: Sendable, Equatable {
         pick: (String, [DecisionControl]) async -> ControlPickResult,
         windows: (String) async throws -> [ComputerWindow],
         approve: (ApprovalRequest) async -> Bool,
+        dismissDialogs: (Int32) -> Bool = { _ in false },
         inputActive: (Bool) -> Void = { _ in }
     ) async throws -> LocalTaskOutcome {
         guard !steps.isEmpty else { return .partial(window: initialWindow, completedSteps: []) }
@@ -326,13 +328,20 @@ package enum LocalTaskOutcome: Sendable, Equatable {
             boundWindow = window
         }
 
-        func refreshFrontWindow(for window: ComputerWindow, waitForChange: Bool) async throws -> ComputerWindow {
-            let attempts = waitForChange ? 8 : 1
+        func refreshFrontWindow(
+            for window: ComputerWindow,
+            waitForChange: Bool,
+            excluding existingIDs: Set<UInt32>? = nil
+        ) async throws -> ComputerWindow {
+            let attempts = waitForChange ? 10 : 1
             for attempt in 0..<attempts {
                 let list = try await windows(window.bundleID)
-                if let front = list.first, front != window {
-                    currentWindow = front
-                    return front
+                if let front = list.first {
+                    let isNew = if let existingIDs { !existingIDs.contains(front.id) } else { front != window }
+                    if isNew {
+                        currentWindow = front
+                        return front
+                    }
                 }
                 if attempt + 1 < attempts {
                     try await Task.sleep(for: .milliseconds(120))
@@ -357,7 +366,7 @@ package enum LocalTaskOutcome: Sendable, Equatable {
 
             case .hotkey(let key, let modifiers, let label):
                 justOpened = false
-                guard let window = currentWindow else { return .partial(window: nil, completedSteps: completed) }
+                guard var window = currentWindow else { return .partial(window: nil, completedSteps: completed) }
                 guard settings.allows(window.bundleID) else { return .notAllowed }
                 if !autonomous {
                     let chord = (modifiers + [key]).joined(separator: "+")
@@ -365,32 +374,58 @@ package enum LocalTaskOutcome: Sendable, Equatable {
                     driver.stop()
                     boundWindow = nil
                     guard await approve(ApprovalRequest(summary: summary, verb: "Allow")) else { return .declined }
+                } else if dismissDialogs(window.pid) {
+                    // Wait for the dismissed modal/sheet window to finish closing before capturing pre-hotkey windows.
+                    window = try await refreshFrontWindow(for: window, waitForChange: true)
+                    try await Task.sleep(for: .milliseconds(120))
                 }
                 try await bindDriver(to: window)
-                var input = window.target
-                input["delivery_mode"] = "foreground"
-                input["post_action_wait"] = "none"
-                if modifiers.isEmpty {
-                    input["key"] = .string(key)
-                } else {
-                    input["keys"] = .array((modifiers + [key]).map(JSONValue.string))
+                let isNewWindowShortcut = modifiers == ["cmd"] && key == "n"
+                let existingIDs: Set<UInt32>? =
+                    if isNewWindowShortcut {
+                        Set((try? await windows(window.bundleID))?.map(\.id) ?? [window.id])
+                    } else {
+                        nil
+                    }
+                func sendChord(to targetWindow: ComputerWindow) async throws {
+                    var input = targetWindow.target
+                    input["delivery_mode"] = "foreground"
+                    input["post_action_wait"] = "none"
+                    if modifiers.isEmpty {
+                        input["key"] = .string(key)
+                    } else {
+                        input["keys"] = .array((modifiers + [key]).map(JSONValue.string))
+                    }
+                    inputActive(true)
+                    _ = try await driver.call(modifiers.isEmpty ? "press_key" : "hotkey", arguments: input)
+                    inputActive(false)
                 }
-                inputActive(true)
-                _ = try await driver.call(modifiers.isEmpty ? "press_key" : "hotkey", arguments: input)
-                inputActive(false)
-                var updated = try await refreshFrontWindow(for: window, waitForChange: !modifiers.isEmpty)
-                // macOS Open File panels (e.g. cold-launched TextEdit) show a "New Document" button if Cmd+N didn't open a document.
-                if updated == window, modifiers == ["cmd"], key == "n" {
-                    if let snap = try? await read(driver: driver, window: updated, query: nil),
-                        snap.findElementIndex(matching: nil, textInputOnly: true) == nil,
-                        let btnIdx = snap.findElementIndex(matching: "new document", textInputOnly: false),
-                        let clickAction = try? snap.action(.click, arguments: ["element": .number(Double(btnIdx))], autonomous: true),
-                        let clickInput = try? clickAction.input(in: snap)
-                    {
-                        inputActive(true)
-                        _ = try? await driver.call(clickAction.tool, arguments: clickInput)
-                        inputActive(false)
+                try await sendChord(to: window)
+                var updated = try await refreshFrontWindow(for: window, waitForChange: !modifiers.isEmpty, excluding: existingIDs)
+                if updated == window, isNewWindowShortcut {
+                    // Retry after dismissing any blocking modal alert/sheet (e.g. unsaved-changes quit prompt).
+                    if autonomous, dismissDialogs(updated.pid) {
                         updated = try await refreshFrontWindow(for: updated, waitForChange: true)
+                        try await Task.sleep(for: .milliseconds(120))
+                        let preRetryIDs = Set((try? await windows(updated.bundleID))?.map(\.id) ?? [updated.id])
+                        try await sendChord(to: updated)
+                        updated = try await refreshFrontWindow(for: updated, waitForChange: true, excluding: preRetryIDs)
+                    }
+                    // macOS Open File panels (e.g. cold-launched document apps) have a Search field + "New Document" button, never an AXTextArea.
+                    if updated == window, let snap = try? await read(driver: driver, window: updated, query: nil) {
+                        if !snap.hasTextArea,
+                            let btnIdx = snap.findElementIndex(matching: "new document", textInputOnly: false),
+                            let clickAction = try? snap.action(.click, arguments: ["element": .number(Double(btnIdx))], autonomous: true),
+                            let clickInput = try? clickAction.input(in: snap)
+                        {
+                            inputActive(true)
+                            _ = try? await driver.call(clickAction.tool, arguments: clickInput)
+                            inputActive(false)
+                            updated = try await refreshFrontWindow(for: updated, waitForChange: true, excluding: existingIDs)
+                        } else if snap.hasNonEmptyTextArea {
+                            // Never silently type into an existing non-empty document when a new document wasn't created.
+                            return .partial(window: currentWindow, completedSteps: completed)
+                        }
                     }
                 }
                 currentWindow = updated
