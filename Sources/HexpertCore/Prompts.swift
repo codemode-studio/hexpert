@@ -145,14 +145,19 @@ public enum Prompts {
     }
 
     /// A spoken or typed request for the assistant session, with the time so "today" and "tomorrow" resolve.
-    public static func task(_ text: String, at date: Date, requestID: String? = nil, interrupted: String? = nil) -> String {
+    public static func task(
+        _ text: String, at date: Date, requestID: String? = nil, interrupted: String? = nil, localPrep: String? = nil
+    ) -> String {
         let scope = requestID.map { " Request ID \($0). Use this ID as request in every Hexpert MCP tool call (prefer hexpert-actions for native Apple apps like Contacts/Messages/Mail/Finder/Shortcuts, and hexpert-computer like computer_batch/computer_focus for other desktop apps; NEVER call built-in computer-use or unified-computer-use plugins). Discard older plans." } ?? ""
         let header = "It's \(date.formatted(.dateTime.weekday(.wide).day().month(.wide).year().hour().minute())).\(scope)"
-        guard let interrupted else { return "\(header)\n\n\(text)" }
+        let prep = localPrep.flatMap {
+            $0.isEmpty ? nil : "\n\nHexpert is running these setup steps locally in parallel: \($0). Do not repeat steps that already took effect; act directly on the focused window."
+        } ?? ""
+        guard let interrupted else { return "\(header)\(prep)\n\n\(text)" }
         let quote = interrupted.prefix(4_000).split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
             .map { "> \($0)" }.joined(separator: "\n")
         return """
-            \(header)
+            \(header)\(prep)
 
             This interrupted request is inactive. Use it only to resolve references. Never resume it or repeat \
             an action whose outcome is uncertain. Verify the current state or ask if unsure.

@@ -854,6 +854,78 @@ final class Coordinator {
         case .stopAction:
             cancelActiveIfAny()
             return true
+        case .plan(let localTask, let cloudTask):
+            guard config.computerUse.enabled, config.computerUse.allowInteraction else { return false }
+            if let firstApp = localTask.compactMap({ step -> String? in
+                if case .openApp(let id, _) = step { return id }
+                return nil
+            }).first, !config.computerUse.allows(firstApp) {
+                return false
+            }
+            cancelActiveIfAny()
+            let settings = config.computerUse
+            let hideFromSharing = config.hideFromSharing
+            let isAutonomous = settings.autonomy == .autonomous
+            if cloudTask != nil, isAutonomous {
+                let prepSummary = localTask.map(\.descriptionText).joined(separator: " → ")
+                let prepTask: Task<ComputerWindow?, Never> = Task { [weak self] in
+                    guard let self else { return nil }
+                    let initial = await focused?.value
+                    do {
+                        let taskOutcome = try await LocalComputerAction.runTask(
+                            steps: localTask, initialWindow: initial, settings: settings, hideFromSharing: hideFromSharing,
+                            executable: ComputerAccess.helper,
+                            openApp: { id in try await self.resolveWindow(for: id, preferred: nil, retries: 24) },
+                            pick: { q, controls in await decider.pickControl(query: q, controls: controls) },
+                            windows: { id in try await ComputerAccess.windows(in: [id], screenshot: false) },
+                            approve: { _ in true },
+                            inputActive: { [weak self] active in self?.control.watchPointer(active) })
+                        switch taskOutcome {
+                        case .completed(_, let win, _): return win
+                        case .partial(let win, _): return win ?? initial
+                        case .declined, .notAllowed: return initial
+                        }
+                    } catch {
+                        logger.error("Parallel localTask failed: \(error.localizedDescription, privacy: .public)")
+                        return initial
+                    }
+                }
+                dispatchToAssistant(text, focused: prepTask, voice: voice, retrying: nil, localPrep: prepSummary)
+                return true
+            }
+            do {
+                let initial = await focused?.value
+                let taskOutcome = try await LocalComputerAction.runTask(
+                    steps: localTask, initialWindow: initial, settings: settings, hideFromSharing: hideFromSharing,
+                    executable: ComputerAccess.helper,
+                    openApp: { id in try await self.resolveWindow(for: id, preferred: nil, retries: 24) },
+                    pick: { q, controls in await decider.pickControl(query: q, controls: controls) },
+                    windows: { id in try await ComputerAccess.windows(in: [id], screenshot: false) },
+                    approve: { [weak self] req in await self?.requestApproval(req, fromAssistant: false) ?? false },
+                    inputActive: { [weak self] active in self?.control.watchPointer(active) })
+                switch taskOutcome {
+                case .completed(let summary, let win, _):
+                    if cloudTask != nil {
+                        let nextFocused: Task<ComputerWindow?, Never>? = win.map { w in Task { w } } ?? focused
+                        dispatchToAssistant(text, focused: nextFocused, voice: voice, retrying: nil, localPrep: summary)
+                        return true
+                    }
+                    showLocal(.done(summary), reply: summary)
+                    return true
+                case .declined:
+                    return true
+                case .notAllowed:
+                    return false
+                case .partial(let win, let completedSteps):
+                    let nextFocused: Task<ComputerWindow?, Never>? = win.map { w in Task { w } } ?? focused
+                    let prep = completedSteps.isEmpty ? nil : completedSteps.joined(separator: " → ")
+                    dispatchToAssistant(text, focused: nextFocused, voice: voice, retrying: nil, localPrep: prep)
+                    return true
+                }
+            } catch {
+                logger.error("Local plan failed: \(error.localizedDescription, privacy: .public)")
+                return false
+            }
         case .openApp(let id, let name):
             cancelActiveIfAny()
             do {
@@ -1026,7 +1098,11 @@ final class Coordinator {
     }
 
     private func dispatchToAssistant(
-        _ text: String, focused: Task<ComputerWindow?, Never>?, voice: HistoryEvent.Attempt.Speech? = nil, retrying: Card? = nil
+        _ text: String,
+        focused: Task<ComputerWindow?, Never>?,
+        voice: HistoryEvent.Attempt.Speech? = nil,
+        retrying: Card? = nil,
+        localPrep: String? = nil
     ) {
         dismissHighlight()
         if retrying == nil, startupFailure != nil, config.assistant == nil {
@@ -1070,7 +1146,9 @@ final class Coordinator {
             return assistant
         }
         assistantTurn = Task {
-            var prompt = Prompts.task(text, at: date, requestID: requestID, interrupted: recovering ? request.lastSubmitted : nil)
+            var prompt = Prompts.task(
+                text, at: date, requestID: requestID, interrupted: recovering ? request.lastSubmitted : nil,
+                localPrep: retrying == nil ? localPrep : nil)
             await previous?.value
             if assistantState == .starting { await assistantStartup?.value }
             conversation.start(card.id)
@@ -1088,7 +1166,9 @@ final class Coordinator {
                     await assistantStartup?.value
                     session = try bindSession()
                     await applyAssistantOptions(to: session, spec: spec, forDesktop: isDesktopTask(text))
-                    prompt = Prompts.task(text, at: date, requestID: requestID, interrupted: request.lastSubmitted)
+                    prompt = Prompts.task(
+                        text, at: date, requestID: requestID, interrupted: request.lastSubmitted,
+                        localPrep: retrying == nil ? localPrep : nil)
                     updates = try await session.prompt(prompt)
                 }
                 conversation.submitted(text, for: card.id)
@@ -1096,6 +1176,7 @@ final class Coordinator {
                 failure = outcome.error
                 producedOutput = outcome.producedOutput
             } catch {
+                focused?.cancel()
                 failure = error
                 let answer: Answer
                 if Task.isCancelled || Self.isCancellation(error) { answer = .stopped("") }

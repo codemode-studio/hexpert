@@ -38,6 +38,42 @@ struct DecisionEngineTests {
             "target": "unblock", "text": "hello", "submit": true,
         ]).decision == .typeInApp(appID: "com.t3tools.t3code", appName: "T3 Code (Nightly)", target: "unblock", text: "hello", submit: true))
         #expect(DecisionResult.parse(["action": "open_in_app", "appId": "com.t3tools.t3code", "appName": "T3 Code"]).decision == .delegate)
+
+        let purePlan = DecisionResult.parse([
+            "action": "plan",
+            "localTask": .array([
+                ["step": "open_app", "appId": "com.apple.TextEdit", "appName": "TextEdit"],
+                ["step": "hotkey", "key": "n", "modifiers": .array(["cmd"]), "label": "New document"],
+                ["step": "type_text", "text": "hello world", "submit": false],
+            ]),
+            "source": "rules", "confidence": .number(1.0), "latencyMs": .number(0.1),
+        ])
+        #expect(
+            purePlan.decision == .plan(
+                localTask: [
+                    .openApp(id: "com.apple.TextEdit", name: "TextEdit"),
+                    .hotkey(key: "n", modifiers: ["cmd"], label: "New document"),
+                    .typeText(target: nil, text: "hello world", submit: false),
+                ],
+                cloudTask: nil))
+
+        let hybridPlan = DecisionResult.parse([
+            "action": "plan",
+            "localTask": .array([
+                ["step": "open_app", "appId": "com.apple.TextEdit", "appName": "TextEdit"],
+                ["step": "hotkey", "key": "n", "modifiers": .array(["cmd"]), "label": "New document"],
+            ]),
+            "cloudTask": "write a short five word greeting",
+        ])
+        #expect(
+            hybridPlan.decision == .plan(
+                localTask: [
+                    .openApp(id: "com.apple.TextEdit", name: "TextEdit"),
+                    .hotkey(key: "n", modifiers: ["cmd"], label: "New document"),
+                ],
+                cloudTask: "write a short five word greeting"))
+
+        #expect(DecisionResult.parse(["action": "plan", "localTask": .array([])]).decision == .delegate)
     }
 
     @Test func `communicates with a stdio decision helper and falls back cleanly after stop`() async throws {
@@ -235,6 +271,64 @@ struct DecisionEngineTests {
         #expect(autoDriver.calls.filter { $0.tool == "click" }.count == 1)
     }
 
+    @MainActor @Test func `local task executes multi-step plan, follows new window after Cmd+N, and reports partial progress on miss`() async throws {
+        let oldDoc = ComputerWindow(id: 201, pid: 500, bundleID: "com.apple.TextEdit", app: "TextEdit", title: "Untitled 1")
+        let newDoc = ComputerWindow(id: 202, pid: 500, bundleID: "com.apple.TextEdit", app: "TextEdit", title: "Untitled 2")
+        var settings = ComputerUseSettings()
+        settings.enabled = true
+        settings.autonomy = .autonomous
+        settings.allowInteraction = true
+
+        var frontWindow = oldDoc
+        let driver = FakePlanDriver(currentWindow: { frontWindow }, onHotkey: { frontWindow = newDoc })
+        let outcome = try await LocalComputerAction.runTask(
+            steps: [
+                .openApp(id: "com.apple.TextEdit", name: "TextEdit"),
+                .hotkey(key: "n", modifiers: ["cmd"], label: "New document"),
+                .typeText(target: nil, text: "Shipping Hexpert 0.2.12", submit: false),
+            ],
+            initialWindow: nil,
+            settings: settings,
+            hideFromSharing: true,
+            driver: driver,
+            openApp: { _ in oldDoc },
+            pick: { _, _ in .none },
+            windows: { _ in [frontWindow] },
+            approve: { _ in true })
+
+        #expect(
+            outcome == .completed(
+                summary: "Opened TextEdit → New document → Typed “Shipping Hexpert 0.2.12”.",
+                window: newDoc,
+                completedSteps: ["Opened TextEdit", "New document", "Typed “Shipping Hexpert 0.2.12”"]))
+        let typed = driver.calls.first(where: { $0.tool == "type_text" })
+        #expect(typed?.arguments["window_id"] == .number(Double(newDoc.id)))
+        #expect(typed?.arguments["text"] == .string("Shipping Hexpert 0.2.12"))
+
+        // Partial fallback preserves the focused window and already-completed steps for cloud continuation.
+        let partialDriver = FakePlanDriver(currentWindow: { oldDoc }, onHotkey: {})
+        let partial = try await LocalComputerAction.runTask(
+            steps: [
+                .openApp(id: "com.apple.TextEdit", name: "TextEdit"),
+                .clickControl(target: "Nonexistent Button"),
+            ],
+            initialWindow: nil,
+            settings: settings,
+            hideFromSharing: true,
+            driver: partialDriver,
+            openApp: { _ in oldDoc },
+            pick: { _, _ in .none },
+            windows: { _ in [oldDoc] },
+            approve: { _ in true })
+        #expect(partial == .partial(window: oldDoc, completedSteps: ["Opened TextEdit"]))
+
+        // Parallel prompt includes localPrep note without changing base formatting when nil.
+        let withPrep = Prompts.task("Write a greeting", at: .now, requestID: "r1", localPrep: "Opened TextEdit → New document")
+        #expect(withPrep.contains("Opened TextEdit → New document"))
+        let withoutPrep = Prompts.task("Write a greeting", at: .now, requestID: "r1")
+        #expect(!withoutPrep.contains("locally in parallel"))
+    }
+
     private func sha256Hex(_ data: Data) -> String {
         SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
@@ -384,6 +478,53 @@ private final class LocalHTTPFixture: @unchecked Sendable {
                     "tree_markdown": "button Unblock, Working, ade",
                     "ui_tree_revision": .number(Double(revision)),
                     "elements": .array(elements),
+                ]
+            ]
+        }
+        return ["structuredContent": ["effect": "ok"]]
+    }
+
+    func stop() { isRunning = false }
+}
+
+@MainActor private final class FakePlanDriver: WindowDriver {
+    struct Call { let tool: String; let arguments: [String: JSONValue] }
+    let currentWindow: () -> ComputerWindow
+    let onHotkey: () -> Void
+    private(set) var isRunning = false
+    private(set) var calls: [Call] = []
+    private var revision = 0
+
+    init(currentWindow: @escaping () -> ComputerWindow, onHotkey: @escaping () -> Void) {
+        self.currentWindow = currentWindow
+        self.onHotkey = onHotkey
+    }
+
+    func start(window: ComputerWindow, inputs: [String], showCursor: Bool) async throws {
+        isRunning = true
+    }
+
+    func call(_ tool: String, arguments: [String: JSONValue]) async throws -> JSONValue {
+        calls.append(Call(tool: tool, arguments: arguments))
+        if tool == "hotkey" {
+            onHotkey()
+            return ["structuredContent": ["effect": "ok"]]
+        }
+        if tool == "get_window_state" {
+            revision += 1
+            let win = currentWindow()
+            return [
+                "structuredContent": [
+                    "pid": .number(Double(win.pid)),
+                    "window_id": .number(Double(win.id)),
+                    "tree_markdown": "textarea Document",
+                    "ui_tree_revision": .number(Double(revision)),
+                    "elements": .array([
+                        [
+                            "element_index": .number(1), "role": "AXTextArea", "label": "Document",
+                            "enabled": true, "element_token": .string("doc-\(win.id)-\(revision)"),
+                        ],
+                    ]),
                 ]
             ]
         }

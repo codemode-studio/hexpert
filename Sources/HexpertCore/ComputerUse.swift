@@ -287,6 +287,7 @@ package struct ComputerWindow: Equatable, Sendable {
             guard (query?.count ?? 0) <= 256 else { throw ToolError("Use a shorter search query.") }
             if let appName = arguments["app"]?.stringValue, !appName.isEmpty, arguments["window_id"] == nil {
                 guard let openApp else { throw ToolError("App launching isn't available here.") }
+                if let pending = focused { _ = await pending.value }
                 let request = ApprovalRequest(summary: "Open or focus \(appName)?", verb: "Open", requestID: requestID)
                 guard await confirm(request) else { throw ToolError("Action declined. Stop here.") }
                 try await openApp(appName)
@@ -511,6 +512,7 @@ package struct ComputerWindow: Equatable, Sendable {
             var window: ComputerWindow
             if let appName = arguments["app"]?.stringValue, !appName.isEmpty, arguments["window_id"] == nil {
                 guard let openApp else { throw ToolError("App launching isn't available here.") }
+                if let pending = focused { _ = await pending.value }
                 try await openApp(appName)
                 listed = try await allowedWindows(turn: turn).windows
                 guard let matched = await matchWindow(for: appName, in: listed) else {

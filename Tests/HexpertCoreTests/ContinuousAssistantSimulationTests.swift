@@ -153,6 +153,13 @@ import Testing
                 ignoredCount += 1
             case .stopAction, .openApp, .quitApp, .typeInApp, .openInApp, .clickControl, .scrollWindow:
                 assistantBusy = false
+            case .plan(_, let cloudTask):
+                if cloudTask != nil {
+                    cloudDelegations += 1
+                    assistantBusy = turn.startsCloudWork
+                } else {
+                    assistantBusy = false
+                }
             case .delegate:
                 cloudDelegations += 1
                 assistantBusy = turn.startsCloudWork

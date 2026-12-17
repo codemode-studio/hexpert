@@ -559,7 +559,21 @@ mod tests {
             rules::decide(&req("Open T3 code and then send a message to the open thread asking for a video afterwards")),
             None
         );
-        assert_eq!(rules::decide(&req("Open Slack in general and message Ana")), None);
+        assert_eq!(
+            rules::decide(&req("Open Slack in general and message Ana")),
+            Some(Action::Plan {
+                local_task: vec![
+                    crate::types::LocalStep::OpenApp {
+                        app_id: "com.tinyspeck.slackmacgap".into(),
+                        app_name: "Slack".into(),
+                    },
+                    crate::types::LocalStep::ClickControl {
+                        target: "general".into(),
+                    },
+                ],
+                cloud_task: Some("message Ana".into()),
+            })
+        );
         assert!(rules::blocks_local_action(
             "Open T3 code and then send a message to the open thread asking for a video afterwards"
         ));
@@ -776,5 +790,90 @@ mod tests {
         assert_eq!(rules::decide(&cont("yes go ahead", false, true)), None);
         // Same filler with no recent reply is ignored.
         assert_eq!(rules::decide(&cont("yeah", false, false)), Some(Action::Ignore));
+    }
+
+    #[test]
+    fn plans_multi_step_local_task_and_parallel_cloud_task() {
+        use crate::types::LocalStep;
+
+        // 1. Pure local multi-step: Open TextEdit, create a new document, and type literal text (0 cloud calls!).
+        assert_eq!(
+            rules::decide(&req("Open TextEdit, create a new document, and type Shipping Hexpert 0.2.12.")),
+            Some(Action::Plan {
+                local_task: vec![
+                    LocalStep::OpenApp {
+                        app_id: "com.apple.TextEdit".into(),
+                        app_name: "TextEdit".into(),
+                    },
+                    LocalStep::Hotkey {
+                        key: "n".into(),
+                        modifiers: vec!["cmd".into()],
+                        label: "New document".into(),
+                    },
+                    LocalStep::TypeText {
+                        target: None,
+                        text: "Shipping Hexpert 0.2.12".into(),
+                        submit: false,
+                    },
+                ],
+                cloud_task: None,
+            })
+        );
+
+        // 2. Hybrid parallel: local opens TextEdit + Cmd+N while cloud generates creative text in parallel!
+        assert_eq!(
+            rules::decide(&req("Open TextEdit, create a new document, and write a short five word greeting.")),
+            Some(Action::Plan {
+                local_task: vec![
+                    LocalStep::OpenApp {
+                        app_id: "com.apple.TextEdit".into(),
+                        app_name: "TextEdit".into(),
+                    },
+                    LocalStep::Hotkey {
+                        key: "n".into(),
+                        modifiers: vec!["cmd".into()],
+                        label: "New document".into(),
+                    },
+                ],
+                cloud_task: Some("write a short five word greeting.".into()),
+            })
+        );
+
+        // 3. Multi-step UI navigation in third-party app: Open Purpose OS and start a new thread on Purpose Monorepo.
+        let mut purpose_req = req("Open Purpose OS and start a new thread on Purpose Monorepo.");
+        purpose_req.apps.push(AppInfo {
+            id: "com.purpose.os".into(),
+            name: "Purpose OS (Nightly)".into(),
+            running: false,
+            background: false,
+        });
+        assert_eq!(
+            rules::decide(&purpose_req),
+            Some(Action::Plan {
+                local_task: vec![
+                    LocalStep::OpenApp {
+                        app_id: "com.purpose.os".into(),
+                        app_name: "Purpose OS (Nightly)".into(),
+                    },
+                    LocalStep::ClickControl {
+                        target: "New thread".into(),
+                    },
+                    LocalStep::ClickControl {
+                        target: "purpose monorepo".into(),
+                    },
+                ],
+                cloud_task: None,
+            })
+        );
+
+        // 4. Native Mac Integration drafts stay delegated to ActionsMCP (find_contact + draft_message).
+        let mut msg_req = req("Open Messages, pick the first Amor contact, and write a draft message saying Hey.");
+        msg_req.apps.push(AppInfo {
+            id: "com.apple.MobileSMS".into(),
+            name: "Messages".into(),
+            running: false,
+            background: false,
+        });
+        assert_eq!(rules::decide(&msg_req), None);
     }
 }

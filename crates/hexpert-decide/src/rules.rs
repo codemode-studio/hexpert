@@ -1,4 +1,4 @@
-use crate::types::{Action, AppInfo, ControlInfo, DecideRequest, PickControlRequest};
+use crate::types::{Action, AppInfo, ControlInfo, DecideRequest, LocalStep, PickControlRequest};
 
 /// Fast deterministic local router for unambiguous OS/app/recording commands in English and Portuguese.
 /// Returns `Some(Action)` only when the intent and target are clear and safe; otherwise returns `None`
@@ -63,6 +63,9 @@ fn decide_command(req: &DecideRequest, raw: &str, norm: &str) -> Option<Action> 
     if req.computer_use_allowed {
         if let Some(action) = extract_type_in_app(raw, norm, &req.apps) {
             return Some(action);
+        }
+        if let Some(plan) = extract_plan(raw, norm, &req.apps) {
+            return Some(plan);
         }
     }
 
@@ -628,6 +631,416 @@ fn strip_leading_polite(mut s: &str) -> &str {
 /// Extracts explicit literal type/write/send-message desktop commands so they run locally in <1s
 /// without waking a cloud reasoning model. Leaves open-ended compose tasks ("asking for...",
 /// "explaining why...") for the cloud assistant.
+fn extract_plan(raw: &str, norm: &str, apps: &[AppInfo]) -> Option<Action> {
+    // Keep native Mail/Messages/Contacts drafting & sending routed to Mac Integrations (`ActionsMCP`).
+    if is_native_integration_request(norm) {
+        return None;
+    }
+
+    let clauses = split_plan_clauses(raw);
+    if clauses.len() < 2 {
+        return None;
+    }
+
+    let mut local_task: Vec<LocalStep> = Vec::new();
+    let mut consumed = 0usize;
+
+    for (idx, clause_raw) in clauses.iter().enumerate() {
+        let clause_norm = normalize(clause_raw);
+        if clause_norm.is_empty() {
+            consumed = idx + 1;
+            continue;
+        }
+        if let Some(steps) = parse_plan_clause(clause_raw, &clause_norm, apps, idx == clauses.len() - 1) {
+            let ended_with_type = matches!(steps.last(), Some(LocalStep::TypeText { .. }));
+            local_task.extend(steps);
+            consumed = idx + 1;
+            if ended_with_type {
+                break;
+            }
+        } else {
+            break;
+        }
+    }
+
+    // Require at least 2 local steps so single-app cloud delegations (e.g. "Open Slack and send Ana a message")
+    // stay on the existing delegate + speculative pre-launch path.
+    if local_task.len() < 2 {
+        return None;
+    }
+
+    let cloud_task = if consumed < clauses.len() {
+        let remainder = clauses[consumed..].join(", ").trim().to_string();
+        if remainder.is_empty() { None } else { Some(remainder) }
+    } else {
+        None
+    };
+
+    Some(Action::Plan {
+        local_task,
+        cloud_task,
+    })
+}
+
+fn is_native_integration_request(norm: &str) -> bool {
+    const MARKERS: &[&str] = &[
+        "draft a message",
+        "draft message",
+        "write a draft message",
+        "send a message",
+        "send message",
+        "text message",
+        "imessage",
+        "draft an email",
+        "draft email",
+        "send an email",
+        "find contact",
+        "look up contact",
+        "rascunho de mensagem",
+        "rascunho de email",
+        "enviar mensagem",
+        "mandar mensagem",
+    ];
+    MARKERS.iter().any(|m| has_phrase(norm, m))
+}
+
+/// Splits a multi-step spoken utterance into clauses while keeping literal text after `type`/`write`/`saying` intact.
+fn split_plan_clauses(raw: &str) -> Vec<String> {
+    let mut clauses: Vec<String> = Vec::new();
+    let mut rest = raw.trim();
+    const SEPS: &[&str] = &[
+        ", and then ",
+        ", then ",
+        ", and ",
+        " and then ",
+        " then ",
+        ", ",
+        " and ",
+        ", e depois ",
+        " e depois ",
+        " depois ",
+        " e ",
+    ];
+
+    while !rest.is_empty() {
+        let rest_norm = normalize(rest);
+        // Never split inside the literal payload of a typing/writing/asking tail clause.
+        if starts_with_literal_or_creative_tail(&rest_norm) {
+            clauses.push(rest.trim().to_string());
+            break;
+        }
+
+        let lower = rest.to_lowercase();
+        let mut earliest: Option<(usize, usize)> = None;
+        for sep in SEPS {
+            if let Some(pos) = lower.find(sep) {
+                if pos > 0 {
+                    let candidate = (pos, sep.len());
+                    if earliest.map_or(true, |(best_pos, best_len)| {
+                        pos < best_pos || (pos == best_pos && sep.len() > best_len)
+                    }) {
+                        earliest = Some(candidate);
+                    }
+                }
+            }
+        }
+
+        if let Some((pos, sep_len)) = earliest {
+            let head = rest[..pos].trim().trim_end_matches(['.', ',', ';']);
+            if !head.is_empty() {
+                clauses.push(head.to_string());
+            }
+            rest = rest[pos + sep_len..].trim();
+        } else {
+            clauses.push(rest.trim().to_string());
+            break;
+        }
+    }
+    clauses
+}
+
+fn starts_with_literal_or_creative_tail(clause_norm: &str) -> bool {
+    const PREFIXES: &[&str] = &[
+        "type ",
+        "write ",
+        "enter ",
+        "ask ",
+        "draft ",
+        "compose ",
+        "reply ",
+        "summarize ",
+        "explain ",
+        "digita ",
+        "escreve ",
+        "escreva ",
+        "pergunta ",
+        "resume ",
+    ];
+    PREFIXES.iter().any(|p| clause_norm.starts_with(p))
+}
+
+fn parse_plan_clause(
+    clause_raw: &str,
+    clause_norm: &str,
+    apps: &[AppInfo],
+    is_last: bool,
+) -> Option<Vec<LocalStep>> {
+    let s = strip_leading_polite(clause_norm);
+
+    // 1. Open / switch / focus an app.
+    if let Some(app_query) = extract_open_target(s) {
+        if let Some(app) = resolve_app(&app_query, apps, false) {
+            return Some(vec![LocalStep::OpenApp {
+                app_id: app.id.clone(),
+                app_name: app.name.clone(),
+            }]);
+        }
+    }
+
+    // 2. Open an app AND navigate to a named control inside the same clause ("open T3 Code in Unblock").
+    if let Some((app, target)) = extract_open_in_app(s, apps) {
+        return Some(vec![
+            LocalStep::OpenApp {
+                app_id: app.id,
+                app_name: app.name,
+            },
+            LocalStep::ClickControl { target },
+        ]);
+    }
+
+    // 3. Standard cross-app shortcut intents ("create a new document/note/file/window", "new tab", etc.).
+    if let Some(step) = extract_hotkey_step(s) {
+        return Some(vec![step]);
+    }
+
+    // 4. Multi-step UI creation/navigation ("start a new thread on Purpose Monorepo").
+    if let Some(steps) = extract_new_thread_steps(s) {
+        return Some(steps);
+    }
+
+    // 5. Explicit click / select / open a control/tab/project/channel.
+    if let Some(target) = extract_click_control(s) {
+        return Some(vec![LocalStep::ClickControl { target }]);
+    }
+
+    // 6. Scroll clause ("scroll down", "scroll up").
+    if let Some(direction) = extract_scroll_direction(s) {
+        return Some(vec![LocalStep::Scroll { direction }]);
+    }
+
+    // 7. Literal type clause (only allowed as the final clause so we never mis-split literal text).
+    if is_last {
+        if let Some(step) = extract_literal_type_clause(clause_raw, s) {
+            return Some(vec![step]);
+        }
+    }
+
+    None
+}
+
+fn extract_hotkey_step(s: &str) -> Option<LocalStep> {
+    const NEW_DOC_PHRASES: &[&str] = &[
+        "create a new document",
+        "create new document",
+        "start a new document",
+        "make a new document",
+        "open a new document",
+        "new document",
+        "create a new file",
+        "create new file",
+        "new file",
+        "create a new note",
+        "new note",
+        "open a new window",
+        "new window",
+        "cria um novo documento",
+        "criar um novo documento",
+        "novo documento",
+        "nova nota",
+        "nova janela",
+    ];
+    if NEW_DOC_PHRASES.contains(&s) {
+        return Some(LocalStep::Hotkey {
+            key: "n".into(),
+            modifiers: vec!["cmd".into()],
+            label: "New document".into(),
+        });
+    }
+
+    const NEW_TAB_PHRASES: &[&str] = &[
+        "open a new tab",
+        "open new tab",
+        "create a new tab",
+        "start a new tab",
+        "new tab",
+        "abre uma nova aba",
+        "abrir nova aba",
+        "nova aba",
+    ];
+    if NEW_TAB_PHRASES.contains(&s) {
+        return Some(LocalStep::Hotkey {
+            key: "t".into(),
+            modifiers: vec!["cmd".into()],
+            label: "New tab".into(),
+        });
+    }
+
+    const CLOSE_TAB_PHRASES: &[&str] = &[
+        "close this tab",
+        "close the tab",
+        "close tab",
+        "fecha essa aba",
+        "fechar aba",
+    ];
+    if CLOSE_TAB_PHRASES.contains(&s) {
+        return Some(LocalStep::Hotkey {
+            key: "w".into(),
+            modifiers: vec!["cmd".into()],
+            label: "Close tab".into(),
+        });
+    }
+
+    const FIND_PHRASES: &[&str] = &["open find", "open search", "find in page", "abrir busca"];
+    if FIND_PHRASES.contains(&s) {
+        return Some(LocalStep::Hotkey {
+            key: "f".into(),
+            modifiers: vec!["cmd".into()],
+            label: "Find".into(),
+        });
+    }
+
+    None
+}
+
+fn extract_new_thread_steps(s: &str) -> Option<Vec<LocalStep>> {
+    const PREFIXES: &[&str] = &[
+        "start a new thread ",
+        "start new thread ",
+        "create a new thread ",
+        "create new thread ",
+        "open a new thread ",
+        "new thread ",
+        "comeca uma nova thread ",
+        "cria uma nova thread ",
+        "nova thread ",
+    ];
+    let rest = PREFIXES.iter().find_map(|p| s.strip_prefix(p))?;
+    let project_raw = rest
+        .strip_prefix("on ")
+        .or_else(|| rest.strip_prefix("in "))
+        .or_else(|| rest.strip_prefix("for "))
+        .or_else(|| rest.strip_prefix("no "))
+        .or_else(|| rest.strip_prefix("na "))
+        .or_else(|| rest.strip_prefix("em "))?;
+    let project = clean_target_query(project_raw);
+    if project.is_empty()
+        || project == "any"
+        || project == "any project"
+        || project == "a project"
+        || project == "project"
+    {
+        return None;
+    }
+    Some(vec![
+        LocalStep::ClickControl {
+            target: "New thread".into(),
+        },
+        LocalStep::ClickControl { target: project },
+    ])
+}
+
+fn extract_scroll_direction(s: &str) -> Option<String> {
+    match s {
+        "scroll down" | "page down" | "rola pra baixo" | "rolar para baixo" => Some("down".into()),
+        "scroll up" | "page up" | "rola pra cima" | "rolar para cima" => Some("up".into()),
+        "scroll left" => Some("left".into()),
+        "scroll right" => Some("right".into()),
+        _ => None,
+    }
+}
+
+fn extract_literal_type_clause(clause_raw: &str, clause_norm: &str) -> Option<LocalStep> {
+    // Reject creative/open-ended compose prompts ("write a short poem", "write an email about...").
+    const COMPOSE_MARKERS: &[&str] = &[
+        "a short ",
+        "a poem",
+        "a summary",
+        "a polite",
+        "a message",
+        "a draft",
+        "an email",
+        "a reply",
+        "about ",
+        "asking ",
+        "explaining ",
+        "summarizing ",
+        "um poema",
+        "um resumo",
+        "uma mensagem",
+    ];
+    if COMPOSE_MARKERS.iter().any(|m| has_phrase(clause_norm, m.trim())) {
+        return None;
+    }
+
+    const TYPE_PREFIXES: &[&str] = &[
+        "type ",
+        "enter ",
+        "write ",
+        "digita ",
+        "digite ",
+        "escreve ",
+        "escreva ",
+    ];
+    let lower = clause_raw.trim().to_lowercase();
+    let matched_prefix = TYPE_PREFIXES.iter().find(|p| lower.starts_with(*p))?;
+    let mut literal = clause_raw.trim()[matched_prefix.len()..].trim().to_string();
+
+    // Check for explicit trailing submit ("and press enter", "and hit enter", "and send").
+    let mut submit = false;
+    for tail in [
+        " and press enter",
+        " and hit enter",
+        " and press return",
+        " and submit",
+        " and send",
+        " e aperta enter",
+        " e envia",
+    ] {
+        if literal.to_lowercase().ends_with(tail) {
+            literal.truncate(literal.len() - tail.len());
+            submit = true;
+            break;
+        }
+    }
+
+    // Reject open-ended noun phrases after "write " ("write a greeting", "write something nice").
+    if *matched_prefix == "write " || *matched_prefix == "escreve " || *matched_prefix == "escreva " {
+        let lit_norm = normalize(&literal);
+        if lit_norm.starts_with("a ")
+            || lit_norm.starts_with("an ")
+            || lit_norm.starts_with("some ")
+            || lit_norm.starts_with("something ")
+            || lit_norm.starts_with("um ")
+            || lit_norm.starts_with("uma ")
+        {
+            return None;
+        }
+    }
+
+    let cleaned = clean_literal_text(strip_trailing_document_phrase(&literal))
+        .trim_end_matches('.')
+        .trim()
+        .to_string();
+    if cleaned.is_empty() || cleaned.len() > 500 {
+        return None;
+    }
+    Some(LocalStep::TypeText {
+        target: None,
+        text: cleaned,
+        submit,
+    })
+}
+
 fn extract_type_in_app(raw: &str, norm: &str, apps: &[AppInfo]) -> Option<Action> {
     // Reject open-ended compose requests that ask the assistant to invent content.
     const COMPOSE_MARKERS: &[&str] = &[

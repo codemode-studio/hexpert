@@ -43,7 +43,54 @@ public struct DecisionControl: Codable, Sendable, Equatable {
     }
 }
 
+public enum LocalStep: Sendable, Equatable {
+    case openApp(id: String, name: String)
+    case hotkey(key: String, modifiers: [String], label: String)
+    case clickControl(target: String)
+    case typeText(target: String?, text: String, submit: Bool)
+    case scroll(direction: String)
+
+    public var descriptionText: String {
+        switch self {
+        case .openApp(_, let name): "Opened \(name)"
+        case .hotkey(let key, let modifiers, let label):
+            label.isEmpty ? "Pressed \((modifiers + [key]).joined(separator: "+"))" : label
+        case .clickControl(let target): "Clicked “\(target)”"
+        case .typeText(_, let text, let submit): "\(submit ? "Sent" : "Typed") “\(text)”"
+        case .scroll(let direction): "Scrolled \(direction)"
+        }
+    }
+
+    static func parse(_ value: JSONValue) -> LocalStep? {
+        switch value["step"]?.stringValue {
+        case "open_app":
+            guard let id = value["appId"]?.stringValue, let name = value["appName"]?.stringValue else { return nil }
+            return .openApp(id: id, name: name)
+        case "hotkey":
+            guard let key = value["key"]?.stringValue, !key.isEmpty else { return nil }
+            let modifiers = (value["modifiers"]?.arrayValue ?? []).compactMap(\.stringValue)
+            let label = value["label"]?.stringValue ?? ""
+            return .hotkey(key: key, modifiers: modifiers, label: label)
+        case "click_control":
+            guard let target = value["target"]?.stringValue, !target.isEmpty else { return nil }
+            return .clickControl(target: target)
+        case "type_text":
+            guard let text = value["text"]?.stringValue, !text.isEmpty else { return nil }
+            return .typeText(
+                target: value["target"]?.stringValue,
+                text: text,
+                submit: value["submit"]?.boolValue == true)
+        case "scroll":
+            guard let direction = value["direction"]?.stringValue, ["up", "down", "left", "right"].contains(direction) else { return nil }
+            return .scroll(direction: direction)
+        default:
+            return nil
+        }
+    }
+}
+
 public enum LocalDecision: Sendable, Equatable {
+    case plan(localTask: [LocalStep], cloudTask: String?)
     case openApp(id: String, name: String)
     case openInApp(id: String, name: String, target: String)
     case clickControl(target: String)
@@ -121,6 +168,13 @@ public struct DecisionResult: Sendable, Equatable {
         let latencyMs: Double = if case .number(let n) = result["latencyMs"] { n } else { 0 }
         let decision: LocalDecision =
             switch result["action"]?.stringValue {
+            case "plan":
+                if let rawSteps = result["localTask"]?.arrayValue,
+                    case let parsed = rawSteps.compactMap(LocalStep.parse),
+                    !parsed.isEmpty
+                {
+                    .plan(localTask: parsed, cloudTask: result["cloudTask"]?.stringValue)
+                } else { .delegate }
             case "open_app":
                 if let id = result["appId"]?.stringValue, let name = result["appName"]?.stringValue {
                     .openApp(id: id, name: name)

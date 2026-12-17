@@ -88,7 +88,86 @@ impl DecideRequest {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub enum LocalStep {
+    OpenApp {
+        app_id: String,
+        app_name: String,
+    },
+    Hotkey {
+        key: String,
+        modifiers: Vec<String>,
+        label: String,
+    },
+    ClickControl {
+        target: String,
+    },
+    TypeText {
+        target: Option<String>,
+        text: String,
+        submit: bool,
+    },
+    Scroll {
+        direction: String,
+    },
+}
+
+impl LocalStep {
+    pub fn to_json(&self) -> Value {
+        match self {
+            Self::OpenApp { app_id, app_name } => obj([
+                ("step", Value::String("open_app".into())),
+                ("appId", Value::String(app_id.clone())),
+                ("appName", Value::String(app_name.clone())),
+            ]),
+            Self::Hotkey {
+                key,
+                modifiers,
+                label,
+            } => obj([
+                ("step", Value::String("hotkey".into())),
+                ("key", Value::String(key.clone())),
+                (
+                    "modifiers",
+                    Value::Array(modifiers.iter().cloned().map(Value::String).collect()),
+                ),
+                ("label", Value::String(label.clone())),
+            ]),
+            Self::ClickControl { target } => obj([
+                ("step", Value::String("click_control".into())),
+                ("target", Value::String(target.clone())),
+            ]),
+            Self::TypeText {
+                target,
+                text,
+                submit,
+            } => {
+                let mut map = match obj([
+                    ("step", Value::String("type_text".into())),
+                    ("text", Value::String(text.clone())),
+                    ("submit", Value::Bool(*submit)),
+                ]) {
+                    Value::Object(m) => m,
+                    _ => unreachable!(),
+                };
+                if let Some(t) = target {
+                    map.insert("target".into(), Value::String(t.clone()));
+                }
+                Value::Object(map)
+            }
+            Self::Scroll { direction } => obj([
+                ("step", Value::String("scroll".into())),
+                ("direction", Value::String(direction.clone())),
+            ]),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub enum Action {
+    Plan {
+        local_task: Vec<LocalStep>,
+        cloud_task: Option<String>,
+    },
     OpenApp {
         app_id: String,
         app_name: String,
@@ -219,6 +298,19 @@ impl Decision {
             _ => unreachable!(),
         };
         match &self.action {
+            Action::Plan {
+                local_task,
+                cloud_task,
+            } => {
+                map.insert("action".into(), Value::String("plan".into()));
+                map.insert(
+                    "localTask".into(),
+                    Value::Array(local_task.iter().map(LocalStep::to_json).collect()),
+                );
+                if let Some(cloud) = cloud_task {
+                    map.insert("cloudTask".into(), Value::String(cloud.clone()));
+                }
+            }
             Action::OpenApp { app_id, app_name } => {
                 map.insert("action".into(), Value::String("open_app".into()));
                 map.insert("appId".into(), Value::String(app_id.clone()));
