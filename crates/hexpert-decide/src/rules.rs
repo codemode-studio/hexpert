@@ -1615,8 +1615,16 @@ fn score_app(q_norm: &str, q_compact: &str, app: &AppInfo) -> u32 {
     } else if name_norm.split_whitespace().any(|tok| tok == q_norm) && q_norm.len() >= 4 {
         // Handles "chrome" -> "Google Chrome", "teams" -> "Microsoft Teams".
         86
-    } else if q_compact.len() >= 5 && edit_distance(q_compact, &name_compact) <= 1 {
+    } else if q_compact.len() >= 5
+        && (edit_distance(q_compact, &name_compact) <= 1
+            || (!base_compact.is_empty() && edit_distance(q_compact, &base_compact) <= 1))
+    {
         82
+    } else if phonetic_app_match(q_compact, &name_compact)
+        || (!base_compact.is_empty() && phonetic_app_match(q_compact, &base_compact))
+    {
+        // Handles ASR vowel drift on custom app names (e.g. "mana drive" -> "Monodrive (Nightly)").
+        81
     } else {
         0
     };
@@ -1626,6 +1634,26 @@ fn score_app(q_norm: &str, q_compact: &str, app: &AppInfo) -> u32 {
         score += 2;
     }
     score
+}
+
+fn phonetic_app_match(query_compact: &str, target_compact: &str) -> bool {
+    if query_compact.len() < 6 || target_compact.len() < 6 {
+        return false;
+    }
+    if query_compact.as_bytes().first() != target_compact.as_bytes().first() {
+        return false;
+    }
+    if edit_distance(query_compact, target_compact) > 2 {
+        return false;
+    }
+    let q_cons = consonant_skeleton(query_compact);
+    q_cons.len() >= 4 && q_cons == consonant_skeleton(target_compact)
+}
+
+fn consonant_skeleton(s: &str) -> String {
+    s.chars()
+        .filter(|c| !matches!(c, 'a' | 'e' | 'i' | 'o' | 'u' | 'y'))
+        .collect()
 }
 
 fn edit_distance(a: &str, b: &str) -> usize {

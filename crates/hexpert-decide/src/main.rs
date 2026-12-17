@@ -306,6 +306,24 @@ mod tests {
                 app_name: "Notes".into(),
             })
         );
+
+        let mut mono_req = req("Open Mana Drive.");
+        mono_req.apps.push(AppInfo {
+            id: "dev.donnes.monodrive".into(),
+            name: "Monodrive (Nightly)".into(),
+            running: true,
+            background: false,
+        });
+        assert_eq!(
+            rules::decide(&mono_req),
+            Some(Action::OpenApp {
+                app_id: "dev.donnes.monodrive".into(),
+                app_name: "Monodrive (Nightly)".into(),
+            })
+        );
+        let mut onedrive_req = mono_req.clone();
+        onedrive_req.text = "Open OneDrive.".into();
+        assert_eq!(rules::decide(&onedrive_req), None);
     }
 
     #[test]
