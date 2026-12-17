@@ -81,6 +81,11 @@ enum MacApps {
         }
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.activates = true
+        if ProcessInfo.processInfo.environment["ELECTRON_RUN_AS_NODE"] != nil {
+            var env = ProcessInfo.processInfo.environment
+            env.removeValue(forKey: "ELECTRON_RUN_AS_NODE")
+            configuration.environment = env
+        }
         _ = try await NSWorkspace.shared.openApplication(at: url, configuration: configuration)
     }
 

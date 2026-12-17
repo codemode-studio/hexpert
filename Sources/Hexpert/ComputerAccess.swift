@@ -129,7 +129,8 @@ enum ComputerAccess: String, CaseIterable, LocalizedError {
             (item[kCGWindowAlpha as String] as? Double ?? 1) > 0,
             let boundsDict = item[kCGWindowBounds as String] as? NSDictionary,
             let bounds = CGRect(dictionaryRepresentation: boundsDict),
-            bounds.width >= 20, bounds.height >= 20,
+            // Exclude tiny layer-0 spellcheck, autocomplete, and caret popovers (e.g. 60x22 in Messages).
+            bounds.width >= 120, bounds.height >= 80,
             displays.isEmpty || displays.contains(where: { $0.intersects(bounds) })
         else { return nil }
         return bounds
