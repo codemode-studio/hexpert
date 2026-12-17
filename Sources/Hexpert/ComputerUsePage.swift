@@ -6,6 +6,8 @@ import UniformTypeIdentifiers
 struct ComputerUsePage: View {
     let coordinator: Coordinator
     @State private var issue: String?
+    @State private var recordingGranted = ComputerAccess.recording.granted
+    @State private var recordingRequested = false
 
     private var settings: ComputerUseSettings { coordinator.config.computerUse }
 
@@ -52,6 +54,29 @@ struct ComputerUsePage: View {
                         RowLabel("Show Assistant Cursor", symbol: "cursorarrow")
                     }
                     .disabled(!settings.enabled || !settings.allowInteraction)
+                }
+                if settings.enabled, !recordingGranted {
+                    HStack(alignment: .center, spacing: 10) {
+                        Image(systemName: "rectangle.dashed.badge.record")
+                            .foregroundStyle(.orange)
+                            .font(.callout)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Enable Screen Recording for visual self-correction")
+                                .font(.callout.weight(.medium))
+                            Text("Lets Hexpert inspect live window frames locally and retry automatically if a dialog or control misses.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: 8)
+                        Button(recordingRequested ? "Open Settings" : "Allow…") {
+                            if recordingRequested { ComputerAccess.recording.openSettings() }
+                            else { ComputerAccess.recording.request() }
+                            recordingRequested = true
+                            recordingGranted = ComputerAccess.recording.granted
+                        }
+                        .controlSize(.small)
+                    }
+                    .padding(.vertical, 2)
                 }
             } footer: {
                 if settings.autonomy == .autonomous {
@@ -141,12 +166,15 @@ struct ComputerUsePage: View {
                     PermissionRow(permission: permission)
                 }
             }
-            .disabled(!settings.enabled)
             if !FileManager.default.isExecutableFile(atPath: ComputerAccess.helper.path) {
                 Text("The Computer Use helper is missing. Reinstall Hexpert.").foregroundStyle(.secondary)
             } else if let message = coordinator.computerIssue {
                 Text(message).foregroundStyle(.secondary)
             }
+        }
+        .onAppear { recordingGranted = ComputerAccess.recording.granted }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            recordingGranted = ComputerAccess.recording.granted
         }
     }
 
@@ -217,7 +245,7 @@ struct PermissionRow: View {
             }
         } label: {
             RowLabel(permission.rawValue, symbol: permission == .accessibility ? "accessibility" : "rectangle.dashed.badge.record",
-                     detail: permission == .recording ? "Only needed for screenshots" : nil)
+                     detail: permission == .recording ? "Verify actions visually, self-correct on misses, and capture screenshots" : nil)
         }
         .onAppear { granted = permission.granted }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in

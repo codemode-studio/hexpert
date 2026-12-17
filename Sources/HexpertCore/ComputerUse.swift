@@ -70,6 +70,8 @@ package struct ComputerWindow: Equatable, Sendable {
     package var highlight: ((ComputerWindow, CGRect) throws -> Void)?
     package var inputActive: (Bool) -> Void = { _ in }
     package var dismissDialogs: (Int32) -> Bool = { _ in false }
+    package var onTrackWindow: (ComputerWindow?) -> Void = { _ in }
+    package var captureFrame: ((ComputerWindow) async -> Data?)?
     package private(set) var outputBytes = 0
     private let driver: any WindowDriver
     private var listener: LocalListener?
@@ -150,6 +152,7 @@ package struct ComputerWindow: Equatable, Sendable {
         listed = []
         snapshot = nil
         lastCaptureID = [:]
+        onTrackWindow(nil)
         stopDriver()
     }
 
@@ -299,18 +302,24 @@ package struct ComputerWindow: Equatable, Sendable {
                     if dismissDialogs(matched.pid) {
                         try? await Task.sleep(for: .milliseconds(160))
                     }
+                    onTrackWindow(matched)
                     try await startReader(matched, turn: turn)
                     let state = try await read(matched, query: query)
                     try await validate(matched, turn: turn)
                     snapshot = state
                     keepReader = true
                     outputBytes += state.diffTree.utf8.count
-                    return [
+                    var payload: [String: JSONValue] = [
                         "focused": matched.summary,
                         "snapshot": .string(state.id),
                         "tree": .string(state.diffTree),
                         "windows": .array(listed.map(\.summary)),
                     ]
+                    let isOpenPanel = !state.hasTextArea && state.findElementIndex(matching: "new document", textInputOnly: false) != nil
+                    if isOpenPanel || state.diffTree.count < 160, let img = await visualAttachment(for: matched) {
+                        payload["_image"] = img
+                    }
+                    return .object(payload)
                 }
                 return ["focused": .string(appName), "windows": .array(listed.map(\.summary))]
             }
@@ -423,7 +432,17 @@ package struct ComputerWindow: Equatable, Sendable {
             try await check(turn)
             keepReader = isAutonomous
             if isAutonomous {
-                return ["effect": result["structuredContent"]?["effect"] ?? "unverifiable"]
+                var out: [String: JSONValue] = [
+                    "effect": result["structuredContent"]?["effect"] ?? "unverifiable",
+                    "window": activeSnapshot.window.summary,
+                ]
+                if tool == .type, let diffState = try? await read(activeSnapshot.window, query: nil, since: "latest") {
+                    snapshot = diffState
+                    outputBytes += diffState.diffTree.utf8.count
+                    out["snapshot"] = .string(diffState.id)
+                    out["diff"] = .string(diffState.diffTree)
+                }
+                return .object(out)
             }
             return [
                 "effect": result["structuredContent"]?["effect"] ?? "unverifiable",
@@ -530,6 +549,7 @@ package struct ComputerWindow: Equatable, Sendable {
             } else {
                 window = try await target(arguments["window_id"], turn: turn, screenshot: false)
             }
+            onTrackWindow(window)
             try await startReader(window, turn: turn)
             var currentSnapshot: WindowSnapshot? =
                 if let snap = snapshot, snap.window == window,
@@ -540,156 +560,218 @@ package struct ComputerWindow: Equatable, Sendable {
             defer { if self.turn == turn { inputActive(false) } }
             var completed = 0
             var windowMayHaveChanged = false
+            var newWindowExpected = false
+            var newWindowObserved = false
+            var preNewWindowIDs: Set<UInt32> = []
             func syncFrontWindowIfNeeded() async throws {
                 guard windowMayHaveChanged else { return }
                 windowMayHaveChanged = false
                 let refreshed = try await allowedWindows(turn: turn).windows
                 listed = refreshed
-                if let latest = refreshed.first(where: { $0.bundleID == window.bundleID }), latest != window {
+                let sameApp = refreshed.filter { $0.bundleID == window.bundleID }
+                let nextWindow: ComputerWindow? =
+                    if newWindowExpected, let freshWin = sameApp.first(where: { !preNewWindowIDs.contains($0.id) }) {
+                        freshWin
+                    } else {
+                        sameApp.first
+                    }
+                if let latest = nextWindow, latest != window {
+                    if newWindowExpected, !preNewWindowIDs.contains(latest.id) { newWindowObserved = true }
                     window = latest
                     focused = Task { latest }
+                    onTrackWindow(latest)
                     currentSnapshot = nil
                     try await startReader(window, turn: turn)
                 }
+            }
+            func recoveryPayload(failedStep: Int, message: String) async -> JSONValue {
+                keepReader = true
+                var payload: [String: JSONValue] = [
+                    "status": "needs_recovery",
+                    "completed": .number(Double(completed)),
+                    "failed_step": .number(Double(failedStep)),
+                    "step_error": .string(message),
+                    "window": window.summary,
+                    "hint": "Inspect the live window state/image below and recover (e.g. click New Document on an Open dialog, dismiss a modal, or choose the right control).",
+                ]
+                if let full = try? await read(window, query: nil) {
+                    snapshot = full
+                    outputBytes += full.diffTree.utf8.count
+                    payload["snapshot"] = .string(full.id)
+                    payload["tree"] = .string(full.diffTree)
+                }
+                if let img = await visualAttachment(for: window) {
+                    payload["_image"] = img
+                }
+                return .object(payload)
             }
             for (stepIndex, step) in steps.enumerated() {
                 try await check(turn)
                 guard let kind = step["action"]?.stringValue else { throw ToolError("Each batch step requires an action.") }
                 if kind != "wait" { try await syncFrontWindowIfNeeded() }
-                switch kind {
-                case "wait":
-                    let ms: Int = if case .number(let n) = step["ms"], let i = Int(exactly: n) { min(2000, max(50, i)) } else { 250 }
-                    try await Task.sleep(for: .milliseconds(ms))
-                    currentSnapshot = nil
-                case "click":
-                    let snap: WindowSnapshot
-                    let elemIndex: Int
-                    if case .number(let n) = step["element"], let idx = Int(exactly: n) {
-                        guard let existing = currentSnapshot else { throw WindowSnapshot.stale }
-                        snap = existing
-                        elemIndex = idx
-                    } else if let q = step["query"]?.stringValue, !q.isEmpty {
-                        let fresh = try await read(window, query: q)
-                        guard let idx = fresh.findElementIndex(matching: q, textInputOnly: false) else {
-                            throw ToolError("Couldn't find “\(q)” in \(window.displayName).")
-                        }
-                        snap = fresh
-                        elemIndex = idx
-                    } else {
-                        throw ToolError("Click step requires element (with a valid snapshot) or query.")
-                    }
-                    let action = try snap.action(.click, arguments: ["element": .number(Double(elemIndex))], autonomous: true)
-                    let input = try action.input(in: snap)
-                    _ = try await driver.call(action.tool, arguments: input)
-                    currentSnapshot = nil
-                    windowMayHaveChanged = true
-                case "click_point":
-                    guard case .number(let x) = step["x"], case .number(let y) = step["y"], x >= 0, y >= 0 else {
-                        throw ToolError("click_point step requires non-negative x and y.")
-                    }
-                    var input = window.target
-                    input["x"] = .number(x)
-                    input["y"] = .number(y)
-                    input["post_action_wait"] = "none"
-                    if let cid = lastCaptureID[window.id] { input["capture_id"] = .string(cid) }
-                    _ = try await driver.call("click", arguments: input)
-                    currentSnapshot = nil
-                    windowMayHaveChanged = true
-                case "type":
-                    guard let text = step["text"]?.stringValue, !text.isEmpty else {
-                        throw ToolError("type step requires non-empty text.")
-                    }
-                    let snap: WindowSnapshot
-                    let elemIndex: Int
-                    if case .number(let n) = step["element"], let idx = Int(exactly: n) {
-                        guard let existing = currentSnapshot else { throw WindowSnapshot.stale }
-                        snap = existing
-                        elemIndex = idx
-                    } else {
-                        let q = step["query"]?.stringValue
-                        let fresh = try await read(window, query: q)
-                        if let idx = fresh.findElementIndex(matching: q, textInputOnly: true) {
+                do {
+                    switch kind {
+                    case "wait":
+                        let ms: Int = if case .number(let n) = step["ms"], let i = Int(exactly: n) { min(2000, max(50, i)) } else { 250 }
+                        try await Task.sleep(for: .milliseconds(ms))
+                        currentSnapshot = nil
+                    case "click":
+                        let snap: WindowSnapshot
+                        let elemIndex: Int
+                        if case .number(let n) = step["element"], let idx = Int(exactly: n) {
+                            guard let existing = currentSnapshot else { throw WindowSnapshot.stale }
+                            snap = existing
+                            elemIndex = idx
+                        } else if let q = step["query"]?.stringValue, !q.isEmpty {
+                            let fresh = try await read(window, query: q)
+                            guard let idx = fresh.findElementIndex(matching: q, textInputOnly: false) else {
+                                throw ToolError("Couldn't find “\(q)” in \(window.displayName).")
+                            }
                             snap = fresh
                             elemIndex = idx
-                        } else if let q {
-                            let full = try await read(window, query: nil)
-                            guard let idx = full.findElementIndex(matching: q, textInputOnly: true) else {
-                                throw ToolError("Couldn't find an editable text field matching “\(q)” in \(window.displayName).")
-                            }
-                            snap = full
+                        } else {
+                            throw ToolError("Click step requires element (with a valid snapshot) or query.")
+                        }
+                        let action = try snap.action(.click, arguments: ["element": .number(Double(elemIndex))], autonomous: true)
+                        let input = try action.input(in: snap)
+                        _ = try await driver.call(action.tool, arguments: input)
+                        currentSnapshot = nil
+                        windowMayHaveChanged = true
+                    case "click_point":
+                        guard case .number(let x) = step["x"], case .number(let y) = step["y"], x >= 0, y >= 0 else {
+                            throw ToolError("click_point step requires non-negative x and y.")
+                        }
+                        var input = window.target
+                        input["x"] = .number(x)
+                        input["y"] = .number(y)
+                        input["post_action_wait"] = "none"
+                        if let cid = lastCaptureID[window.id] { input["capture_id"] = .string(cid) }
+                        _ = try await driver.call("click", arguments: input)
+                        currentSnapshot = nil
+                        windowMayHaveChanged = true
+                    case "type":
+                        guard let text = step["text"]?.stringValue, !text.isEmpty else {
+                            throw ToolError("type step requires non-empty text.")
+                        }
+                        let snap: WindowSnapshot
+                        let elemIndex: Int
+                        if case .number(let n) = step["element"], let idx = Int(exactly: n) {
+                            guard let existing = currentSnapshot else { throw WindowSnapshot.stale }
+                            snap = existing
                             elemIndex = idx
                         } else {
-                            throw ToolError("Couldn't find an editable text field in \(window.displayName).")
+                            let q = step["query"]?.stringValue
+                            let fresh = try await read(window, query: q)
+                            if let idx = fresh.findElementIndex(matching: q, textInputOnly: true) {
+                                snap = fresh
+                                elemIndex = idx
+                            } else if let q {
+                                let full = try await read(window, query: nil)
+                                guard let idx = full.findElementIndex(matching: q, textInputOnly: true) else {
+                                    throw ToolError("Couldn't find an editable text field matching “\(q)” in \(window.displayName).")
+                                }
+                                snap = full
+                                elemIndex = idx
+                            } else {
+                                throw ToolError("Couldn't find an editable text field in \(window.displayName).")
+                            }
                         }
-                    }
-                    let action = try snap.action(
-                        .type, arguments: ["element": .number(Double(elemIndex)), "text": .string(text)], autonomous: true)
-                    let input = try action.input(in: snap)
-                    if action.tool == "type_text" {
-                        _ = try await deliverTypeText(window: window, input: input)
-                    } else {
-                        _ = try await driver.call(action.tool, arguments: input)
-                    }
-                    if step["submit"] == true {
-                        var keyInput = window.target
-                        keyInput["delivery_mode"] = "foreground"
-                        keyInput["post_action_wait"] = "none"
-                        keyInput["key"] = "return"
-                        _ = try await driver.call("press_key", arguments: keyInput)
-                    }
-                    currentSnapshot = nil
-                case "key":
-                    guard let key = step["key"]?.stringValue.map({ $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }),
-                        !key.isEmpty, key.count <= 24
-                    else { throw ToolError("key step requires a valid key name.") }
-                    let modifiers = (step["modifiers"]?.arrayValue ?? []).compactMap(\.stringValue)
-                    let driverTool = modifiers.isEmpty ? "press_key" : "hotkey"
-                    var input = window.target
-                    input["delivery_mode"] = "foreground"
-                    input["post_action_wait"] = "none"
-                    if modifiers.isEmpty { input["key"] = .string(key) }
-                    else { input["keys"] = .array((modifiers + [key]).map(JSONValue.string)) }
-                    _ = try await driver.call(driverTool, arguments: input)
-                    currentSnapshot = nil
-                    if !modifiers.isEmpty {
-                        windowMayHaveChanged = true
-                        let nextIsWait = stepIndex + 1 < steps.count && steps[stepIndex + 1]["action"]?.stringValue == "wait"
-                        if !nextIsWait {
-                            try await Task.sleep(for: .milliseconds(250))
+                        let action = try snap.action(
+                            .type, arguments: ["element": .number(Double(elemIndex)), "text": .string(text)], autonomous: true)
+                        let input = try action.input(in: snap)
+                        if action.tool == "type_text" {
+                            _ = try await deliverTypeText(window: window, input: input)
+                        } else {
+                            _ = try await driver.call(action.tool, arguments: input)
                         }
+                        if step["submit"] == true {
+                            var keyInput = window.target
+                            keyInput["delivery_mode"] = "foreground"
+                            keyInput["post_action_wait"] = "none"
+                            keyInput["key"] = "return"
+                            _ = try await driver.call("press_key", arguments: keyInput)
+                        }
+                        currentSnapshot = nil
+                    case "key":
+                        guard let key = step["key"]?.stringValue.map({ $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }),
+                            !key.isEmpty, key.count <= 24
+                        else { throw ToolError("key step requires a valid key name.") }
+                        let modifiers = (step["modifiers"]?.arrayValue ?? []).compactMap(\.stringValue)
+                        if modifiers == ["cmd"], key == "n" {
+                            newWindowExpected = true
+                            newWindowObserved = false
+                            let currentSameApp = (try? await allowedWindows(turn: turn).windows.filter { $0.bundleID == window.bundleID }) ?? [window]
+                            preNewWindowIDs = Set(currentSameApp.map(\.id))
+                        }
+                        let driverTool = modifiers.isEmpty ? "press_key" : "hotkey"
+                        var input = window.target
+                        input["delivery_mode"] = "foreground"
+                        input["post_action_wait"] = "none"
+                        if modifiers.isEmpty { input["key"] = .string(key) }
+                        else { input["keys"] = .array((modifiers + [key]).map(JSONValue.string)) }
+                        _ = try await driver.call(driverTool, arguments: input)
+                        currentSnapshot = nil
+                        if !modifiers.isEmpty {
+                            windowMayHaveChanged = true
+                            let nextIsWait = stepIndex + 1 < steps.count && steps[stepIndex + 1]["action"]?.stringValue == "wait"
+                            if !nextIsWait {
+                                try await Task.sleep(for: .milliseconds(250))
+                            }
+                        }
+                    case "scroll":
+                        guard let direction = step["direction"]?.stringValue, ["up", "down", "left", "right"].contains(direction) else {
+                            throw ToolError("scroll step requires up, down, left, or right.")
+                        }
+                        var input = window.target
+                        input["direction"] = .string(direction)
+                        input["amount"] = 5
+                        input["delivery_mode"] = "foreground"
+                        input["post_action_wait"] = "none"
+                        _ = try await driver.call("scroll", arguments: input)
+                        currentSnapshot = nil
+                    default:
+                        throw ToolError("Unsupported batch action \(kind).")
                     }
-                case "scroll":
-                    guard let direction = step["direction"]?.stringValue, ["up", "down", "left", "right"].contains(direction) else {
-                        throw ToolError("scroll step requires up, down, left, or right.")
-                    }
-                    var input = window.target
-                    input["direction"] = .string(direction)
-                    input["amount"] = 5
-                    input["delivery_mode"] = "foreground"
-                    input["post_action_wait"] = "none"
-                    _ = try await driver.call("scroll", arguments: input)
-                    currentSnapshot = nil
-                default:
-                    throw ToolError("Unsupported batch action \(kind).")
+                } catch let error as ToolError {
+                    // Only recover on UI lookup/focus misses; security refusals (passwords, denials, ended turns) must still throw.
+                    let msg = error.errorDescription ?? ""
+                    guard msg.contains("Couldn't find") || msg == WindowSnapshot.stale.errorDescription else { throw error }
+                    return await recoveryPayload(failedStep: stepIndex, message: error.localizedDescription)
                 }
                 completed += 1
             }
             try await syncFrontWindowIfNeeded()
             try await check(turn)
             keepReader = true
-            let diffState = try? await read(window, query: nil, since: "latest")
+            let missedNewWindow = newWindowExpected && !newWindowObserved
+            let diffState = try? await read(window, query: nil, since: missedNewWindow ? nil : "latest")
+            var out: [String: JSONValue] = [
+                "completed": .number(Double(completed)),
+                "window": window.summary,
+            ]
             if let diffState {
                 snapshot = diffState
                 outputBytes += diffState.diffTree.utf8.count
-                return [
-                    "completed": .number(Double(completed)),
-                    "window": window.summary,
-                    "snapshot": .string(diffState.id),
-                    "diff": .string(diffState.diffTree),
-                ]
+                out["snapshot"] = .string(diffState.id)
+                out["diff"] = .string(diffState.diffTree)
             }
-            return ["completed": .number(Double(completed)), "window": window.summary]
+            if missedNewWindow {
+                out["verification_warning"] = "No new window appeared after Cmd+N. Check the live screenshot/tree and retry if a dialog blocked it."
+                if let img = await visualAttachment(for: window) {
+                    out["_image"] = img
+                }
+            }
+            return .object(out)
         }
+    }
+
+    private func visualAttachment(for window: ComputerWindow) async -> JSONValue? {
+        guard isAutonomous, ComputerUseSettings.canAdd(window.bundleID), let captureFrame,
+            let jpeg = await captureFrame(window), !jpeg.isEmpty
+        else { return nil }
+        let encoded = jpeg.base64EncodedString()
+        outputBytes += encoded.utf8.count
+        return ["type": "image", "data": .string(encoded), "mimeType": "image/jpeg"]
     }
 
     private func deliverTypeText(window: ComputerWindow, input: [String: JSONValue]) async throws -> JSONValue {

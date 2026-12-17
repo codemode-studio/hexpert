@@ -95,6 +95,12 @@ struct WindowSnapshot {
                 if textInputOnly, ["AXTextField", "AXTextArea", "AXComboBox"].contains(el["role"]?.stringValue ?? "") {
                     best += best > 0 ? 20 : 0
                 }
+                if !textInputOnly,
+                    ["AXButton", "AXMenuItem", "AXLink", "AXTabButton", "AXPopUpButton", "AXCheckBox", "AXRadioButton"]
+                        .contains(el["role"]?.stringValue ?? "")
+                {
+                    best += best > 0 ? 15 : 0
+                }
                 return best
             }
             if let best = candidates.map({ ($0, score($0)) }).filter({ $0.1 > 0 }).max(by: { $0.1 < $1.1 })?.0,
@@ -104,7 +110,17 @@ struct WindowSnapshot {
             }
         }
         if textInputOnly && (needle == nil || needle?.isEmpty == true) {
-            let inputs = candidates.filter { ["AXTextField", "AXTextArea", "AXComboBox"].contains($0["role"]?.stringValue ?? "") }
+            let inputs = candidates.filter { el in
+                guard ["AXTextField", "AXTextArea", "AXComboBox"].contains(el["role"]?.stringValue ?? "") else { return false }
+                let subrole = el["subrole"]?.stringValue ?? ""
+                if subrole == "AXSearchField" { return false }
+                let text = ["label", "title", "description", "placeholder"]
+                    .compactMap { el[$0]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+                if text.contains(where: { $0 == "search" || $0.hasPrefix("search ") || $0 == "find" || $0 == "to:" || $0.hasPrefix("to:") }) {
+                    return false
+                }
+                return true
+            }
             func rank(_ el: JSONValue) -> (Int, Double) {
                 let role = el["role"]?.stringValue ?? ""
                 let subrole = el["subrole"]?.stringValue ?? ""

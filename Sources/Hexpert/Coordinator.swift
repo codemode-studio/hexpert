@@ -174,6 +174,7 @@ final class Coordinator {
     @ObservationIgnored private var knowledgeLoad: Task<Void, Never>?
     @ObservationIgnored private var assistantTurn: Task<Void, Never>?
     @ObservationIgnored private var computer: ComputerUse?
+    @ObservationIgnored private let liveWindowBuffer = LiveWindowBuffer()
     @ObservationIgnored private lazy var control = AssistantControl { [weak self] in self?.interrupt() }
     @ObservationIgnored private let microphone = Microphone()
     @ObservationIgnored private var speechTask: Task<Void, Never>?
@@ -693,6 +694,8 @@ final class Coordinator {
                     approve: { [weak self] request in await self?.requestApproval(request, fromAssistant: true) ?? false })
                 computer?.inputActive = { [weak self] active in self?.control.watchPointer(active) }
                 computer?.dismissDialogs = { ComputerAccess.dismissBlockingDialogs(pid: $0) }
+                computer?.onTrackWindow = { [weak self] win in self?.liveWindowBuffer.track(win) }
+                computer?.captureFrame = { [weak self] win in await self?.liveWindowBuffer.captureJPEG(for: win) }
                 computer?.highlight = { [weak self] window, frame in
                     guard let self else { throw CancellationError() }
                     try control.highlight(window, frame: frame, hideFromSharing: config.hideFromSharing)

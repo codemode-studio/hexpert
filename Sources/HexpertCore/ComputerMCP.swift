@@ -50,6 +50,9 @@ public struct ComputerMCP: MCPStdioServer {
 
     public func content(for name: String, output: JSONValue) -> JSONValue {
         if name == Tool.screenshot.rawValue { return [output] }
+        if case .object(var dict) = output, let image = dict.removeValue(forKey: "_image") {
+            return [["type": "text", "text": .string(Self.text(.object(dict)))], image]
+        }
         return [["type": "text", "text": .string(Self.text(output))]]
     }
 

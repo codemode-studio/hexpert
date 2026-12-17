@@ -187,7 +187,8 @@ struct SetupView: View {
         StepRow(
             status: recordingGranted ? .done : .todo,
             title: "Screen & System Audio Recording",
-            detail: "Capture window screenshots on demand and record meeting audio locally."
+            badge: recordingGranted ? nil : "Recommended",
+            detail: "See windows locally to verify actions, self-correct when a dialog or UI gets in the way, and record meeting audio. Frames stay on this Mac unless escalated."
         ) {
             if !recordingGranted {
                 Button(recordingRequested ? "Open Settings" : "Allow…") {

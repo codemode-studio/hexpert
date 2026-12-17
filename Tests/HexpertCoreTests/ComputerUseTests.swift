@@ -465,12 +465,49 @@ import Testing
         #expect(diffRead?["tree"]?.stringValue?.contains("no change") == true)
         #expect(diffRead?["snapshot"]?.stringValue != nil)
 
-        // Explicit `query` in computer_batch type never silently falls back to an unrelated field.
-        await #expect(throws: ToolError.self) {
-            _ = try await server.call("computer_batch", arguments: [
-                "steps": [["action": "type", "query": "NonexistentToField", "text": "Amor"]],
+        // Explicit `query` in computer_batch type never silently falls back to an unrelated field;
+        // instead it returns a structured recovery payload with live state and a verification screenshot.
+        driver.inputs.removeAll()
+        host.captureFrame = { _ in Data([0xFF, 0xD8, 0xFF, 0xD9]) }
+        let recovery = try await server.call("computer_batch", arguments: [
+            "steps": [["action": "type", "query": "NonexistentToField", "text": "Amor"]],
+        ])
+        #expect(driver.inputs.isEmpty)
+        #expect(recovery?["status"] == "needs_recovery")
+        #expect(recovery?["failed_step"] == 0)
+        #expect(recovery?["step_error"]?.stringValue?.contains("NonexistentToField") == true)
+        #expect(recovery?["tree"]?.stringValue != nil)
+        #expect(recovery?["_image"]?["type"] == "image")
+        let mcpContent = server.content(for: "computer_batch", output: recovery ?? .null)
+        #expect(mcpContent.arrayValue?.count == 2)
+        #expect(mcpContent.arrayValue?[0]["type"] == "text")
+        #expect(mcpContent.arrayValue?[1]["type"] == "image")
+
+        // When Cmd+N doesn't open a new window, computer_batch attaches verification_warning + live image.
+        driver.onHotkey = nil
+        let stalledNew = try await server.call("computer_batch", arguments: [
+            "steps": [["action": "key", "key": "n", "modifiers": ["cmd"]]],
+        ])
+        #expect(stalledNew?["verification_warning"]?.stringValue?.contains("No new window") == true)
+        #expect(stalledNew?["_image"]?["type"] == "image")
+
+        // Open File dialog: untargeted typing never falls back to AXSearchField, and "new document" prefers AXButton over AXImage.
+        let openPanel = ComputerWindow(id: 403, pid: 72, bundleID: "com.apple.TextEdit", app: "TextEdit", title: "Open")
+        let openSnap = try WindowSnapshot(
+            window: openPanel,
+            query: nil,
+            state: [
+                "pid": 72, "window_id": 403, "tree_markdown": "Open dialog",
+                "elements": [
+                    ["element_index": 31, "role": "AXImage", "label": "New Document", "element_token": "o:31"],
+                    ["element_index": 37, "role": "AXTextField", "subrole": "AXSearchField", "label": "Search", "element_token": "o:37"],
+                    ["element_index": 39, "role": "AXButton", "label": "New Document", "element_token": "o:39"],
+                ],
             ])
-        }
+        #expect(!openSnap.hasTextArea)
+        #expect(openSnap.findElementIndex(matching: nil, textInputOnly: true) == nil)
+        #expect(openSnap.findElementIndex(matching: "search", textInputOnly: true) == 37)
+        #expect(openSnap.findElementIndex(matching: "new document", textInputOnly: false) == 39)
     }
 }
 
