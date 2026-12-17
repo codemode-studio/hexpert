@@ -2,6 +2,10 @@ import AppKit
 import ApplicationServices
 import HexpertCore
 
+// Maps an AXUIElement window to its WindowServer CGWindowID without needing Screen Recording titles.
+@_silgen_name("_AXUIElementGetWindow")
+nonisolated private func _AXUIElementGetWindow(_ element: AXUIElement, _ outWindow: UnsafeMutablePointer<CGWindowID>) -> AXError
+
 enum ComputerAccess: String, CaseIterable, LocalizedError {
     case accessibility = "Accessibility"
     case recording = "Screen Recording"
@@ -56,6 +60,17 @@ enum ComputerAccess: String, CaseIterable, LocalizedError {
         }
     }
 
+    nonisolated static func hasOnScreenWindow(pid: pid_t) -> Bool {
+        guard let rawWindows = CGWindowListCopyWindowInfo(
+            [.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]
+        else { return false }
+        let displays = activeDisplayBounds()
+        return rawWindows.contains { item in
+            guard item[kCGWindowOwnerPID as String] as? pid_t == pid else { return false }
+            return visibleBounds(from: item, displays: displays) != nil
+        }
+    }
+
     @concurrent static func windows(for settings: ComputerUseSettings, screenshot: Bool) async throws -> [ComputerWindow] {
         try await listWindows(screenshot: screenshot) { settings.allows($0) }
     }
@@ -75,18 +90,131 @@ enum ComputerAccess: String, CaseIterable, LocalizedError {
             else { continue }
             apps[app.processIdentifier] = app
         }
-        guard !apps.isEmpty, let windows = CGWindowListCopyWindowInfo(
+        guard !apps.isEmpty, let rawWindows = CGWindowListCopyWindowInfo(
             [.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]
         else { return [] }
-        return windows.compactMap { item in
+        let displays = activeDisplayBounds()
+        let entries: [(window: ComputerWindow, bounds: CGRect)] = rawWindows.compactMap { item in
             guard let pid = item[kCGWindowOwnerPID as String] as? pid_t, let app = apps[pid],
                 let bundleID = app.bundleIdentifier, let id = item[kCGWindowNumber as String] as? CGWindowID,
-                item[kCGWindowLayer as String] as? Int == 0, let name = app.localizedName
+                let name = app.localizedName, let bounds = visibleBounds(from: item, displays: displays)
             else { return nil }
-            return ComputerWindow(
+            let window = ComputerWindow(
                 id: id, pid: pid, bundleID: bundleID, app: name, title: item[kCGWindowName as String] as? String ?? "",
                 isElectron: app.isElectron)
+            return (window, bounds)
         }
+        let grouped = Dictionary(grouping: entries, by: \.window.pid)
+        var preferredByPID: [Int32: [UInt32]] = [:]
+        for (pid, pidEntries) in grouped where pidEntries.count > 1 {
+            let preferred = preferredWindowIDs(for: pid, candidates: pidEntries)
+            if !preferred.isEmpty {
+                preferredByPID[pid] = preferred
+            }
+        }
+        return ComputerWindow.prioritize(entries.map(\.window), preferredIDsByPID: preferredByPID)
+    }
+
+    nonisolated private static func activeDisplayBounds() -> [CGRect] {
+        var count: UInt32 = 0
+        guard CGGetActiveDisplayList(0, nil, &count) == .success, count > 0 else { return [] }
+        var ids = Array(repeating: CGDirectDisplayID(0), count: Int(count))
+        guard CGGetActiveDisplayList(count, &ids, &count) == .success else { return [] }
+        return ids.prefix(Int(count)).map { CGDisplayBounds($0) }
+    }
+
+    nonisolated private static func visibleBounds(from item: [String: Any], displays: [CGRect]) -> CGRect? {
+        guard item[kCGWindowLayer as String] as? Int == 0,
+            item[kCGWindowIsOnscreen as String] as? Bool != false,
+            (item[kCGWindowAlpha as String] as? Double ?? 1) > 0,
+            let boundsDict = item[kCGWindowBounds as String] as? NSDictionary,
+            let bounds = CGRect(dictionaryRepresentation: boundsDict),
+            bounds.width >= 20, bounds.height >= 20,
+            displays.isEmpty || displays.contains(where: { $0.intersects(bounds) })
+        else { return nil }
+        return bounds
+    }
+
+    nonisolated private static func preferredWindowIDs(
+        for pid: pid_t,
+        candidates: [(window: ComputerWindow, bounds: CGRect)]
+    ) -> [CGWindowID] {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.15)
+        var preferred: [CGWindowID] = []
+        for attribute in [kAXFocusedWindowAttribute, kAXMainWindowAttribute] {
+            var value: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(app, attribute as CFString, &value) == .success,
+                let element = value, CFGetTypeID(element) == AXUIElementGetTypeID()
+            else { continue }
+            let axWindow = unsafeDowncast(element, to: AXUIElement.self)
+            AXUIElementSetMessagingTimeout(axWindow, 0.15)
+            var minimized: CFTypeRef?
+            if AXUIElementCopyAttributeValue(axWindow, kAXMinimizedAttribute as CFString, &minimized) == .success,
+                minimized as? Bool == true
+            {
+                continue
+            }
+            if let id = windowID(for: axWindow, matching: candidates), !preferred.contains(id) {
+                preferred.append(id)
+            }
+        }
+        return preferred
+    }
+
+    nonisolated private static func windowID(
+        for axWindow: AXUIElement,
+        matching candidates: [(window: ComputerWindow, bounds: CGRect)]
+    ) -> CGWindowID? {
+        var id: CGWindowID = 0
+        if _AXUIElementGetWindow(axWindow, &id) == .success, id != 0 {
+            return id
+        }
+        guard let frame = axFrame(of: axWindow) else { return nil }
+        let title = axTitle(of: axWindow)
+        if let title, !title.isEmpty,
+            let exact = candidates.first(where: { $0.window.title == title && rectsClose($0.bounds, frame) })
+        {
+            return exact.window.id
+        }
+        if let byFrame = candidates.first(where: { rectsClose($0.bounds, frame) }) {
+            return byFrame.window.id
+        }
+        if let title, !title.isEmpty,
+            let byTitle = candidates.first(where: { $0.window.title == title })
+        {
+            return byTitle.window.id
+        }
+        return nil
+    }
+
+    nonisolated private static func axFrame(of element: AXUIElement) -> CGRect? {
+        var posValue: CFTypeRef?
+        var sizeValue: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, kAXPositionAttribute as CFString, &posValue) == .success,
+            AXUIElementCopyAttributeValue(element, kAXSizeAttribute as CFString, &sizeValue) == .success,
+            let posRef = posValue, CFGetTypeID(posRef) == AXValueGetTypeID(),
+            let sizeRef = sizeValue, CFGetTypeID(sizeRef) == AXValueGetTypeID()
+        else { return nil }
+        var origin = CGPoint.zero
+        var size = CGSize.zero
+        guard AXValueGetValue(unsafeDowncast(posRef, to: AXValue.self), .cgPoint, &origin),
+            AXValueGetValue(unsafeDowncast(sizeRef, to: AXValue.self), .cgSize, &size)
+        else { return nil }
+        return CGRect(origin: origin, size: size)
+    }
+
+    nonisolated private static func axTitle(of element: AXUIElement) -> String? {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, kAXTitleAttribute as CFString, &value) == .success else { return nil }
+        return value as? String
+    }
+
+    nonisolated private static func rectsClose(_ a: CGRect, _ b: CGRect, tolerance: CGFloat = 2) -> Bool {
+        abs(a.origin.x - b.origin.x) <= tolerance
+            && abs(a.origin.y - b.origin.y) <= tolerance
+            && abs(a.size.width - b.size.width) <= tolerance
+            && abs(a.size.height - b.size.height) <= tolerance
     }
 }
 

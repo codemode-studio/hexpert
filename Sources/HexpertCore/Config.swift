@@ -145,6 +145,8 @@ public struct OverlayConfig: Codable, Sendable, Equatable {
     public var talkMode: TalkMode
     /// The microphone's Core Audio unique id, or nil for the system's default input.
     public var microphone: String?
+    /// When true, close the microphone completely whenever not dictating or listening (may clip the opening moment).
+    public var turnOffMicWhenIdle: Bool
     /// Whether the user finished Set Up Hexpert.
     public var setupComplete: Bool
 
@@ -181,6 +183,7 @@ public struct OverlayConfig: Codable, Sendable, Equatable {
             recordKey: .record,
             talkMode: .hold,
             microphone: nil,
+            turnOffMicWhenIdle: false,
             setupComplete: false
         )
     }
@@ -291,6 +294,7 @@ extension OverlayConfig {
         }
         talkMode = (try? container.decodeIfPresent(TalkMode.self, forKey: .talkMode)) ?? defaults.talkMode
         microphone = try container.decodeIfPresent(String.self, forKey: .microphone)
+        turnOffMicWhenIdle = try value(.turnOffMicWhenIdle, defaults.turnOffMicWhenIdle)
         setupComplete = try value(.setupComplete, true)
     }
 }

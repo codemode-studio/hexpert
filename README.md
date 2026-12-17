@@ -47,7 +47,7 @@ Hexpert bundles the [Hex](https://anoma.ly/hex/) speech engine. You don't need t
 | ⌃⌥R | Start or stop recording a meeting |
 | ⌃⌥O | Show or hide the overlay |
 
-Open **Settings → Speech** from the menu bar to change the voice shortcuts, microphone, model or language. Both voice shortcuts use the same mode, either **Hold to Talk** or **Press to Start and Stop**. Change **Show or Hide Overlay** under **Assistant**, and **Start or Stop Recording** and **Suggest Now** under **Meetings**.
+Open **Settings → Speech** from the menu bar to change the voice shortcuts, microphone, model or language, or to turn off the microphone when not dictating (off by default to keep a 250 ms warm buffer so the first syllable isn't clipped). Both voice shortcuts use the same mode, either **Hold to Talk** or **Press to Start and Stop**. Change **Show or Hide Overlay** under **Assistant**, and **Start or Stop Recording** and **Suggest Now** under **Meetings**.
 
 To use **⌃⌘** for dictation, click the shortcut next to **Dictate Text**, hold Control and Command together in either order, then release. In Hold mode, releasing either key ends dictation, and pressing another key (such as **⌃⌘F** or **⌃⌘Space**) cancels instead of dictating. In Toggle mode, release the pair cleanly to toggle. Allow Accessibility in **Speech** for modifier-only shortcuts in other apps and pasting dictation. A single modifier or bare typing key assigned globally can interfere with other apps.
 

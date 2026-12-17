@@ -54,6 +54,13 @@ struct SpeechPage: View {
                     RowLabel("Microphone", symbol: "mic")
                 }
                 .disabled(recording)
+                Toggle(isOn: coordinator.binding(\.turnOffMicWhenIdle)) {
+                    RowLabel(
+                        "Turn off the mic when not dictating",
+                        symbol: "mic.slash",
+                        detail: "The mic opens only while you dictate. The first moment can be clipped.")
+                }
+                .disabled(recording)
                 Picker(selection: model) {
                     if current == nil {
                         Text(coordinator.speechModelName).tag(coordinator.config.speechModel)

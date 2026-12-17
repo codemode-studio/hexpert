@@ -141,6 +141,7 @@ public struct SettingsMCP: MCPStdioServer {
                             "type": ["string", "null"],
                             "description": "The Core Audio unique id of the microphone to listen with, or null for the system's default input.",
                         ],
+                        "turnOffMicWhenIdle": flag("Close the microphone whenever not dictating or listening. Default false keeps a short standby buffer so the first syllable isn't clipped."),
                         "meetingsEnabled": flag("Enable meeting recording, suggestions and reminders. Turning this off stops an active recording."),
                         "meetingReminders": flag("Show upcoming video calls in the overlay one minute before they start. Requires Calendar access."),
                         "followHexMeetings": flag("Follow meetings started in the separate Hex app when available."),
@@ -313,6 +314,7 @@ public struct SettingsMCP: MCPStdioServer {
             config.talkMode = mode
         case "microphone":
             config.microphone = value == .null || value == "" ? nil : try text()
+        case "turnOffMicWhenIdle": config.turnOffMicWhenIdle = try flag()
         case "meetingsEnabled": config.meetingsEnabled = try flag()
         case "meetingReminders": config.meetingReminders = try flag()
         case "followHexMeetings": config.followHexMeetings = try flag()
@@ -396,6 +398,7 @@ public struct SettingsMCP: MCPStdioServer {
             "recordKey": config.recordKey.json,
             "talkMode": .string(config.talkMode.rawValue),
             "microphone": config.microphone.map(JSONValue.string) ?? .null,
+            "turnOffMicWhenIdle": .bool(config.turnOffMicWhenIdle),
             "meetingsEnabled": .bool(config.meetingsEnabled),
             "meetingReminders": .bool(config.meetingReminders),
             "followHexMeetings": .bool(config.followHexMeetings),

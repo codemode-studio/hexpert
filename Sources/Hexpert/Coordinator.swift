@@ -258,6 +258,7 @@ final class Coordinator {
             startEngine()
             syncDecisionEngine()
             startAssistant()
+            syncMicStandby()
         }
         var tick = 0
         while !Task.isCancelled {
@@ -360,6 +361,9 @@ final class Coordinator {
             reloadSpeechModel()
         }
         if !config.setupComplete, old.setupComplete { startAssistant() }
+        if config.setupComplete != old.setupComplete || config.turnOffMicWhenIdle != old.turnOffMicWhenIdle || config.microphone != old.microphone {
+            syncMicStandby()
+        }
         if config.setupComplete,
             !old.setupComplete || config.localRouting != old.localRouting
                 || config.decisionModelPath != old.decisionModelPath || config.llamaServerPath != old.llamaServerPath
@@ -735,6 +739,42 @@ final class Coordinator {
         return ComputerAccess.focused(for: config.computerUse)
     }
 
+    private func resolveWindow(for bundleID: String, preferred: Task<ComputerWindow?, Never>?, retries: Int = 4) async throws -> ComputerWindow? {
+        let captured = await preferred?.value
+        try await MacApps.open(bundleID: bundleID)
+        for attempt in 0..<retries {
+            let list = try await ComputerAccess.windows(in: [bundleID], screenshot: false)
+            if !list.isEmpty {
+                if let captured, captured.bundleID == bundleID,
+                    let matched = list.first(where: { $0.id == captured.id && $0.pid == captured.pid })
+                {
+                    return matched
+                }
+                return list.first
+            }
+            if attempt + 1 < retries { try? await Task.sleep(for: .milliseconds(150)) }
+        }
+        return nil
+    }
+
+    private func speculativeWindow(for bundleID: String, preferred: ComputerWindow?) -> Task<ComputerWindow?, Never> {
+        Task {
+            for attempt in 0..<4 {
+                let list = (try? await ComputerAccess.windows(in: [bundleID], screenshot: false)) ?? []
+                if !list.isEmpty {
+                    if let preferred, preferred.bundleID == bundleID,
+                        let matched = list.first(where: { $0.id == preferred.id && $0.pid == preferred.pid })
+                    {
+                        return matched
+                    }
+                    return list.first
+                }
+                if attempt < 3 { try? await Task.sleep(for: .milliseconds(120)) }
+            }
+            return nil
+        }
+    }
+
     func askAssistant(_ text: String) {
         askAssistant(text, focused: focusedWindow())
     }
@@ -818,17 +858,7 @@ final class Coordinator {
             guard config.computerUse.allows(id), config.computerUse.allowInteraction else { return false }
             cancelActiveIfAny()
             do {
-                try await MacApps.open(bundleID: id)
-                var window: ComputerWindow?
-                for attempt in 0..<4 {
-                    let list = try await ComputerAccess.windows(in: [id], screenshot: false)
-                    if let first = list.first {
-                        window = first
-                        break
-                    }
-                    if attempt < 3 { try? await Task.sleep(for: .milliseconds(150)) }
-                }
-                guard let window else { return false }
+                guard let window = try await resolveWindow(for: id, preferred: focused) else { return false }
                 let clickOutcome = try await LocalComputerAction.click(
                     window: window, query: target, settings: config.computerUse, hideFromSharing: config.hideFromSharing,
                     executable: ComputerAccess.helper,
@@ -888,8 +918,7 @@ final class Coordinator {
             do {
                 let window: ComputerWindow?
                 if let appID, config.computerUse.allows(appID) {
-                    try await MacApps.open(bundleID: appID)
-                    window = try await ComputerAccess.windows(in: [appID], screenshot: false).first
+                    window = try await resolveWindow(for: appID, preferred: focused)
                 } else if let captured = await focused?.value {
                     window = captured
                 } else {
@@ -922,16 +951,7 @@ final class Coordinator {
             do {
                 let window: ComputerWindow?
                 if let appID, config.computerUse.allows(appID) {
-                    try await MacApps.open(bundleID: appID)
-                    var found: ComputerWindow?
-                    for attempt in 0..<4 {
-                        if let first = try await ComputerAccess.windows(in: [appID], screenshot: false).first {
-                            found = first
-                            break
-                        }
-                        if attempt < 3 { try? await Task.sleep(for: .milliseconds(150)) }
-                    }
-                    window = found
+                    window = try await resolveWindow(for: appID, preferred: focused)
                 } else if let captured = await focused?.value {
                     window = captured
                 } else {
@@ -1364,19 +1384,17 @@ final class Coordinator {
                             guard !Task.isCancelled, self.assistantListening else { return }
                             if let appID = hint.appID, appID != speculatedAppID {
                                 speculatedAppID = appID
+                                let current: ComputerWindow? = if let existing = speculatedWindow {
+                                    await existing.value
+                                } else {
+                                    await self.focusedWindow()?.value
+                                }
+                                guard !Task.isCancelled, self.assistantListening else { return }
                                 try? await MacApps.open(bundleID: appID)
                                 guard !Task.isCancelled, self.assistantListening else { return }
                                 if self.config.computerUse.allows(appID) {
                                     speculatedWindow?.cancel()
-                                    speculatedWindow = Task {
-                                        for attempt in 0..<4 {
-                                            if let first = try? await ComputerAccess.windows(in: [appID], screenshot: false).first {
-                                                return first
-                                            }
-                                            if attempt < 3 { try? await Task.sleep(for: .milliseconds(120)) }
-                                        }
-                                        return nil
-                                    }
+                                    speculatedWindow = self.speculativeWindow(for: appID, preferred: current)
                                 }
                             }
                             if hint.needsDesktop, !preSwitchedDesktop,
@@ -1433,8 +1451,19 @@ final class Coordinator {
         assistantListeningTask = nil
         assistantListening = false
         if speech == .idle {
-            _ = microphone.stop()
+            _ = microphone.stop(keepWarm: !config.turnOffMicWhenIdle)
         }
+    }
+
+    private func syncMicStandby() {
+        if config.turnOffMicWhenIdle || !config.setupComplete {
+            microphone.stopStandby()
+            return
+        }
+        guard speech == .idle, !assistantListening,
+            AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
+        else { return }
+        microphone.warmStandby(deviceID: config.microphone)
     }
 
     func startSpeech(_ action: SpeechAction, autoSubmit: Bool = false) {
@@ -1528,19 +1557,13 @@ final class Coordinator {
                         guard !Task.isCancelled, self.speech == .listening(.assistant) else { return }
                         if let appID = hint.appID, appID != speculatedAppID {
                             speculatedAppID = appID
+                            let current = await self.speechWindow?.value
+                            guard !Task.isCancelled, self.speech == .listening(.assistant) else { return }
                             try? await MacApps.open(bundleID: appID)
                             guard !Task.isCancelled, self.speech == .listening(.assistant) else { return }
                             if self.config.computerUse.allows(appID) {
                                 self.speechWindow?.cancel()
-                                self.speechWindow = Task {
-                                    for attempt in 0..<4 {
-                                        if let first = try? await ComputerAccess.windows(in: [appID], screenshot: false).first {
-                                            return first
-                                        }
-                                        if attempt < 3 { try? await Task.sleep(for: .milliseconds(120)) }
-                                    }
-                                    return nil
-                                }
+                                self.speechWindow = self.speculativeWindow(for: appID, preferred: current)
                             }
                         }
                         if hint.needsDesktop, !preSwitchedDesktop,
@@ -1577,7 +1600,7 @@ final class Coordinator {
         }
         let released = ContinuousClock.now
         speechTask?.cancel()
-        let samples = microphone.stop()
+        let samples = microphone.stop(keepWarm: !config.turnOffMicWhenIdle)
         let preview = speechPreview
         speechPreview = nil
         let focused = speechWindow
@@ -1635,7 +1658,7 @@ final class Coordinator {
         speechPreview = nil
         speechWindow?.cancel()
         speechWindow = nil
-        _ = microphone.stop()
+        _ = microphone.stop(keepWarm: !config.turnOffMicWhenIdle)
         speech = .idle
         stopSuspendedRequest()
     }
@@ -1913,6 +1936,7 @@ final class Coordinator {
 
     func shutdown() {
         stopContinuousAssistant()
+        microphone.stopStandby()
         control.clear()
         control.listen(false)
         knowledgeLoad?.cancel()

@@ -1,4 +1,5 @@
 import AppKit
+import ApplicationServices
 import HexpertCore
 
 enum MacApps {
@@ -49,10 +50,31 @@ enum MacApps {
     }
 
     static func open(bundleID: String) async throws {
-        if let running = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first(where: { !$0.isTerminated }),
-            running.activationPolicy == .regular
+        let candidates = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
+            .filter { !$0.isTerminated && $0.activationPolicy == .regular }
+        if let running = candidates.first(where: \.isActive)
+            ?? candidates.first(where: { ComputerAccess.hasOnScreenWindow(pid: $0.processIdentifier) })
+            ?? candidates.first
         {
-            running.activate(options: [.activateAllWindows])
+            let pid = running.processIdentifier
+            let hasVisible = ComputerAccess.hasOnScreenWindow(pid: pid)
+            if hasVisible {
+                if running.isActive { return }
+                if running.isHidden { running.unhide() }
+                activatePreservingFrontWindow(running)
+                for _ in 0..<6 {
+                    if running.isActive { return }
+                    try? await Task.sleep(for: .milliseconds(25))
+                }
+                if running.isActive { return }
+            } else if running.isHidden {
+                running.unhide()
+                activatePreservingFrontWindow(running)
+                for _ in 0..<6 {
+                    if running.isActive && ComputerAccess.hasOnScreenWindow(pid: pid) { return }
+                    try? await Task.sleep(for: .milliseconds(25))
+                }
+            }
         }
         guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else {
             throw HexEngineError(message: "Couldn’t find that app on this Mac.")
@@ -60,6 +82,15 @@ enum MacApps {
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.activates = true
         _ = try await NSWorkspace.shared.openApplication(at: url, configuration: configuration)
+    }
+
+    private static func activatePreservingFrontWindow(_ running: NSRunningApplication) {
+        _ = running.activate()
+        if !running.isActive, AXIsProcessTrusted() {
+            let app = AXUIElementCreateApplication(running.processIdentifier)
+            AXUIElementSetMessagingTimeout(app, 0.2)
+            _ = AXUIElementSetAttributeValue(app, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+        }
     }
 
     static func open(named query: String, allows: (String) -> Bool) async throws {

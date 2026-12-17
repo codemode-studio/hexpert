@@ -92,9 +92,12 @@ nonisolated final class AudioDeviceObserver {
 
 /// Records the microphone as 16 kHz mono samples, the format Hex's engine reads.
 nonisolated final class Microphone {
-    private var active: (engine: AVAudioEngine, recording: Recording)?
+    private var active: (engine: AVAudioEngine, deviceID: String?, recording: Recording)?
 
-    var isRunning: Bool { active != nil }
+    var isRunning: Bool {
+        guard let active else { return false }
+        return !active.recording.isStandby
+    }
 
     var samples: [Float] { active?.recording.samples.withLock { $0 } ?? [] }
 
@@ -110,8 +113,32 @@ nonisolated final class Microphone {
         }
     }
 
+    /// Keeps the audio engine open with a 250 ms rolling pre-roll so dictation starts in 0 ms without clipping.
+    func warmStandby(deviceID: String?) {
+        if let active {
+            if active.deviceID == deviceID { return }
+            if !active.recording.isStandby { return }
+            tearDown()
+        }
+        try? startEngine(deviceID: deviceID, standby: true)
+    }
+
+    func stopStandby() {
+        guard let active, active.recording.isStandby else { return }
+        tearDown()
+    }
+
     /// Starts recording from the input with `deviceID`, or the system's default input when it's nil or gone.
     func start(deviceID: String?) throws {
+        if let active, active.recording.isStandby, active.deviceID == deviceID, active.engine.isRunning {
+            active.recording.setStandby(false)
+            return
+        }
+        tearDown()
+        try startEngine(deviceID: deviceID, standby: false)
+    }
+
+    private func startEngine(deviceID: String?, standby: Bool) throws {
         let engine = AVAudioEngine()
         let input = engine.inputNode
         if var device = deviceID.flatMap(AudioInput.device(withID:)), device != AudioInput.defaultDevice(), let unit = input.audioUnit {
@@ -124,7 +151,7 @@ nonisolated final class Microphone {
         guard format.sampleRate > 0, format.channelCount > 0 else {
             throw HexEngineError(message: "No microphone is available. Choose one in Speech.")
         }
-        let recording = try Recording(from: format)
+        let recording = try Recording(from: format, standby: standby)
         input.installTap(onBus: 0, bufferSize: 1024, format: nil, block: recording.tap)
         engine.prepare()
         do {
@@ -133,35 +160,68 @@ nonisolated final class Microphone {
             input.removeTap(onBus: 0)
             throw error
         }
-        active = (engine, recording)
+        active = (engine, deviceID, recording)
     }
 
     /// Stops recording and returns everything recorded since `start()`.
-    func stop() -> [Float] {
+    func stop(keepWarm: Bool = false) -> [Float] {
         guard let active else { return [] }
+        let captured = active.recording.samples.withLock {
+            let out = $0
+            $0 = []
+            return out
+        }
+        if keepWarm, active.engine.isRunning {
+            active.recording.setStandby(true)
+            active.recording.meter.withLock { $0 = .silent }
+            return captured
+        }
+        tearDown()
+        return captured
+    }
+
+    private func tearDown() {
+        guard let active else { return }
         active.engine.inputNode.removeTap(onBus: 0)
         active.engine.stop()
         self.active = nil
-        return active.recording.samples.withLock { $0 }
     }
 }
 
 /// Converts each buffer the input tap delivers on its audio thread and keeps the samples.
 nonisolated private final class Recording: @unchecked Sendable {
+    private static let preRollSamples = WAV.sampleRate / 4 // 250 ms warm ring buffer
     let samples = Mutex<[Float]>([])
     let meter = Mutex<AudioMeter>(.silent)
     let issue = Mutex<String?>(nil)
+    private let standby: Mutex<Bool>
     // Only the tap's audio thread uses the converter.
     private let resampler: AudioResampler
 
-    init(from format: AVAudioFormat) throws {
+    var isStandby: Bool { standby.withLock { $0 } }
+
+    func setStandby(_ value: Bool) {
+        standby.withLock { $0 = value }
+    }
+
+    init(from format: AVAudioFormat, standby: Bool = false) throws {
         resampler = try AudioResampler(from: format)
+        self.standby = Mutex(standby)
     }
 
     var tap: AVAudioNodeTapBlock {
         { [self] buffer, _ in
             do {
                 let converted = try resampler.convert(buffer)
+                if standby.withLock({ $0 }) {
+                    samples.withLock { buf in
+                        buf.append(contentsOf: converted)
+                        if buf.count > Self.preRollSamples {
+                            buf.removeFirst(buf.count - Self.preRollSamples)
+                        }
+                    }
+                    return
+                }
                 samples.withLock { $0.append(contentsOf: converted) }
                 meter.withLock { $0.ingest(converted) }
             } catch {

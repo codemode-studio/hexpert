@@ -80,6 +80,7 @@ final class SettingsMCPTests {
 
         let autoResult = try await call("update_settings", [
             "computerUse": ["autonomy": "autonomous", "model": "gpt-6-luna", "effort": "low", "fastMode": true],
+            "turnOffMicWhenIdle": true,
         ])
         #expect(autoResult["isError"] == nil)
         let savedCU = try store.load().computerUse
@@ -87,6 +88,7 @@ final class SettingsMCPTests {
         #expect(savedCU.model == "gpt-6-luna")
         #expect(savedCU.effort == "low")
         #expect(savedCU.fastMode == true)
+        #expect(try store.load().turnOffMicWhenIdle == true)
 
         let functionKey = try await call("update_settings", ["talkKey": ["key": "F6"]])
         #expect(functionKey["isError"] == nil)

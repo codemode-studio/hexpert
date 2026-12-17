@@ -5,7 +5,7 @@ package struct ComputerWindow: Equatable, Sendable {
     package let pid: Int32
     package let bundleID: String
     let app: String
-    let title: String
+    package let title: String
     let isElectron: Bool
 
     package init(id: UInt32, pid: Int32, bundleID: String, app: String, title: String, isElectron: Bool = false) {
@@ -27,6 +27,33 @@ package struct ComputerWindow: Equatable, Sendable {
 
     var summary: JSONValue {
         ["window_id": .number(Double(id)), "app": .string(app), "title": .string(String(title.prefix(160)))]
+    }
+
+    /// Reorders each app's windows so its focused/main on-screen window comes first while preserving front-to-back z-order.
+    package static func prioritize(_ windows: [ComputerWindow], preferredIDsByPID: [Int32: [UInt32]]) -> [ComputerWindow] {
+        guard !preferredIDsByPID.isEmpty, windows.count > 1 else { return windows }
+        var result = windows
+        var slotsByPID: [Int32: [Int]] = [:]
+        for (index, window) in windows.enumerated() where preferredIDsByPID[window.pid] != nil {
+            slotsByPID[window.pid, default: []].append(index)
+        }
+        for (pid, slots) in slotsByPID where slots.count > 1 {
+            guard let preferred = preferredIDsByPID[pid], !preferred.isEmpty else { continue }
+            var rankByID: [UInt32: Int] = [:]
+            for (rank, id) in preferred.enumerated() where rankByID[id] == nil {
+                rankByID[id] = rank
+            }
+            let ordered = slots.map { windows[$0] }.enumerated().sorted { lhs, rhs in
+                let leftRank = rankByID[lhs.element.id] ?? Int.max
+                let rightRank = rankByID[rhs.element.id] ?? Int.max
+                if leftRank != rightRank { return leftRank < rightRank }
+                return lhs.offset < rhs.offset
+            }.map(\.element)
+            for (slot, window) in zip(slots, ordered) {
+                result[slot] = window
+            }
+        }
+        return result
     }
 }
 
@@ -169,6 +196,27 @@ package struct ComputerWindow: Equatable, Sendable {
         return window
     }
 
+    private func matchWindow(for appName: String, in windows: [ComputerWindow]) async -> ComputerWindow? {
+        let trimmed = appName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalized = trimmed.lowercased().filter { $0.isLetter || $0.isNumber }
+        guard !normalized.isEmpty else { return nil }
+        let exact = windows.filter { w in
+            w.bundleID.caseInsensitiveCompare(trimmed) == .orderedSame
+                || w.app.lowercased().filter { $0.isLetter || $0.isNumber } == normalized
+        }
+        let candidates = exact.isEmpty ? windows.filter { w in
+            let candidate = w.app.lowercased().filter { $0.isLetter || $0.isNumber }
+            return !candidate.isEmpty && (candidate.contains(normalized) || normalized.contains(candidate))
+        } : exact
+        guard !candidates.isEmpty else { return nil }
+        if let current = await focused?.value,
+            let matched = candidates.first(where: { $0.id == current.id && $0.pid == current.pid && $0.bundleID == current.bundleID })
+        {
+            return matched
+        }
+        return candidates.first
+    }
+
     private var isAutonomous: Bool { settings.autonomy == .autonomous }
 
     private func confirm(_ request: ApprovalRequest) async -> Bool {
@@ -235,11 +283,8 @@ package struct ComputerWindow: Equatable, Sendable {
                 guard await confirm(request) else { throw ToolError("Action declined. Stop here.") }
                 try await openApp(appName)
                 listed = try await allowedWindows(turn: turn).windows
-                let normalized = appName.lowercased().filter { $0.isLetter || $0.isNumber }
-                let matched = listed.first { w in
-                    let candidate = w.app.lowercased().filter { $0.isLetter || $0.isNumber }
-                    return candidate == normalized || candidate.contains(normalized) || normalized.contains(candidate)
-                }
+                let matched = await matchWindow(for: appName, in: listed)
+                if let matched { focused = Task { matched } }
                 if isAutonomous, let matched {
                     try await startReader(matched, turn: turn)
                     let state = try await read(matched, query: query)
@@ -264,6 +309,7 @@ package struct ComputerWindow: Equatable, Sendable {
             inputActive(true)
             defer { if self.turn == turn { inputActive(false) } }
             _ = try await driver.call("bring_to_front", arguments: window.target)
+            focused = Task { window }
             keepReader = isAutonomous
             if isAutonomous {
                 let state = try await read(window, query: query)
@@ -445,13 +491,10 @@ package struct ComputerWindow: Equatable, Sendable {
                 guard let openApp else { throw ToolError("App launching isn't available here.") }
                 try await openApp(appName)
                 listed = try await allowedWindows(turn: turn).windows
-                let normalized = appName.lowercased().filter { $0.isLetter || $0.isNumber }
-                guard let matched = listed.first(where: { w in
-                    let candidate = w.app.lowercased().filter { $0.isLetter || $0.isNumber }
-                    return candidate == normalized || candidate.contains(normalized) || normalized.contains(candidate)
-                }) else {
+                guard let matched = await matchWindow(for: appName, in: listed) else {
                     throw ToolError("Couldn't find an open window for \(appName).")
                 }
+                focused = Task { matched }
                 window = matched
             } else {
                 window = try await target(arguments["window_id"], turn: turn, screenshot: false)

@@ -329,12 +329,89 @@ import Testing
         ])
         #expect(snapshot.findElementIndex(matching: nil, textInputOnly: true) == 1)
     }
+
+    @Test func `prioritize puts each app's focused or main window first without disturbing cross-app order or injecting off-screen windows`() {
+        let chrome = ComputerWindow(id: 10, pid: 50, bundleID: "com.google.Chrome", app: "Google Chrome", title: "Docs")
+        let untitled1 = ComputerWindow(id: 200, pid: 72, bundleID: "com.apple.TextEdit", app: "TextEdit", title: "Untitled")
+        let untitled2 = ComputerWindow(id: 201, pid: 72, bundleID: "com.apple.TextEdit", app: "TextEdit", title: "Untitled 2")
+        let safari = ComputerWindow(id: 30, pid: 60, bundleID: "com.apple.Safari", app: "Safari", title: "Search")
+        let untitled3 = ComputerWindow(id: 202, pid: 72, bundleID: "com.apple.TextEdit", app: "TextEdit", title: "Untitled 3")
+
+        // Focused (202) then main (201) come ahead of 200 inside TextEdit's own z-order slots while Chrome and Safari keep theirs.
+        let ordered = ComputerWindow.prioritize(
+            [chrome, untitled1, untitled2, safari, untitled3],
+            preferredIDsByPID: [72: [202, 201]])
+        #expect(ordered.map(\.id) == [10, 202, 201, 30, 200])
+
+        // An off-screen / other-Space window ID not in the visible list is ignored, preserving on-screen front-to-back order.
+        let untouched = ComputerWindow.prioritize(
+            [chrome, untitled3, untitled2],
+            preferredIDsByPID: [72: [999]])
+        #expect(untouched.map(\.id) == [10, 202, 201])
+    }
+
+    @Test func `focus and batch prefer the captured focused window and frontmost window when an app has multiple windows`() async throws {
+        var config = OverlayConfig.defaults(name: "Test")
+        config.setupComplete = true
+        config.computerUse.enabled = true
+        config.computerUse.autonomy = .autonomous
+        config.computerUse.allowInteraction = true
+        try store.save(config)
+
+        let untitled2 = ComputerWindow(id: 201, pid: 72, bundleID: "com.apple.TextEdit", app: "TextEdit", title: "Untitled 2")
+        let untitled3 = ComputerWindow(id: 202, pid: 72, bundleID: "com.apple.TextEdit", app: "TextEdit", title: "Untitled 3")
+        let stickyNotes = ComputerWindow(id: 301, pid: 80, bundleID: "example.StickyNotes", app: "Sticky Notes", title: "Memo")
+        let notes = ComputerWindow(id: 302, pid: 81, bundleID: "com.apple.Notes", app: "Notes", title: "Daily")
+        var currentWindows = [untitled2, untitled3, stickyNotes, notes]
+
+        driver.expectedWindowID = nil
+        let host = try ComputerUse(
+            store: store, config: config, driver: driver,
+            windows: { _ in currentWindows },
+            openApp: { _ in },
+            approve: { _ in true })
+        defer { host.stop() }
+        let server = ComputerMCP(version: "test", store: store, environment: host.environment)
+
+        // When focused already captured Untitled 3, computer_focus(app:) and computer_batch(app:) target Untitled 3 even if Untitled 2 is listed first.
+        host.beginTurn(focused: Task { untitled3 })
+        let focusedResult = try await server.call("computer_focus", arguments: ["app": "TextEdit"])
+        #expect(focusedResult?["focused"]?["window_id"] == 202)
+        #expect(driver.startedWindows.last?.id == 202)
+
+        _ = try await server.call("computer_batch", arguments: [
+            "app": "TextEdit",
+            "steps": [["action": "type", "query": "Message", "text": "Hello in 3"]],
+        ])
+        #expect(driver.inputs.last?["window_id"] == 202)
+
+        // Explicitly focusing Untitled 2 updates the active target for subsequent same-app calls.
+        _ = try await server.call("computer_focus", arguments: ["window_id": 201])
+        #expect(driver.inputs.last?["window_id"] == 201)
+        _ = try await server.call("computer_batch", arguments: [
+            "app": "TextEdit",
+            "steps": [["action": "type", "query": "Message", "text": "Hello in 2"]],
+        ])
+        #expect(driver.inputs.last?["window_id"] == 201)
+
+        // Without a prior focused window for TextEdit, frontmost-first order wins (Untitled 3 first) and exact app name beats substring match.
+        currentWindows = [untitled3, untitled2, stickyNotes, notes]
+        host.beginTurn(focused: Task { notes })
+        let frontTextEdit = try await server.call("computer_focus", arguments: ["app": "TextEdit"])
+        #expect(frontTextEdit?["focused"]?["window_id"] == 202)
+
+        let exactNotes = try await server.call("computer_focus", arguments: ["app": "Notes"])
+        #expect(exactNotes?["focused"]?["window_id"] == 302)
+    }
 }
 
 @MainActor private final class TestDriver: WindowDriver {
     var beforeRead: (() async -> Void)?
     var isRunning = false
     var starts = 0
+    var expectedWindowID: UInt32? = 16
+    var startedWindows: [ComputerWindow] = []
+    private var activeWindow = ComputerWindow(id: 16, pid: 72, bundleID: "example.Editor", app: "Editor", title: "Outline")
     var label = "Save"
     var destination = "https://example.org/doc"
     var draft: String?
@@ -345,8 +422,12 @@ import Testing
     private var allowedInputs: Set<String> = []
 
     func start(window: ComputerWindow, inputs: [String], showCursor: Bool) {
-        #expect(window.id == 16 && window.pid == 72)
+        if let expectedWindowID {
+            #expect(window.id == expectedWindowID && window.pid == 72)
+        }
         #expect(!isRunning)
+        activeWindow = window
+        startedWindows.append(window)
         isRunning = true
         starts += 1
         self.allowedInputs = Set(inputs)
@@ -368,7 +449,10 @@ import Testing
         if arguments["include_screenshot"] == true {
             captures += 1
             return [
-                "structuredContent": ["pid": 72, "window_id": 16, "screenshot_frame_valid": true, "capture_id": "cap-1"],
+                "structuredContent": [
+                    "pid": .number(Double(activeWindow.pid)), "window_id": .number(Double(activeWindow.id)),
+                    "screenshot_frame_valid": true, "capture_id": "cap-1",
+                ],
                 "content": [["type": "image", "mimeType": "image/jpeg", "data": .string(String(repeating: "A", count: 256_000))]],
             ]
         }
@@ -380,7 +464,7 @@ import Testing
         editor["value"] = draft.map(JSONValue.string)
         return [
             "structuredContent": [
-                "pid": 72, "window_id": 16, "tree_markdown": "- [4] Save",
+                "pid": .number(Double(activeWindow.pid)), "window_id": .number(Double(activeWindow.id)), "tree_markdown": "- [4] Save",
                 "elements": [
                     [
                         "element_index": 4, "role": "AXButton", "label": .string(label), "element_token": allowedInputs.isEmpty ? "old:4" : "fresh:4",
