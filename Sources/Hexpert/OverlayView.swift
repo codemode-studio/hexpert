@@ -601,11 +601,8 @@ private struct AnswerBody: View {
                     ForEach(shown, id: \.self) { id in
                         ProviderChip(
                             agent: agents.first { $0.id == id }, id: id, latency: card.latency[id], stopped: card.answers[id]?.isStopped == true,
-                            selected: id == current
+                            channels: card.channels[id] ?? [], selected: id == current
                         ) { chosen = id }
-                    }
-                    if let current, let used = card.channels[current], !used.isEmpty {
-                        ChannelBadge(channels: used)
                     }
                     ForEach(waiting) { agent in
                         HStack(spacing: 5) {
@@ -670,7 +667,47 @@ private struct AnswerText: View {
     }
 }
 
+private struct ShimmerText: View {
+    let text: String
+    let base: Color
+    let highlight: Color
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let label = Text(text)
+            .lineLimit(1)
+            .truncationMode(.tail)
+            .fixedSize(horizontal: true, vertical: false)
+        if reduceMotion {
+            label.foregroundStyle(base)
+        } else {
+            TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { context in
+                let cycle = 1.6
+                let t = context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: cycle) / cycle
+                let start = -0.35 + t * 1.7
+                label
+                    .foregroundStyle(
+                        LinearGradient(
+                            stops: [
+                                .init(color: base, location: max(0, start - 0.18)),
+                                .init(color: highlight, location: min(1, max(0, start))),
+                                .init(color: base, location: min(1, start + 0.18)),
+                            ],
+                            startPoint: .leading,
+                            endPoint: .trailing
+                        )
+                    )
+            }
+        }
+    }
+}
+
 private struct LiveStatusBadge: View {
+    private struct Status: Equatable {
+        let phase: String
+        let channel: ToolChannel?
+    }
+
     let agentID: String
     let agentName: String
     let started: Bool
@@ -678,129 +715,111 @@ private struct LiveStatusBadge: View {
     let rawChannel: ToolChannel?
     let fallback: String
 
-    @State private var shownPhase: String = "Connecting…"
-    @State private var shownChannel: ToolChannel?
+    @State private var shown = Status(phase: "Connecting…", channel: nil)
     @State private var pendingUpdate: Task<Void, Never>?
     @State private var lastSwitch = ContinuousClock.now
 
-    private var targetPhase: String {
-        started ? (rawActivity ?? fallback) : "Connecting…"
+    private var target: Status {
+        let phase = started ? (rawActivity ?? fallback) : "Connecting…"
+        let channel = started ? ToolActivity.channel(forActivity: rawActivity) : nil
+        return Status(phase: phase, channel: channel)
     }
 
-    private var isMacIntegration: Bool { shownChannel?.isMacIntegration == true }
+    private var isMacIntegration: Bool { shown.channel?.isMacIntegration == true }
 
     var body: some View {
         HStack(spacing: 6) {
             ProviderIcon(id: agentID, size: 14)
-            Text(agentName)
-                .fontWeight(.semibold)
-                .foregroundStyle(.white.opacity(0.92))
-                .fixedSize(horizontal: true, vertical: false)
-            Text("·")
-                .foregroundStyle(.white.opacity(0.35))
-            if let channel = shownChannel {
-                Image(systemName: channel.symbol)
-                    .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(isMacIntegration ? Color(red: 0.45, green: 0.78, blue: 1.0) : .white.opacity(0.68))
+            if let channel = shown.channel {
+                if case .macIntegration(let integration) = channel {
+                    MacAppIcon(integration: integration, size: 14)
+                } else {
+                    Image(systemName: channel.symbol)
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.68))
+                }
             }
-            Text(shownPhase)
-                .foregroundStyle(isMacIntegration ? Color(red: 0.76, green: 0.90, blue: 1.0) : .white.opacity(0.72))
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .minimumScaleFactor(0.9)
-                .contentTransition(.opacity)
-            ProgressView().controlSize(.mini)
+            ShimmerText(
+                text: shown.phase,
+                base: isMacIntegration ? Color(red: 0.62, green: 0.84, blue: 1.0).opacity(0.70) : .white.opacity(0.56),
+                highlight: isMacIntegration ? .white.opacity(0.98) : .white.opacity(0.96)
+            )
         }
-        .font(.system(size: 12))
+        .font(.system(size: 12, weight: .medium))
         .padding(.horizontal, 8)
         .frame(height: 26)
         .background(
             (isMacIntegration ? Color(red: 0.25, green: 0.58, blue: 1.0).opacity(0.16) : Color.white.opacity(0.08)),
             in: .capsule
         )
+        .clipShape(.capsule)
         .overlay {
             if isMacIntegration {
                 Capsule().strokeBorder(Color(red: 0.40, green: 0.72, blue: 1.0).opacity(0.28), lineWidth: 0.75)
             }
         }
-        .animation(.easeInOut(duration: 0.22), value: shownPhase)
-        .animation(.easeInOut(duration: 0.22), value: shownChannel)
+        .islandTip("\(agentName) · \(shown.phase)")
+        .animation(.easeInOut(duration: 0.22), value: shown)
         .onAppear {
-            shownPhase = targetPhase
-            shownChannel = rawChannel
+            shown = target
             lastSwitch = .now
         }
-        .onChange(of: targetPhase) { _, nextPhase in
-            scheduleTransition(phase: nextPhase, channel: rawChannel)
-        }
-        .onChange(of: rawChannel) { _, nextChannel in
-            scheduleTransition(phase: targetPhase, channel: nextChannel)
+        .onChange(of: target) { _, next in
+            scheduleTransition(to: next)
         }
         .onDisappear { pendingUpdate?.cancel() }
     }
 
-    private func scheduleTransition(phase: String, channel: ToolChannel?) {
+    private func scheduleTransition(to next: Status) {
         pendingUpdate?.cancel()
-        if phase == shownPhase && channel == shownChannel { return }
+        if next == shown { return }
         // Hold a tool label briefly across short gaps between tool calls so status never blinks back to Thinking/Responding.
-        let droppingToFallback = rawActivity == nil && shownChannel != nil
+        let droppingToFallback = next.channel == nil && shown.channel != nil
         let elapsed = ContinuousClock.now - lastSwitch
         let delay: Duration =
             if droppingToFallback { .milliseconds(380) }
             else if elapsed < .milliseconds(260) { .milliseconds(200) }
             else { .zero }
         if delay == .zero {
-            shownPhase = phase
-            shownChannel = channel
+            shown = next
             lastSwitch = .now
             return
         }
         pendingUpdate = Task {
             try? await Task.sleep(for: delay)
             guard !Task.isCancelled else { return }
-            shownPhase = phase
-            shownChannel = channel
+            shown = next
             lastSwitch = .now
         }
     }
 }
 
-private struct ChannelBadge: View {
-    let channels: [ToolChannel]
+private struct MacAppIcon: View {
+    let integration: MacIntegration
+    var size: CGFloat = 14
 
-    var body: some View {
-        let macApps = channels.compactMap { ch -> MacIntegration? in
-            if case .macIntegration(let app) = ch { return app }
+    private static var cache: [MacIntegration: NSImage] = [:]
+
+    private static func image(for integration: MacIntegration) -> NSImage? {
+        if let cached = cache[integration] { return cached }
+        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: integration.bundleIdentifier) else {
             return nil
         }
-        let usedComputer = channels.contains(.computerUse)
-        if !macApps.isEmpty {
-            let names = macApps.map(\.name).joined(separator: ", ")
-            let symbol = macApps.count == 1 ? ToolChannel.macIntegration(macApps[0]).symbol : "apple.logo"
-            HStack(spacing: 4) {
-                Image(systemName: symbol).font(.system(size: 10, weight: .semibold))
-                Text("Mac · \(names)").lineLimit(1)
-            }
-            .font(.system(size: 11, weight: .medium))
-            .foregroundStyle(Color(red: 0.68, green: 0.87, blue: 1.0))
-            .padding(.horizontal, 7)
-            .frame(height: 22)
-            .background(Color(red: 0.25, green: 0.58, blue: 1.0).opacity(0.16), in: .capsule)
-            .overlay {
-                Capsule().strokeBorder(Color(red: 0.40, green: 0.72, blue: 1.0).opacity(0.28), lineWidth: 0.75)
-            }
-            .islandTip("Direct Mac Integration (\(names)) — no Computer Use")
-        } else if usedComputer {
-            HStack(spacing: 4) {
-                Image(systemName: "cursorarrow.motionlines").font(.system(size: 10, weight: .medium))
-                Text("Computer Use").lineLimit(1)
-            }
-            .font(.system(size: 11, weight: .medium))
-            .foregroundStyle(.white.opacity(0.62))
-            .padding(.horizontal, 7)
-            .frame(height: 22)
-            .background(.white.opacity(0.07), in: .capsule)
-            .islandTip("Ran via Computer Use")
+        let icon = NSWorkspace.shared.icon(forFile: url.path)
+        cache[integration] = icon
+        return icon
+    }
+
+    var body: some View {
+        if let icon = Self.image(for: integration) {
+            Image(nsImage: icon)
+                .resizable()
+                .interpolation(.high)
+                .frame(width: size, height: size)
+        } else {
+            Image(systemName: ToolChannel.macIntegration(integration).symbol)
+                .font(.system(size: size * 0.72, weight: .semibold))
+                .foregroundStyle(Color(red: 0.45, green: 0.78, blue: 1.0))
         }
     }
 }
@@ -810,31 +829,42 @@ private struct ProviderChip: View {
     let id: String
     let latency: Duration?
     let stopped: Bool
+    let channels: [ToolChannel]
     let selected: Bool
     let choose: () -> Void
+
+    private var tooltip: String {
+        let name = agent?.name ?? (id == "local" ? "Local" : id)
+        let macApps = channels.compactMap { ch -> String? in
+            if case .macIntegration(let app) = ch { return app.name }
+            return nil
+        }
+        if !macApps.isEmpty { return "\(name) · \(macApps.joined(separator: ", "))" }
+        if channels.contains(.computerUse) { return "\(name) · Computer Use" }
+        return name
+    }
 
     var body: some View {
         Button(action: choose) {
             HStack(spacing: 5) {
                 ProviderIcon(id: id, size: 14)
-                Text(agent?.name ?? (id == "local" ? "Local" : id)).fontWeight(selected ? .semibold : .regular)
                 if stopped {
-                    Text("Stopped").foregroundStyle(.white.opacity(0.4))
+                    Text("Stopped").foregroundStyle(.white.opacity(0.45))
                 } else if let latency {
                     Text(latency.responseTime)
                         .monospacedDigit()
-                        .foregroundStyle(.white.opacity(0.45))
+                        .foregroundStyle(.white.opacity(selected ? 0.72 : 0.45))
                 }
             }
-            .font(.system(size: 12))
-            .foregroundStyle(.white.opacity(selected ? 0.92 : 0.6))
+            .font(.system(size: 12, weight: selected ? .medium : .regular))
             .padding(.horizontal, 8)
             .frame(height: 26)
             .background(.white.opacity(selected ? 0.12 : 0), in: .capsule)
         }
         .buttonStyle(.pressable)
+        .accessibilityLabel(tooltip)
         .accessibilityAddTraits(selected ? .isSelected : [])
-        .islandTip("Show \(agent?.name ?? (id == "local" ? "Local" : id))’s answer")
+        .islandTip(tooltip)
     }
 }
 

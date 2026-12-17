@@ -152,7 +152,7 @@ public enum Prompts {
         let scope = requestID.map { " Request ID \($0). Use this ID as request in every Hexpert MCP tool call (prefer hexpert-actions for native Apple apps like Contacts/Messages/Mail/Finder/Shortcuts, and hexpert-computer like computer_batch/computer_focus for other desktop apps; NEVER call built-in computer-use or unified-computer-use plugins). Discard older plans." } ?? ""
         let header = "It's \(date.formatted(.dateTime.weekday(.wide).day().month(.wide).year().hour().minute())).\(scope)"
         let prep = localPrep.flatMap {
-            $0.isEmpty ? nil : "\n\nHexpert is running these setup steps locally in parallel: \($0). Do not repeat steps that already took effect; act directly on the focused window."
+            $0.isEmpty ? nil : "\n\nHexpert is running these setup steps locally in parallel: \($0). Do not repeat steps that already took effect; use Hexpert's computer_batch (with request ID) to act directly on the focused window—never shell/osascript."
         } ?? ""
         guard let interrupted else { return "\(header)\(prep)\n\n\(text)" }
         let quote = interrupted.prefix(4_000).split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)

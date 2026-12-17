@@ -519,7 +519,8 @@ fn should_ignore_in_continuous_mode(norm: &str, req: &DecideRequest) -> bool {
         return true;
     }
 
-    // 2. Clear bystander / talking-to-someone-else phrases (unless wake-addressed above).
+    // 2. Clear bystander / talking-to-someone-else phrases (unless wake-addressed or containing an
+    // explicit desktop/messaging command like "Open Messages and text Amor" or "Text my wife...").
     const BYSTANDER: &[&str] = &[
         "babe", "baby", "honey", "sweetie", "sweetheart", "my wife", "my husband", "mom", "dad",
         "guys", "everyone", "bro", "dude", "whats for dinner", "what s for dinner", "for dinner",
@@ -528,7 +529,9 @@ fn should_ignore_in_continuous_mode(norm: &str, req: &DecideRequest) -> bool {
         "talking to my", "talk to her", "talk to him", "tell him", "tell her", "no way",
         "getting cold", "gonna rain", "amor", "vida", "o que tem pra jantar", "ja estou indo",
     ];
-    if BYSTANDER.iter().any(|p| has_phrase(norm, p)) {
+    if BYSTANDER.iter().any(|p| has_phrase(norm, p))
+        && !has_explicit_computer_action(norm, &words, &req.apps)
+    {
         return true;
     }
 
@@ -555,6 +558,33 @@ fn should_ignore_in_continuous_mode(norm: &str, req: &DecideRequest) -> bool {
     !has_assistant_intent(norm, &words, &req.apps)
 }
 
+fn has_explicit_computer_action(norm: &str, words: &[&str], apps: &[AppInfo]) -> bool {
+    const ACTIONS: &[&str] = &[
+        "open ", "launch ", "switch to ", "go to ", "close ", "quit ",
+        "text ", "message ", "email ", "draft", "compose", "reply", "send ",
+        "remind me", "schedule ", "write ", "type ", "search for", "look up",
+        "create a ", "new document", "manda ", "envia ", "abre ", "agenda ",
+        "lembra ", "escreve ", "digita ",
+    ];
+    if ACTIONS.iter().any(|p| has_phrase(norm, p.trim_end())) {
+        return true;
+    }
+    if words.len() >= 2 {
+        let compact = norm.replace(' ', "");
+        for app in apps {
+            let name_norm = normalize(&app.name);
+            let base = normalize(app.name.split('(').next().unwrap_or(&app.name));
+            if base.len() >= 4 && (has_phrase(norm, &base) || compact.contains(&base.replace(' ', ""))) {
+                return true;
+            }
+            if name_norm.len() >= 4 && has_phrase(norm, &name_norm) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn has_assistant_intent(norm: &str, words: &[&str], apps: &[AppInfo]) -> bool {
     // Explicit polite/directive framing toward an assistant.
     const DIRECTIVE_PHRASES: &[&str] = &[
@@ -564,7 +594,7 @@ fn has_assistant_intent(norm: &str, words: &[&str], apps: &[AppInfo]) -> bool {
         "who is", "how do i", "how to", "why did", "why is", "explain", "summarize", "summarise",
         "translate", "rewrite", "draft", "reply", "respond", "compose", "create", "schedule",
         "book", "set a", "add a", "fix", "debug", "refactor", "implement", "work on", "write",
-        "type", "send", "click", "press", "hit", "scroll", "select", "open", "close", "quit",
+        "type", "send", "text", "message", "email", "click", "press", "hit", "scroll", "select", "open", "close", "quit",
         "launch", "switch to", "go to", "record", "recap", "pode", "voce pode", "por favor",
         "me ajuda", "me diz", "me mostra", "resume", "explica", "traduz", "escreve", "digita",
         "manda", "envia", "abre", "fecha", "procura", "busca", "cria", "agenda", "lembra",

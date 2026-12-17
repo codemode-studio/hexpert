@@ -385,8 +385,10 @@ public actor AgentSession {
             let announced = callID.flatMap { mcpCalls.removeValue(forKey: $0) }
             let decision = PermissionPolicy.response(to: params, allowing: allowedTools, announcedTool: announced)
             let chosen = decision["outcome"]?["optionId"]?.stringValue ?? decision["outcome"]?["outcome"]?.stringValue ?? "none"
+            let toolLabel = params["toolCall"]?["title"]?.stringValue ?? params["toolCall"]?["name"]?.stringValue ?? "nil"
+            let toolKind = params["toolCall"]?["kind"]?.stringValue ?? "nil"
             Logger(subsystem: "dev.donnes.hexpert", category: "acp")
-                .info("Permission \(self.spec.id, privacy: .public) announced=\(announced ?? "nil", privacy: .public) -> \(chosen, privacy: .public)")
+                .info("Permission \(self.spec.id, privacy: .public) announced=\(announced ?? "nil", privacy: .public) title=\(toolLabel, privacy: .public) kind=\(toolKind, privacy: .public) -> \(chosen, privacy: .public)")
             reply = ["jsonrpc": "2.0", "id": id, "result": decision]
         } else {
             reply = ["jsonrpc": "2.0", "id": id, "error": ["code": -32601, "message": .string("\(method) isn't supported")]]

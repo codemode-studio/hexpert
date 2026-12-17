@@ -777,6 +777,9 @@ mod tests {
             "Can you summarize what's on screen?",
             "Draft a quick reply to Alex about tomorrow",
             "Explain why this Swift test failed",
+            "Open Messages, pick the first Amor contact, and write a draft message saying Hey. Do not send it.",
+            "Text my wife that I'll be home for dinner",
+            "Remind me to call Mom after lunch",
         ] {
             assert_eq!(
                 rules::decide(&cont(task, false, false)),
