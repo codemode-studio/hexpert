@@ -203,6 +203,11 @@ struct PermissionPolicyTests {
         let replies = try Data(contentsOf: responses).split(separator: 10)
         let choices = try replies.map { try JSONValue.decode($0)["result"]?["outcome"]?["optionId"]?.stringValue }
         #expect(choices == ["allow", "reject"])
+        #expect(ToolActivity.channel(forActivity: "Looking up a contact…") == .macIntegration(.contacts))
+        #expect(ToolActivity.channel(forActivity: "Drafting a message…") == .macIntegration(.messages))
+        #expect(ToolActivity.channel(forActivity: "Driving app…") == .computerUse)
+        #expect(ToolActivity.channel(for: "find_contact") == .macIntegration(.contacts))
+        #expect(ToolActivity.channel(for: "computer_batch") == .computerUse)
     }
 
     @Test(arguments: ["rejected", "weekly", "tool", "partial", "other"])

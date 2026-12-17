@@ -7,6 +7,7 @@ package struct AssistantConversation {
         package fileprivate(set) var started = false
         package fileprivate(set) var suspended = false
         package fileprivate(set) var activity: String?
+        package fileprivate(set) var activeChannel: ToolChannel?
         package fileprivate(set) var lastSubmitted: String?
 
         package let toolID = String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(16))
@@ -38,6 +39,11 @@ package struct AssistantConversation {
     package mutating func showActivity(_ label: String?, for id: UUID) {
         guard current?.id == id else { return }
         current?.activity = label
+        if let channel = ToolActivity.channel(forActivity: label) {
+            current?.activeChannel = channel
+        } else if label == nil {
+            current?.activeChannel = nil
+        }
     }
 
     package mutating func suspend() { current?.suspended = true }

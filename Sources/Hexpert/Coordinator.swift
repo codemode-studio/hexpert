@@ -31,6 +31,7 @@ struct Card: Identifiable {
     /// Providers in the order their first words arrived.
     var arrived: [String] = []
     var latency: [String: Duration] = [:]
+    var channels: [String: [ToolChannel]] = [:]
 }
 
 enum EngineState: Equatable {
@@ -1892,6 +1893,15 @@ final class Coordinator {
                 switch update {
                 case .activity(let label):
                     if assistantUpdates != nil { conversation.showActivity(label, for: card.id) }
+                    if let channel = ToolActivity.channel(forActivity: label),
+                        let idx = cards.firstIndex(where: { $0.id == card.id })
+                    {
+                        var list = cards[idx].channels[agent] ?? []
+                        if !list.contains(channel) {
+                            list.append(channel)
+                            cards[idx].channels[agent] = list
+                        }
+                    }
                 case .text(let chunk):
                     if firstWords == nil {
                         let latency = ContinuousClock.now - asked

@@ -583,26 +583,14 @@ private struct AnswerBody: View {
                     let agentName = agents.first { $0.id == request.agent }?.name
                         ?? (request.agent == "local" ? "Local" : request.agent)
                     let fallback = current == nil ? "Thinking…" : "Responding…"
-                    let phase = request.started ? (request.activity ?? fallback) : "Connecting…"
-                    HStack(spacing: 6) {
-                        ProviderIcon(id: request.agent, size: 14)
-                        Text(agentName)
-                            .fontWeight(.semibold)
-                            .foregroundStyle(.white.opacity(0.92))
-                            .fixedSize(horizontal: true, vertical: false)
-                        Text("·")
-                            .foregroundStyle(.white.opacity(0.35))
-                        Text(phase)
-                            .foregroundStyle(.white.opacity(0.72))
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                            .minimumScaleFactor(0.9)
-                        ProgressView().controlSize(.mini)
-                    }
-                    .font(.system(size: 12))
-                    .padding(.horizontal, 8)
-                    .frame(height: 26)
-                    .background(.white.opacity(0.08), in: .capsule)
+                    LiveStatusBadge(
+                        agentID: request.agent,
+                        agentName: agentName,
+                        started: request.started,
+                        rawActivity: request.activity,
+                        rawChannel: request.activeChannel,
+                        fallback: fallback
+                    )
                 } else if current == nil, waiting.isEmpty {
                     Text(card.answers.values.contains(where: \.isStopped) ? "Stopped before answering" : "Nothing to suggest")
                         .font(.system(size: 12.5))
@@ -615,6 +603,9 @@ private struct AnswerBody: View {
                             agent: agents.first { $0.id == id }, id: id, latency: card.latency[id], stopped: card.answers[id]?.isStopped == true,
                             selected: id == current
                         ) { chosen = id }
+                    }
+                    if let current, let used = card.channels[current], !used.isEmpty {
+                        ChannelBadge(channels: used)
                     }
                     ForEach(waiting) { agent in
                         HStack(spacing: 5) {
@@ -675,6 +666,141 @@ private struct AnswerText: View {
             Text(message).font(.system(size: 12.5)).foregroundStyle(.red.opacity(0.9)).lineLimit(4)
         case .waiting, .abstained:
             EmptyView()
+        }
+    }
+}
+
+private struct LiveStatusBadge: View {
+    let agentID: String
+    let agentName: String
+    let started: Bool
+    let rawActivity: String?
+    let rawChannel: ToolChannel?
+    let fallback: String
+
+    @State private var shownPhase: String = "Connecting…"
+    @State private var shownChannel: ToolChannel?
+    @State private var pendingUpdate: Task<Void, Never>?
+    @State private var lastSwitch = ContinuousClock.now
+
+    private var targetPhase: String {
+        started ? (rawActivity ?? fallback) : "Connecting…"
+    }
+
+    private var isMacIntegration: Bool { shownChannel?.isMacIntegration == true }
+
+    var body: some View {
+        HStack(spacing: 6) {
+            ProviderIcon(id: agentID, size: 14)
+            Text(agentName)
+                .fontWeight(.semibold)
+                .foregroundStyle(.white.opacity(0.92))
+                .fixedSize(horizontal: true, vertical: false)
+            Text("·")
+                .foregroundStyle(.white.opacity(0.35))
+            if let channel = shownChannel {
+                Image(systemName: channel.symbol)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(isMacIntegration ? Color(red: 0.45, green: 0.78, blue: 1.0) : .white.opacity(0.68))
+            }
+            Text(shownPhase)
+                .foregroundStyle(isMacIntegration ? Color(red: 0.76, green: 0.90, blue: 1.0) : .white.opacity(0.72))
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .minimumScaleFactor(0.9)
+                .contentTransition(.opacity)
+            ProgressView().controlSize(.mini)
+        }
+        .font(.system(size: 12))
+        .padding(.horizontal, 8)
+        .frame(height: 26)
+        .background(
+            (isMacIntegration ? Color(red: 0.25, green: 0.58, blue: 1.0).opacity(0.16) : Color.white.opacity(0.08)),
+            in: .capsule
+        )
+        .overlay {
+            if isMacIntegration {
+                Capsule().strokeBorder(Color(red: 0.40, green: 0.72, blue: 1.0).opacity(0.28), lineWidth: 0.75)
+            }
+        }
+        .animation(.easeInOut(duration: 0.22), value: shownPhase)
+        .animation(.easeInOut(duration: 0.22), value: shownChannel)
+        .onAppear {
+            shownPhase = targetPhase
+            shownChannel = rawChannel
+            lastSwitch = .now
+        }
+        .onChange(of: targetPhase) { _, nextPhase in
+            scheduleTransition(phase: nextPhase, channel: rawChannel)
+        }
+        .onChange(of: rawChannel) { _, nextChannel in
+            scheduleTransition(phase: targetPhase, channel: nextChannel)
+        }
+        .onDisappear { pendingUpdate?.cancel() }
+    }
+
+    private func scheduleTransition(phase: String, channel: ToolChannel?) {
+        pendingUpdate?.cancel()
+        if phase == shownPhase && channel == shownChannel { return }
+        // Hold a tool label briefly across short gaps between tool calls so status never blinks back to Thinking/Responding.
+        let droppingToFallback = rawActivity == nil && shownChannel != nil
+        let elapsed = ContinuousClock.now - lastSwitch
+        let delay: Duration =
+            if droppingToFallback { .milliseconds(380) }
+            else if elapsed < .milliseconds(260) { .milliseconds(200) }
+            else { .zero }
+        if delay == .zero {
+            shownPhase = phase
+            shownChannel = channel
+            lastSwitch = .now
+            return
+        }
+        pendingUpdate = Task {
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled else { return }
+            shownPhase = phase
+            shownChannel = channel
+            lastSwitch = .now
+        }
+    }
+}
+
+private struct ChannelBadge: View {
+    let channels: [ToolChannel]
+
+    var body: some View {
+        let macApps = channels.compactMap { ch -> MacIntegration? in
+            if case .macIntegration(let app) = ch { return app }
+            return nil
+        }
+        let usedComputer = channels.contains(.computerUse)
+        if !macApps.isEmpty {
+            let names = macApps.map(\.name).joined(separator: ", ")
+            let symbol = macApps.count == 1 ? ToolChannel.macIntegration(macApps[0]).symbol : "apple.logo"
+            HStack(spacing: 4) {
+                Image(systemName: symbol).font(.system(size: 10, weight: .semibold))
+                Text("Mac · \(names)").lineLimit(1)
+            }
+            .font(.system(size: 11, weight: .medium))
+            .foregroundStyle(Color(red: 0.68, green: 0.87, blue: 1.0))
+            .padding(.horizontal, 7)
+            .frame(height: 22)
+            .background(Color(red: 0.25, green: 0.58, blue: 1.0).opacity(0.16), in: .capsule)
+            .overlay {
+                Capsule().strokeBorder(Color(red: 0.40, green: 0.72, blue: 1.0).opacity(0.28), lineWidth: 0.75)
+            }
+            .islandTip("Direct Mac Integration (\(names)) — no Computer Use")
+        } else if usedComputer {
+            HStack(spacing: 4) {
+                Image(systemName: "cursorarrow.motionlines").font(.system(size: 10, weight: .medium))
+                Text("Computer Use").lineLimit(1)
+            }
+            .font(.system(size: 11, weight: .medium))
+            .foregroundStyle(.white.opacity(0.62))
+            .padding(.horizontal, 7)
+            .frame(height: 22)
+            .background(.white.opacity(0.07), in: .capsule)
+            .islandTip("Ran via Computer Use")
         }
     }
 }

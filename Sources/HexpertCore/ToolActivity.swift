@@ -1,4 +1,38 @@
-struct ToolActivity {
+public enum ToolChannel: Equatable, Hashable, Sendable {
+    case macIntegration(MacIntegration)
+    case computerUse
+    case meetings
+
+    public var isMacIntegration: Bool {
+        if case .macIntegration = self { true } else { false }
+    }
+
+    public var title: String {
+        switch self {
+        case .macIntegration(let integration): integration.name
+        case .computerUse: "Computer Use"
+        case .meetings: "Meetings"
+        }
+    }
+
+    public var symbol: String {
+        switch self {
+        case .macIntegration(let integration):
+            switch integration {
+            case .finder: "folder.fill"
+            case .spotlight: "magnifyingglass"
+            case .contacts: "person.crop.circle.fill"
+            case .mail: "envelope.fill"
+            case .messages: "message.fill"
+            case .shortcuts: "command"
+            }
+        case .computerUse: "cursorarrow.motionlines"
+        case .meetings: "waveform"
+        }
+    }
+}
+
+public struct ToolActivity {
     private var calls: [(id: String, label: String)] = []
 
     var current: String? { calls.last?.label }
@@ -14,6 +48,40 @@ struct ToolActivity {
 
     mutating func finish(_ id: String) {
         calls.removeAll { $0.id == id }
+    }
+
+    public static func channel(for toolName: String?) -> ToolChannel? {
+        guard let toolName else { return nil }
+        if let action = ActionsMCP.Tool(rawValue: toolName) { return .macIntegration(action.integration) }
+        if ComputerMCP.Tool(rawValue: toolName) != nil { return .computerUse }
+        if ["meeting_status", "record_meeting", "stop_meeting", "list_meetings", "search_transcripts",
+            "get_transcript", "get_meeting_notes", "get_chapters"].contains(toolName) {
+            return .meetings
+        }
+        return nil
+    }
+
+    public static func channel(forActivity label: String?) -> ToolChannel? {
+        guard let label else { return nil }
+        switch label {
+        case "Searching Spotlight…": return .macIntegration(.spotlight)
+        case "Reading a folder…", "Opening…", "Creating a folder…", "Moving files…",
+            "Copying files…", "Compressing files…", "Moving to Trash…":
+            return .macIntegration(.finder)
+        case "Looking up a contact…": return .macIntegration(.contacts)
+        case "Drafting an email…": return .macIntegration(.mail)
+        case "Drafting a message…", "Preparing a message…": return .macIntegration(.messages)
+        case "Finding shortcuts…", "Running a shortcut…": return .macIntegration(.shortcuts)
+        case "Finding windows…", "Switching window…", "Reading a window…", "Highlighting a control…",
+            "Looking at a window…", "Clicking…", "Typing…", "Pressing keys…", "Scrolling…",
+            "Dragging…", "Driving app…":
+            return .computerUse
+        case "Checking the meeting…", "Requesting recording…", "Requesting a stop…",
+            "Finding meetings…", "Searching transcripts…", "Reading a meeting…":
+            return .meetings
+        default:
+            return nil
+        }
     }
 
     private static func label(for name: String?) -> String {
