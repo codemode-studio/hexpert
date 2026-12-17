@@ -141,7 +141,7 @@ public enum Prompts {
 
     /// A spoken or typed request for the assistant session, with the time so "today" and "tomorrow" resolve.
     public static func task(_ text: String, at date: Date, requestID: String? = nil, interrupted: String? = nil) -> String {
-        let scope = requestID.map { " Request ID \($0). Use this ID as request in every Hexpert MCP tool call (`hexpert-computer` / `hexpert-actions` only, never built-in computer-use plugins). Discard older plans." } ?? ""
+        let scope = requestID.map { " Request ID \($0). Use this ID as request in every Hexpert MCP tool call (use hexpert-computer tools like computer_batch/computer_focus/computer_read; NEVER call built-in computer-use or unified-computer-use plugins). Discard older plans." } ?? ""
         let header = "It's \(date.formatted(.dateTime.weekday(.wide).day().month(.wide).year().hour().minute())).\(scope)"
         guard let interrupted else { return "\(header)\n\n\(text)" }
         let quote = interrupted.prefix(4_000).split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)

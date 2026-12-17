@@ -328,6 +328,7 @@ package struct ComputerWindow: Equatable, Sendable {
             return ["focused": window.summary]
         case .read, .screenshot:
             let window = try await target(arguments["window_id"], turn: turn, screenshot: tool == .screenshot)
+            let previous = snapshot
             snapshot = nil
             if tool == .screenshot {
                 if !isAutonomous { stopDriver() }
@@ -347,7 +348,7 @@ package struct ComputerWindow: Equatable, Sendable {
             let since = arguments["since"]?.stringValue
             guard (query?.count ?? 0) <= 256 else { throw ToolError("Use a shorter search query.") }
             try await startReader(window, turn: turn)
-            let state = try await read(window, query: query, since: since)
+            let state = try await read(window, query: query, since: since, previous: previous)
             try await validate(window, turn: turn)
             snapshot = state
             keepReader = true
@@ -709,15 +710,18 @@ package struct ComputerWindow: Equatable, Sendable {
         }
     }
 
-    private func read(_ window: ComputerWindow, query: String?, since: String? = nil) async throws -> WindowSnapshot {
+    private func read(
+        _ window: ComputerWindow, query: String?, since: String? = nil, previous: WindowSnapshot? = nil
+    ) async throws -> WindowSnapshot {
         var arguments = window.target
         arguments["include_screenshot"] = false
         arguments["tree_format"] = "both"
         arguments["max_elements"] = 150
         if let query { arguments["query"] = .string(query) }
-        if let since { arguments["since"] = .string(since) }
+        let prior = (previous ?? snapshot).flatMap { $0.window == window ? $0 : nil }
+        if let since, prior != nil { arguments["since"] = .string(since) }
         let result = try await driver.call("get_window_state", arguments: arguments)
-        return try WindowSnapshot(window: window, query: query, state: result["structuredContent"])
+        return try WindowSnapshot(window: window, query: query, state: result["structuredContent"], previous: prior)
     }
 
     private func screenshot(of window: ComputerWindow) async throws -> JSONValue {

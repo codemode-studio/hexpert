@@ -459,6 +459,11 @@ import Testing
         #expect(driver.inputs[0]["element_token"] != nil)
         #expect(driver.inputs[1]["element_token"] == nil)
         #expect(driver.inputs[1]["text"] == "Draft to Amor")
+
+        // `computer_read(since: "latest")` accepts cua-driver's `tree_diff` payload and rebases unchanged elements.
+        let diffRead = try await server.call("computer_read", arguments: ["window_id": 402, "since": "latest"])
+        #expect(diffRead?["tree"]?.stringValue?.contains("no change") == true)
+        #expect(diffRead?["snapshot"]?.stringValue != nil)
     }
 }
 
@@ -521,6 +526,19 @@ import Testing
             ]
         }
         #expect(arguments["include_screenshot"] == false)
+        if arguments["since"] != nil {
+            return [
+                "structuredContent": [
+                    "pid": .number(Double(activeWindow.pid)),
+                    "window_id": .number(Double(activeWindow.id)),
+                    "snapshot_id": "s00000002",
+                    "since_status": "no_change",
+                    "elements_complete": false,
+                    "elements": [],
+                    "tree_diff": "no change since s00000001. Rows and indices are as before; use snapshot_id s00000002 in element_tokens (s00000002:N).",
+                ]
+            ]
+        }
         var editor: [String: JSONValue] = [
             "element_index": 8, "role": "AXTextArea", "in_web_content": true, "description": "Message",
             "placeholder": "Write a message", "element_token": allowedInputs.isEmpty ? "old:8" : "fresh:8",

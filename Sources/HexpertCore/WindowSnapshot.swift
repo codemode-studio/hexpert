@@ -10,14 +10,32 @@ struct WindowSnapshot {
     private let revision: JSONValue?
     private let truncated: Bool
 
-    init(window: ComputerWindow, query: String?, state: JSONValue?) throws {
+    init(window: ComputerWindow, query: String?, state: JSONValue?, previous: WindowSnapshot? = nil) throws {
         guard let state, state["pid"] == window.target["pid"], state["window_id"] == window.target["window_id"],
-            let tree = state["tree_markdown"]?.stringValue, let elements = state["elements"]?.arrayValue
+            let tree = state["tree_markdown"]?.stringValue ?? state["tree_diff"]?.stringValue,
+            let rawElements = state["elements"]?.arrayValue
         else { throw ToolError("Couldn't read that window. Check Accessibility in Settings › Computer Use.") }
         self.window = window
         self.query = query
         self.tree = String(tree.prefix(15_000))
-        self.elements = elements
+        if state["elements_complete"] == false, let previous, previous.window == window {
+            // `since: "latest"` returns only diff rows and a new snapshot_id; rebase unchanged elements so tokens stay valid.
+            let snapshotID = state["snapshot_id"]?.stringValue
+            var byIndex: [Int: JSONValue] = [:]
+            for item in previous.elements {
+                guard case .object(var dict) = item, case .number(let n) = dict["element_index"], let idx = Int(exactly: n) else { continue }
+                if let snapshotID { dict["element_token"] = .string("\(snapshotID):\(idx)") }
+                byIndex[idx] = .object(dict)
+            }
+            for item in rawElements {
+                if case .number(let n) = item["element_index"], let idx = Int(exactly: n) {
+                    byIndex[idx] = item
+                }
+            }
+            self.elements = byIndex.keys.sorted().compactMap { byIndex[$0] }
+        } else {
+            self.elements = rawElements
+        }
         revision = state["ui_tree_revision"]
         truncated = state["truncated"] == true || tree.count > self.tree.count
     }
