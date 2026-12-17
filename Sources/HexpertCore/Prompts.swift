@@ -101,7 +101,8 @@ public enum Prompts {
 
             # Acting on the Mac
 
-            - \(tools.isEmpty ? "Mac actions are off." : "The available tools are " + tools.joined(separator: ", ") + ".")
+            - \(tools.isEmpty ? "Mac actions are off." : "The ONLY approved tools are Hexpert's MCP tools: " + tools.joined(separator: ", ") + ".")
+            - Never call built-in shell, file, browser, or third-party computer-use plugins (such as `computer-use` or `unified-computer-use`); Hexpert always declines them. Only call tools on Hexpert's MCP servers (`hexpert-computer`, `hexpert-actions`, `hexpert-meetings`, `hex`).
             - If a tool asks for approval, let Hexpert ask. If the user declines, stop and say so in a few words.
             - Confirm what you did in one short line. Only report actions that succeeded.
             """

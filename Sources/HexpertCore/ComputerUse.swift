@@ -1,4 +1,5 @@
 import Foundation
+import OSLog
 
 package struct ComputerWindow: Equatable, Sendable {
     package let id: UInt32
@@ -116,7 +117,13 @@ package struct ComputerWindow: Equatable, Sendable {
         listener = try LocalListener(path: path) { [weak self, token] line in
             let request = try JSONDecoder().decode(ComputerMCP.Request.self, from: line)
             guard let self, request.token == token else { throw ToolError("This Computer Use session has ended.") }
-            return try await self.call(request.tool, arguments: request.arguments)
+            do {
+                return try await self.call(request.tool, arguments: request.arguments)
+            } catch {
+                Logger(subsystem: "dev.donnes.hexpert", category: "computer")
+                    .error("Tool \(request.tool.rawValue, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
+                throw error
+            }
         }
     }
 

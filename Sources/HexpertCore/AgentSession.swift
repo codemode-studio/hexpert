@@ -1,4 +1,5 @@
 import Foundation
+import OSLog
 
 public struct MCPServer: Sendable {
     public var name: String
@@ -377,15 +378,19 @@ public actor AgentSession {
     private func respond(to method: String, id: JSONValue, params: JSONValue) {
         if method == "session/request_permission" { producedOutput = true }
         let callID = params["toolCall"]?["toolCallId"]?.stringValue
-        let reply: JSONValue =
-            if method == "session/request_permission", turn == nil {
-                ["jsonrpc": "2.0", "id": id, "result": ["outcome": ["outcome": "cancelled"]]]
-            } else if method == "session/request_permission" {
-                ["jsonrpc": "2.0", "id": id, "result": PermissionPolicy.response(
-                    to: params, allowing: allowedTools, announcedTool: callID.flatMap { mcpCalls.removeValue(forKey: $0) })]
-            } else {
-                ["jsonrpc": "2.0", "id": id, "error": ["code": -32601, "message": .string("\(method) isn't supported")]]
-            }
+        let reply: JSONValue
+        if method == "session/request_permission", turn == nil {
+            reply = ["jsonrpc": "2.0", "id": id, "result": ["outcome": ["outcome": "cancelled"]]]
+        } else if method == "session/request_permission" {
+            let announced = callID.flatMap { mcpCalls.removeValue(forKey: $0) }
+            let decision = PermissionPolicy.response(to: params, allowing: allowedTools, announcedTool: announced)
+            let chosen = decision["outcome"]?["optionId"]?.stringValue ?? decision["outcome"]?["outcome"]?.stringValue ?? "none"
+            Logger(subsystem: "dev.donnes.hexpert", category: "acp")
+                .info("Permission \(self.spec.id, privacy: .public) announced=\(announced ?? "nil", privacy: .public) -> \(chosen, privacy: .public)")
+            reply = ["jsonrpc": "2.0", "id": id, "result": decision]
+        } else {
+            reply = ["jsonrpc": "2.0", "id": id, "error": ["code": -32601, "message": .string("\(method) isn't supported")]]
+        }
         try? send(reply)
     }
 
