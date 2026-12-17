@@ -111,7 +111,7 @@ enum MacApps {
             throw HexEngineError(message: "\(match.name) isn’t allowed for Computer Use.")
         }
         try await open(bundleID: match.id)
-        for _ in 0..<6 {
+        for _ in 0..<24 {
             if let list = try? await ComputerAccess.windows(in: [match.id], screenshot: false), !list.isEmpty {
                 return
             }

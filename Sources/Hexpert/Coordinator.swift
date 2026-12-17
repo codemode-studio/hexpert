@@ -739,7 +739,7 @@ final class Coordinator {
         return ComputerAccess.focused(for: config.computerUse)
     }
 
-    private func resolveWindow(for bundleID: String, preferred: Task<ComputerWindow?, Never>?, retries: Int = 4) async throws -> ComputerWindow? {
+    private func resolveWindow(for bundleID: String, preferred: Task<ComputerWindow?, Never>?, retries: Int = 16) async throws -> ComputerWindow? {
         let captured = await preferred?.value
         try await MacApps.open(bundleID: bundleID)
         for attempt in 0..<retries {
