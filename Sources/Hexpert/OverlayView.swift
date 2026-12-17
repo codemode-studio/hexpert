@@ -559,28 +559,50 @@ private struct AnswerBody: View {
                 .frame(maxHeight: 360)
                 .fixedSize(horizontal: false, vertical: true)
             } else if request == nil, !waiting.isEmpty {
-                HStack(spacing: 8) {
+                HStack(spacing: 6) {
+                    if waiting.count == 1, let single = waiting.first {
+                        ProviderIcon(id: single.id, size: 14)
+                        Text(single.name)
+                            .fontWeight(.semibold)
+                            .foregroundStyle(.white.opacity(0.85))
+                        Text("·").foregroundStyle(.white.opacity(0.35))
+                        Text("Thinking…")
+                    } else {
+                        Text("\(waiting.map(\.name).joined(separator: ", ")) · Thinking…")
+                    }
                     ProgressView().controlSize(.mini)
-                    Text("Thinking…")
                 }
                 .font(.system(size: 12.5))
-                .foregroundStyle(.white.opacity(0.45))
+                .foregroundStyle(.white.opacity(0.6))
                 .padding(.horizontal, 16)
                 .padding(.top, 4)
                 .padding(.bottom, 12)
             }
             HStack(spacing: 4) {
                 if let request {
-                    HStack(spacing: 7) {
-                        ProgressView().controlSize(.mini)
-                        let fallback = current == nil ? "Thinking…" : "Responding…"
-                        Text(request.started ? request.activity ?? fallback : "Waiting for provider…")
+                    let agentName = agents.first { $0.id == request.agent }?.name
+                        ?? (request.agent == "local" ? "Local" : request.agent)
+                    let fallback = current == nil ? "Thinking…" : "Responding…"
+                    let phase = request.started ? (request.activity ?? fallback) : "Connecting…"
+                    HStack(spacing: 6) {
+                        ProviderIcon(id: request.agent, size: 14)
+                        Text(agentName)
+                            .fontWeight(.semibold)
+                            .foregroundStyle(.white.opacity(0.92))
+                            .fixedSize(horizontal: true, vertical: false)
+                        Text("·")
+                            .foregroundStyle(.white.opacity(0.35))
+                        Text(phase)
+                            .foregroundStyle(.white.opacity(0.72))
                             .lineLimit(1)
+                            .truncationMode(.tail)
                             .minimumScaleFactor(0.9)
+                        ProgressView().controlSize(.mini)
                     }
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(.white.opacity(0.72))
-                    .padding(.leading, 8)
+                    .font(.system(size: 12))
+                    .padding(.horizontal, 8)
+                    .frame(height: 26)
+                    .background(.white.opacity(0.08), in: .capsule)
                 } else if current == nil, waiting.isEmpty {
                     Text(card.answers.values.contains(where: \.isStopped) ? "Stopped before answering" : "Nothing to suggest")
                         .font(.system(size: 12.5))
