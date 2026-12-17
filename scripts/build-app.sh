@@ -66,8 +66,22 @@ if [ -n "${HEXPERT_VERSION:-}" ]; then
     -c "Set :CFBundleVersion $HEXPERT_VERSION" \
     "$app/Contents/Info.plist"
 fi
-codesign --force --sign - --identifier dev.donnes.hexpert.engine "$app/Contents/Helpers/hex"
-codesign --force --sign - --identifier dev.donnes.hexpert.computer "$app/Contents/Helpers/cua-driver"
-codesign --force --sign - --identifier dev.donnes.hexpert.decide "$app/Contents/Helpers/hexpert-decide"
-codesign --force --sign - "$app"
+sign_team=${HEXPERT_SIGN_TEAM:-YNNZS92R87}
+if [ -n "${HEXPERT_SIGN_IDENTITY:-}" ]; then
+  sign_id=$HEXPERT_SIGN_IDENTITY
+else
+  sign_id=$(security find-identity -v -p codesigning 2>/dev/null | awk -v team="($sign_team)" 'index($0, team) { print $2; exit }')
+  sign_id=${sign_id:--}
+fi
+if [ "$sign_id" = - ]; then
+  codesign --force --sign - --identifier dev.donnes.hexpert.engine "$app/Contents/Helpers/hex"
+  codesign --force --sign - --identifier dev.donnes.hexpert.computer "$app/Contents/Helpers/cua-driver"
+  codesign --force --sign - --identifier dev.donnes.hexpert.decide "$app/Contents/Helpers/hexpert-decide"
+  codesign --force --sign - --entitlements Support/Hexpert.entitlements "$app"
+else
+  codesign --force --options runtime --timestamp=none --sign "$sign_id" --identifier dev.donnes.hexpert.engine "$app/Contents/Helpers/hex"
+  codesign --force --options runtime --timestamp=none --sign "$sign_id" --identifier dev.donnes.hexpert.computer "$app/Contents/Helpers/cua-driver"
+  codesign --force --options runtime --timestamp=none --sign "$sign_id" --identifier dev.donnes.hexpert.decide "$app/Contents/Helpers/hexpert-decide"
+  codesign --force --options runtime --timestamp=none --sign "$sign_id" --entitlements Support/Hexpert.entitlements "$app"
+fi
 echo "$PWD/$app"
