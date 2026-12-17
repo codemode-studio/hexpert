@@ -402,7 +402,11 @@ package struct ComputerWindow: Equatable, Sendable {
             // Watch for manual takeover only while input is being delivered, not during post-approval setup.
             inputActive(true)
             defer { if self.turn == turn { inputActive(false) } }
-            let result = try await driver.call(action.tool, arguments: input)
+            let result: JSONValue = if action.tool == "type_text" {
+                try await deliverTypeText(window: activeSnapshot.window, input: input)
+            } else {
+                try await driver.call(action.tool, arguments: input)
+            }
             if tool == .type, arguments["submit"] == true {
                 var keyInput = activeSnapshot.window.target
                 keyInput["delivery_mode"] = isAutonomous ? "foreground" : "background"
@@ -611,7 +615,11 @@ package struct ComputerWindow: Equatable, Sendable {
                     let action = try snap.action(
                         .type, arguments: ["element": .number(Double(elemIndex)), "text": .string(text)], autonomous: true)
                     let input = try action.input(in: snap)
-                    _ = try await driver.call(action.tool, arguments: input)
+                    if action.tool == "type_text" {
+                        _ = try await deliverTypeText(window: window, input: input)
+                    } else {
+                        _ = try await driver.call(action.tool, arguments: input)
+                    }
                     if step["submit"] == true {
                         var keyInput = window.target
                         keyInput["delivery_mode"] = "foreground"
@@ -671,6 +679,33 @@ package struct ComputerWindow: Equatable, Sendable {
                 ]
             }
             return ["completed": .number(Double(completed)), "window": window.summary]
+        }
+    }
+
+    private func deliverTypeText(window: ComputerWindow, input: [String: JSONValue]) async throws -> JSONValue {
+        do {
+            return try await driver.call("type_text", arguments: input)
+        } catch {
+            // Catalyst / AppKit fields (e.g. Messages To:/Message) often move focus to an inner text view
+            // only on a real mouse click, so cua-driver's AX-focus check rejects direct element type_text.
+            guard isAutonomous,
+                error.localizedDescription.localizedCaseInsensitiveContains("did not acquire keyboard focus"),
+                let token = input["element_token"],
+                let text = input["text"]
+            else { throw error }
+            var clickInput = window.target
+            clickInput["element_token"] = token
+            if let rev = input["ui_tree_revision"] { clickInput["ui_tree_revision"] = rev }
+            clickInput["delivery_mode"] = "foreground"
+            clickInput["post_action_wait"] = "none"
+            _ = try await driver.call("click", arguments: clickInput)
+            try await Task.sleep(for: .milliseconds(90))
+            var fallback = window.target
+            fallback["text"] = text
+            fallback["literal"] = true
+            fallback["delivery_mode"] = "foreground"
+            fallback["post_action_wait"] = "none"
+            return try await driver.call("type_text", arguments: fallback)
         }
     }
 

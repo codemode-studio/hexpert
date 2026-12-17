@@ -447,12 +447,25 @@ import Testing
         #expect(driver.inputs.count == 2)
         #expect(driver.inputs[0]["window_id"] == 401)
         #expect(driver.inputs[1]["window_id"] == 402)
+
+        // When a Catalyst/AppKit field (like Messages) refuses AX keyboard focus on direct type_text,
+        // Autonomous Computer Use clicks the element first and retries foreground typing into it.
+        driver.inputs.removeAll()
+        driver.failNextTypeFocus = true
+        _ = try await server.call("computer_batch", arguments: [
+            "steps": [["action": "type", "query": "Message", "text": "Draft to Amor"]],
+        ])
+        #expect(driver.inputs.count == 2)
+        #expect(driver.inputs[0]["element_token"] != nil)
+        #expect(driver.inputs[1]["element_token"] == nil)
+        #expect(driver.inputs[1]["text"] == "Draft to Amor")
     }
 }
 
 @MainActor private final class TestDriver: WindowDriver {
     var beforeRead: (() async -> Void)?
     var onHotkey: (() -> Void)?
+    var failNextTypeFocus = false
     var isRunning = false
     var starts = 0
     var expectedWindowID: UInt32? = 16
@@ -488,6 +501,10 @@ import Testing
         }
         if tool != "get_window_state" {
             #expect(allowedInputs.contains(tool))
+            if tool == "type_text", failNextTypeFocus {
+                failNextTypeFocus = false
+                throw ToolError("the addressed element did not acquire keyboard focus; no key was dispatched")
+            }
             lastTool = tool
             inputs.append(.object(arguments))
             if tool == "hotkey" { onHotkey?() }
