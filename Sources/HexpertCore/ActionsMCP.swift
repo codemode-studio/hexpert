@@ -1,4 +1,5 @@
 import Contacts
+import CoreServices
 import Foundation
 
 /// Asks the user whether an action may run, such as sending a message. Returns false when they decline.
@@ -75,6 +76,7 @@ public struct ActionsMCP: MCPStdioServer {
         case trashFiles = "trash_files"
         case findContact = "find_contact"
         case draftEmail = "draft_email"
+        case draftMessage = "draft_message"
         case sendMessage = "send_message"
         case listShortcuts = "list_shortcuts"
         case runShortcut = "run_shortcut"
@@ -85,7 +87,7 @@ public struct ActionsMCP: MCPStdioServer {
             case .listFolder, .open, .createFolder, .moveFiles, .copyFiles, .zipFiles, .trashFiles: .finder
             case .findContact: .contacts
             case .draftEmail: .mail
-            case .sendMessage: .messages
+            case .draftMessage, .sendMessage: .messages
             case .listShortcuts, .runShortcut: .shortcuts
             }
         }
@@ -110,6 +112,7 @@ public struct ActionsMCP: MCPStdioServer {
             case .trashFiles: "Move files or folders to the Trash, after the user approves."
             case .findContact: "Look up people in Contacts by name, with their email addresses and phone numbers."
             case .draftEmail: "Open a new email in Mail with recipients, subject, body and attachments, for the user to review and send."
+            case .draftMessage: "Open an unsent draft message in Messages with a recipient and text for the user to review and send. Never sends the message. The recipient is a phone number or email address; use find_contact first for a name."
             case .sendMessage: "Send an iMessage, with optional attachments, after the user approves. The recipient is a phone number or email address; use find_contact for a name."
             case .listShortcuts: "List the user's Shortcuts."
             case .runShortcut: "Run one of the user's Shortcuts, after the user approves, and return its output."
@@ -146,6 +149,8 @@ public struct ActionsMCP: MCPStdioServer {
                     ["to": ["type": "array", "items": ["type": "string"], "description": "Email addresses."],
                      "subject": text("The subject."), "body": text("The message, in plain text."), "attachments": paths],
                     required: ["to", "subject", "body"])
+            case .draftMessage:
+                object(["to": text("A phone number or email address."), "text": text("The unsent draft message text.")], required: ["to", "text"])
             case .sendMessage:
                 object(["to": text("A phone number or email address."), "text": text("The message."), "attachments": paths], required: ["to"])
             case .listShortcuts: object([:], required: [])
@@ -209,13 +214,20 @@ public struct ActionsMCP: MCPStdioServer {
             }
             return .string("Moved \(paths.count) item\(paths.count == 1 ? "" : "s") to the Trash.")
         case .findContact:
-            return .array(try await Self.contacts(named: try Self.text(arguments, "name")))
+            return .array(try await findContacts(named: try Self.text(arguments, "name"), requestID: requestID))
         case .draftEmail:
             let to = (arguments["to"]?.arrayValue ?? []).compactMap(\.stringValue)
             let attachments = try Self.paths(arguments, key: "attachments", required: false)
             let argv = [try Self.text(arguments, "subject"), try Self.text(arguments, "body"), String(to.count)] + to + attachments
+            try await ensureAutomationAccess(for: .mail, requestID: requestID)
             _ = try await Self.run("/usr/bin/osascript", ["-e", Self.mailDraft] + argv)
             return "Opened a draft in Mail for the user to review and send."
+        case .draftMessage:
+            let to = try Self.text(arguments, "to")
+            let text = try Self.text(arguments, "text")
+            let url = try Self.draftMessageURL(to: to, text: text)
+            _ = try await Self.run("/usr/bin/open", [url.absoluteString])
+            return .string("Opened an unsent draft in Messages to \(to) for the user to review and send.")
         case .sendMessage:
             let to = try Self.text(arguments, "to")
             let text = arguments["text"]?.stringValue ?? ""
@@ -224,6 +236,7 @@ public struct ActionsMCP: MCPStdioServer {
             let what = [text.isEmpty ? nil : "“\(text)”", attachments.isEmpty ? nil : Self.list(attachments.map { ($0 as NSString).lastPathComponent })]
                 .compactMap { $0 }.joined(separator: " and ")
             try await ask(tool, ApprovalRequest(summary: "Send \(what) to \(to)", verb: "Send", requestID: requestID))
+            try await ensureAutomationAccess(for: .messages, requestID: requestID)
             _ = try await Self.run("/usr/bin/osascript", ["-e", Self.sendMessage, to, text] + attachments)
             return "Sent."
         case .listShortcuts:
@@ -356,11 +369,70 @@ public struct ActionsMCP: MCPStdioServer {
         names.count <= 3 ? names.formatted(.list(type: .and)) : "\(names.prefix(2).formatted(.list(type: .and, width: .narrow))) and \(names.count - 2) more"
     }
 
-    static func contacts(named name: String) async throws -> [JSONValue] {
+    private func findContacts(named name: String, requestID: String?) async throws -> [JSONValue] {
         let store = CNContactStore()
-        guard try await store.requestAccess(for: .contacts) else {
-            throw ToolError("Hexpert can't read Contacts. The user can allow it in System Settings › Privacy & Security › Contacts.")
+        let status = CNContactStore.authorizationStatus(for: .contacts)
+        let granted: Bool
+        if status == .notDetermined {
+            granted = (try? await store.requestAccess(for: .contacts)) ?? false
+        } else {
+            granted = status == .authorized
         }
+        guard granted else {
+            await offerSystemSettings(
+                pane: "Privacy_Contacts",
+                summary: "Allow Contacts access for Hexpert in System Settings?",
+                requestID: requestID)
+            throw ToolError("Hexpert doesn't have Contacts permission yet. Allow Contacts in System Settings › Privacy & Security › Contacts and try again.")
+        }
+        return try Self.searchContacts(named: name, in: store)
+    }
+
+    private func ensureAutomationAccess(for integration: MacIntegration, requestID: String?) async throws {
+        let target = NSAppleEventDescriptor(bundleIdentifier: integration.bundleIdentifier)
+        var status = Int(AEDeterminePermissionToAutomateTarget(target.aeDesc, typeWildCard, typeWildCard, false))
+        if status == Int(procNotFound) {
+            _ = try? await Self.run("/usr/bin/open", ["-g", "-b", integration.bundleIdentifier])
+            try? await Task.sleep(for: .milliseconds(350))
+            status = Int(AEDeterminePermissionToAutomateTarget(target.aeDesc, typeWildCard, typeWildCard, true))
+        } else if status == Int(errAEEventWouldRequireUserConsent) {
+            status = Int(AEDeterminePermissionToAutomateTarget(target.aeDesc, typeWildCard, typeWildCard, true))
+        }
+        if status == Int(errAEEventNotPermitted) {
+            await offerSystemSettings(
+                pane: "Privacy_Automation",
+                summary: "Allow \(integration.name) automation for Hexpert in System Settings?",
+                requestID: requestID)
+            throw ToolError("Hexpert doesn't have permission to control \(integration.name) yet. Allow it in System Settings › Privacy & Security › Automation and try again.")
+        }
+    }
+
+    private func offerSystemSettings(pane: String, summary: String, requestID: String?) async {
+        guard let approver else { return }
+        if (try? await approver.approve(ApprovalRequest(summary: summary, verb: "Open Settings", requestID: requestID))) == true {
+            _ = try? await Self.run("/usr/bin/open", ["x-apple.systempreferences:com.apple.preference.security?\(pane)"])
+        }
+    }
+
+    static func draftMessageURL(to: String, text: String) throws -> URL {
+        let recipient = to.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !recipient.isEmpty, recipient.rangeOfCharacter(from: .controlCharacters) == nil else {
+            throw ToolError("Pass a valid phone number or email address for the recipient.")
+        }
+        var components = URLComponents()
+        components.scheme = "sms"
+        components.host = "open"
+        components.queryItems = [
+            URLQueryItem(name: "addresses", value: recipient),
+            URLQueryItem(name: "body", value: text),
+        ]
+        guard let url = components.url else {
+            throw ToolError("Couldn't build a Messages draft URL for that recipient.")
+        }
+        return url
+    }
+
+    static func searchContacts(named name: String, in store: CNContactStore) throws -> [JSONValue] {
         let keys = [CNContactGivenNameKey, CNContactFamilyNameKey, CNContactOrganizationNameKey, CNContactEmailAddressesKey, CNContactPhoneNumbersKey]
         let found = try store.unifiedContacts(matching: CNContact.predicateForContacts(matchingName: name), keysToFetch: keys as [CNKeyDescriptor])
         return found.prefix(10).map { contact in

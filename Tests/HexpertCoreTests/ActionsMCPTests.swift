@@ -71,11 +71,19 @@ final class ActionsMCPTests {
 
         #expect(server.tools.compactMap { $0["name"]?.stringValue } == ["find_files", "find_contact", "draft_email", "list_shortcuts", "run_shortcut"])
         let create = try await call(server, "create_folder", ["path": .string(path)])
+        let draft = try await call(server, "draft_message", ["to": "+15550100", "text": "Hello"])
         let send = try await call(server, "send_message", ["to": "+15550100", "text": "Hello"])
         #expect(create["isError"] == true)
+        #expect(draft["isError"] == true)
         #expect(send["isError"] == true)
         #expect(!FileManager.default.fileExists(atPath: path))
         #expect(approver.asked.withLock { $0.isEmpty })
+
+        let url = try ActionsMCP.draftMessageURL(to: "+5551991574213", text: "Hey, testing Hexpert")
+        #expect(url.scheme == "sms")
+        #expect(url.host == "open")
+        #expect(url.absoluteString.contains("addresses=%2B5551991574213") || url.absoluteString.contains("addresses=+5551991574213"))
+        #expect(url.absoluteString.contains("body=Hey"))
 
         config.macIntegrations[.finder] = true
         config.macIntegrations[.messages] = true

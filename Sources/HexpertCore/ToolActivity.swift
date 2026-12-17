@@ -30,6 +30,7 @@ struct ToolActivity {
             case .trashFiles: "Moving to Trash…"
             case .findContact: "Looking up a contact…"
             case .draftEmail: "Drafting an email…"
+            case .draftMessage: "Drafting a message…"
             case .sendMessage: "Preparing a message…"
             case .listShortcuts: "Finding shortcuts…"
             case .runShortcut: "Running a shortcut…"

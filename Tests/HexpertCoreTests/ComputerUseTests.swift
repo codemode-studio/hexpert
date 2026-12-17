@@ -464,6 +464,13 @@ import Testing
         let diffRead = try await server.call("computer_read", arguments: ["window_id": 402, "since": "latest"])
         #expect(diffRead?["tree"]?.stringValue?.contains("no change") == true)
         #expect(diffRead?["snapshot"]?.stringValue != nil)
+
+        // Explicit `query` in computer_batch type never silently falls back to an unrelated field.
+        await #expect(throws: ToolError.self) {
+            _ = try await server.call("computer_batch", arguments: [
+                "steps": [["action": "type", "query": "NonexistentToField", "text": "Amor"]],
+            ])
+        }
     }
 }
 

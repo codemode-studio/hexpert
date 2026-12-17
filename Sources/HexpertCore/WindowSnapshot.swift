@@ -55,7 +55,20 @@ struct WindowSnapshot {
             return true
         }
         if let needle, !needle.isEmpty {
-            let terms = needle.split(separator: "|").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+            var terms = needle.split(separator: "|").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+            if !textInputOnly {
+                let expanded = terms.flatMap { term -> [String] in
+                    switch term {
+                    case "new message", "new chat", "new email", "new conversation":
+                        return [term, "compose"]
+                    case "compose":
+                        return [term, "new message"]
+                    default:
+                        return [term]
+                    }
+                }
+                terms = expanded
+            }
             func score(_ el: JSONValue) -> Int {
                 let texts = ["label", "title", "description", "placeholder"].compactMap { el[$0]?.stringValue?.lowercased() }
                 var best = 0
@@ -77,7 +90,7 @@ struct WindowSnapshot {
                 return idx
             }
         }
-        if textInputOnly {
+        if textInputOnly && (needle == nil || needle?.isEmpty == true) {
             let inputs = candidates.filter { ["AXTextField", "AXTextArea", "AXComboBox"].contains($0["role"]?.stringValue ?? "") }
             func rank(_ el: JSONValue) -> (Int, Double) {
                 let role = el["role"]?.stringValue ?? ""

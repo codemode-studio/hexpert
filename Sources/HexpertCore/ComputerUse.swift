@@ -602,10 +602,10 @@ package struct ComputerWindow: Equatable, Sendable {
                         if let idx = fresh.findElementIndex(matching: q, textInputOnly: true) {
                             snap = fresh
                             elemIndex = idx
-                        } else if q != nil {
+                        } else if let q {
                             let full = try await read(window, query: nil)
-                            guard let idx = full.findElementIndex(matching: nil, textInputOnly: true) else {
-                                throw ToolError("Couldn't find an editable text field in \(window.displayName).")
+                            guard let idx = full.findElementIndex(matching: q, textInputOnly: true) else {
+                                throw ToolError("Couldn't find an editable text field matching “\(q)” in \(window.displayName).")
                             }
                             snap = full
                             elemIndex = idx
