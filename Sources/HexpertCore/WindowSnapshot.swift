@@ -85,16 +85,20 @@ struct WindowSnapshot {
                 let focused = el["focused"] == true
                 let text = ["label", "title", "description", "placeholder"]
                     .compactMap { el[$0]?.stringValue?.lowercased() }.joined(separator: " ")
-                let isSearch = subrole == "AXSearchField" || text.contains("search") || text.contains("find")
+                let isSecondary = subrole == "AXSearchField" || text.contains("search") || text.contains("find")
+                    || text == "to:" || text.hasPrefix("to:")
+                let isCompose = text.contains("message") || text.contains("write") || text.contains("reply") || text.contains("compose")
                 let w: Double = if case .number(let n) = el["frame"]?["w"] { n } else { 0 }
                 let h: Double = if case .number(let n) = el["frame"]?["h"] { n } else { 0 }
                 let area = max(0, w * h)
                 let tier: Int
-                if focused && role != "AXComboBox" {
-                    tier = 5
+                if focused && role != "AXComboBox" && !isSecondary {
+                    tier = 6
                 } else if role == "AXTextArea" {
+                    tier = 5
+                } else if role == "AXTextField" && isCompose && !isSecondary {
                     tier = 4
-                } else if role == "AXTextField" && !isSearch {
+                } else if role == "AXTextField" && !isSecondary {
                     tier = 3
                 } else if role == "AXTextField" {
                     tier = 2
