@@ -33,16 +33,12 @@ impl Plan {
             .iter()
             .filter_map(|(id, role)| {
                 let app = req.apps.iter().find(|a| a.id == *id)?;
-                let name = normalize(&app.name);
-                if name.is_empty() {
-                    return None;
-                }
-                let offset = format!(" {command} ").find(&format!(" {name} "))?;
-                Some((offset, id, role, name))
+                let (start, end) = find_name(command, &app.name)?;
+                Some((start, id, role, &command[start..end]))
             })
             .collect::<Vec<_>>();
         targets.sort_by_key(|t| t.0);
-        let (at, app, role, ref name) = *targets.first()?;
+        let (at, app, role, name) = *targets.first()?;
         let mut command = command.to_owned();
         command.replace_range(at..at + name.len(), "@");
         let words = command.split_whitespace().collect::<Vec<_>>();
@@ -185,6 +181,32 @@ fn view_action(mut words: Vec<&str>, rotate: bool) -> Option<(&'static str, Stri
     Some((intent, count.to_string()))
 }
 
+fn find_name(command: &str, app_name: &str) -> Option<(usize, usize)> {
+    let name = normalize(app_name).replace(' ', "");
+    if name.is_empty() {
+        return None;
+    }
+    let words = command.split(' ').scan(0, |at, word| {
+        let start = *at;
+        *at += word.len() + 1;
+        Some((start, word))
+    });
+    let words = words.collect::<Vec<_>>();
+    (0..words.len()).find_map(|i| {
+        let mut joined = String::new();
+        for &(start, word) in &words[i..] {
+            joined.push_str(word);
+            if !name.starts_with(&joined) {
+                return None;
+            }
+            if joined == name {
+                return Some((words[i].0, start + word.len()));
+            }
+        }
+        None
+    })
+}
+
 fn expand_symbols(prefix: &str) -> String {
     let mut expression = prefix.trim().trim_end_matches(['.', '?']).to_lowercase();
     for (op, word) in
@@ -315,6 +337,14 @@ mod tests {
             let plan = Plan::candidate(&request(command)).unwrap_or_else(|| panic!("{command}"));
             assert_eq!((plan.intent, plan.argument.as_str()), (intent, argument));
             assert_eq!(plan.destination.as_deref(), (intent == "transfer").then_some("test.Writer"));
+        }
+        for (command, argument) in [
+            ("Create a new text edit document and type “Hi”", "Hi"),
+            ("Use Calc for 3 plus 5 then put just the result in a new text edit document", "3+5"),
+        ] {
+            let mut req = request(command);
+            req.apps[2].name = "TextEdit".into();
+            assert_eq!(Plan::candidate(&req).map(|plan| plan.argument), Some(argument.into()), "{command}");
         }
         let mut req = request("In Viewer, zoom in twice");
         req.computer_use_allowed = false;
