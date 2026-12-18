@@ -318,6 +318,44 @@ import Testing
         #expect(!driver.isRunning)
     }
 
+    @Test func `clicking a thread counts as done when the window then shows that thread's name`() throws {
+        let window = ComputerWindow(id: 16, pid: 72, bundleID: "com.t3tools.t3code", app: "T3 Code", title: "T3 Code")
+        func snapshot(_ elements: [JSONValue]) throws -> WindowSnapshot {
+            try WindowSnapshot(window: window, query: nil, state: ["pid": 72, "window_id": 16, "tree_markdown": "-", "elements": .array(elements)])
+        }
+        let row: JSONValue = ["element_index": 4, "role": "AXButton", "label": "Hexpert, hexpert", "element_token": "t:4"]
+        let before = try snapshot([row, ["element_index": 9, "role": "AXHeading", "label": "Release notes"]])
+        let opened = try snapshot([row, ["element_index": 9, "role": "AXHeading", "label": "Hexpert"]])
+        #expect(opened.changedControl(row, since: before))
+        #expect(!before.changedControl(row, since: before))
+
+        let send: JSONValue = ["element_index": 7, "role": "AXButton", "description": "Submit message", "element_token": "t:7"]
+        let titled = try snapshot([["element_index": 0, "role": "AXWindow", "title": "hexpert / Hexpert"], row, send])
+        let elsewhere = try snapshot([["element_index": 0, "role": "AXWindow", "title": "hexpert / Release notes"], row, send])
+        #expect(titled.changedControl(row, since: elsewhere))
+        #expect(titled.changedControl(row, since: titled))
+        #expect(!titled.changedControl(send, since: titled))
+        let ok: JSONValue = ["element_index": 8, "role": "AXButton", "title": "Book", "element_token": "t:8"]
+        let bookmarks = try snapshot([["element_index": 0, "role": "AXWindow", "title": "Bookmarks"], ok])
+        #expect(!bookmarks.changedControl(ok, since: bookmarks))
+    }
+
+    @Test func `controls beside the focused field come first, so a long sidebar can't crowd out its Send button`() throws {
+        let window = ComputerWindow(id: 16, pid: 72, bundleID: "com.t3tools.t3code", app: "T3 Code", title: "T3 Code")
+        let sidebar: [JSONValue] = (2..<40).map {
+            ["element_index": .number(Double($0)), "role": "AXButton", "title": .string("Thread \($0)"), "frame": ["x": 10, "y": .number(Double($0 * 24)), "w": 260, "h": 22]]
+        }
+        let snapshot = try WindowSnapshot(window: window, query: nil, state: [
+            "pid": 72, "window_id": 16, "tree_markdown": "-",
+            "elements": .array(sidebar + [
+                ["element_index": 51, "role": "AXTextArea", "label": "Message", "frame": ["x": 680, "y": 1050, "w": 710, "h": 54]],
+                ["element_index": 52, "role": "AXButton", "description": "Submit message", "frame": ["x": 1362, "y": 1108, "w": 32, "h": 32]],
+            ]),
+        ])
+        #expect(snapshot.clickableControls().first?.index == 2)
+        #expect(snapshot.clickableControls(near: CGRect(x: 680, y: 1050, width: 710, height: 54)).prefix(2).map(\.index) == [51, 52])
+    }
+
     @Test func textInputFallbackPrefersTextAreaOverToolbarComboBox() throws {
         let window = ComputerWindow(id: 16, pid: 72, bundleID: "com.apple.TextEdit", app: "TextEdit", title: "Untitled")
         let snapshot = try WindowSnapshot(window: window, query: nil, state: [

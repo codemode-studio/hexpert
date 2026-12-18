@@ -655,7 +655,9 @@ enum ProbeResult: Equatable {
         }
         decisionSyncTask = Task {
             do {
-                let ready = try await decider.configure(llamaServerPath: paths?.llamaServer, modelPath: paths?.model)
+                let extractor = paths.map { URL(fileURLWithPath: $0.model).deletingLastPathComponent().appendingPathComponent("extractor.gguf").path }
+                    .flatMap { FileManager.default.fileExists(atPath: $0) ? $0 : nil }
+                let ready = try await decider.configure(llamaServerPath: paths?.llamaServer, modelPath: paths?.model, extractorModelPath: extractor)
                 guard !Task.isCancelled else { return }
                 decisionModelState = ready ? .ready : .notInstalled
                 if ready { logger.info("Local decision model ready") }
@@ -777,7 +779,8 @@ enum ProbeResult: Equatable {
         try await MacApps.open(bundleID: bundleID)
         for attempt in 0..<retries {
             let list = try await ComputerAccess.windows(in: [bundleID], screenshot: false)
-            if !list.isEmpty {
+            let frontmost = NSWorkspace.shared.frontmostApplication?.bundleIdentifier == bundleID
+            if !list.isEmpty, frontmost || attempt + 1 == retries {
                 if let captured, captured.bundleID == bundleID,
                     let matched = list.first(where: { $0.id == captured.id && $0.pid == captured.pid })
                 {
@@ -908,6 +911,17 @@ enum ProbeResult: Equatable {
         dispatchToAssistant(text, focused: focused, voice: voice, retrying: retrying)
     }
 
+    private static func stuckMessage(_ step: LocalStep?, app: String) -> String {
+        switch step {
+        case .openApp(_, let name): "Couldn’t open \(name)."
+        case .clickControl(let target): "Couldn’t find “\(target)” in \(app)."
+        case .typeText: "There’s no empty text box in \(app) to type into."
+        case .hotkey(_, _, let label): "\(app) didn’t respond to “\(label)”."
+        case .scroll: "Couldn’t scroll in \(app)."
+        case nil: "Couldn’t finish that in \(app)."
+        }
+    }
+
     private func handleLocalDecision(
         _ outcome: DecisionResult, text: String, focused: Task<ComputerWindow?, Never>?,
         voice: HistoryEvent.Attempt.Speech?, started: ContinuousClock.Instant, decider: DecisionEngine, prepared: ClickPreparation?
@@ -938,6 +952,19 @@ enum ProbeResult: Equatable {
         func cancelActiveIfAny() {
             if let active = assistantRequest { stopAssistantRequest(active.id) }
             control.clear()
+        }
+
+        /// Asks for a missing permission, or hands the request to the assistant instead of showing a local error.
+        func recover(from error: any Error, completed: String? = nil) -> Bool {
+            if let permission = error as? ComputerAccess {
+                permission.request()
+                showLocal(.failed("Hexpert needs \(permission.rawValue) permission for that. Allow it in System Settings, then try again."), reply: "")
+                return true
+            }
+            logger.notice("Local action handed to the assistant: \(error.localizedDescription, privacy: .public)")
+            guard let completed else { return false }
+            dispatchToAssistant(text, focused: focused, voice: voice, localPrep: completed)
+            return true
         }
 
         switch outcome.decision {
@@ -981,8 +1008,9 @@ enum ProbeResult: Equatable {
                 host.inputActive = watchLocalInput
                 let summary = try await host.runLocalPlan()
                 showLocal(.done(summary), reply: summary)
+            } catch is CancellationError {
             } catch {
-                showLocal(.failed(error.localizedDescription), reply: "")
+                return recover(from: error, completed: "some of these steps before it stopped")
             }
             return true
         case .plan(let localTask, let cloudTask):
@@ -1031,15 +1059,25 @@ enum ProbeResult: Equatable {
                     return true
                 case .notAllowed:
                     return false
+                case .partial(_, let completedSteps) where cloudTask == nil:
+                    let app = localTask.lazy.compactMap { if case .openApp(_, let name) = $0 { name } else { nil } }.first ?? "that app"
+                    let stuck = localTask.indices.contains(completedSteps.count) ? localTask[completedSteps.count] : nil
+                    showLocal(.failed(Self.stuckMessage(stuck, app: app)), reply: "")
+                    return true
                 case .partial(let win, let completedSteps):
                     let nextFocused: Task<ComputerWindow?, Never>? = win.map { w in Task { w } } ?? focused
                     let prep = completedSteps.isEmpty ? nil : completedSteps.joined(separator: " → ")
                     dispatchToAssistant(text, focused: nextFocused, voice: voice, retrying: nil, localPrep: prep)
                     return true
                 }
-            } catch {
-                showLocal(.failed(error.localizedDescription), reply: "")
+            } catch is CancellationError {
                 return true
+            } catch where cloudTask == nil && !(error is ComputerAccess) {
+                logger.notice("Local plan stopped: \(error.localizedDescription, privacy: .public)")
+                showLocal(.failed("Hexpert couldn’t finish that. Nothing else was changed."), reply: "")
+                return true
+            } catch {
+                return recover(from: error, completed: "some of these steps before it stopped")
             }
         case .openApp(let id, let name):
             cancelActiveIfAny()
@@ -1047,7 +1085,7 @@ enum ProbeResult: Equatable {
                 try await MacApps.open(bundleID: id)
                 showLocal(.done("Opened \(name)."), reply: "Opened \(name).")
             } catch {
-                showLocal(.failed(error.localizedDescription), reply: "")
+                return recover(from: error)
             }
             return true
         case .openInApp(_, _, let target), .clickControl(let target):
@@ -1063,14 +1101,12 @@ enum ProbeResult: Equatable {
                     window = await focused?.value
                 }
                 try Task.checkCancellation()
-                guard let window, config.computerUse.allows(window.bundleID) else {
-                    showLocal(.failed("Focus an allowed window before asking for a click."), reply: "")
-                    return true
-                }
+                guard let window, config.computerUse.allows(window.bundleID) else { return false }
                 let clickOutcome = try await LocalComputerAction.click(
                     window: window, query: target, settings: config.computerUse, hideFromSharing: config.hideFromSharing,
                     executable: ComputerAccess.helper, preparation: prepared,
                     changes: localBuffer.track(window, settings: config.computerUse),
+                    focus: ComputerAccess.focusedFrame(pid: window.pid),
                     quickPick: { await decider.pickControl(query: $0, controls: $1, rulesOnly: true) },
                     pick: { q, controls in await decider.pickControl(query: q, controls: controls) },
                     windows: { await self.clickWindows(window) },
@@ -1085,10 +1121,11 @@ enum ProbeResult: Equatable {
                 case .noMatch: return false
                 }
             } catch let failure as LocalComputerAction.ClickFailure {
-                showLocal(.failed(failure.localizedDescription), reply: "")
+                return recover(from: failure, completed: failure.unconfirmedClick.map { "a click on “\($0)” that it couldn’t confirm" })
+            } catch is CancellationError {
                 return true
             } catch {
-                return false
+                return recover(from: error)
             }
         case .scrollWindow(let appID, let appName, let direction):
             guard config.computerUse.enabled, config.computerUse.allowInteraction else { return false }
@@ -1170,7 +1207,8 @@ enum ProbeResult: Equatable {
                 let message = stopped ? "Stopped \(name)." : "\(name) wasn’t running."
                 showLocal(.done(message), reply: message)
             } catch {
-                showLocal(.failed(error.localizedDescription), reply: "")
+                logger.error("Quit \(id, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
+                showLocal(.failed("\(name) didn’t stop. Try quitting it from its menu."), reply: "")
             }
             return true
         case .startRecording:

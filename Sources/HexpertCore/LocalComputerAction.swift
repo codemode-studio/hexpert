@@ -21,6 +21,7 @@ package enum LocalTaskOutcome: Sendable, Equatable {
 
     package struct ClickFailure: LocalizedError {
         package let errorDescription: String?
+        package var unconfirmedClick: String? = nil
     }
 
     package static func click(
@@ -31,6 +32,7 @@ package enum LocalTaskOutcome: Sendable, Equatable {
         executable: URL,
         preparation: ClickPreparation? = nil,
         changes: WindowChanges? = nil,
+        focus: CGRect? = nil,
         quickPick: Picker? = nil,
         pick: (String, [DecisionControl]) async -> ControlPickResult,
         windows: () async throws -> [ComputerWindow],
@@ -39,7 +41,7 @@ package enum LocalTaskOutcome: Sendable, Equatable {
     ) async throws -> LocalClickOutcome {
         try await click(
             window: window, query: query, settings: settings, hideFromSharing: hideFromSharing,
-            driver: CuaDriver(executable: executable), preparation: preparation, changes: changes,
+            driver: CuaDriver(executable: executable), preparation: preparation, changes: changes, focus: focus,
             quickPick: quickPick, pick: pick, windows: windows, approve: approve, inputActive: inputActive)
     }
 
@@ -51,6 +53,7 @@ package enum LocalTaskOutcome: Sendable, Equatable {
         driver cold: any WindowDriver,
         preparation: ClickPreparation? = nil,
         changes: WindowChanges? = nil,
+        focus: CGRect? = nil,
         quickPick: Picker? = nil,
         pick: (String, [DecisionControl]) async -> ControlPickResult,
         windows: () async throws -> [ComputerWindow],
@@ -71,12 +74,12 @@ package enum LocalTaskOutcome: Sendable, Equatable {
         }
         return try await performClick(
             window: window, query: query, driver: driver, autonomous: autonomous, showCursor: showCursor,
-            changes: changes, quickPick: quickPick, pick: pick, windows: windows, approve: approve, inputActive: inputActive)
+            changes: changes, focus: focus, quickPick: quickPick, pick: pick, windows: windows, approve: approve, inputActive: inputActive)
     }
 
     private static func performClick(
         window: ComputerWindow, query: String, driver: any WindowDriver, autonomous: Bool, showCursor: Bool,
-        changes: WindowChanges?, coldLaunch: Bool = false, foreground: Bool = false,
+        changes: WindowChanges?, focus: CGRect? = nil, coldLaunch: Bool = false, foreground: Bool = false,
         quickPick: Picker?, pick: (String, [DecisionControl]) async -> ControlPickResult,
         windows: () async throws -> [ComputerWindow],
         approve: (ApprovalRequest) async -> Bool,
@@ -101,11 +104,11 @@ package enum LocalTaskOutcome: Sendable, Equatable {
         while true {
             let revision = changes?.revision
             snapshot = try await read(driver: driver, window: window, query: filter)
-            var controls = snapshot.clickableControls()
+            var controls = snapshot.clickableControls(near: focus)
             if controls.isEmpty, filter != nil {
                 filter = nil
                 snapshot = try await read(driver: driver, window: window, query: nil)
-                controls = snapshot.clickableControls()
+                controls = snapshot.clickableControls(near: focus)
             }
             try Task.checkCancellation()
             if !controls.isEmpty, controls != previous {
@@ -168,9 +171,9 @@ package enum LocalTaskOutcome: Sendable, Equatable {
         } catch is CancellationError {
             throw CancellationError()
         } catch {
-            throw ClickFailure(errorDescription: "Couldn’t confirm the click. \(error.localizedDescription)")
+            throw ClickFailure(errorDescription: "Couldn’t confirm the click. \(error.localizedDescription)", unconfirmedClick: label)
         }
-        throw ClickFailure(errorDescription: "Couldn’t confirm the click on “\(label)”. Check the window before trying again.")
+        throw ClickFailure(errorDescription: "Couldn’t confirm the click on “\(label)”. Check the window before trying again.", unconfirmedClick: label)
     }
 
     package static func scroll(
@@ -562,6 +565,9 @@ package enum LocalTaskOutcome: Sendable, Equatable {
                 } else {
                     return .partial(window: currentWindow, completedSteps: completed)
                 }
+                if submit, editorSnap.hasText(at: inputIdx) {
+                    return .partial(window: currentWindow, completedSteps: completed)
+                }
                 let typeAction = try editorSnap.action(
                     .type, arguments: ["element": .number(Double(inputIdx)), "text": .string(text)], autonomous: autonomous)
                 let typeInput: [String: JSONValue]
@@ -641,7 +647,7 @@ package enum LocalTaskOutcome: Sendable, Equatable {
         var arguments = window.target
         arguments["include_screenshot"] = false
         arguments["tree_format"] = "both"
-        arguments["max_elements"] = 150
+        arguments["max_elements"] = 400
         if let query, !query.isEmpty { arguments["query"] = .string(query) }
         let result = try await driver.call("get_window_state", arguments: arguments)
         return try WindowSnapshot(window: window, query: query, state: result["structuredContent"])

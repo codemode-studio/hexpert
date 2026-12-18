@@ -1,3 +1,4 @@
+mod compose;
 mod integrations;
 mod json;
 mod rules;
@@ -52,7 +53,8 @@ fn handle_line(line: &str, engine: &mut SystemOneEngine) -> Value {
         "configure" => {
             let server = params.and_then(|p| p.get("llamaServerPath")).and_then(Value::as_str);
             let model = params.and_then(|p| p.get("modelPath")).and_then(Value::as_str);
-            match engine.configure(server, model) {
+            let extractor = params.and_then(|p| p.get("extractorModelPath")).and_then(Value::as_str);
+            match engine.configure(server, model, extractor) {
                 Ok(ready) => ok_reply(id, obj([("modelReady", Value::Bool(ready))])),
                 Err(err) => error_reply(id, -32000, &err),
             }
@@ -109,7 +111,18 @@ fn handle_line(line: &str, engine: &mut SystemOneEngine) -> Value {
 
 fn run_decide(req: &DecideRequest, engine: &mut SystemOneEngine) -> Decision {
     let started = Instant::now();
-    if let Some(action) = rules::decide(req) {
+    let ruled = rules::decide(req);
+    if let Some(Action::Plan { cloud_task: Some(_), .. }) = ruled {
+        if let (Some(action), _) = engine.route_and_compose(req, false) {
+            return Decision {
+                action,
+                source: "extractor",
+                confidence: 1.0,
+                latency_ms: started.elapsed().as_secs_f64() * 1000.0,
+            };
+        }
+    }
+    if let Some(action) = ruled {
         return Decision {
             action,
             source: "rules",
@@ -126,7 +139,21 @@ fn run_decide(req: &DecideRequest, engine: &mut SystemOneEngine) -> Decision {
             latency_ms: started.elapsed().as_secs_f64() * 1000.0,
         };
     }
-    if rules::blocks_local_action(&req.text) {
+    let blocked = rules::blocks_local_action(&req.text);
+    let (composed, routed) = if rules::forbids_action(&req.text) {
+        (None, None)
+    } else {
+        engine.route_and_compose(req, !blocked)
+    };
+    if let Some(action) = composed {
+        return Decision {
+            action,
+            source: "extractor",
+            confidence: 1.0,
+            latency_ms: started.elapsed().as_secs_f64() * 1000.0,
+        };
+    }
+    if blocked {
         return Decision {
             action: Action::Delegate,
             source: "rules",
@@ -134,7 +161,7 @@ fn run_decide(req: &DecideRequest, engine: &mut SystemOneEngine) -> Decision {
             latency_ms: started.elapsed().as_secs_f64() * 1000.0,
         };
     }
-    if let Some((action, confidence)) = engine.decide(req) {
+    if let Some((action, confidence)) = routed {
         return Decision {
             action,
             source: "systemone",

@@ -107,6 +107,7 @@ enum MacApps {
         let match = apps.first(where: { $0.id.caseInsensitiveCompare(trimmed) == .orderedSame })
             ?? apps.first(where: { $0.name.caseInsensitiveCompare(trimmed) == .orderedSame })
             ?? apps.first(where: { normalize($0.name) == normalized })
+            ?? onlyMatch(apps.filter { normalize($0.name).hasPrefix(normalized) })
         guard let match else {
             throw HexEngineError(message: "Couldn’t find an app named “\(trimmed)” on this Mac.")
         }
@@ -120,6 +121,13 @@ enum MacApps {
             }
             try? await Task.sleep(for: .milliseconds(150))
         }
+    }
+
+    /// The one app whose name starts with what was asked, like “T3 Code (Nightly)” for “T3 Code”, preferring a running copy.
+    private static func onlyMatch(_ candidates: [DecisionApp]) -> DecisionApp? {
+        if candidates.count == 1 { return candidates[0] }
+        let running = candidates.filter(\.running)
+        return running.count == 1 ? running[0] : nil
     }
 
     private static func normalize(_ text: String) -> String {

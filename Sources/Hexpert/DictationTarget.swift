@@ -66,9 +66,7 @@ enum DictationTarget {
     private static func focusedElement(in app: NSRunningApplication) -> AXUIElement? {
         let application = AXUIElementCreateApplication(app.processIdentifier)
         AXUIElementSetMessagingTimeout(application, 0.3)
-        if app.isElectron {
-            AXUIElementSetAttributeValue(application, "AXManualAccessibility" as CFString, kCFBooleanTrue)
-        }
+        if app.buildsAccessibilityOnRequest { app.requestAccessibilityTree() }
         guard let value = application.attribute(kAXFocusedUIElementAttribute), CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
         let element = unsafeDowncast(value, to: AXUIElement.self)
         AXUIElementSetMessagingTimeout(element, 0.3)

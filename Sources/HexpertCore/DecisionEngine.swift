@@ -247,11 +247,12 @@ public actor DecisionEngine {
         Task { await self.readLoop() }
     }
 
-    public func configure(llamaServerPath: String?, modelPath: String?) async throws -> Bool {
+    public func configure(llamaServerPath: String?, modelPath: String?, extractorModelPath: String? = nil) async throws -> Bool {
         let result = try await request("configure", [
             "llamaServerPath": llamaServerPath.map(JSONValue.string) ?? .null,
             "modelPath": modelPath.map(JSONValue.string) ?? .null,
-        ], timeout: .seconds(35))
+            "extractorModelPath": extractorModelPath.map(JSONValue.string) ?? .null,
+        ], timeout: .seconds(65))
         return result["modelReady"]?.boolValue == true
     }
 

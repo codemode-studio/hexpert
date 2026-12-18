@@ -63,6 +63,11 @@ struct WindowSnapshot {
         elements.contains { $0["role"]?.stringValue == "AXTextArea" && $0["enabled"] != false }
     }
 
+    func hasText(at index: Int) -> Bool {
+        let value = elements.first { $0["element_index"] == .number(Double(index)) }?["value"]?.stringValue
+        return value?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+    }
+
     var hasNonEmptyTextArea: Bool {
         elements.contains { el in
             guard el["role"]?.stringValue == "AXTextArea",
@@ -186,16 +191,48 @@ struct WindowSnapshot {
             .first { !$0.isEmpty }?.split(whereSeparator: \.isWhitespace).joined(separator: " ")
     }
 
-    func clickableControls() -> [DecisionControl] {
+    private static func title(_ title: String, names name: String) -> Bool {
+        title.ranges(of: name).contains { range in
+            let before = range.lowerBound == title.startIndex ? nil : title[title.index(before: range.lowerBound)]
+            let after = range.upperBound == title.endIndex ? nil : title[range.upperBound]
+            return !(before?.isLetter ?? false) && !(before?.isNumber ?? false) && !(after?.isLetter ?? false) && !(after?.isNumber ?? false)
+        }
+    }
+
+    /// The window's own title and its web page's title, which name the open thread, channel or document in most apps.
+    private var titles: [String] {
         elements.compactMap { element in
+            guard ["AXWindow", "AXWebArea"].contains(element["role"]?.stringValue ?? "") else { return nil }
+            return Self.displayLabel(of: element)?.lowercased()
+        }
+    }
+
+    /// With a focused element's frame, nearer controls come first, so a composer's buttons beat a long sidebar.
+    func clickableControls(near focus: CGRect? = nil) -> [DecisionControl] {
+        let controls: [(control: DecisionControl, frame: CGRect?)] = elements.compactMap { element in
             guard case .number(let number) = element["element_index"], let index = Int(exactly: number),
                 element["enabled"] != false, let role = element["role"]?.stringValue,
                 role != "AXWindow", role != "AXMenuBar",
                 element["subrole"] != "AXSecureTextField", element["secure"] != true, role != "AXSecureTextField",
                 let label = Self.displayLabel(of: element), !label.isEmpty, label.count <= 120
             else { return nil }
-            return DecisionControl(index: index, label: label, role: role)
+            return (DecisionControl(index: index, label: label, role: role), Self.frame(of: element))
         }
+        guard let focus else { return controls.map(\.control) }
+        func distance(_ frame: CGRect?) -> CGFloat {
+            guard let frame else { return .greatestFiniteMagnitude }
+            return hypot(frame.midX - focus.midX, frame.midY - focus.midY)
+        }
+        return controls.enumerated()
+            .sorted { (distance($0.element.frame), $0.offset) < (distance($1.element.frame), $1.offset) }
+            .map(\.element.control)
+    }
+
+    private static func frame(of element: JSONValue) -> CGRect? {
+        guard case .number(let x) = element["frame"]?["x"], case .number(let y) = element["frame"]?["y"],
+            case .number(let w) = element["frame"]?["w"], case .number(let h) = element["frame"]?["h"]
+        else { return nil }
+        return CGRect(x: x, y: y, width: w, height: h)
     }
 
     func containsElement(at index: Int) -> Bool {
@@ -245,6 +282,18 @@ struct WindowSnapshot {
         guard matches.count == 1, let current = matches.first else { return false }
         if ["enabled", "selected", "expanded", "value", "checked"].contains(where: { current[$0] != original[$0] }) {
             return true
+        }
+        if let name = Self.displayLabel(of: original)?.lowercased() {
+            let parts = [name] + name.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+            if titles.contains(where: { title in parts.contains { $0.count >= 3 && Self.title(title, names: $0) } }) { return true }
+            if query == before.query, !truncated, !before.truncated {
+                func echoes(in snapshot: WindowSnapshot) -> Int {
+                    snapshot.elements.count { element in
+                        element["role"] != original["role"] && parts.contains { $0.count >= 3 && Self.displayLabel(of: element)?.lowercased() == $0 }
+                    }
+                }
+                if echoes(in: self) > echoes(in: before) { return true }
+            }
         }
         guard query == nil, before.query == nil, !truncated, !before.truncated,
             case .number(let index) = original["parent_index"], current["parent_index"] == .number(index)

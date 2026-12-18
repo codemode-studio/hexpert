@@ -60,6 +60,28 @@ enum ComputerAccess: String, CaseIterable, LocalizedError {
         }
     }
 
+    /// The screen frame of the element that has keyboard focus in an app, such as the text box someone just dictated into.
+    nonisolated static func focusedFrame(pid: pid_t) -> CGRect? {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.3)
+        var focused: AnyObject?
+        guard AXUIElementCopyAttributeValue(app, kAXFocusedUIElementAttribute as CFString, &focused) == .success,
+            let focused, CFGetTypeID(focused) == AXUIElementGetTypeID()
+        else { return nil }
+        let element = unsafeDowncast(focused, to: AXUIElement.self)
+        var position = CGPoint.zero
+        var size = CGSize.zero
+        var value: AnyObject?
+        guard AXUIElementCopyAttributeValue(element, kAXPositionAttribute as CFString, &value) == .success, let value,
+            AXValueGetValue(unsafeDowncast(value, to: AXValue.self), .cgPoint, &position)
+        else { return nil }
+        var sizeValue: AnyObject?
+        guard AXUIElementCopyAttributeValue(element, kAXSizeAttribute as CFString, &sizeValue) == .success, let sizeValue,
+            AXValueGetValue(unsafeDowncast(sizeValue, to: AXValue.self), .cgSize, &size)
+        else { return nil }
+        return CGRect(origin: position, size: size)
+    }
+
     nonisolated static func hasOnScreenWindow(pid: pid_t) -> Bool {
         guard let rawWindows = CGWindowListCopyWindowInfo(
             [.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]
@@ -88,6 +110,7 @@ enum ComputerAccess: String, CaseIterable, LocalizedError {
             guard let id = app.bundleIdentifier, allow(id), id != Bundle.main.bundleIdentifier,
                 app.activationPolicy == .regular, !app.isTerminated, app.processIdentifier != getpid()
             else { continue }
+            if app.buildsAccessibilityOnRequest { app.requestAccessibilityTree() }
             apps[app.processIdentifier] = app
         }
         guard !apps.isEmpty, let rawWindows = CGWindowListCopyWindowInfo(
@@ -101,7 +124,7 @@ enum ComputerAccess: String, CaseIterable, LocalizedError {
             else { return nil }
             let window = ComputerWindow(
                 id: id, pid: pid, bundleID: bundleID, app: name, title: item[kCGWindowName as String] as? String ?? "",
-                isElectron: app.isElectron)
+                isElectron: app.buildsAccessibilityOnRequest)
             return (window, bounds)
         }
         let grouped = Dictionary(grouping: entries, by: \.window.pid)
@@ -353,9 +376,29 @@ enum ComputerAccess: String, CaseIterable, LocalizedError {
 }
 
 extension NSRunningApplication {
-    nonisolated var isElectron: Bool {
-        guard let framework = bundleURL?.appending(path: "Contents/Frameworks/Electron Framework.framework") else { return false }
-        return FileManager.default.fileExists(atPath: framework.path)
+    nonisolated var isElectron: Bool { bundles("Electron Framework") }
+
+    /// Chromium-based apps and browsers only build their web content's accessibility tree when a client asks for it.
+    nonisolated var buildsAccessibilityOnRequest: Bool {
+        isElectron || embedsChromium
+            || ["Chromium Framework", "Google Chrome Framework", "Brave Browser Framework", "Microsoft Edge Framework", "Vivaldi Framework"]
+                .contains(where: bundles)
+    }
+
+    nonisolated func requestAccessibilityTree() {
+        let application = AXUIElementCreateApplication(processIdentifier)
+        AXUIElementSetMessagingTimeout(application, 0.3)
+        AXUIElementSetAttributeValue(application, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+        if embedsChromium {
+            AXUIElementSetAttributeValue(application, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
+        }
+    }
+
+    nonisolated private var embedsChromium: Bool { bundles("Chromium Embedded Framework") }
+
+    nonisolated private func bundles(_ framework: String) -> Bool {
+        guard let url = bundleURL?.appending(path: "Contents/Frameworks/\(framework).framework") else { return false }
+        return FileManager.default.fileExists(atPath: url.path)
     }
 }
 

@@ -768,7 +768,12 @@ private struct AnswerText: View {
                 }
             }
         case .failed(let message):
-            Text(privateMode ? PrivateText(message).masked : message).font(.system(size: 12.5)).foregroundStyle(.red.opacity(0.9)).lineLimit(4)
+            Label {
+                Text(privateMode ? PrivateText(message).masked : message).foregroundStyle(.white.opacity(0.78)).lineLimit(4)
+            } icon: {
+                Image(systemName: "exclamationmark.circle").foregroundStyle(warningTint)
+            }
+            .font(.system(size: 12.5))
         case .waiting, .abstained:
             EmptyView()
         }

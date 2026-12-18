@@ -191,6 +191,10 @@ pub fn blocks_local_action(raw: &str) -> bool {
     !norm.is_empty() && (requires_message_tool(&norm) || opens_new_document(&norm) || blocks_normalized(&norm))
 }
 
+pub fn forbids_action(raw: &str) -> bool {
+    is_explicit_cancel_or_prohibition(&normalize(raw))
+}
+
 fn opens_new_document(norm: &str) -> bool {
     let Some(rest) = strip_leading_polite(norm).strip_prefix("open ") else { return false };
     let mut words = rest.strip_prefix("a ").unwrap_or(rest).split_whitespace();

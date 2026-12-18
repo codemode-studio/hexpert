@@ -38,7 +38,7 @@ public struct DecisionModelSpec: Sendable, Equatable {
         llamaServerURL: URL(string: "https://github.com/ggml-org/llama.cpp/releases/download/b13373/llama-b13373-bin-macos-arm64.tar.gz")!,
         llamaServerSHA256: "0791281e1631eda5a27f6ee864ed05a8ae0054629e354d25465a200816d9e410",
         llamaServerBytes: 17_660_052,
-        modelURL: URL(string: "https://huggingface.co/LiquidAI/d1-2B-GGUF/resolve/main/d1-2B-Q4_K_M.gguf")!,
+        modelURL: URL(string: "https://huggingface.co/LiquidAI/d1-2B-GGUF/resolve/4a181094d1b6addfaa3a0956f78e7ab2aa406a0c/d1-2B-Q4_K_M.gguf")!,
         modelSHA256: "adca5789ad30ae6027e8e936749bb9f19673097492ab26fa1c5b69643ca50b4b",
         modelBytes: 1_099_629_888,
         modelFilename: "d1-2B-Q4_K_M.gguf"

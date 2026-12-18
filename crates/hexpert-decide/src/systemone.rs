@@ -8,129 +8,129 @@ use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-/// Manages an optional local `llama-server` process exposing `/v1/systemone` for d1-2B / d1-Omni.
-pub struct SystemOneEngine {
-    prepared: Option<(Instant, u64, String, f64)>,
-    child: Option<Child>,
+/// A loopback `llama-server` child that only accepts requests carrying its random token.
+pub(crate) struct Server {
+    child: Child,
     port: u16,
     token: String,
-    llama_server_path: String,
-    model_path: String,
+    binary: String,
+    model: String,
 }
 
-impl SystemOneEngine {
-    pub fn new() -> Self {
-        Self {
-            prepared: None,
-            child: None,
-            port: 0,
-            token: String::new(),
-            llama_server_path: String::new(),
-            model_path: String::new(),
-        }
-    }
-
-    pub fn is_ready(&mut self) -> bool {
-        if let Some(child) = self.child.as_mut() {
-            if let Ok(Some(_)) = child.try_wait() {
-                self.child = None;
-                return false;
-            }
-            return true;
-        }
-        false
-    }
-
-    pub fn configure(&mut self, llama_server_path: Option<&str>, model_path: Option<&str>) -> Result<bool, String> {
-        let Some(server) = llama_server_path.filter(|s| !s.is_empty()) else {
-            self.stop();
-            return Ok(false);
-        };
-        let Some(model) = model_path.filter(|s| !s.is_empty()) else {
-            self.stop();
-            return Ok(false);
-        };
-        if self.is_ready() && self.llama_server_path == server && self.model_path == model {
-            return Ok(true);
-        }
-        self.stop();
-        if !Path::new(server).exists() {
-            return Err(format!("llama-server not found at {server}"));
+impl Server {
+    fn spawn(binary: &str, model: &str, extra: &[&str]) -> Result<Self, String> {
+        if !Path::new(binary).exists() {
+            return Err(format!("llama-server not found at {binary}"));
         }
         if !Path::new(model).exists() {
-            return Err(format!("decision model not found at {model}"));
+            return Err(format!("model not found at {model}"));
         }
-
         let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| format!("bind port: {e}"))?;
         let port = listener.local_addr().map_err(|e| format!("local_addr: {e}"))?.port();
         drop(listener);
-
         let token = make_token();
-        let child = Command::new(server)
-            .args([
-                "-m",
-                model,
-                "-c",
-                "4096",
-                "-b",
-                "4096",
-                "-ub",
-                "4096",
-                "-t",
-                "2",
-                "-tb",
-                "2",
-                "-ngl",
-                "99",
-                "-np",
-                "1",
-                "--no-ui",
-                "--host",
-                "127.0.0.1",
-                "--port",
-                &port.to_string(),
-                "--api-key",
-                &token,
-            ])
+        let port_arg = port.to_string();
+        let child = Command::new(binary)
+            .args(["-m", model, "-t", "2", "-tb", "2", "-ngl", "99", "-np", "1", "--no-ui"])
+            .args(extra)
+            .args(["--host", "127.0.0.1", "--port", &port_arg, "--api-key", &token])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
             .map_err(|e| format!("spawn llama-server: {e}"))?;
-
-        self.child = Some(child);
-        self.port = port;
-        self.token = token;
-        self.llama_server_path = server.to_string();
-        self.model_path = model.to_string();
-
+        let mut server = Self { child, port, token, binary: binary.into(), model: model.into() };
         let deadline = Instant::now() + Duration::from_secs(30);
         while Instant::now() < deadline {
-            if let Some(child) = self.child.as_mut() {
-                if let Ok(Some(status)) = child.try_wait() {
-                    self.child = None;
-                    return Err(format!("llama-server exited early ({status})"));
-                }
+            if let Ok(Some(status)) = server.child.try_wait() {
+                return Err(format!("llama-server exited early ({status})"));
             }
-            if http_get_health(self.port, &self.token) {
-                return Ok(true);
+            if http_get_health(server.port, &server.token) {
+                return Ok(server);
             }
             std::thread::sleep(Duration::from_millis(80));
         }
-        self.stop();
         Err("llama-server did not become ready in time".into())
     }
 
-    pub fn stop(&mut self) {
-        if let Some(mut child) = self.child.take() {
-            let _ = child.kill();
-            let _ = child.wait();
+    fn alive(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(None))
+    }
+
+    fn serves(&mut self, binary: &str, model: &str) -> bool {
+        self.binary == binary && self.model == model && self.alive()
+    }
+
+    pub(crate) fn post(&self, path: &str, body: &str) -> Result<String, String> {
+        http_post_json(self.port, path, &self.token, body)
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// Manages the optional local `llama-server` processes: d1 on `/v1/systemone`, and an optional message extractor.
+pub struct SystemOneEngine {
+    prepared: Option<(Instant, u64, String, f64)>,
+    server: Option<Server>,
+    extractor: Option<Server>,
+}
+
+impl SystemOneEngine {
+    pub fn new() -> Self {
+        Self { prepared: None, server: None, extractor: None }
+    }
+
+    pub fn is_ready(&mut self) -> bool {
+        if self.server.as_mut().is_some_and(|s| !s.alive()) {
+            self.server = None;
         }
+        self.server.is_some()
+    }
+
+    pub fn configure(
+        &mut self,
+        llama_server_path: Option<&str>,
+        model_path: Option<&str>,
+        extractor_path: Option<&str>,
+    ) -> Result<bool, String> {
+        let present = |s: Option<&str>| s.filter(|s| !s.is_empty()).map(str::to_owned);
+        let (Some(binary), Some(model)) = (present(llama_server_path), present(model_path)) else {
+            self.stop();
+            return Ok(false);
+        };
+        match present(extractor_path) {
+            Some(path) if !self.extractor.as_mut().is_some_and(|s| s.serves(&binary, &path)) => {
+                self.extractor = None;
+                self.extractor = Server::spawn(&binary, &path, &["-c", "4096", "--jinja", "--reasoning", "off"]).ok();
+            }
+            Some(_) => {}
+            None => self.extractor = None,
+        }
+        if self.server.as_mut().is_some_and(|s| s.serves(&binary, &model)) {
+            return Ok(true);
+        }
+        self.server = None;
         self.prepared = None;
-        self.port = 0;
-        self.token.clear();
-        self.llama_server_path.clear();
-        self.model_path.clear();
+        self.server = Some(Server::spawn(&binary, &model, &["-c", "4096", "-b", "4096", "-ub", "4096"])?);
+        Ok(true)
+    }
+
+    pub fn stop(&mut self) {
+        self.server = None;
+        self.extractor = None;
+        self.prepared = None;
+    }
+
+    pub(crate) fn extractor(&mut self) -> Option<&Server> {
+        if self.extractor.as_mut().is_some_and(|s| !s.alive()) {
+            self.extractor = None;
+        }
+        self.extractor.as_ref()
     }
 
     pub fn confirm_plan(&mut self, plan: &crate::planner::Plan, text: &str, partial: bool) -> Option<f64> {
@@ -144,7 +144,7 @@ impl SystemOneEngine {
             hit
         } else {
             let body = plan.payload(text).encode();
-            let response = http_post_json(self.port, "/v1/systemone", &self.token, &body).ok()?;
+            let response = self.server.as_ref()?.post("/v1/systemone", &body).ok()?;
             let parsed = parse(&response).ok()?;
             let (choice, score) = top_choice(parsed.get("answers")?.get("plan")?)?;
             (Instant::now(), key, choice, score)
@@ -154,17 +154,16 @@ impl SystemOneEngine {
         accepted.then_some(score)
     }
 
-    /// Evaluates a request via `/v1/systemone` and validates the returned choice against live apps.
-    pub fn decide(&mut self, req: &DecideRequest) -> Option<(Action, f64)> {
-        if !self.is_ready() {
-            return None;
-        }
-        let selected = select_candidate_apps(req, 12);
-        let payload = build_payload(req, &selected);
-        let body = payload.encode();
-        let response_text = http_post_json(self.port, "/v1/systemone", &self.token, &body).ok()?;
-        let parsed = parse(&response_text).ok()?;
-        interpret_response(&parsed, req, &selected)
+    /// Routes with d1 (when `route`) while the extractor, if installed, reads a message to send or draft.
+    pub fn route_and_compose(&mut self, req: &DecideRequest, route: bool) -> (Option<Action>, Option<(Action, f64)>) {
+        self.is_ready();
+        self.extractor();
+        let (server, extractor) = (self.server.as_ref(), self.extractor.as_ref());
+        std::thread::scope(|scope| {
+            let composed = extractor.map(|e| scope.spawn(move || crate::compose::extract(e, req)));
+            let routed = server.filter(|_| route).and_then(|s| route_with(s, req));
+            (composed.and_then(|h| h.join().ok().flatten()), routed)
+        })
     }
 
     /// Evaluates ambiguous or semantically phrased control targets via `/v1/systemone`.
@@ -178,16 +177,17 @@ impl SystemOneEngine {
         }
         let payload = build_control_payload(req, &selected);
         let body = payload.encode();
-        let response_text = http_post_json(self.port, "/v1/systemone", &self.token, &body).ok()?;
+        let response_text = self.server.as_ref()?.post("/v1/systemone", &body).ok()?;
         let parsed = parse(&response_text).ok()?;
         interpret_control_response(&parsed, req, &selected)
     }
 }
 
-impl Drop for SystemOneEngine {
-    fn drop(&mut self) {
-        self.stop();
-    }
+fn route_with(server: &Server, req: &DecideRequest) -> Option<(Action, f64)> {
+    let selected = select_candidate_apps(req, 12);
+    let body = build_payload(req, &selected).encode();
+    let parsed = parse(&server.post("/v1/systemone", &body).ok()?).ok()?;
+    interpret_response(&parsed, req, &selected)
 }
 
 /// Picks up to `limit` app indices from `req.apps`, prioritizing any app whose name matches

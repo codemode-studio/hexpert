@@ -502,6 +502,20 @@ struct DecisionEngineTests {
             approve: { _ in true })
         #expect(stuckOutcome == .partial(window: oldDoc, completedSteps: ["Opened TextEdit"]))
         #expect(stuckDriver.calls.filter { $0.tool == "type_text" }.isEmpty)
+
+        let draftDriver = FakePlanDriver(currentWindow: { oldDoc }, textValue: { "Summarize what you changed" }, onHotkey: {})
+        let draftOutcome = try await LocalComputerAction.runTask(
+            steps: [.openApp(id: "com.apple.TextEdit", name: "TextEdit"), .typeText(target: nil, text: "run the tests", submit: true)],
+            initialWindow: nil,
+            settings: settings,
+            hideFromSharing: true,
+            driver: draftDriver,
+            openApp: { _ in oldDoc },
+            pick: { _, _ in .none },
+            windows: { _ in [oldDoc] },
+            approve: { _ in true })
+        #expect(draftOutcome == .partial(window: oldDoc, completedSteps: ["Opened TextEdit"]))
+        #expect(!draftDriver.calls.contains { ["type_text", "press_key"].contains($0.tool) })
     }
 
     private func sha256Hex(_ data: Data) -> String {
