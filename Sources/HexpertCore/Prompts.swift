@@ -161,11 +161,12 @@ public enum Prompts {
     /// A spoken or typed request for the assistant session, with the time so "today" and "tomorrow" resolve.
     public static func task(
         _ text: String, at date: Date, requestID: String? = nil, interrupted: String? = nil, localPrep: String? = nil,
-        answering: String? = nil, privateMode: Bool = false
+        answering: String? = nil, localSince: [String] = [], privateMode: Bool = false
     ) -> String {
         let text = answering.map { "You asked: “\($0)”\nTheir answer: \(text)" } ?? text
-        let scope = requestID.map { " Request ID \($0). Use this ID as request in every Hexpert MCP tool call (prefer hexpert-actions for native Apple apps like Contacts/Messages/Mail/Finder/Shortcuts, and hexpert-computer like computer_batch/computer_focus for other desktop apps; NEVER call built-in computer-use or unified-computer-use plugins). Discard older plans." } ?? ""
-        let header = "It's \(date.formatted(.dateTime.weekday(.wide).day().month(.wide).year().hour().minute())).\(scope)"
+        let scope = requestID.map { " Request ID \($0). Use this ID as request in every Hexpert MCP tool call (prefer hexpert-actions for native Apple apps like Contacts/Messages/Mail/Finder/Shortcuts, and hexpert-computer like computer_batch/computer_focus for other desktop apps; NEVER call built-in computer-use or unified-computer-use plugins). Don't resume unfinished plans from earlier requests, but keep what you learned from them." } ?? ""
+        let since = localSince.isEmpty ? "" : " Since your last turn, Hexpert did this on its own: \(localSince.joined(separator: "; "))."
+        let header = "It's \(date.formatted(.dateTime.weekday(.wide).day().month(.wide).year().hour().minute())).\(scope)\(since)"
             + (privateMode ? "\n\n\(privateReply)" : "")
         let prep = localPrep.flatMap {
             $0.isEmpty ? nil : "\n\nHexpert already completed \($0). Check the current window and skip those steps. Use Hexpert’s computer_batch with the request ID for further actions. Never use shell or osascript."

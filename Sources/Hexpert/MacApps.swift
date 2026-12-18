@@ -99,15 +99,25 @@ enum MacApps {
         }
     }
 
-    static func open(named query: String, allows: (String) -> Bool) async throws {
+    /// Opens the app a name means and returns its bundle ID, matching partial names and speech-recognition spellings.
+    static func open(named query: String, decider: DecisionEngine?, allows: (String) -> Bool) async throws -> String {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { throw HexEngineError(message: "Pass an app name to focus or open.") }
-        let normalized = normalize(trimmed)
         let apps = list()
-        let match = apps.first(where: { $0.id.caseInsensitiveCompare(trimmed) == .orderedSame })
+        var match = apps.first(where: { $0.id.caseInsensitiveCompare(trimmed) == .orderedSame })
             ?? apps.first(where: { $0.name.caseInsensitiveCompare(trimmed) == .orderedSame })
-            ?? apps.first(where: { normalize($0.name) == normalized })
-            ?? onlyMatch(apps.filter { normalize($0.name).hasPrefix(normalized) })
+        if match == nil, let decider {
+            switch await decider.resolveApp(trimmed, apps: apps) {
+            case .app(let id): match = apps.first { $0.id == id }
+            case .ambiguous(let names):
+                throw HexEngineError(message: "“\(trimmed)” could be \(names.formatted(.list(type: .or))). Use the exact app name.")
+            case .none: break
+            }
+        }
+        if match == nil {
+            let normalized = normalize(trimmed)
+            match = onlyMatch(apps.filter { normalize($0.name).hasPrefix(normalized) })
+        }
         guard let match else {
             throw HexEngineError(message: "Couldn’t find an app named “\(trimmed)” on this Mac.")
         }
@@ -117,10 +127,11 @@ enum MacApps {
         try await open(bundleID: match.id)
         for _ in 0..<24 {
             if let list = try? await ComputerAccess.windows(in: [match.id], screenshot: false), !list.isEmpty {
-                return
+                return match.id
             }
             try? await Task.sleep(for: .milliseconds(150))
         }
+        return match.id
     }
 
     /// The one app whose name starts with what was asked, like “T3 Code (Nightly)” for “T3 Code”, preferring a running copy.

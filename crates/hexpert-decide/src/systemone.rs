@@ -258,7 +258,7 @@ pub fn build_payload(req: &DecideRequest, selected: &[usize]) -> Value {
     let mut route_map = BTreeMap::new();
     route_map.insert(
         "open_app".into(),
-        Value::String("Just launch or focus a named application, with nothing to play, find or do inside it.".into()),
+        Value::String("Just launch, switch to or go back to a named application, with nothing to play, find or do inside it.".into()),
     );
     route_map.insert(
         "quit_app".into(),
@@ -419,13 +419,15 @@ pub fn interpret_response(resp: &Value, req: &DecideRequest, selected: &[usize])
             ))
         }
         "open_app" | "quit_app" => {
-            let (app_key, app_prob) = top_choice(answers.get("app")?)?;
-            if app_prob < MIN_CONFIDENCE || app_key == "none" {
-                return None;
-            }
-            let slot: usize = app_key.strip_prefix("app_")?.parse().ok()?;
-            let &app_idx = selected.get(slot)?;
-            let app: &AppInfo = req.apps.get(app_idx)?;
+            let picked = answers
+                .get("app")
+                .and_then(top_choice)
+                .filter(|(key, prob)| *prob >= MIN_CONFIDENCE && key != "none")
+                .and_then(|(key, prob)| Some((req.apps.get(*selected.get(key.strip_prefix("app_")?.parse::<usize>().ok()?)?)?, prob)));
+            let (app, app_prob): (&AppInfo, f64) = match picked {
+                Some(found) => found,
+                None => (crate::rules::mentioned_app(&req.text, &req.apps)?, MIN_CONFIDENCE),
+            };
             if route_label == "quit_app" {
                 if !app.running {
                     return None;

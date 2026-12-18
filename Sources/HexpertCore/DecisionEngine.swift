@@ -291,6 +291,22 @@ public actor DecisionEngine {
         }
     }
 
+    public enum AppMatch: Sendable, Equatable {
+        case app(id: String)
+        case ambiguous([String])
+        case none
+    }
+
+    /// Finds the app a spoken or typed name means, by partial name or closest match.
+    public func resolveApp(_ query: String, apps: [DecisionApp], timeout: Duration = .milliseconds(500)) async -> AppMatch {
+        guard !stopped, let result = try? await request(
+            "resolve_app", ["query": .string(query), "apps": .array(apps.map(\.json))], timeout: timeout)
+        else { return .none }
+        if let id = result["appId"]?.stringValue { return .app(id: id) }
+        let names = (result["candidates"]?.arrayValue ?? []).compactMap { $0["appName"]?.stringValue }
+        return names.count > 1 ? .ambiguous(names) : .none
+    }
+
     public func pickControl(
         query: String,
         controls: [DecisionControl],

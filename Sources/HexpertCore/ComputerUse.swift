@@ -67,7 +67,7 @@ package struct ComputerWindow: Equatable, Sendable {
     private let limitedProviders: Set<String>
     private let windows: (_ screenshot: Bool) async throws -> [ComputerWindow]
     private let approve: (ApprovalRequest) async -> Bool
-    private let openApp: ((String) async throws -> Void)?
+    private let openApp: ((String) async throws -> String?)?
     package var highlight: ((ComputerWindow, CGRect) throws -> Void)?
     package var inputActive: (Bool) -> Void = { _ in }
     package var emptyEditor: (ComputerWindow, CGRect) async -> Bool = { _, _ in false }
@@ -96,7 +96,7 @@ package struct ComputerWindow: Equatable, Sendable {
     package convenience init(
         config: OverlayConfig, limitedProviders: Set<String>, executable: URL, localPlan: DesktopPlan? = nil,
         windows: @escaping (Bool) async throws -> [ComputerWindow],
-        openApp: ((String) async throws -> Void)? = nil,
+        openApp: ((String) async throws -> String?)? = nil,
         approve: @escaping (ApprovalRequest) async -> Bool
     ) throws {
         try self.init(
@@ -107,7 +107,7 @@ package struct ComputerWindow: Equatable, Sendable {
     init(
         store: ConfigStore, config: OverlayConfig, limitedProviders: Set<String> = [], driver: any WindowDriver,
         localPlan: DesktopPlan? = nil, windows: @escaping (Bool) async throws -> [ComputerWindow],
-        openApp: ((String) async throws -> Void)? = nil,
+        openApp: ((String) async throws -> String?)? = nil,
         approve: @escaping (ApprovalRequest) async -> Bool
     ) throws {
         let provider = config.assistantAgent(skipping: limitedProviders)
@@ -316,9 +316,9 @@ package struct ComputerWindow: Equatable, Sendable {
                 if let pending = focused { _ = await pending.value }
                 let request = ApprovalRequest(summary: "Open or focus \(appName)?", verb: "Open", requestID: requestID)
                 guard await confirm(request) else { throw ToolError("Action declined. Stop here.") }
-                try await openApp(appName)
+                let bundleID = try await openApp(appName)
                 listed = try await allowedWindows(turn: turn).windows
-                let matched = await matchWindow(for: appName, in: listed)
+                let matched = await matchWindow(for: bundleID ?? appName, in: listed)
                 if let matched { focused = Task { matched } }
                 if isAutonomous, let matched {
                     if dismissDialogs(matched.pid) {
@@ -560,9 +560,9 @@ package struct ComputerWindow: Equatable, Sendable {
                 guard let openApp else { throw ToolError("App launching isn't available here.") }
                 if let pending = focused { _ = await pending.value }
                 try await check(turn)
-                try await openApp(appName)
+                let bundleID = try await openApp(appName)
                 listed = try await allowedWindows(turn: turn).windows
-                let target = localPlan == nil ? await matchWindow(for: appName, in: listed) : listed.first { $0.bundleID == appName }
+                let target = localPlan == nil ? await matchWindow(for: bundleID ?? appName, in: listed) : listed.first { $0.bundleID == appName }
                 guard let matched = target else {
                     throw ToolError("Couldn't find an open window for \(appName).")
                 }

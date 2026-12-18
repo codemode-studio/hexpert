@@ -82,6 +82,32 @@ fn handle_line(line: &str, engine: &mut SystemOneEngine) -> Value {
             let decision = run_pick_control(&pick_req, engine, rules_only);
             ok_reply(id, decision.to_json())
         }
+        "resolve_app" => {
+            let Some(params) = params else {
+                return error_reply(id, -32602, "missing params");
+            };
+            let Some(query) = params.get("query").and_then(Value::as_str) else {
+                return error_reply(id, -32602, "missing query");
+            };
+            let apps = params
+                .get("apps")
+                .and_then(Value::as_array)
+                .map(|items| items.iter().filter_map(types::AppInfo::from_json).collect::<Vec<_>>())
+                .unwrap_or_default();
+            let entry = |app: &types::AppInfo| {
+                obj([("appId", Value::String(app.id.clone())), ("appName", Value::String(app.name.clone()))])
+            };
+            if let Some(app) = rules::resolve_app(query, &apps, false) {
+                return ok_reply(id, entry(app));
+            }
+            let candidates = rules::rank_apps(query, &apps, false)
+                .into_iter()
+                .filter(|(_, score)| *score >= 80)
+                .take(3)
+                .map(|(app, _)| entry(app))
+                .collect();
+            ok_reply(id, obj([("candidates", Value::Array(candidates))]))
+        }
         "speculate" => {
             let Some(params) = params else {
                 return error_reply(id, -32602, "missing params");
@@ -410,6 +436,21 @@ mod tests {
                 app_name: "T3 Code (Nightly)".into(),
             })
         );
+        assert_eq!(
+            rules::decide(&req("Open tree code")),
+            Some(Action::OpenApp { app_id: "com.t3tools.t3code".into(), app_name: "T3 Code (Nightly)".into() })
+        );
+        let mut two = sample_apps();
+        two.push(AppInfo { id: "com.t3tools.t3code.stable".into(), name: "T3 Code".into(), running: false, background: false });
+        let resolve = |query: &str| {
+            let apps = Value::Array(two.iter().map(|a| obj([("id", Value::String(a.id.clone())), ("name", Value::String(a.name.clone()))])).collect());
+            let line = obj([("id", Value::Number(1.0)), ("method", Value::String("resolve_app".into())), ("params", obj([("query", Value::String(query.into())), ("apps", apps)]))]);
+            handle_line(&line.encode(), &mut SystemOneEngine::new()).get("result").cloned().unwrap_or(Value::Null)
+        };
+        assert_eq!(resolve("t3 code nightly").get("appId").and_then(Value::as_str), Some("com.t3tools.t3code"));
+        let both = resolve("tree code");
+        assert_eq!(both.get("appId"), None);
+        assert_eq!(both.get("candidates").and_then(Value::as_array).map(|c| c.len()), Some(2));
         assert_eq!(
             rules::decide(&req("Muda pro Calendário pra mim.")),
             Some(Action::OpenApp {

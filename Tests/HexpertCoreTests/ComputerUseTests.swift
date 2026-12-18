@@ -13,7 +13,7 @@ import Testing
 
     private func session(
         interactive: Bool = true, autonomy: ComputerUseSettings.Autonomy = .supervised,
-        openApp: ((String) async throws -> Void)? = nil,
+        openApp: ((String) async throws -> String?)? = nil,
         approve: @escaping (ApprovalRequest) -> Bool
     ) throws -> (ComputerUse, ComputerMCP) {
         var config = OverlayConfig.defaults(name: "Test")
@@ -251,7 +251,7 @@ import Testing
         var openedApps: [String] = []
         let (host, server) = try session(
             interactive: true, autonomy: .autonomous,
-            openApp: { openedApps.append($0) }
+            openApp: { openedApps.append($0); return $0 == "Private Editor" ? "example.Editor" : nil }
         ) { _ in
             Issue.record("Autonomous mode must not prompt for approval")
             return false
@@ -314,6 +314,9 @@ import Testing
                 "steps": [["action": "type", "element": 5, "text": "secret"]],
             ])
         }
+
+        let focused = try await server.call("computer_focus", arguments: ["app": "Private Editor"])
+        #expect(focused?["focused"]?["window_id"] == 16)
         host.endTurn()
         #expect(!driver.isRunning)
     }
@@ -406,7 +409,7 @@ import Testing
         let host = try ComputerUse(
             store: store, config: config, driver: driver,
             windows: { _ in currentWindows },
-            openApp: { _ in },
+            openApp: { _ in nil },
             approve: { _ in true })
         defer { host.stop() }
         let server = ComputerMCP(version: "test", store: store, environment: host.environment)
@@ -463,6 +466,7 @@ import Testing
                         visible = [ComputerWindow(id: 17, pid: 73, bundleID: app, app: "TextEdit", title: "Previous")]
                         driver.draft = ""
                     }
+                    return nil
                 }, approve: { _ in false })
         }
         #expect(throws: ToolError.self) { try makeHost() }
@@ -504,6 +508,7 @@ import Testing
         let (host, server) = try session(autonomy: .autonomous, openApp: { [driver] app in
             opened.append(app)
             driver.draft = destination
+            return nil
         }) { _ in false }
         defer { host.stop() }
         driver.expectedWindowID = nil
@@ -595,7 +600,7 @@ import Testing
         let host = try ComputerUse(
             store: store, config: config, driver: driver,
             windows: { _ in currentWindows },
-            openApp: { _ in },
+            openApp: { _ in nil },
             approve: { _ in Issue.record("Autonomous batch should not prompt"); return false })
         defer { host.stop() }
         let server = ComputerMCP(version: "test", store: store, environment: host.environment)

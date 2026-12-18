@@ -192,6 +192,7 @@ enum ProbeResult: Equatable {
     @ObservationIgnored private let micOff = NSSound(named: "minimal-off")
     @ObservationIgnored private let questionSound = NSSound(named: "question")
     private(set) var pendingQuestion: UserQuestion?
+    @ObservationIgnored private var localSince: [(at: ContinuousClock.Instant, text: String)] = []
     @ObservationIgnored private var speechTask: Task<Void, Never>?
     @ObservationIgnored private var assistantListeningTask: Task<Void, Never>?
     @ObservationIgnored private var lastAssistantReplyAt: ContinuousClock.Instant?
@@ -713,7 +714,7 @@ enum ProbeResult: Equatable {
                 computer = try ComputerUse(
                     config: config, limitedProviders: activeLimitedProviders, executable: ComputerAccess.helper,
                     windows: { try await ComputerAccess.windows(for: computerSettings, screenshot: $0) },
-                    openApp: { name in try await MacApps.open(named: name, allows: { computerSettings.allows($0) }) },
+                    openApp: { [weak self] name in try await MacApps.open(named: name, decider: self?.decider, allows: { computerSettings.allows($0) }) },
                     approve: { [weak self] request in await self?.requestApproval(request, fromAssistant: true) ?? false })
                 computer?.inputActive = { [weak self] active in self?.control.watchPointer(active) }
                 computer?.canDrive = { window in
@@ -936,6 +937,9 @@ enum ProbeResult: Equatable {
     ) async -> Bool {
         func showLocal(_ answer: Answer, reply: String, source: String = outcome.source) {
             guard !Task.isCancelled else { return }
+            if case .done(let summary) = answer, !config.privateMode {
+                localSince = Array((localSince + [(.now, "“\(text)” → \(summary)")]).suffix(5))
+            }
             lastAssistantReplyAt = .now
             let latency = ContinuousClock.now - started
             var card = Card(meeting: assistantLog(), request: .task(text), answers: ["local": answer], voice: voice)
@@ -1000,6 +1004,7 @@ enum ProbeResult: Equatable {
                     openApp: { id in
                         guard self.localID == turnID, self.config.computerUse.allows(id) else { throw CancellationError() }
                         _ = try await self.resolveWindow(for: id, preferred: nil)
+                        return id
                     },
                     approve: { _ in false })
                 localComputer = host
@@ -1327,6 +1332,8 @@ enum ProbeResult: Equatable {
             endAssistantRequest(prior.id)
         }
         let request = conversation.begin(card.id, agent: id, replacing: prior)
+        let since = config.privateMode ? [] : localSince.filter { ContinuousClock.now - $0.at < .seconds(600) }.map(\.text)
+        localSince = []
         let date = Date.now
         let requestID = actionServers.isEmpty ? nil : request.toolID
         let recovering = assistantState == .starting
@@ -1341,7 +1348,8 @@ enum ProbeResult: Equatable {
         assistantTurn = Task {
             var prompt = Prompts.task(
                 text, at: date, requestID: requestID, interrupted: recovering ? request.lastSubmitted : nil,
-                localPrep: retrying == nil ? localPrep : nil, answering: answering, privateMode: config.privateMode || card.privateMode)
+                localPrep: retrying == nil ? localPrep : nil, answering: answering, localSince: since,
+                privateMode: config.privateMode || card.privateMode)
             await previous?.value
             if assistantState == .starting { await assistantStartup?.value }
             conversation.start(card.id)

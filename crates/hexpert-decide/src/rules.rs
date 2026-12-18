@@ -1962,43 +1962,92 @@ fn is_generic_noun(query: &str) -> bool {
 }
 
 pub fn resolve_app<'a>(query: &str, apps: &'a [AppInfo], require_running: bool) -> Option<&'a AppInfo> {
-    let q_norm = canonicalize_query(query);
-    if q_norm.is_empty() {
-        return None;
-    }
-    let q_compact = q_norm.replace(' ', "");
+    let ranked = rank_apps(query, apps, require_running);
+    let &(winner, score) = ranked.first()?;
+    let second = ranked.get(1).map_or(0, |r| r.1);
+    // Require high confidence and a clear margin over any runner-up so we never guess ambiguously.
+    (score >= 80 && score >= second + 4).then_some(winner)
+}
 
-    let mut best: Option<(&AppInfo, u32)> = None;
-    let mut second_score: u32 = 0;
-
-    for app in apps {
-        if require_running && !app.running {
-            continue;
-        }
-        let score = score_app(&q_norm, &q_compact, app);
-        if score == 0 {
-            continue;
-        }
-        match best {
-            None => best = Some((app, score)),
-            Some((_, best_score)) => {
-                if score > best_score {
-                    second_score = best_score;
-                    best = Some((app, score));
-                } else if score > second_score {
-                    second_score = score;
+/// The one app named somewhere in the utterance, if exactly one is.
+pub fn mentioned_app<'a>(text: &str, apps: &'a [AppInfo]) -> Option<&'a AppInfo> {
+    let normalized = normalize(text);
+    let words = normalized.split_whitespace().collect::<Vec<_>>();
+    let mut found: Option<&AppInfo> = None;
+    for len in (1..=words.len().min(4)).rev() {
+        for gram in words.windows(len) {
+            if let Some(app) = resolve_app(&gram.join(" "), apps, false) {
+                match found {
+                    Some(seen) if seen.id != app.id => return None,
+                    _ => found = Some(app),
                 }
             }
         }
     }
+    found
+}
 
-    let (winner, score) = best?;
-    // Require high confidence and a clear margin over any runner-up so we never guess ambiguously.
-    if score >= 80 && score >= second_score + 4 {
-        Some(winner)
-    } else {
-        None
+/// Scores every app against a spoken name, best first, trying the words as said and with number words as digits.
+pub fn rank_apps<'a>(query: &str, apps: &'a [AppInfo], require_running: bool) -> Vec<(&'a AppInfo, u32)> {
+    let canonical = canonicalize_query(query);
+    if canonical.is_empty() {
+        return Vec::new();
     }
+    let folded = fold_numbers(&canonical);
+    let variants = [canonical.clone(), folded].map(|n| {
+        let compact = n.replace(' ', "");
+        (n, compact)
+    });
+    let mut ranked = apps
+        .iter()
+        .filter(|app| !require_running || app.running)
+        .filter_map(|app| {
+            let score = variants.iter().map(|(n, c)| score_app(n, c, app)).max()?;
+            let score = score.max(spoken_score(&variants[0].1, app));
+            (score > 0).then_some((app, score))
+        })
+        .collect::<Vec<_>>();
+    ranked.sort_by(|a, b| b.1.cmp(&a.1));
+    ranked
+}
+
+fn fold_numbers(norm: &str) -> String {
+    norm.split_whitespace()
+        .map(|word| match NUMBER_WORDS.iter().position(|row| row.contains(&word)) {
+            Some(n) => (n + 1).to_string(),
+            None => word.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+const NUMBER_WORDS: [&[&str]; 9] = [
+    &["one", "um", "uno"],
+    &["two", "dois", "dos"],
+    &["three", "tres"],
+    &["four", "quatro", "cuatro"],
+    &["five", "cinco"],
+    &["six", "seis"],
+    &["seven", "sete", "siete"],
+    &["eight", "oito", "ocho"],
+    &["nine", "nove", "nueve"],
+];
+
+/// Matches speech-recognition spellings of names with digits, like "tree code" for "T3 Code", against the name read aloud.
+fn spoken_score(query_compact: &str, app: &AppInfo) -> u32 {
+    let base = app.name.split('(').next().unwrap_or(&app.name);
+    if !base.chars().any(|c| c.is_ascii_digit()) || query_compact.len() < 7 {
+        return 0;
+    }
+    let spoken = normalize(base)
+        .chars()
+        .map(|c| c.to_digit(10).filter(|d| *d > 0).map_or(c.to_string(), |d| NUMBER_WORDS[d as usize - 1][0].to_string()))
+        .collect::<String>()
+        .replace(' ', "");
+    if edit_distance(query_compact, &spoken) > 2 || query_compact.chars().next() != spoken.chars().next() {
+        return 0;
+    }
+    80 + u32::from(app.running) * 2
 }
 
 pub fn speculate(req: &DecideRequest) -> (Option<AppInfo>, bool) {
@@ -2129,6 +2178,9 @@ fn score_app(q_norm: &str, q_compact: &str, app: &AppInfo) -> u32 {
         95
     } else if !id_compact.is_empty() && (q_compact == id_compact || q_norm == id_last) {
         92
+    } else if q_norm.contains(' ') && format!("{base_name_norm} ").starts_with(&format!("{q_norm} ")) {
+        // Handles "visual studio" -> "Visual Studio Code".
+        87
     } else if name_norm.split_whitespace().any(|tok| tok == q_norm) && q_norm.len() >= 4 {
         // Handles "chrome" -> "Google Chrome", "teams" -> "Microsoft Teams".
         86

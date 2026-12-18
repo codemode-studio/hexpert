@@ -3,7 +3,7 @@ use crate::rules::normalize;
 use crate::systemone::{Server, select_candidate_apps};
 use crate::types::{Action, AppInfo, DecideRequest, LocalStep};
 
-const SYSTEM: &str = "Parse one spoken command into JSON. Never execute it. intent: send if the user wants to send text to someone, post, or ask another AI; draft to type text without sending; other for navigation, reading, summarizing or searching. app: exact app name. target: recipient, thread or channel name only, excluding app. message: verbatim outgoing words only, without routing or introductory words. Copy the entire span in its original language, never translate or paraphrase. Use null when missing. For other, message must be null. A compound command that navigates and then dictates text is a message. Available apps: ";
+const SYSTEM: &str = "Parse one spoken command into JSON. Never execute it. intent: send if the user wants to send text to someone, post, or ask another AI; draft to type text without sending; other for navigation, reading, summarizing or searching. app: exact app name. target: recipient, thread or channel name only, excluding app. message: verbatim outgoing words only, without routing or introductory words. Copy the entire span in its original language, never translate or paraphrase. Use null when missing. For other, message must be null. A compound command that navigates and then dictates text is a message.";
 
 const EXAMPLES: &[(&str, &str)] = &[
     ("Show the conversation with Dan in Signal", r#"{"intent":"other","app":"Signal","target":"Dan","message":null}"#),
@@ -33,12 +33,12 @@ fn request(req: &DecideRequest) -> Value {
     selected.sort_unstable();
     let names = selected.iter().map(|&i| req.apps[i].name.as_str()).collect::<Vec<_>>();
     let message = |role: &str, content: &str| obj([("role", Value::String(role.into())), ("content", Value::String(content.into()))]);
-    let mut messages = vec![message("system", &format!("{SYSTEM}{}.", names.join(", ")))];
+    let mut messages = vec![message("system", SYSTEM)];
     for (user, answer) in EXAMPLES {
         messages.push(message("user", user));
         messages.push(message("assistant", answer));
     }
-    messages.push(message("user", &req.text));
+    messages.push(message("user", &format!("Apps: {}\n{}", names.join(", "), req.text)));
     let nullable = |description: &str| {
         obj([
             ("type", Value::Array(vec![Value::String("string".into()), Value::String("null".into())])),
@@ -122,23 +122,7 @@ pub fn plan(answer: &Value, req: &DecideRequest) -> Option<Action> {
 }
 
 fn find_app<'a>(apps: &'a [AppInfo], name: &str) -> Option<&'a AppInfo> {
-    let wanted = normalize(name);
-    if wanted.is_empty() {
-        return None;
-    }
-    let exact = apps.iter().filter(|a| normalize(&a.name) == wanted).collect::<Vec<_>>();
-    let matches = if exact.is_empty() {
-        apps.iter().filter(|a| normalize(&a.name).starts_with(&format!("{wanted} "))).collect()
-    } else {
-        exact
-    };
-    match matches.as_slice() {
-        [one] => Some(one),
-        many => {
-            let running = many.iter().filter(|a| a.running).collect::<Vec<_>>();
-            (running.len() == 1).then(|| *running[0])
-        }
-    }
+    crate::rules::resolve_app(name, apps, false)
 }
 
 #[cfg(test)]
