@@ -12,7 +12,7 @@ public final class ApprovalListener: Sendable {
     public init(
         path: String, isActive: @escaping @Sendable (String) async -> Bool = { _ in false },
         ask: @escaping @Sendable (UserQuestion) async -> Bool = { _ in false },
-        decide: @escaping @Sendable (ApprovalRequest) async -> Bool
+        decide: @escaping @Sendable (ApprovalRequest) async throws -> Bool
     ) throws {
         listener = try LocalListener(path: path) { data in
             if let check = try? JSONDecoder().decode(AssistantMCP.Check.self, from: data) {
@@ -22,7 +22,7 @@ public final class ApprovalListener: Sendable {
                 return ["asked": .bool(await ask(question))]
             }
             let request = try JSONDecoder().decode(ApprovalRequest.self, from: data)
-            return ["approved": .bool(await decide(request))]
+            return ["approved": .bool(try await decide(request))]
         }
     }
 

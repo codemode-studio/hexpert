@@ -66,7 +66,7 @@ package struct ComputerWindow: Equatable, Sendable {
     private let localPlan: DesktopPlan?
     private let limitedProviders: Set<String>
     private let windows: (_ screenshot: Bool) async throws -> [ComputerWindow]
-    private let approve: (ApprovalRequest) async -> Bool
+    private let approve: (ApprovalRequest) async throws -> Bool
     private let openApp: ((String) async throws -> String?)?
     package var highlight: ((ComputerWindow, CGRect) throws -> Void)?
     package var inputActive: (Bool) -> Void = { _ in }
@@ -97,7 +97,7 @@ package struct ComputerWindow: Equatable, Sendable {
         config: OverlayConfig, limitedProviders: Set<String>, executable: URL, localPlan: DesktopPlan? = nil,
         windows: @escaping (Bool) async throws -> [ComputerWindow],
         openApp: ((String) async throws -> String?)? = nil,
-        approve: @escaping (ApprovalRequest) async -> Bool
+        approve: @escaping (ApprovalRequest) async throws -> Bool
     ) throws {
         try self.init(
             store: .standard, config: config, limitedProviders: limitedProviders, driver: CuaDriver(executable: executable),
@@ -108,7 +108,7 @@ package struct ComputerWindow: Equatable, Sendable {
         store: ConfigStore, config: OverlayConfig, limitedProviders: Set<String> = [], driver: any WindowDriver,
         localPlan: DesktopPlan? = nil, windows: @escaping (Bool) async throws -> [ComputerWindow],
         openApp: ((String) async throws -> String?)? = nil,
-        approve: @escaping (ApprovalRequest) async -> Bool
+        approve: @escaping (ApprovalRequest) async throws -> Bool
     ) throws {
         let provider = config.assistantAgent(skipping: limitedProviders)
         if let localPlan {
@@ -252,9 +252,9 @@ package struct ComputerWindow: Equatable, Sendable {
 
     private var isAutonomous: Bool { settings.autonomy == .autonomous }
 
-    private func confirm(_ request: ApprovalRequest) async -> Bool {
+    private func confirm(_ request: ApprovalRequest) async throws -> Bool {
         if isAutonomous { return true }
-        return await approve(request)
+        return try await approve(request)
     }
 
     private func startReader(_ window: ComputerWindow, turn: UUID) async throws {
@@ -315,7 +315,7 @@ package struct ComputerWindow: Equatable, Sendable {
                 guard let openApp else { throw ToolError("App launching isn't available here.") }
                 if let pending = focused { _ = await pending.value }
                 let request = ApprovalRequest(summary: "Open or focus \(appName)?", verb: "Open", requestID: requestID)
-                guard await confirm(request) else { throw ToolError("Action declined. Stop here.") }
+                guard try await confirm(request) else { throw ToolError("Action declined. Stop here.") }
                 let bundleID = try await openApp(appName)
                 listed = try await allowedWindows(turn: turn).windows
                 let matched = await matchWindow(for: bundleID ?? appName, in: listed)
@@ -347,7 +347,7 @@ package struct ComputerWindow: Equatable, Sendable {
             }
             let window = try await target(arguments["window_id"], turn: turn, screenshot: false)
             let request = ApprovalRequest(summary: "Bring \(window.displayName) to the front?", verb: "Focus", requestID: requestID)
-            guard await confirm(request) else { throw ToolError("Action declined. Stop here.") }
+            guard try await confirm(request) else { throw ToolError("Action declined. Stop here.") }
             let config = try await validate(window, turn: turn)
             try await startInputDriver(window, tool: "bring_to_front", config: config, turn: turn)
             inputActive(true)
@@ -370,7 +370,7 @@ package struct ComputerWindow: Equatable, Sendable {
                 if !isAutonomous { stopDriver() }
                 let request = ApprovalRequest(
                     summary: "Share a screenshot of \(window.displayName) with your assistant provider?", verb: "Share", requestID: requestID)
-                guard await confirm(request) else { throw ToolError("Screenshot declined. Stop here.") }
+                guard try await confirm(request) else { throw ToolError("Screenshot declined. Stop here.") }
                 try await validate(window, turn: turn, screenshot: true)
                 try await startReader(window, turn: turn)
                 try await validate(window, turn: turn, screenshot: true)
@@ -428,7 +428,7 @@ package struct ComputerWindow: Equatable, Sendable {
             let action = try activeSnapshot.action(tool, arguments: effectiveArguments, autonomous: isAutonomous)
             try await validate(activeSnapshot.window, turn: turn)
             let request = ApprovalRequest(summary: action.approval.summary, verb: action.approval.verb, requestID: requestID)
-            guard await confirm(request) else { throw ToolError("Action declined. Stop here.") }
+            guard try await confirm(request) else { throw ToolError("Action declined. Stop here.") }
             try await check(turn)
             let config = try await validate(activeSnapshot.window, turn: turn)
             let reuseSnapshot = tool != .click && isAutonomous && reader == activeSnapshot.window && driver.isRunning && driverAutonomous
@@ -479,7 +479,7 @@ package struct ComputerWindow: Equatable, Sendable {
             let button = arguments["button"]?.stringValue ?? "left"
             let count: Int = if case .number(let n) = arguments["count"], let i = Int(exactly: n), (1...3).contains(i) { i } else { 1 }
             let request = ApprovalRequest(summary: "Click (\(Int(x)), \(Int(y))) in \(window.displayName)?", verb: "Click", requestID: requestID)
-            guard await confirm(request) else { throw ToolError("Action declined. Stop here.") }
+            guard try await confirm(request) else { throw ToolError("Action declined. Stop here.") }
             let config = try await validate(window, turn: turn)
             try await startInputDriver(window, tool: "click", config: config, turn: turn)
             var input = window.target
@@ -503,7 +503,7 @@ package struct ComputerWindow: Equatable, Sendable {
             let modifiers = (arguments["modifiers"]?.arrayValue ?? []).compactMap(\.stringValue)
             let summary = modifiers.isEmpty ? "Press \(key) in \(window.displayName)?" : "Press \((modifiers + [key]).joined(separator: "+")) in \(window.displayName)?"
             let request = ApprovalRequest(summary: summary, verb: "Press", requestID: requestID)
-            guard await confirm(request) else { throw ToolError("Action declined. Stop here.") }
+            guard try await confirm(request) else { throw ToolError("Action declined. Stop here.") }
             let config = try await validate(window, turn: turn)
             let driverTool = modifiers.isEmpty ? "press_key" : "hotkey"
             try await startInputDriver(window, tool: driverTool, config: config, turn: turn)
@@ -536,7 +536,7 @@ package struct ComputerWindow: Equatable, Sendable {
                 case .number(let tx) = arguments["to_x"], case .number(let ty) = arguments["to_y"]
             else { throw ToolError("Pass from_x, from_y, to_x and to_y pixel coordinates.") }
             let request = ApprovalRequest(summary: "Drag in \(window.displayName)?", verb: "Drag", requestID: requestID)
-            guard await confirm(request) else { throw ToolError("Action declined. Stop here.") }
+            guard try await confirm(request) else { throw ToolError("Action declined. Stop here.") }
             let config = try await validate(window, turn: turn)
             try await startInputDriver(window, tool: "drag", config: config, turn: turn)
             var input = window.target

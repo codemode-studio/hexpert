@@ -94,6 +94,8 @@ struct Approval: Identifiable {
     let id = UUID()
     let request: ApprovalRequest
     let assistantRequest: UUID?
+    /// The agent stopped waiting; approving later tells it to go ahead.
+    var deferred = false
 }
 
 enum ProbeResult: Equatable {
@@ -202,7 +204,8 @@ enum ProbeResult: Equatable {
     @ObservationIgnored private var speechWindow: Task<ComputerWindow?, Never>?
     @ObservationIgnored private var stopWhenListening = false
     @ObservationIgnored private var approvalListener: ApprovalListener?
-    @ObservationIgnored private var approvalReplies: [UUID: CheckedContinuation<Bool, Never>] = [:]
+    @ObservationIgnored private var approvalReplies: [UUID: CheckedContinuation<Bool?, Never>] = [:]
+    @ObservationIgnored private var preApproved: [(summary: String, at: ContinuousClock.Instant)] = []
     @ObservationIgnored private var turns: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var sentLines: [String: Set<TranscriptLine.Key>] = [:]
     /// The instructions each provider is following, so a change mid-meeting goes out with the next request.
@@ -715,7 +718,7 @@ enum ProbeResult: Equatable {
                     config: config, limitedProviders: activeLimitedProviders, executable: ComputerAccess.helper,
                     windows: { try await ComputerAccess.windows(for: computerSettings, screenshot: $0) },
                     openApp: { [weak self] name in try await MacApps.open(named: name, decider: self?.decider, allows: { computerSettings.allows($0) }) },
-                    approve: { [weak self] request in await self?.requestApproval(request, fromAssistant: true) ?? false })
+                    approve: { [weak self] request in try await self?.requestApproval(request, fromAssistant: true) ?? false })
                 computer?.inputActive = { [weak self] active in self?.control.watchPointer(active) }
                 computer?.canDrive = { window in
                     guard let current = await ComputerAccess.focused(in: [window.bundleID])?.value,
@@ -1055,7 +1058,7 @@ enum ProbeResult: Equatable {
                         try Task.checkCancellation()
                         return windows
                     },
-                    approve: { [weak self] req in await self?.requestApproval(req, fromAssistant: false) ?? false },
+                    approve: { [weak self] req in (try? await self?.requestApproval(req, fromAssistant: false)) ?? false },
                     dismissDialogs: { ComputerAccess.dismissBlockingDialogs(pid: $0) },
                     inputActive: watchLocalInput)
                 try Task.checkCancellation()
@@ -1123,7 +1126,7 @@ enum ProbeResult: Equatable {
                     quickPick: { await decider.pickControl(query: $0, controls: $1, rulesOnly: true) },
                     pick: { q, controls in await decider.pickControl(query: q, controls: controls) },
                     windows: { await self.clickWindows(window) },
-                    approve: { [weak self] request in await self?.requestApproval(request, fromAssistant: false) ?? false },
+                    approve: { [weak self] request in (try? await self?.requestApproval(request, fromAssistant: false)) ?? false },
                     inputActive: watchLocalInput)
                 switch clickOutcome {
                 case .clicked(let label, let windowName, let source):
@@ -1158,7 +1161,7 @@ enum ProbeResult: Equatable {
                     window: window, direction: direction, settings: config.computerUse, hideFromSharing: config.hideFromSharing,
                     executable: ComputerAccess.helper,
                     windows: { try await ComputerAccess.windows(in: [window.bundleID], screenshot: false) },
-                    approve: { [weak self] request in await self?.requestApproval(request, fromAssistant: false) ?? false },
+                    approve: { [weak self] request in (try? await self?.requestApproval(request, fromAssistant: false)) ?? false },
                     inputActive: watchLocalInput)
                 switch scrollOutcome {
                 case .clicked(_, let windowName, let source):
@@ -1194,7 +1197,7 @@ enum ProbeResult: Equatable {
                     executable: ComputerAccess.helper,
                     pick: { q, controls in await decider.pickControl(query: q, controls: controls) },
                     windows: { try await ComputerAccess.windows(in: [window.bundleID], screenshot: false) },
-                    approve: { [weak self] request in await self?.requestApproval(request, fromAssistant: false) ?? false },
+                    approve: { [weak self] request in (try? await self?.requestApproval(request, fromAssistant: false)) ?? false },
                     inputActive: watchLocalInput)
                 switch outcome {
                 case .clicked(let label, let windowName, let source):
@@ -1214,7 +1217,7 @@ enum ProbeResult: Equatable {
             cancelActiveIfAny()
             let request = ApprovalRequest(
                 summary: "Stop \(name) from running?", verb: "Stop", requestID: UUID().uuidString)
-            guard await requestApproval(request, fromAssistant: false) else { return true }
+            guard (try? await requestApproval(request, fromAssistant: false)) == true else { return true }
             do {
                 let stopped = try await MacApps.quit(bundleID: id, force: force)
                 let message = stopped ? "Stopped \(name)." : "\(name) wasn’t running."
@@ -1232,7 +1235,7 @@ enum ProbeResult: Equatable {
             }
             let request = ApprovalRequest(
                 summary: "Start recording this meeting?", verb: "Record", requestID: UUID().uuidString)
-            guard await requestApproval(request, fromAssistant: false) else { return true }
+            guard (try? await requestApproval(request, fromAssistant: false)) == true else { return true }
             toggleRecording()
             return true
         case .stopRecording:
@@ -1248,7 +1251,7 @@ enum ProbeResult: Equatable {
     }
 
     func approve(_ request: ApprovalRequest) async throws -> Bool {
-        await requestApproval(request, fromAssistant: true)
+        try await requestApproval(request, fromAssistant: true)
     }
 
     private func runIntegration(
@@ -1496,6 +1499,7 @@ enum ProbeResult: Equatable {
 
     func interrupt() {
         pendingQuestion = nil
+        for approval in approvals where approval.deferred { answer(approval.id, approved: false) }
         cancelLocalTurn()
         stopContinuousAssistant()
         control.clear()
@@ -1519,7 +1523,7 @@ enum ProbeResult: Equatable {
         integrationTurn?.cancel()
         conversation.suspend()
         computer?.endTurn()
-        for approval in approvals where approval.assistantRequest == id { answer(approval.id, approved: false) }
+        for approval in approvals where approval.assistantRequest == id && !approval.deferred { answer(approval.id, approved: false) }
     }
 
     /// The local MCP servers available to the assistant.
@@ -1551,7 +1555,7 @@ enum ProbeResult: Equatable {
             }, ask: { [weak self] question in
                 await MainActor.run { self?.showQuestion(question) ?? false }
             }) { [weak self] request in
-                await self?.requestApproval(request, fromAssistant: true) ?? false
+                try await self?.requestApproval(request, fromAssistant: true) ?? false
             }
         } catch {
             logger.error("Approvals unavailable: \(error.localizedDescription, privacy: .public)")
@@ -1577,24 +1581,47 @@ enum ProbeResult: Equatable {
         pendingQuestion = nil
     }
 
-    /// Shows the request in the overlay and waits for the user, declining after two minutes without an answer.
-    private func requestApproval(_ request: ApprovalRequest, fromAssistant: Bool) async -> Bool {
+    /// Shows the request in the overlay and waits for the user however long they take. An agent's tool call can't stay
+    /// open that long, so after a while it's told to end its turn, and a later approval tells it to go ahead.
+    private func requestApproval(_ request: ApprovalRequest, fromAssistant: Bool) async throws -> Bool {
         guard !Task.isCancelled else { return false }
         if fromAssistant, !conversation.authorizeTool(request.requestID) { return false }
+        preApproved.removeAll { ContinuousClock.now - $0.at > .seconds(900) }
+        if fromAssistant, let index = preApproved.firstIndex(where: { $0.summary == request.summary }) {
+            preApproved.remove(at: index)
+            return true
+        }
         let approval = Approval(request: request, assistantRequest: fromAssistant ? assistantRequest?.id : nil)
         approvals.append(approval)
         showOverlay()
-        Task {
-            try? await Task.sleep(for: .seconds(120))
-            answer(approval.id, approved: false)
+        if fromAssistant {
+            Task {
+                try? await Task.sleep(for: .seconds(40))
+                deferApproval(approval.id)
+            }
         }
-        let approved = await withCheckedContinuation { approvalReplies[approval.id] = $0 }
+        guard let approved = await withCheckedContinuation({ approvalReplies[approval.id] = $0 }) else {
+            throw HexEngineError(message: "The user hasn't answered yet. Hexpert keeps the request on screen and tells you when they approve. End your turn now without retrying or trying another way.")
+        }
         return !Task.isCancelled && approved && (!fromAssistant || conversation.allowsTools(request.requestID))
     }
 
+    private func deferApproval(_ id: UUID) {
+        guard let index = approvals.firstIndex(where: { $0.id == id }), let reply = approvalReplies.removeValue(forKey: id) else { return }
+        approvals[index].deferred = true
+        reply.resume(returning: nil)
+    }
+
     func answer(_ id: UUID, approved: Bool) {
+        let approval = approvals.first { $0.id == id }
         approvals.removeAll { $0.id == id }
-        approvalReplies.removeValue(forKey: id)?.resume(returning: approved)
+        if let reply = approvalReplies.removeValue(forKey: id) {
+            reply.resume(returning: approved)
+            return
+        }
+        guard approved, let approval, approval.deferred else { return }
+        preApproved.append((approval.request.summary, .now))
+        dispatchToAssistant("Approved. Go ahead.", focused: focusedWindow(), answering: "May I: \(approval.request.summary)?")
     }
 
     /// The history file for today's assistant requests, written with its title the first time.
@@ -2466,7 +2493,7 @@ extension Coordinator {
         guard !pendingMeetingCommand else { throw HexEngineError(message: "A recording request is already waiting for approval.") }
         pendingMeetingCommand = true
         defer { pendingMeetingCommand = false }
-        guard await requestApproval(ApprovalRequest(summary: summary, verb: verb, requestID: requestID), fromAssistant: fromAssistant) else {
+        guard try await requestApproval(ApprovalRequest(summary: summary, verb: verb, requestID: requestID), fromAssistant: fromAssistant) else {
             throw HexEngineError(message: "Recording request declined.")
         }
     }

@@ -183,6 +183,13 @@ final class ActionsMCPTests {
         #expect(try await !approver.approve(ApprovalRequest(summary: "Run the Shortcut “Wipe”", verb: "Run")))
         #expect(seen.withLock { $0.map(\.summary) } == ["Send “hi” to Ana", "Run the Shortcut “Wipe”"])
 
+        let waiting = try ApprovalListener(path: path + "w") { _ in throw ToolError("The user hasn't answered yet.") }
+        defer { waiting.stop() }
+        let unanswered = try await call(
+            ActionsMCP(version: "1", approver: SocketApprover(path: path + "w"), store: store), "run_shortcut", ["name": "Morning"])
+        #expect(unanswered["isError"] == true)
+        #expect(unanswered["content"]?.arrayValue?.first?["text"]?.stringValue?.contains("hasn't answered yet") == true)
+
         let asked = Mutex<[UserQuestion]>([])
         let questions = try ApprovalListener(path: path + "q", ask: { question in
             asked.withLock { $0.append(question) }
