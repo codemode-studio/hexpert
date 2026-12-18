@@ -4,7 +4,7 @@ import HexpertCore
 
 enum MacApps {
     /// Lists currently running user/background apps plus installed apps so the local router can resolve names accurately.
-    static func list() -> [DecisionApp] {
+    static func list(reusing cached: [DecisionApp]? = nil) -> [DecisionApp] {
         let selfID = Bundle.main.bundleIdentifier
         var seen: Set<String> = []
         var result: [DecisionApp] = []
@@ -27,6 +27,7 @@ enum MacApps {
             ))
         }
 
+        if let cached, result.elementsEqual(cached.prefix(while: { $0.running })) { return cached }
         let roots = [
             URL(fileURLWithPath: "/Applications"),
             URL(fileURLWithPath: "/System/Applications"),
@@ -106,9 +107,6 @@ enum MacApps {
         let match = apps.first(where: { $0.id.caseInsensitiveCompare(trimmed) == .orderedSame })
             ?? apps.first(where: { $0.name.caseInsensitiveCompare(trimmed) == .orderedSame })
             ?? apps.first(where: { normalize($0.name) == normalized })
-            ?? apps.filter { normalize($0.name).contains(normalized) || normalized.contains(normalize($0.name)) }
-                .sorted { ($0.running ? 0 : 1, $0.name.count) < ($1.running ? 0 : 1, $1.name.count) }
-                .first
         guard let match else {
             throw HexEngineError(message: "Couldn’t find an app named “\(trimmed)” on this Mac.")
         }

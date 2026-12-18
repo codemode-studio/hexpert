@@ -7,8 +7,9 @@ struct WindowSnapshot {
     let query: String?
     private let tree: String
     private let elements: [JSONValue]
+    private let observations: [JSONValue]
     private let revision: JSONValue?
-    private let truncated: Bool
+    let truncated: Bool
 
     init(window: ComputerWindow, query: String?, state: JSONValue?, previous: WindowSnapshot? = nil) throws {
         guard let state, state["pid"] == window.target["pid"], state["window_id"] == window.target["window_id"],
@@ -36,11 +37,27 @@ struct WindowSnapshot {
         } else {
             self.elements = rawElements
         }
+        observations = state["observations"]?.arrayValue ?? []
         revision = state["ui_tree_revision"]
         truncated = state["truncated"] == true || tree.count > self.tree.count
     }
 
     var diffTree: String { tree }
+
+    func hasOutput(_ expected: String, named label: String?, field: JSONValue?) -> Bool {
+        let roles = ["AXStaticText", "AXTextArea", "AXTextField", "AXComboBox"]
+        return (elements + observations).contains { item in
+            guard let role = item["role"]?.stringValue, roles.contains(role),
+                item["secure"] != true, item["subrole"] != "AXSecureTextField",
+                let value = item["value"]?.stringValue else { return false }
+            if let field {
+                guard item["role"] == field["role"], item["element_index"] == field["element_index"],
+                    item["automation_id"] == field["automation_id"] else { return false }
+            }
+            if let label, Self.displayLabel(of: item)?.caseInsensitiveCompare(label) != .orderedSame { return false }
+            return value.trimmingCharacters(in: .whitespacesAndNewlines) == expected
+        }
+    }
 
     var hasTextArea: Bool {
         elements.contains { $0["role"]?.stringValue == "AXTextArea" && $0["enabled"] != false }
@@ -178,6 +195,64 @@ struct WindowSnapshot {
                 let label = Self.displayLabel(of: element), !label.isEmpty, label.count <= 120
             else { return nil }
             return DecisionControl(index: index, label: label, role: role)
+        }
+    }
+
+    func containsElement(at index: Int) -> Bool {
+        elements.contains { $0["element_index"] == .number(Double(index)) }
+    }
+
+    private struct Output: Hashable {
+        let role: String
+        let name: String
+    }
+
+    private func outputs(in parent: JSONValue) -> [Output: [String]] {
+        let displays = Set(elements.compactMap { element -> JSONValue? in
+            guard element["role"] == "AXScrollArea", element["parent_index"] == parent,
+                element["secure"] != true else { return nil }
+            return element["element_index"]
+        })
+        var values: [Output: [String]] = [:]
+        for item in elements + observations {
+            guard let role = item["role"]?.stringValue, let container = item["parent_index"],
+                item["secure"] != true, item["subrole"] != "AXSecureTextField",
+                let value = item["value"]?.stringValue,
+                let name = Self.displayLabel(of: item) ?? item["automation_id"]?.stringValue,
+                !name.isEmpty, name != value else { continue }
+            switch role {
+            case "AXStaticText" where displays.contains(container): break
+            case "AXTextField", "AXTextArea", "AXComboBox":
+                guard container == parent || displays.contains(container) else { continue }
+            default: continue
+            }
+            values[Output(role: role, name: name), default: []].append(value)
+        }
+        return values
+    }
+
+    func changedControl(_ original: JSONValue, since before: WindowSnapshot) -> Bool {
+        guard window == before.window, !elements.isEmpty else { return false }
+        if query == before.query, !truncated, !before.truncated {
+            let surfaces = ["AXSheet", "AXDialog", "AXDrawer", "AXPopover", "AXTextArea", "AXWebArea"]
+            for role in surfaces {
+                let count = elements.count { $0["role"]?.stringValue == role }
+                if count > before.elements.count(where: { $0["role"]?.stringValue == role }) { return true }
+            }
+        }
+        let matches = elements.filter { $0["role"] == original["role"] && Self.displayLabel(of: $0) == Self.displayLabel(of: original) }
+        if matches.isEmpty { return !truncated }
+        guard matches.count == 1, let current = matches.first else { return false }
+        if ["enabled", "selected", "expanded", "value", "checked"].contains(where: { current[$0] != original[$0] }) {
+            return true
+        }
+        guard query == nil, before.query == nil, !truncated, !before.truncated,
+            case .number(let index) = original["parent_index"], current["parent_index"] == .number(index)
+        else { return false }
+        let prior = before.outputs(in: .number(index))
+        return outputs(in: .number(index)).contains { key, values in
+            guard values.count == 1, let earlier = prior[key], earlier.count == 1 else { return false }
+            return values != earlier
         }
     }
 

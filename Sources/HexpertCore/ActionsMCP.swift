@@ -53,7 +53,7 @@ public struct ActionsMCP: MCPStdioServer {
         return Tool.enabled(in: config).map(\.definition)
     }
 
-    private func requireEnabled(_ integration: MacIntegration) throws {
+    func requireEnabled(_ integration: MacIntegration) throws {
         guard try store.load().macIntegrations[integration] == true else {
             throw ToolError("\(integration.name) is off in Settings › Mac Integrations.")
         }
@@ -227,7 +227,7 @@ public struct ActionsMCP: MCPStdioServer {
             let text = try Self.text(arguments, "text")
             let url = try Self.draftMessageURL(to: to, text: text)
             _ = try await Self.run("/usr/bin/open", [url.absoluteString])
-            return .string("Opened an unsent draft in Messages to \(to) for the user to review and send.")
+            return "Opened an unsent draft in Messages."
         case .sendMessage:
             let to = try Self.text(arguments, "to")
             let text = arguments["text"]?.stringValue ?? ""
@@ -237,6 +237,9 @@ public struct ActionsMCP: MCPStdioServer {
                 .compactMap { $0 }.joined(separator: " and ")
             try await ask(tool, ApprovalRequest(summary: "Send \(what) to \(to)", verb: "Send", requestID: requestID))
             try await ensureAutomationAccess(for: .messages, requestID: requestID)
+            try Task.checkCancellation()
+            try requireEnabled(.messages)
+            try await AssistantMCP.checkRequest?()
             _ = try await Self.run("/usr/bin/osascript", ["-e", Self.sendMessage, to, text] + attachments)
             return "Sent."
         case .listShortcuts:
@@ -454,6 +457,7 @@ public struct ActionsMCP: MCPStdioServer {
         process.standardOutput = output
         process.standardError = errors
         process.standardInput = FileHandle.nullDevice
+        try Task.checkCancellation()
         try process.run()
         let data = output.fileHandleForReading.readDataToEndOfFile()
         let message = String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)

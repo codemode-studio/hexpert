@@ -118,6 +118,7 @@ public struct OverlayConfig: Codable, Sendable, Equatable {
     public var followHexMeetings: Bool
     public var searchMeetings: Bool
     public var autoSuggest: Bool
+    public var privateMode: Bool
     public var hideFromSharing: Bool
     public var allSpaces: Bool
     public var position: OverlayPosition
@@ -163,9 +164,10 @@ public struct OverlayConfig: Codable, Sendable, Equatable {
             followHexMeetings: false,
             searchMeetings: true,
             autoSuggest: true,
+            privateMode: false,
             hideFromSharing: true,
             allSpaces: true,
-            position: .topRight,
+            position: .topCenter,
             hexPath: "/Applications/Hex.app/Contents/MacOS/hex",
             agents: [.claude, .codex],
             assistant: nil,
@@ -231,6 +233,7 @@ extension OverlayConfig {
         followHexMeetings = try value(.followHexMeetings, container.contains(.hexPath))
         searchMeetings = try value(.searchMeetings, defaults.searchMeetings)
         autoSuggest = try value(.autoSuggest, defaults.autoSuggest)
+        privateMode = try value(.privateMode, defaults.privateMode)
         hideFromSharing = try value(.hideFromSharing, defaults.hideFromSharing)
         allSpaces = try value(.allSpaces, defaults.allSpaces)
         position = try value(.position, defaults.position)

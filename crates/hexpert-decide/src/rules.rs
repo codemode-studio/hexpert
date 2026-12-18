@@ -26,6 +26,33 @@ pub fn decide(req: &DecideRequest) -> Option<Action> {
         return None;
     }
 
+    if norm.starts_with("click ") && has_phrase(&norm, "no wait") {
+        let (previous, correction) = norm.split_once(" no wait")?;
+        let correction = correction.trim();
+        let correction = correction.strip_suffix(" instead").unwrap_or(correction);
+        if req.computer_use_allowed
+            && extract_click_control(previous).is_some()
+            && correction.starts_with("click ")
+            && !has_phrase(correction, "no wait")
+            && !is_general_negation(correction)
+            && !is_explicit_cancel_or_prohibition(correction)
+        {
+            if let Some(target) = extract_click_control(correction) {
+                return Some(Action::ClickControl { target });
+            }
+        }
+        return Some(Action::Ignore);
+    }
+
+    if !is_explicit_cancel_or_prohibition(&norm) {
+        if let Some(action) = crate::integrations::direct(req) {
+            return Some(action);
+        }
+        if crate::integrations::lookup_candidate(req).is_some() {
+            return None;
+        }
+    }
+
     // Direct commands always run first so "stop open code" resolves to QuitApp(OpenCode), not interrupt + "open code".
     if let Some(action) = decide_command(req, raw, &norm) {
         return Some(action);
@@ -56,6 +83,10 @@ pub fn decide(req: &DecideRequest) -> Option<Action> {
 fn decide_command(req: &DecideRequest, raw: &str, norm: &str) -> Option<Action> {
     // Hard safety guards: negations, cancellations, past tense reports, and how/what/why questions.
     if is_explicit_cancel_or_prohibition(norm) || is_informational_question(norm) || is_general_negation(norm) {
+        return None;
+    }
+
+    if requires_message_tool(norm) || opens_new_document(norm) {
         return None;
     }
 
@@ -157,7 +188,21 @@ fn has_phrase(haystack: &str, phrase: &str) -> bool {
 /// informational question that must never trigger a local action (even in Tier 1 `d1-2B`).
 pub fn blocks_local_action(raw: &str) -> bool {
     let norm = normalize(raw);
-    !norm.is_empty() && blocks_normalized(&norm)
+    !norm.is_empty() && (requires_message_tool(&norm) || opens_new_document(&norm) || blocks_normalized(&norm))
+}
+
+fn opens_new_document(norm: &str) -> bool {
+    let Some(rest) = strip_leading_polite(norm).strip_prefix("open ") else { return false };
+    let mut words = rest.strip_prefix("a ").unwrap_or(rest).split_whitespace();
+    matches!(words.next(), Some("blank" | "fresh" | "new" | "empty"))
+        && matches!(words.next(), Some("page" | "document" | "file" | "note"))
+}
+
+fn requires_message_tool(norm: &str) -> bool {
+    (has_phrase(norm, "draft") && (has_phrase(norm, "message") || has_phrase(norm, "text")))
+        || has_phrase(norm, "rascunho de mensagem")
+        || ((has_phrase(norm, "messages") || has_phrase(norm, "imessage"))
+            && (has_phrase(norm, "send") || has_phrase(norm, "message")))
 }
 
 fn blocks_normalized(norm: &str) -> bool {
@@ -166,7 +211,7 @@ fn blocks_normalized(norm: &str) -> bool {
         || is_compound_or_compose_request(norm)
 }
 
-fn is_compound_or_compose_request(norm: &str) -> bool {
+pub(crate) fn is_compound_or_compose_request(norm: &str) -> bool {
     const PHRASES: &[&str] = &[
         "and then",
         "and send",
@@ -202,6 +247,12 @@ fn is_explicit_cancel_or_prohibition(norm: &str) -> bool {
         "cancel that",
         "leave it alone",
         "changed my mind",
+        "don t send",
+        "do not send",
+        "don t run",
+        "do not run",
+        "nao envie",
+        "nao execute",
         "don t open",
         "dont open",
         "do not open",
@@ -621,7 +672,7 @@ fn has_assistant_intent(norm: &str, words: &[&str], apps: &[AppInfo]) -> bool {
     false
 }
 
-fn strip_leading_polite(mut s: &str) -> &str {
+pub(crate) fn strip_leading_polite(mut s: &str) -> &str {
     const LEADING: &[&str] = &[
         "hey hexpert ",
         "hexpert ",
@@ -1629,6 +1680,11 @@ fn extract_open_in_app(norm: &str, apps: &[AppInfo]) -> Option<(AppInfo, String)
     if looks_write_or_complex(s) {
         return None;
     }
+    if s.starts_with("show ") && !s.split_whitespace().any(|word| {
+        matches!(word, "thread" | "tab" | "channel" | "button" | "section" | "page" | "window")
+    }) {
+        return None;
+    }
 
     const NAV_PREFIXES: &[&str] = &[
         "open ",
@@ -1722,11 +1778,7 @@ fn extract_open_in_app(norm: &str, apps: &[AppInfo]) -> Option<(AppInfo, String)
     None
 }
 
-fn extract_click_control(norm: &str) -> Option<String> {
-    let s = strip_leading_polite(norm);
-    if looks_write_or_complex(s) {
-        return None;
-    }
+fn click_target(s: &str) -> Option<&str> {
     const CLICK_PREFIXES: &[&str] = &[
         "click on ",
         "click ",
@@ -1741,7 +1793,25 @@ fn extract_click_control(norm: &str) -> Option<String> {
         "seleciona ",
         "selecionar ",
     ];
-    let rest = CLICK_PREFIXES.iter().find_map(|p| s.strip_prefix(p))?.trim();
+    CLICK_PREFIXES.iter().find_map(|p| s.strip_prefix(p))
+}
+
+pub fn requests_control(text: &str) -> bool {
+    let norm = normalize(text);
+    let s = strip_leading_polite(&norm);
+    let target = click_target(s)
+        .or_else(|| s.strip_prefix("hit "))
+        .or_else(|| s.strip_prefix("push "))
+        .or_else(|| s.strip_prefix("toggle "));
+    !looks_compound(s) && target.is_some_and(|t| !is_generic_noun(t) && !t.is_empty())
+}
+
+fn extract_click_control(norm: &str) -> Option<String> {
+    let s = strip_leading_polite(norm);
+    if looks_write_or_complex(s) {
+        return None;
+    }
+    let rest = click_target(s)?.trim();
     let target = clean_target_query(rest);
     if target.is_empty() || is_generic_noun(&target) || target.split_whitespace().count() > 6 {
         return None;

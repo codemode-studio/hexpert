@@ -17,12 +17,21 @@ package enum LocalTaskOutcome: Sendable, Equatable {
 /// Runs a local Computer Use navigation click directly via `cua-driver` + `hexpert-decide`,
 /// preserving allowed-app boundaries, password exclusion, and per-click user approval without calling a cloud provider.
 @MainActor package enum LocalComputerAction {
+    package typealias Picker = @MainActor (String, [DecisionControl]) async -> ControlPickResult
+
+    package struct ClickFailure: LocalizedError {
+        package let errorDescription: String?
+    }
+
     package static func click(
         window: ComputerWindow,
         query: String,
         settings: ComputerUseSettings,
         hideFromSharing: Bool,
         executable: URL,
+        preparation: ClickPreparation? = nil,
+        changes: WindowChanges? = nil,
+        quickPick: Picker? = nil,
         pick: (String, [DecisionControl]) async -> ControlPickResult,
         windows: () async throws -> [ComputerWindow],
         approve: (ApprovalRequest) async -> Bool,
@@ -30,7 +39,8 @@ package enum LocalTaskOutcome: Sendable, Equatable {
     ) async throws -> LocalClickOutcome {
         try await click(
             window: window, query: query, settings: settings, hideFromSharing: hideFromSharing,
-            driver: CuaDriver(executable: executable), pick: pick, windows: windows, approve: approve, inputActive: inputActive)
+            driver: CuaDriver(executable: executable), preparation: preparation, changes: changes,
+            quickPick: quickPick, pick: pick, windows: windows, approve: approve, inputActive: inputActive)
     }
 
     static func click(
@@ -38,57 +48,129 @@ package enum LocalTaskOutcome: Sendable, Equatable {
         query: String,
         settings: ComputerUseSettings,
         hideFromSharing: Bool,
-        driver: any WindowDriver,
+        driver cold: any WindowDriver,
+        preparation: ClickPreparation? = nil,
+        changes: WindowChanges? = nil,
+        quickPick: Picker? = nil,
         pick: (String, [DecisionControl]) async -> ControlPickResult,
         windows: () async throws -> [ComputerWindow],
         approve: (ApprovalRequest) async -> Bool,
         inputActive: (Bool) -> Void = { _ in }
     ) async throws -> LocalClickOutcome {
         guard settings.allows(window.bundleID), settings.allowInteraction else { return .notAllowed }
-
         let autonomous = settings.autonomy == .autonomous
         let showCursor = settings.showCursor && !hideFromSharing
-        defer { driver.stop() }
-        try await driver.start(window: window, inputs: autonomous ? ["click"] : [], showCursor: autonomous && showCursor)
-        guard try await windows().contains(window) else { return .noMatch }
-
-        // Natural sentences from the decision model won't match cua-driver's literal query filter, so read the full tree directly.
-        var usedQuery: String? = query.split(whereSeparator: \.isWhitespace).count <= 2 ? query : nil
-        var snapshot = try await read(driver: driver, window: window, query: usedQuery)
-        var controls = snapshot.clickableControls()
-        if controls.isEmpty, usedQuery != nil {
-            // ASR spacing/typos (like "on block" vs "Unblock") can miss cua-driver's literal filter; fall back to full tree.
-            usedQuery = nil
-            snapshot = try await read(driver: driver, window: window, query: nil)
-            controls = snapshot.clickableControls()
-        }
-        guard !controls.isEmpty else { return .noMatch }
-
-        let chosen = await pick(query, controls)
-        guard let index = chosen.index else { return .noMatch }
-
-        let action = try snapshot.action(.click, arguments: ["element": .number(Double(index))])
-        let label = WindowSnapshot.displayLabel(of: action.element) ?? chosen.label ?? query
-
-        let input: [String: JSONValue]
-        if autonomous {
-            guard try await windows().contains(window) else { return .noMatch }
-            input = try action.input(in: snapshot)
-        } else {
-            driver.stop()
-            guard try await windows().contains(window) else { return .noMatch }
-            guard await approve(action.approval) else { return .declined }
-            guard try await windows().contains(window) else { return .noMatch }
-            try await driver.start(window: window, input: action.tool, showCursor: showCursor)
-            guard try await windows().contains(window) else { return .noMatch }
-            let fresh = try await read(driver: driver, window: window, query: usedQuery)
-            input = try action.input(in: fresh)
-        }
-
-        inputActive(true)
+        if autonomous { inputActive(true) }
         defer { inputActive(false) }
-        _ = try await driver.call(action.tool, arguments: input)
-        return .clicked(label: label, windowName: window.displayName, source: chosen.source)
+        let warm = await preparation?.take(for: window, settings: settings, hideFromSharing: hideFromSharing)
+        let driver = warm ?? cold
+        defer { driver.stop() }
+        try Task.checkCancellation()
+        if warm == nil {
+            try await driver.start(window: window, inputs: autonomous ? ["click"] : [], showCursor: autonomous && showCursor)
+        }
+        return try await performClick(
+            window: window, query: query, driver: driver, autonomous: autonomous, showCursor: showCursor,
+            changes: changes, quickPick: quickPick, pick: pick, windows: windows, approve: approve, inputActive: inputActive)
+    }
+
+    private static func performClick(
+        window: ComputerWindow, query: String, driver: any WindowDriver, autonomous: Bool, showCursor: Bool,
+        changes: WindowChanges?, coldLaunch: Bool = false, foreground: Bool = false,
+        quickPick: Picker?, pick: (String, [DecisionControl]) async -> ControlPickResult,
+        windows: () async throws -> [ComputerWindow],
+        approve: (ApprovalRequest) async -> Bool,
+        inputActive: (Bool) -> Void
+    ) async throws -> LocalClickOutcome {
+        func validate() async throws {
+            try Task.checkCancellation()
+            guard try await windows().first == window else {
+                throw ClickFailure(errorDescription: "The active window changed. Nothing was clicked.")
+            }
+            try Task.checkCancellation()
+        }
+
+        try await validate()
+        var filter: String? = query.split(whereSeparator: \.isWhitespace).count <= 2 ? query : nil
+        var previous: [DecisionControl] = []
+        let delays = coldLaunch ? [80, 120, 180, 220, 240, 300, 360] : [60, 100, 140, 180]
+        let deadline = ContinuousClock.now + .milliseconds(delays.reduce(0, +))
+        var snapshot: WindowSnapshot
+        var chosen = ControlPickResult.none
+        var attempt = 0
+        while true {
+            let revision = changes?.revision
+            snapshot = try await read(driver: driver, window: window, query: filter)
+            var controls = snapshot.clickableControls()
+            if controls.isEmpty, filter != nil {
+                filter = nil
+                snapshot = try await read(driver: driver, window: window, query: nil)
+                controls = snapshot.clickableControls()
+            }
+            try Task.checkCancellation()
+            if !controls.isEmpty, controls != previous {
+                if let quickPick {
+                    chosen = await quickPick(query, controls)
+                } else {
+                    chosen = await pick(query, controls)
+                }
+                try Task.checkCancellation()
+                if let index = chosen.index, controls.contains(where: { $0.index == index }) { break }
+            }
+            previous = controls
+            guard let changes, let revision, attempt < delays.count, ContinuousClock.now < deadline else {
+                if quickPick != nil, !controls.isEmpty {
+                    chosen = await pick(query, controls)
+                    try Task.checkCancellation()
+                    if let index = chosen.index, controls.contains(where: { $0.index == index }) { break }
+                }
+                return .noMatch
+            }
+            try await changes.wait(after: revision, timeout: .milliseconds(delays[attempt]))
+            attempt += 1
+            try await validate()
+        }
+        guard let index = chosen.index else { return .noMatch }
+        let action = try snapshot.action(.click, arguments: ["element": .number(Double(index))], autonomous: foreground && autonomous)
+        let label = WindowSnapshot.displayLabel(of: action.element) ?? chosen.label ?? query
+        if !autonomous {
+            driver.stop()
+            try await validate()
+            guard await approve(action.approval) else { return .declined }
+            try await validate()
+            try await driver.start(window: window, input: action.tool, showCursor: showCursor)
+            inputActive(true)
+        }
+        var fresh = try await read(driver: driver, window: window, query: nil)
+        if let filter, fresh.truncated, !fresh.containsElement(at: index) {
+            fresh = try await read(driver: driver, window: window, query: filter)
+        }
+        guard let input = try? action.input(in: fresh) else {
+            throw ClickFailure(errorDescription: "The control changed. Nothing was clicked.")
+        }
+        try await validate()
+        do {
+            var revision = changes?.revision
+            let result = try await driver.call(action.tool, arguments: input)
+            for delay in [0, 60, 120, 180] {
+                try Task.checkCancellation()
+                if delay > 0 {
+                    guard let changes, let revision else { break }
+                    try await changes.wait(after: revision, timeout: .milliseconds(delay))
+                }
+                revision = changes?.revision
+                let after = try await read(driver: driver, window: window, query: nil)
+                try Task.checkCancellation()
+                if after.changedControl(action.element, since: fresh) || result["structuredContent"]?["effect"] == "confirmed" {
+                    return .clicked(label: label, windowName: window.displayName, source: chosen.source)
+                }
+            }
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            throw ClickFailure(errorDescription: "Couldn’t confirm the click. \(error.localizedDescription)")
+        }
+        throw ClickFailure(errorDescription: "Couldn’t confirm the click on “\(label)”. Check the window before trying again.")
     }
 
     package static func scroll(
@@ -280,6 +362,9 @@ package enum LocalTaskOutcome: Sendable, Equatable {
         settings: ComputerUseSettings,
         hideFromSharing: Bool,
         executable: URL,
+        observe: (ComputerWindow) -> WindowChanges? = { _ in nil },
+        quickPick: Picker? = nil,
+        focusedWindows: (@MainActor (ComputerWindow) async -> [ComputerWindow])? = nil,
         openApp: (String) async throws -> ComputerWindow?,
         pick: (String, [DecisionControl]) async -> ControlPickResult,
         windows: (String) async throws -> [ComputerWindow],
@@ -289,7 +374,7 @@ package enum LocalTaskOutcome: Sendable, Equatable {
     ) async throws -> LocalTaskOutcome {
         try await runTask(
             steps: steps, initialWindow: initialWindow, settings: settings, hideFromSharing: hideFromSharing,
-            driver: CuaDriver(executable: executable), openApp: openApp, pick: pick, windows: windows,
+            driver: CuaDriver(executable: executable), observe: observe, quickPick: quickPick, focusedWindows: focusedWindows, openApp: openApp, pick: pick, windows: windows,
             approve: approve, dismissDialogs: dismissDialogs, inputActive: inputActive)
     }
 
@@ -299,6 +384,9 @@ package enum LocalTaskOutcome: Sendable, Equatable {
         settings: ComputerUseSettings,
         hideFromSharing: Bool,
         driver: any WindowDriver,
+        observe: (ComputerWindow) -> WindowChanges? = { _ in nil },
+        quickPick: Picker? = nil,
+        focusedWindows: (@MainActor (ComputerWindow) async -> [ComputerWindow])? = nil,
         openApp: (String) async throws -> ComputerWindow?,
         pick: (String, [DecisionControl]) async -> ControlPickResult,
         windows: (String) async throws -> [ComputerWindow],
@@ -350,7 +438,7 @@ package enum LocalTaskOutcome: Sendable, Equatable {
             return window
         }
 
-        for (index, step) in steps.enumerated() {
+        for step in steps {
             try Task.checkCancellation()
             switch step {
             case .openApp(let id, let name):
@@ -436,53 +524,25 @@ package enum LocalTaskOutcome: Sendable, Equatable {
                 justOpened = false
                 guard let window = currentWindow else { return .partial(window: nil, completedSteps: completed) }
                 guard settings.allows(window.bundleID) else { return .notAllowed }
+                if autonomous { inputActive(true) }
+                defer { inputActive(false) }
                 try await bindDriver(to: window)
-                var usedQuery: String? = target.split(whereSeparator: \.isWhitespace).count <= 2 ? target : nil
-                var snapshot = try await read(driver: driver, window: window, query: usedQuery)
-                var controls = snapshot.clickableControls()
-                if controls.isEmpty, usedQuery != nil {
-                    usedQuery = nil
-                    snapshot = try await read(driver: driver, window: window, query: nil)
-                    controls = snapshot.clickableControls()
-                }
-                var chosen: ControlPickResult = controls.isEmpty ? .none : await pick(target, controls)
-                // Cold-launched Electron apps expose an empty frame briefly before Chromium mounts the DOM tree.
-                if chosen.index == nil, waitForHydration, window.isElectron {
-                    for _ in 0..<6 {
-                        try Task.checkCancellation()
-                        try await Task.sleep(for: .milliseconds(250))
-                        usedQuery = nil
-                        snapshot = try await read(driver: driver, window: window, query: nil)
-                        controls = snapshot.clickableControls()
-                        if !controls.isEmpty {
-                            chosen = await pick(target, controls)
-                            if chosen.index != nil { break }
-                        }
-                    }
-                }
-                guard let elemIndex = chosen.index else { return .partial(window: currentWindow, completedSteps: completed) }
-                let action = try snapshot.action(.click, arguments: ["element": .number(Double(elemIndex))], autonomous: autonomous)
-                let clickedLabel = WindowSnapshot.displayLabel(of: action.element) ?? chosen.label ?? target
-                let clickInput: [String: JSONValue]
-                if autonomous {
-                    clickInput = try action.input(in: snapshot)
-                } else {
-                    driver.stop()
-                    boundWindow = nil
-                    guard await approve(action.approval) else { return .declined }
-                    try await driver.start(window: window, inputs: allTools, showCursor: showCursor)
-                    boundWindow = window
-                    let fresh = try await read(driver: driver, window: window, query: usedQuery)
-                    clickInput = try action.input(in: fresh)
-                }
-                inputActive(true)
-                _ = try await driver.call(action.tool, arguments: clickInput)
-                inputActive(false)
-                if index + 1 < steps.count {
-                    try await Task.sleep(for: .milliseconds(220))
+                try Task.checkCancellation()
+                let outcome = try await performClick(
+                    window: window, query: target, driver: driver, autonomous: autonomous, showCursor: showCursor,
+                    changes: observe(window), coldLaunch: waitForHydration && window.isElectron, foreground: true,
+                    quickPick: quickPick, pick: pick, windows: {
+                        if let focusedWindows { return await focusedWindows(window) }
+                        return try await windows(window.bundleID)
+                    }, approve: approve, inputActive: inputActive)
+                if !autonomous { boundWindow = nil }
+                switch outcome {
+                case .declined: return .declined
+                case .notAllowed: return .notAllowed
+                case .noMatch: return .partial(window: currentWindow, completedSteps: completed)
+                case .clicked(let label, _, _): completed.append("Clicked “\(label)”")
                 }
                 currentWindow = try await refreshFrontWindow(for: window, waitForChange: false)
-                completed.append("Clicked “\(clickedLabel)”")
 
             case .typeText(let target, let text, let submit):
                 guard let window = currentWindow else { return .partial(window: nil, completedSteps: completed) }

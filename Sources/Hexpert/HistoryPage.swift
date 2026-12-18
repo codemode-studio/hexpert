@@ -17,7 +17,7 @@ struct HistoryPage: View {
                             MeetingPage(meeting: meeting, coordinator: coordinator)
                         } label: {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(meeting.title)
+                                Text(coordinator.config.display(meeting.title))
                                 Text(summary(meeting)).font(.caption).foregroundStyle(.secondary)
                             }
                         }
@@ -62,11 +62,11 @@ private struct MeetingPage: View {
                         }
                     }
                     if let issue = recording.issue {
-                        Label(issue, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                        Label(coordinator.config.display(issue), systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
                     }
                     if !transcript.isEmpty {
                         DisclosureGroup("Transcript", isExpanded: $expanded) {
-                            Text(transcript).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                            Text(coordinator.config.display(transcript)).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
                         }
                     }
                 }
@@ -80,7 +80,9 @@ private struct MeetingPage: View {
                         Text("Nothing to suggest").foregroundStyle(.secondary)
                     }
                     ForEach(Array(attempts.enumerated()), id: \.offset) { _, attempt in
-                        AttemptRow(attempt: attempt, name: coordinator.config.agents.first { $0.id == attempt.agent }?.name ?? attempt.agent)
+                        AttemptRow(
+                            attempt: attempt, privateMode: coordinator.config.privateMode,
+                            name: coordinator.config.agents.first { $0.id == attempt.agent }?.name ?? attempt.agent)
                     }
                 } header: {
                     header(entry)
@@ -88,7 +90,7 @@ private struct MeetingPage: View {
             }
         }
         .formStyle(.grouped)
-        .navigationTitle(meeting.title)
+        .navigationTitle(coordinator.config.display(meeting.title))
         .task(id: coordinator.meeting?.id) {
             guard let id = UUID(uuidString: meeting.id), let saved = try? MeetingArchive.standard.recording(id) else { return }
             recording = saved
@@ -100,8 +102,9 @@ private struct MeetingPage: View {
 
     private func header(_ entry: MeetingHistory.Entry) -> some View {
         let (title, detail) = entry.request.heading
+        let visible = coordinator.config.privateMode ? nil : detail
         return HStack(alignment: .firstTextBaseline) {
-            Text("\(Text(title).fontWeight(.semibold))\(detail.map { " · \($0)" } ?? "")")
+            Text("\(Text(title).fontWeight(.semibold))\(visible.map { " · \($0)" } ?? "")")
                 .frame(maxWidth: .infinity, alignment: .leading)
             Text(entry.at.formatted(date: .omitted, time: .shortened)).foregroundStyle(.secondary).monospacedDigit()
         }
@@ -110,6 +113,7 @@ private struct MeetingPage: View {
 
 private struct AttemptRow: View {
     let attempt: HistoryEvent.Attempt
+    let privateMode: Bool
     let name: String
 
     var body: some View {
@@ -132,7 +136,13 @@ private struct AttemptRow: View {
 
     @ViewBuilder private var content: some View {
         let suggestion = Suggestion(attempt.text)
-        if attempt.outcome == .failed {
+        if privateMode {
+            if attempt.outcome == .failed {
+                Text(PrivateText(attempt.error ?? "Failed").masked).foregroundStyle(.red)
+            } else if attempt.outcome != .stopped {
+                MaskedText(text: attempt.text)
+            }
+        } else if attempt.outcome == .failed {
             Text(attempt.error ?? "Failed").foregroundStyle(.red)
         } else if !suggestion.say.isEmpty {
             MarkdownText(markdown: suggestion.say)

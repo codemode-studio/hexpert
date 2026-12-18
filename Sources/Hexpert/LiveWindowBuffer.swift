@@ -1,166 +1,182 @@
 import AppKit
-import CoreGraphics
-import CoreImage
-import CoreMedia
 import HexpertCore
 import ScreenCaptureKit
 import Synchronization
 
-/// On-device ScreenCaptureKit frame buffer for the single active allowed window during a Computer Use turn.
-/// Frames stay in local RAM (never written to disk, never captured for protected apps, 0 CPU when idle).
 @MainActor final class LiveWindowBuffer {
-    nonisolated private static let maxDimension: CGFloat = 1024
-    private static let maxFrameAge: TimeInterval = 1.5
-
-    private var trackedID: CGWindowID?
+    private var target: ComputerWindow?
+    private var changes = WindowChanges()
+    private var observer: WindowObserver?
     private var stream: SCStream?
     private var receiver: StreamReceiver?
-    private var startTask: Task<Void, Never>?
-    private let latest = FrameStore()
+    private var startup: Task<Void, Never>?
+    private var captureTask: Task<Void, Never>?
+    private var idle: Task<Void, Never>?
+    private var captureID = UUID()
 
-    func track(_ window: ComputerWindow?) {
-        guard let window else {
+    @discardableResult func track(_ window: ComputerWindow?, settings: ComputerUseSettings) -> WindowChanges? {
+        guard let window, settings.allows(window.bundleID), settings.allowInteraction else {
             stop()
-            return
+            return nil
         }
-        guard CGPreflightScreenCaptureAccess(), ComputerUseSettings.canAdd(window.bundleID) else {
-            stop()
-            return
-        }
-        let targetID = CGWindowID(window.id)
-        if trackedID == targetID, stream != nil || startTask != nil { return }
+        if window == target { return changes }
         stop()
-        trackedID = targetID
-        let store = latest
-        startTask = Task { [weak self] in
-            let started = await Self.startStream(for: targetID, store: store)
-            guard let self, !Task.isCancelled, self.trackedID == targetID else {
-                if let stream = started?.stream { try? await stream.stopCapture() }
-                return
+        target = window
+        let signal = WindowChanges()
+        changes = signal
+        signal.onWait = { [weak self, weak signal] in
+            guard let self, let signal, self.changes === signal else { return }
+            if self.startup == nil {
+                self.startup = Task { [weak self] in
+                    let watcher = await WindowObserver.make(window, changes: signal)
+                    guard !Task.isCancelled, let self, self.changes === signal else { return }
+                    self.observer = watcher
+                    watcher?.start()
+                }
             }
-            self.stream = started?.stream
-            self.receiver = started?.receiver
-            self.startTask = nil
+            guard settings.autonomy == .autonomous else { return }
+            if self.captureTask == nil { self.beginCapture(window, signal: signal) }
+            self.idle?.cancel()
+            self.idle = Task { [weak self] in
+                do { try await Task.sleep(for: .milliseconds(600)) } catch { return }
+                self?.stopCapture()
+            }
         }
+        return signal
+    }
+
+    private func beginCapture(_ window: ComputerWindow, signal: WindowChanges) {
+        let id = captureID
+        captureTask = Task { [weak self] in
+            defer {
+                if let self, self.captureID == id, self.stream == nil { self.captureTask = nil }
+            }
+            guard !Task.isCancelled, CGPreflightScreenCaptureAccess(), !(await ComputerAccess.hasSecureFocus(window.pid)),
+                let self,
+                let candidate = await Self.find(window), !Task.isCancelled, self.changes === signal
+            else { return }
+            let receiver = StreamReceiver { [weak self] stopped in
+                guard let self, self.changes === signal, self.captureID == id else { return }
+                if stopped {
+                    self.stopCapture()
+                    return
+                }
+                signal.signal()
+            }
+            let size = candidate.frame.size
+            let stream = SCStream(filter: SCContentFilter(desktopIndependentWindow: candidate),
+                configuration: Self.config(size), delegate: receiver)
+            do {
+                try stream.addStreamOutput(receiver, type: .screen,
+                    sampleHandlerQueue: DispatchQueue(label: "dev.donnes.hexpert.window", qos: .utility))
+                try await stream.startCapture()
+                guard !Task.isCancelled, self.changes === signal, self.captureID == id else {
+                    try? await stream.stopCapture()
+                    return
+                }
+                self.receiver = receiver
+                self.stream = stream
+            } catch { return }
+        }
+    }
+
+    private func stopCapture() {
+        captureID = UUID()
+        captureTask?.cancel()
+        captureTask = nil
+        idle?.cancel()
+        idle = nil
+        if let stream { Task { try? await stream.stopCapture() } }
+        stream = nil
+        receiver = nil
     }
 
     func stop() {
-        trackedID = nil
-        startTask?.cancel()
-        startTask = nil
-        let active = stream
-        stream = nil
-        receiver = nil
-        latest.clear()
-        if let active {
-            Task { try? await active.stopCapture() }
-        }
+        target = nil
+        changes = WindowChanges()
+        stopCapture()
+        startup?.cancel()
+        startup = nil
+        observer?.stop()
+        observer = nil
     }
 
-    /// Returns a recent buffered JPEG frame in ~0 ms, falling back to a single on-demand window capture when needed.
     func captureJPEG(for window: ComputerWindow) async -> Data? {
-        guard CGPreflightScreenCaptureAccess(), ComputerUseSettings.canAdd(window.bundleID) else { return nil }
-        let targetID = CGWindowID(window.id)
-        if let cached = latest.get(),
-            cached.windowID == targetID,
-            Date.now.timeIntervalSince(cached.capturedAt) <= Self.maxFrameAge
-        {
-            return cached.jpeg
-        }
-        let fresh = await Self.captureSingleFrame(for: targetID)
-        if let fresh {
-            latest.set(windowID: targetID, jpeg: fresh)
-        }
-        return fresh
+        guard target == window, CGPreflightScreenCaptureAccess() else { return nil }
+        let signal = changes
+        let image = await Self.capture(window)
+        guard !Task.isCancelled, changes === signal else { return nil }
+        return image
     }
 
-    @concurrent private static func startStream(
-        for windowID: CGWindowID,
-        store: FrameStore
-    ) async -> (stream: SCStream, receiver: StreamReceiver)? {
-        guard let content = try? await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true),
-            let scWindow = content.windows.first(where: { $0.windowID == windowID })
+    nonisolated private static func find(_ window: ComputerWindow) async -> SCWindow? {
+        let content = try? await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
+        return content?.windows.first {
+            $0.windowID == window.id && $0.owningApplication?.processID == window.pid
+                && $0.owningApplication?.bundleIdentifier == window.bundleID
+        }
+    }
+
+    @concurrent private static func capture(_ window: ComputerWindow) async -> Data? {
+        guard let candidate = await find(window), !Task.isCancelled, !ComputerAccess.secureFocus(window.pid),
+            let image = try? await SCScreenshotManager.captureImage(
+                contentFilter: SCContentFilter(desktopIndependentWindow: candidate),
+                configuration: config(candidate.frame.size, maxDimension: 1024)),
+            !ComputerAccess.secureFocus(window.pid)
         else { return nil }
-        let filter = SCContentFilter(desktopIndependentWindow: scWindow)
-        let config = makeConfig(for: scWindow.frame.size)
-        let receiver = StreamReceiver(windowID: windowID, store: store)
-        let stream = SCStream(filter: filter, configuration: config, delegate: nil)
-        let queue = DispatchQueue(label: "dev.donnes.hexpert.live-window", qos: .utility)
-        do {
-            try stream.addStreamOutput(receiver, type: .screen, sampleHandlerQueue: queue)
-            try await stream.startCapture()
-            return (stream, receiver)
-        } catch {
-            return nil
-        }
+        return NSBitmapImageRep(cgImage: image).representation(using: .jpeg, properties: [.compressionFactor: 0.72])
     }
 
-    @concurrent private static func captureSingleFrame(for windowID: CGWindowID) async -> Data? {
-        guard let content = try? await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true),
-            let scWindow = content.windows.first(where: { $0.windowID == windowID })
-        else { return nil }
-        let filter = SCContentFilter(desktopIndependentWindow: scWindow)
-        let config = makeConfig(for: scWindow.frame.size)
-        guard let cgImage = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config) else {
-            return nil
-        }
-        return encodeJPEG(cgImage)
-    }
-
-    nonisolated private static func makeConfig(for size: CGSize) -> SCStreamConfiguration {
-        let w = max(1, size.width)
-        let h = max(1, size.height)
-        let scale = min(1.0, maxDimension / max(w, h))
+    nonisolated private static func config(_ size: CGSize, maxDimension: CGFloat = 320) -> SCStreamConfiguration {
         let config = SCStreamConfiguration()
-        config.width = max(2, Int((w * scale).rounded()) & ~1)
-        config.height = max(2, Int((h * scale).rounded()) & ~1)
-        config.minimumFrameInterval = CMTime(value: 1, timescale: 2)
-        config.queueDepth = 2
-        config.showsCursor = false
+        let scale = min(1, maxDimension / max(1, size.width, size.height))
+        config.width = max(2, Int(size.width * scale) & ~1)
+        config.height = max(2, Int(size.height * scale) & ~1)
+        config.minimumFrameInterval = CMTime(value: 1, timescale: 12)
         config.pixelFormat = kCVPixelFormatType_32BGRA
+        config.showsCursor = false
+        config.queueDepth = 3
         return config
     }
-
-    nonisolated fileprivate static func encodeJPEG(_ cgImage: CGImage) -> Data? {
-        let rep = NSBitmapImageRep(cgImage: cgImage)
-        return rep.representation(using: .jpeg, properties: [.compressionFactor: 0.72])
-    }
 }
 
-nonisolated private final class FrameStore: Sendable {
-    private let state = Mutex<(windowID: CGWindowID, jpeg: Data, capturedAt: Date)?>(nil)
+nonisolated private final class StreamReceiver: NSObject, SCStreamOutput, SCStreamDelegate, Sendable {
+    private let last = Mutex<Int?>(nil)
+    private let event: @MainActor @Sendable (Bool) -> Void
 
-    func get() -> (windowID: CGWindowID, jpeg: Data, capturedAt: Date)? {
-        state.withLock { $0 }
+    init(_ event: @escaping @MainActor @Sendable (Bool) -> Void) { self.event = event }
+
+    private func changed(_ buffer: CVPixelBuffer) -> Bool {
+        guard CVPixelBufferLockBaseAddress(buffer, .readOnly) == kCVReturnSuccess else { return false }
+        defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddress(buffer) else { return false }
+        let width = CVPixelBufferGetWidth(buffer) * 4
+        let height = CVPixelBufferGetHeight(buffer)
+        let stride = CVPixelBufferGetBytesPerRow(buffer)
+        var hash = Hasher()
+        for row in 0..<height {
+            hash.combine(bytes: UnsafeRawBufferPointer(start: base.advanced(by: row * stride), count: width))
+        }
+        let next = hash.finalize()
+        return last.withLock { previous in
+            guard previous != next else { return false }
+            previous = next
+            return true
+        }
     }
 
-    func set(windowID: CGWindowID, jpeg: Data) {
-        state.withLock { $0 = (windowID, jpeg, Date.now) }
+    func stream(_ stream: SCStream, didStopWithError error: Error) {
+        Task { @MainActor in event(true) }
     }
 
-    func clear() {
-        state.withLock { $0 = nil }
-    }
-}
-
-nonisolated private final class StreamReceiver: NSObject, SCStreamOutput, @unchecked Sendable {
-    private let windowID: CGWindowID
-    private let store: FrameStore
-    private let ciContext = CIContext(options: [.useSoftwareRenderer: false])
-
-    init(windowID: CGWindowID, store: FrameStore) {
-        self.windowID = windowID
-        self.store = store
-    }
-
-    nonisolated func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
-        guard type == .screen, CMSampleBufferIsValid(sampleBuffer),
-            let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer)
+    func stream(_ stream: SCStream, didOutputSampleBuffer sample: CMSampleBuffer, of type: SCStreamOutputType) {
+        guard type == .screen, sample.isValid,
+            let info = (CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false)
+                as? [[SCStreamFrameInfo: Any]])?.first,
+            info[.status] as? Int == SCFrameStatus.complete.rawValue,
+            (info[.dirtyRects] as? [Any])?.isEmpty != true,
+            let buffer = sample.imageBuffer, changed(buffer)
         else { return }
-        let ciImage = CIImage(cvPixelBuffer: pixelBuffer)
-        guard let cgImage = ciContext.createCGImage(ciImage, from: ciImage.extent),
-            let jpeg = LiveWindowBuffer.encodeJPEG(cgImage)
-        else { return }
-        store.set(windowID: windowID, jpeg: jpeg)
+        Task { @MainActor in event(false) }
     }
 }

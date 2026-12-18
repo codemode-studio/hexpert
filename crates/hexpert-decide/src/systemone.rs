@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 /// Manages an optional local `llama-server` process exposing `/v1/systemone` for d1-2B / d1-Omni.
 pub struct SystemOneEngine {
+    prepared: Option<(Instant, u64, String, f64)>,
     child: Option<Child>,
     port: u16,
     token: String,
@@ -20,6 +21,7 @@ pub struct SystemOneEngine {
 impl SystemOneEngine {
     pub fn new() -> Self {
         Self {
+            prepared: None,
             child: None,
             port: 0,
             token: String::new(),
@@ -124,10 +126,32 @@ impl SystemOneEngine {
             let _ = child.kill();
             let _ = child.wait();
         }
+        self.prepared = None;
         self.port = 0;
         self.token.clear();
         self.llama_server_path.clear();
         self.model_path.clear();
+    }
+
+    pub fn confirm_plan(&mut self, plan: &crate::planner::Plan, text: &str, partial: bool) -> Option<f64> {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        if !self.is_ready() { return None; }
+        let mut hash = DefaultHasher::new();
+        (text, plan.intent).hash(&mut hash);
+        let key = hash.finish();
+        let cached = self.prepared.take().filter(|(at, id, ..)| *id == key && at.elapsed() < Duration::from_secs(2));
+        let (at, _, choice, score) = if let Some(hit) = cached {
+            hit
+        } else {
+            let body = plan.payload(text).encode();
+            let response = http_post_json(self.port, "/v1/systemone", &self.token, &body).ok()?;
+            let parsed = parse(&response).ok()?;
+            let (choice, score) = top_choice(parsed.get("answers")?.get("plan")?)?;
+            (Instant::now(), key, choice, score)
+        };
+        let accepted = choice == plan.intent && (0.8..=1.0).contains(&score);
+        if partial { self.prepared = Some((at, key, choice, score)); }
+        accepted.then_some(score)
     }
 
     /// Evaluates a request via `/v1/systemone` and validates the returned choice against live apps.
@@ -202,6 +226,20 @@ pub fn select_candidate_apps(req: &DecideRequest, limit: usize) -> Vec<usize> {
 }
 
 pub fn build_payload(req: &DecideRequest, selected: &[usize]) -> Value {
+    if let Some(Action::Integration { tool, .. }) = crate::integrations::lookup_candidate(req) {
+        let criteria = obj([
+            (tool, Value::String("Look up a named person in Contacts or a named file on this Mac.".into())),
+            ("delegate", Value::String("Any other task, including multi-step requests.".into())),
+        ]);
+        return obj([
+            ("state", Value::String(req.text.clone())),
+            ("questions", obj([("route", obj([
+                ("type", Value::String("choice".into())),
+                ("instructions", Value::String("Is this a single, direct lookup request?".into())),
+                ("criteria", criteria),
+            ]))])),
+        ]);
+    }
     let mut app_criteria = BTreeMap::new();
     for (slot, &app_idx) in selected.iter().enumerate() {
         let app = &req.apps[app_idx];
@@ -220,7 +258,7 @@ pub fn build_payload(req: &DecideRequest, selected: &[usize]) -> Value {
     let mut route_map = BTreeMap::new();
     route_map.insert(
         "open_app".into(),
-        Value::String("Just launch or focus a named application without clicking inside it.".into()),
+        Value::String("Just launch or focus a named application, with nothing to play, find or do inside it.".into()),
     );
     route_map.insert(
         "quit_app".into(),
@@ -256,7 +294,7 @@ pub fn build_payload(req: &DecideRequest, selected: &[usize]) -> Value {
     }
     route_map.insert(
         "delegate".into(),
-        Value::String("Write or compose text, answer a question, search files, code, or any multi-step task for the AI agent.".into()),
+        Value::String("Write or compose text, answer a question, play, find or search for something inside an app, code, or any multi-step task for the AI agent.".into()),
     );
     route_map.insert(
         "ignore".into(),
@@ -277,7 +315,7 @@ pub fn build_payload(req: &DecideRequest, selected: &[usize]) -> Value {
     );
 
     let route_instructions = if req.computer_use_allowed {
-        "Choose the single route that matches the speaker's final intent. Pick ui_action when the speaker wants to click, press, hit, submit, select or switch to a visible button, thread, tab or control in the focused app or a named app. Pick delegate whenever the speaker asks to write/compose text, answer a question, search, code, or do a multi-step task."
+        "Choose the route for the speaker's final intent. Use ui_action only for an explicit request to activate one control. Use delegate for answers, searches, writing, transformations and multi-step tasks, even when an app is named or focused."
     } else {
         "Choose the single route that matches the speaker's final intent. Use delegate whenever unsure or when the request asks to do something inside an app."
     };
@@ -320,12 +358,22 @@ pub fn interpret_response(resp: &Value, req: &DecideRequest, selected: &[usize])
         return None;
     }
 
+    if let Some(candidate) = crate::integrations::lookup_candidate(req) {
+        return match candidate {
+            Action::Integration { tool, .. } if route_label == tool => Some((candidate, route_prob)),
+            _ => None,
+        };
+    }
+
     match route_label.as_str() {
         "ignore" => Some((Action::Ignore, route_prob)),
         "stop_action" if req.assistant_busy => Some((Action::StopAction, route_prob)),
         "start_recording" if req.meetings_enabled => Some((Action::StartRecording, route_prob)),
         "stop_recording" if req.meetings_enabled => Some((Action::StopRecording, route_prob)),
-        "ui_action" if req.computer_use_allowed => {
+        "ui_action" => {
+            if !req.computer_use_allowed || !crate::rules::requests_control(&req.text) {
+                return None;
+            }
             if let Some((app_key, app_prob)) = answers.get("app").and_then(top_choice) {
                 if app_prob >= MIN_CONFIDENCE && app_key != "none" {
                     if let Some(app) = app_key
@@ -457,7 +505,7 @@ pub fn build_control_payload(req: &PickControlRequest, selected: &[usize]) -> Va
                     ("type", Value::String("choice".into())),
                     (
                         "instructions",
-                        Value::String("Select the UI control that best matches the user's command. Choose None only if no control is relevant.".into()),
+                        Value::String("Choose the single control the user asked to activate. Choose None if the control is ambiguous or would only be one step toward the requested result.".into()),
                     ),
                     ("criteria", Value::Object(criteria)),
                 ]),
@@ -482,7 +530,6 @@ pub fn interpret_control_response(
         .and_then(|p| p.get("none"))
         .and_then(Value::as_f64)
         .unwrap_or(0.0);
-    // Every click still goes through 1-click island approval, so accept clear winners over `none`.
     if prob < 0.42 || prob < none_prob + 0.08 {
         return None;
     }

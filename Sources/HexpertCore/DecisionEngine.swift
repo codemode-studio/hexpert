@@ -90,6 +90,8 @@ public enum LocalStep: Sendable, Equatable {
 }
 
 public enum LocalDecision: Sendable, Equatable {
+    case integration(LocalIntegration)
+    case desktopBatch(DesktopPlan)
     case plan(localTask: [LocalStep], cloudTask: String?)
     case openApp(id: String, name: String)
     case openInApp(id: String, name: String, target: String)
@@ -168,6 +170,12 @@ public struct DecisionResult: Sendable, Equatable {
         let latencyMs: Double = if case .number(let n) = result["latencyMs"] { n } else { 0 }
         let decision: LocalDecision =
             switch result["action"]?.stringValue {
+            case "integration":
+                if let action = LocalIntegration(result, source: source) { .integration(action) } else { .delegate }
+            case "desktop_batch":
+                if source == "systemone", (0.8...1).contains(confidence), let plan = DesktopPlan(result) {
+                    .desktopBatch(plan)
+                } else { .delegate }
             case "plan":
                 if let rawSteps = result["localTask"]?.arrayValue,
                     case let parsed = rawSteps.compactMap(LocalStep.parse),
@@ -252,11 +260,13 @@ public actor DecisionEngine {
         apps: [DecisionApp],
         focusedApp: String? = nil,
         computerUseAllowed: Bool = false,
+        allowLocalBatch: Bool = false,
         recordingActive: Bool,
         meetingsEnabled: Bool,
         continuousMode: Bool = false,
         assistantBusy: Bool = false,
         recentAssistantReply: Bool = false,
+        macIntegrations: [MacIntegration: Bool] = [:],
         timeout: Duration = .milliseconds(1500)
     ) async -> DecisionResult {
         guard !stopped else { return .delegateFallback }
@@ -266,11 +276,13 @@ public actor DecisionEngine {
                 "apps": .array(apps.map(\.json)),
                 "focusedApp": focusedApp.map(JSONValue.string) ?? .null,
                 "computerUseAllowed": .bool(computerUseAllowed),
+                "batchApps": allowLocalBatch && computerUseAllowed ? DesktopPlan.capabilities(in: apps) : [],
                 "recordingActive": .bool(recordingActive),
                 "meetingsEnabled": .bool(meetingsEnabled),
                 "continuousMode": .bool(continuousMode),
                 "assistantBusy": .bool(assistantBusy),
                 "recentAssistantReply": .bool(recentAssistantReply),
+                "macIntegrations": .array(MacIntegration.allCases.filter { macIntegrations[$0] == true }.map { .string($0.rawValue) }),
             ], timeout: timeout)
             return DecisionResult.parse(result)
         } catch {
@@ -281,6 +293,7 @@ public actor DecisionEngine {
     public func pickControl(
         query: String,
         controls: [DecisionControl],
+        rulesOnly: Bool = false,
         timeout: Duration = .milliseconds(1500)
     ) async -> ControlPickResult {
         guard !stopped, !controls.isEmpty else { return .none }
@@ -288,6 +301,7 @@ public actor DecisionEngine {
             let result = try await request("pick_control", [
                 "query": .string(query),
                 "controls": .array(controls.map(\.json)),
+                "rulesOnly": .bool(rulesOnly),
             ], timeout: timeout)
             return ControlPickResult.parse(result)
         } catch {
@@ -299,6 +313,7 @@ public actor DecisionEngine {
         text: String,
         apps: [DecisionApp],
         computerUseAllowed: Bool,
+        allowLocalBatch: Bool = false,
         timeout: Duration = .milliseconds(250)
     ) async -> SpeculationHint {
         guard !stopped, !text.isEmpty else { return .empty }
@@ -307,6 +322,7 @@ public actor DecisionEngine {
                 "text": .string(text),
                 "apps": .array(apps.map(\.json)),
                 "computerUseAllowed": .bool(computerUseAllowed),
+                "batchApps": allowLocalBatch && computerUseAllowed ? DesktopPlan.capabilities(in: apps) : [],
             ], timeout: timeout)
             return SpeculationHint.parse(result)
         } catch {

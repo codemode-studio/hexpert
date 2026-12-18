@@ -58,7 +58,7 @@ enum SettingsPage: Identifiable {
 
     var keywords: String {
         switch self {
-        case .assistant: "name about profile provider screen sharing spaces position overlay general keyboard shortcuts hotkey stop escape automatic local routing decision model d1 llama"
+        case .assistant: "name about profile provider private mode privacy screen sharing spaces position overlay general keyboard shortcuts hotkey stop escape automatic local routing decision model d1 llama"
         case .integrations: "actions permissions finder files spotlight search contacts mail messages imessage shortcuts automation"
         case .computer: "cua accessibility screen recording screenshots cursor allowed apps click type scroll permissions controls"
         case .meetings: "hex recording microphone system audio calendar reminders video join earlier search suggest automatically keyboard shortcuts hotkey"
@@ -339,6 +339,7 @@ private struct AssistantPage: View {
                 } label: {
                     RowLabel("Position", symbol: "macwindow")
                 }
+                Toggle(isOn: coordinator.binding(\.privateMode)) { RowLabel("Private Mode", symbol: "lock") }
                 Toggle(isOn: coordinator.binding(\.hideFromSharing)) { RowLabel("Hide from screen sharing", symbol: "eye.slash") }
                 Toggle(isOn: coordinator.binding(\.allSpaces)) { RowLabel("Show on every Space and over full-screen apps", symbol: "square.on.square") }
             }

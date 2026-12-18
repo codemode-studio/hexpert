@@ -1,5 +1,7 @@
+mod integrations;
 mod json;
 mod rules;
+mod planner;
 mod systemone;
 mod types;
 
@@ -74,7 +76,8 @@ fn handle_line(line: &str, engine: &mut SystemOneEngine) -> Value {
                 Ok(r) => r,
                 Err(err) => return error_reply(id, -32602, &err),
             };
-            let decision = run_pick_control(&pick_req, engine);
+            let rules_only = params.get("rulesOnly").and_then(Value::as_bool).unwrap_or(false);
+            let decision = run_pick_control(&pick_req, engine, rules_only);
             ok_reply(id, decision.to_json())
         }
         "speculate" => {
@@ -85,6 +88,10 @@ fn handle_line(line: &str, engine: &mut SystemOneEngine) -> Value {
                 Ok(r) => r,
                 Err(err) => return error_reply(id, -32602, &err),
             };
+            if let Some(plan) = planner::Plan::candidate(&decide_req) {
+                engine.confirm_plan(&plan, &decide_req.text, true);
+                return ok_reply(id, obj([("needsDesktop", Value::Bool(false))]));
+            }
             let (app, needs_desktop) = rules::speculate(&decide_req);
             let result = match app {
                 Some(app) => obj([
@@ -107,6 +114,15 @@ fn run_decide(req: &DecideRequest, engine: &mut SystemOneEngine) -> Decision {
             action,
             source: "rules",
             confidence: 1.0,
+            latency_ms: started.elapsed().as_secs_f64() * 1000.0,
+        };
+    }
+    if let Some(plan) = planner::Plan::candidate(req) {
+        let score = engine.confirm_plan(&plan, &req.text, false);
+        return Decision {
+            action: if score.is_some() { Action::Batch(plan) } else { Action::Delegate },
+            source: if score.is_some() { "systemone" } else { "fallback" },
+            confidence: score.unwrap_or(0.0),
             latency_ms: started.elapsed().as_secs_f64() * 1000.0,
         };
     }
@@ -134,7 +150,7 @@ fn run_decide(req: &DecideRequest, engine: &mut SystemOneEngine) -> Decision {
     }
 }
 
-fn run_pick_control(req: &PickControlRequest, engine: &mut SystemOneEngine) -> PickControlDecision {
+fn run_pick_control(req: &PickControlRequest, engine: &mut SystemOneEngine, rules_only: bool) -> PickControlDecision {
     let started = Instant::now();
     if let Some((index, label, confidence)) = rules::pick_control(req) {
         return PickControlDecision {
@@ -145,7 +161,7 @@ fn run_pick_control(req: &PickControlRequest, engine: &mut SystemOneEngine) -> P
             latency_ms: started.elapsed().as_secs_f64() * 1000.0,
         };
     }
-    if let Some((index, label, confidence)) = engine.pick_control(req) {
+    if let Some((index, label, confidence)) = (!rules_only).then(|| engine.pick_control(req)).flatten() {
         return PickControlDecision {
             element_index: Some(index),
             label: Some(label),
@@ -242,6 +258,81 @@ mod tests {
             meetings_enabled: true,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn native_drafts_never_submit_as_desktop_typing() {
+        let mut engine = SystemOneEngine::new();
+        let reply = handle_line(
+            r#"{"id":1,"method":"decide","params":{"text":"Draft a message to Alex Example saying On my way!","computerUseAllowed":true,"macIntegrations":["messages","contacts"]}}"#,
+            &mut engine,
+        );
+        let result = reply.get("result").unwrap();
+        assert_eq!(result.get("action").and_then(Value::as_str), Some("integration"), "{result:?}");
+        assert_eq!(result.get("tool").and_then(Value::as_str), Some("draft_message"));
+        assert_eq!(result.get("target").and_then(Value::as_str), Some("Alex Example"));
+        assert_eq!(result.get("text").and_then(Value::as_str), Some("On my way!"));
+
+        for (phrase, body) in [
+            ("Draft a message to Amor saying, hey, testing Mac integrations.", "hey, testing Mac integrations."),
+            ("Escreva um rascunho de mensagem para Amor, dizendo, “Oi, tudo bem?”", "Oi, tudo bem?"),
+        ] {
+            let mut request = req(phrase);
+            request.mac_integrations = vec!["messages".into(), "contacts".into()];
+            assert_eq!(run_decide(&request, &mut engine).action, Action::Integration {
+                tool: "draft_message", target: "Amor".into(), text: body.into(),
+            }, "{phrase}");
+        }
+
+        for phrase in [
+            "Hey Hexpert, draft a message to Ana saying Hi",
+            "Open Messages and draft a message to Ana saying Hi",
+            "Draft a text message to Ana saying Hi",
+            "Open Messages and send a message to Ana saying Hi",
+            "Send a message to Ana saying hi and then email Max",
+        ] {
+            assert_eq!(run_decide(&req(phrase), &mut engine).action, Action::Delegate, "{phrase}");
+        }
+    }
+
+    #[test]
+    fn integration_routes_respect_capabilities_and_constrain_model_choices() {
+        let mut engine = SystemOneEngine::new();
+        let mut request = DecideRequest {
+            mac_integrations: vec!["contacts".into(), "messages".into(), "shortcuts".into()],
+            ..Default::default()
+        };
+        for (phrase, tool, expected_text) in [
+            ("Hey Hexpert, draft a message to Ana saying Hi", "draft_message", "Hi"),
+            ("Send a message to Ana saying Hello!", "send_message", "Hello!"),
+            ("Manda uma mensagem para Ana dizendo “Não, amanhã!”", "send_message", "Não, amanhã!"),
+            ("List my shortcuts", "list_shortcuts", ""),
+        ] {
+            request.text = phrase.into();
+            let action = run_decide(&request, &mut engine).action;
+            assert!(matches!(action, Action::Integration { tool: name, text, .. } if name == tool && text == expected_text), "{phrase}");
+        }
+        for phrase in [
+            "Find files named Report.pdf", "Find contact Ana and then email her",
+            "Send a message to Ana saying Hello and then email Max", "Don't run shortcut Focus",
+            "Send a message to Ana saying, Hello and then email Max",
+            "Draft a message to Ana saying,",
+            "Draft a message to Ana about tomorrow", "Run shortcut -h",
+        ] {
+            request.text = phrase.into();
+            assert_eq!(run_decide(&request, &mut engine).action, Action::Delegate, "{phrase}");
+        }
+
+        request.text = "Look for Ana Lima in my contacts".into();
+        let choice = |tool: &str, confidence| obj([("answers", obj([("route", obj([
+            ("choice", Value::String(tool.into())), ("confidence", Value::Number(confidence)),
+        ]))]))]);
+        assert!(systemone::interpret_response(&choice("send_message", 1.0), &request, &[]).is_none());
+        assert!(systemone::interpret_response(&choice("find_contact", 0.4), &request, &[]).is_none());
+        assert_eq!(systemone::interpret_response(&choice("find_contact", 0.95), &request, &[]),
+            Some((Action::Integration { tool: "find_contact", target: "Ana Lima".into(), text: String::new() }, 0.95)));
+        request.mac_integrations.clear();
+        assert!(systemone::interpret_response(&choice("find_contact", 1.0), &request, &[]).is_none());
     }
 
     #[test]
@@ -360,6 +451,37 @@ mod tests {
     }
 
     #[test]
+    fn a_related_control_is_not_an_instruction_to_click() {
+        let choice = parse(
+            r#"{"answers":{"route":{"choice":"ui_action","confidence":0.99},"app":{"choice":"app_1","confidence":0.99}}}"#,
+        ).unwrap();
+        for phrase in [
+            "Calculate eight times six, please.",
+            "Calculate 4 plus 7 on Calculator",
+            "Make this photo brighter",
+            "Get the average of column B in Numbers",
+            "Summarize the open document in TextEdit",
+            "Find the latest invoice in Slack",
+            "Resuma a conversa no Slack",
+        ] {
+            let request = req(phrase);
+            assert_eq!(rules::decide(&request), None, "{phrase}");
+            assert!(systemone::interpret_response(&choice, &request, &[0, 1]).is_none(), "{phrase}");
+        }
+    }
+
+    #[test]
+    fn show_a_result_is_not_an_app_navigation_plan() {
+        for phrase in [
+            "Show me the latest invoice in Slack",
+            "Could you show me total revenue in Notes, please?",
+        ] {
+            assert_eq!(run_decide(&req(phrase), &mut SystemOneEngine::new()).action, Action::Delegate, "{phrase}");
+        }
+        assert!(matches!(rules::decide(&req("Show me the Unblock thread in T3 Code")), Some(Action::OpenInApp { .. })));
+    }
+
+    #[test]
     fn validates_systemone_response_against_live_apps() {
         let r = req("shut down opencode");
         let selected: Vec<usize> = (0..r.apps.len()).collect();
@@ -385,7 +507,6 @@ mod tests {
         .unwrap();
         assert_eq!(systemone::interpret_response(&bad, &r, &selected), None);
 
-        // Model-driven ui_action routes arbitrary natural phrasing to focused app or named app without hardcoded verbs.
         let hit_send = req("Hit send to the open thread.");
         let ui_focused = parse(
             r#"{"answers":{"route":{"type":"choice","choice":"ui_action","probabilities":{"ui_action":0.96},"confidence":0.96},"app":{"type":"choice","choice":"none","probabilities":{"none":0.88},"confidence":0.88}}}"#,
@@ -521,6 +642,29 @@ mod tests {
                 target: "unblock".into(),
             })
         );
+
+        for (phrase, expected) in [
+            ("Click Alpha, no wait, click Bravo", "bravo"),
+            ("Click A. No, wait, click B", "b"),
+            ("Click A. No, wait, click B instead.", "b"),
+        ] {
+            assert_eq!(
+                rules::decide(&req(phrase)),
+                Some(Action::ClickControl { target: expected.into() })
+            );
+        }
+        assert!(!matches!(
+            rules::decide(&req("Click Alpha, no wait")),
+            Some(Action::ClickControl { .. })
+        ));
+
+        for phrase in [
+            r#"Open a blank page in TextEdit and jot down "Bring water"."#,
+            "Please open a fresh document in Pages",
+        ] {
+            assert_eq!(rules::decide(&req(phrase)), None, "{phrase}");
+            assert!(rules::blocks_local_action(phrase));
+        }
 
         // Explicit literal type/send commands resolve locally in <1ms; open-ended compose tasks delegate.
         assert_eq!(
@@ -671,6 +815,8 @@ mod tests {
         });
 
         let cont = |text: &str, busy: bool, recent: bool| DecideRequest {
+            batch_apps: vec![],
+            mac_integrations: vec![],
             text: text.into(),
             apps: apps.clone(),
             focused_app: Some("T3 Code (Nightly)".into()),
@@ -869,7 +1015,6 @@ mod tests {
             })
         );
 
-        // 4. Native Mac Integration drafts stay delegated to ActionsMCP (find_contact + draft_message).
         let mut msg_req = req("Open Messages, pick the first Amor contact, and write a draft message saying Hey.");
         msg_req.apps.push(AppInfo {
             id: "com.apple.MobileSMS".into(),

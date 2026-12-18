@@ -39,6 +39,42 @@ struct DecisionEngineTests {
         ]).decision == .typeInApp(appID: "com.t3tools.t3code", appName: "T3 Code (Nightly)", target: "unblock", text: "hello", submit: true))
         #expect(DecisionResult.parse(["action": "open_in_app", "appId": "com.t3tools.t3code", "appName": "T3 Code"]).decision == .delegate)
 
+        let draft = DecisionResult.parse([
+            "action": "integration", "source": "rules", "tool": "draft_message", "target": "Ana", "text": "Hi!",
+        ])
+        #expect(draft.decision == .integration(.message(to: "Ana", text: "Hi!", send: false)))
+        for (source, tool) in [("systemone", "send_message"), ("systemone", "run_shortcut"), ("rules", "trash_files")] {
+            #expect(DecisionResult.parse([
+                "action": "integration", "source": .string(source), "tool": .string(tool), "target": "Ana", "text": "Hi!",
+            ]).decision == .delegate)
+        }
+
+        let transfer: JSONValue = [
+            "action": "desktop_batch", "source": "systemone", "confidence": .number(0.99),
+            "appId": "com.apple.calculator", "intent": "transfer", "argument": "8/2", "destination": "com.apple.TextEdit",
+        ]
+        guard case .desktopBatch(let plan) = DecisionResult.parse(transfer).decision,
+            case .object(let fields) = transfer else {
+            Issue.record("Expected a validated desktop plan")
+            return
+        }
+        #expect(plan.steps == [
+            ["action": "keys", "keys": ["escape", "8", "/", "2", "="]],
+            ["action": "verify", "text": "4"],
+            ["action": "focus", "app": "com.apple.TextEdit"],
+            ["action": "key", "key": "n", "modifiers": ["cmd"]],
+            ["action": "type", "text": "4"], ["action": "verify"],
+        ])
+        let badFields: [(String, JSONValue)] = [
+            ("confidence", .number(0.1)), ("argument", "8/0"), ("argument", "1+2;return"), ("argument", "81/9"),
+            ("destination", "com.apple.Terminal"), ("appId", "com.apple.TextEdit"), ("source", "unknown"),
+        ]
+        for (key, value) in badFields {
+            var invalid = fields
+            invalid[key] = value
+            #expect(DecisionResult.parse(.object(invalid)).decision == .delegate)
+        }
+
         let purePlan = DecisionResult.parse([
             "action": "plan",
             "localTask": .array([
@@ -252,12 +288,13 @@ struct DecisionEngineTests {
         #expect(scrollApproval == "Scroll down in T3 Code (Nightly)?")
         #expect(scrollDriver.calls.filter { $0.tool == "scroll" }.count == 1)
 
-        // Autonomous mode skips approval and clicks in a single read across any non-protected app.
+        // Autonomous input must use a fresh token and verify the result.
         var autonomous = ComputerUseSettings()
         autonomous.enabled = true
         autonomous.autonomy = .autonomous
         autonomous.allowInteraction = true
         let autoDriver = FakeLocalDriver(window: window)
+        autoDriver.truncated = true
         let autoClick = try await LocalComputerAction.click(
             window: window, query: "unblock", settings: autonomous, hideFromSharing: true, driver: autoDriver,
             pick: { _, _ in ControlPickResult(index: 21, label: "Unblock, Working, ade", source: "systemone", confidence: 0.96, latencyMs: 0.1) },
@@ -267,8 +304,91 @@ struct DecisionEngineTests {
                 return false
             })
         #expect(autoClick == .clicked(label: "Unblock, Working, ade", windowName: "T3 Code (Nightly)", source: "systemone"))
-        #expect(autoDriver.calls.filter { $0.tool == "get_window_state" }.count == 1)
+        #expect(autoDriver.calls.map(\.tool) == ["get_window_state", "get_window_state", "click", "get_window_state"])
+        let stale = FakeLocalDriver(window: window)
+        _ = try? await LocalComputerAction.click(
+            window: window, query: "unblock", settings: autonomous, hideFromSharing: true, driver: stale,
+            pick: { _, _ in
+                stale.replaced = true
+                return ControlPickResult(index: 21, label: "Unblock", source: "rules", confidence: 1, latencyMs: 0)
+            }, windows: { [window] }, approve: { _ in true })
+        #expect(!stale.calls.contains { $0.tool == "click" })
+        let unchanged = FakeLocalDriver(window: window)
+        unchanged.reflectsClick = false
+        await #expect(throws: LocalComputerAction.ClickFailure.self) {
+            try await LocalComputerAction.click(
+                window: window, query: "unblock", settings: autonomous, hideFromSharing: true, driver: unchanged,
+                pick: { _, _ in ControlPickResult(index: 21, label: "Unblock", source: "rules", confidence: 1, latencyMs: 0) },
+                windows: { [window] }, approve: { _ in true })
+        }
+        #expect(unchanged.calls.filter { $0.tool == "click" }.count == 1)
         #expect(autoDriver.calls.filter { $0.tool == "click" }.count == 1)
+
+        let preparing = FakeLocalDriver(window: window)
+        let partial = ClickPreparation(window: window, settings: autonomous, hideFromSharing: true,
+            driver: preparing, authorized: { true })
+        let prepared = try #require(partial)
+        let cold = FakeLocalDriver(window: window)
+        let changes = WindowChanges()
+        var picks = 0
+        var checks = 0
+        changes.onWait = { [weak changes] in
+            checks += 1
+            if checks == 2 { preparing.replaced = true }
+            changes?.signal()
+        }
+        let delayed = try await LocalComputerAction.click(
+            window: window, query: "bravo", settings: autonomous, hideFromSharing: true,
+            driver: cold, preparation: prepared, changes: changes,
+            quickPick: { _, controls in
+                picks += 1
+                guard let target = controls.first(where: { $0.label == "Bravo" }) else { return .none }
+                return ControlPickResult(index: target.index, label: target.label, source: "rules", confidence: 1, latencyMs: 0)
+            },
+            pick: { _, _ in Issue.record("A control appeared before model fallback"); return .none },
+            windows: { [window] }, approve: { _ in false })
+        changes.onWait = nil
+        #expect(picks == 2)
+        #expect(cold.calls.isEmpty)
+        #expect(preparing.calls.filter { $0.tool == "click" }.count == 1)
+        #expect(delayed == .clicked(label: "Bravo", windowName: window.displayName, source: "rules"))
+    }
+
+    @MainActor @Test func `a click can change a separate output without changing the button`() async throws {
+        let window = ComputerWindow(id: 43, pid: 17, bundleID: "example.Editor", app: "Editor", title: "Document")
+        var settings = ComputerUseSettings()
+        settings.enabled = true
+        settings.autonomy = .autonomous
+        settings.allowInteraction = true
+        func click(output: @escaping (Bool) -> [JSONValue]) async throws -> LocalClickOutcome {
+            let driver = FakeLocalDriver(window: window)
+            driver.reflectsClick = false
+            driver.output = output
+            defer { #expect(driver.calls.filter { $0.tool == "click" }.count == 1) }
+            return try await LocalComputerAction.click(
+                window: window, query: "unblock", settings: settings, hideFromSharing: true, driver: driver,
+                pick: { _, _ in ControlPickResult(index: 21, label: "Unblock", source: "rules", confidence: 1, latencyMs: 0) },
+                windows: { [window] }, approve: { _ in false })
+        }
+        let result = try await click { clicked in
+            [["role": "AXStaticText", "label": "Preview", "parent_index": 2, "value": clicked ? "Unlocked" : "Locked"]]
+        }
+        #expect(result == .clicked(label: "Unblock, Working, ade", windowName: window.displayName, source: "rules"))
+        let field = try await click { clicked in
+            [["role": "AXTextField", "label": "Title", "parent_index": 1, "value": clicked ? "New title" : "Draft"]]
+        }
+        #expect(field == result)
+        await #expect(throws: LocalComputerAction.ClickFailure.self) {
+            try await click { clicked in
+                let value: JSONValue = clicked ? "2" : "1"
+                return [
+                    ["role": "AXStaticText", "label": "Clock", "parent_index": 1, "value": value],
+                    ["role": "AXTextArea", "label": "Other pane", "parent_index": 9, "value": value],
+                    ["role": "AXTextField", "label": "Password", "subrole": "AXSecureTextField", "parent_index": 1, "value": value],
+                    ["role": "AXStaticText", "label": "Preview", "parent_index": 2, "value": "unchanged"],
+                ]
+            }
+        }
     }
 
     @MainActor @Test func `local task executes multi-step plan, follows new window after Cmd+N, and reports partial progress on miss`() async throws {
@@ -322,11 +442,10 @@ struct DecisionEngineTests {
             approve: { _ in true })
         #expect(partial == .partial(window: oldDoc, completedSteps: ["Opened TextEdit"]))
 
-        // Parallel prompt includes localPrep note without changing base formatting when nil.
         let withPrep = Prompts.task("Write a greeting", at: .now, requestID: "r1", localPrep: "Opened TextEdit → New document")
         #expect(withPrep.contains("Opened TextEdit → New document"))
         let withoutPrep = Prompts.task("Write a greeting", at: .now, requestID: "r1")
-        #expect(!withoutPrep.contains("locally in parallel"))
+        #expect(!withoutPrep.contains("already completed"))
 
         // Blocking modal dialog is dismissed before Cmd+N so a real new document is created and typed into.
         var modalActive = true
@@ -495,6 +614,10 @@ private final class LocalHTTPFixture: @unchecked Sendable {
     let window: ComputerWindow
     private(set) var isRunning = false
     private(set) var calls: [Call] = []
+    var replaced = false
+    var truncated = false
+    var reflectsClick = true
+    var output: (Bool) -> [JSONValue] = { _ in [] }
     private var revision = 0
 
     init(window: ComputerWindow) { self.window = window }
@@ -505,6 +628,7 @@ private final class LocalHTTPFixture: @unchecked Sendable {
 
     func call(_ tool: String, arguments: [String: JSONValue]) async throws -> JSONValue {
         calls.append(Call(tool: tool, arguments: arguments))
+        if tool == "click", reflectsClick { replaced.toggle() }
         if tool == "get_window_state" {
             revision += 1
             let query = arguments["query"]?.stringValue
@@ -518,7 +642,10 @@ private final class LocalHTTPFixture: @unchecked Sendable {
                         "enabled": true, "element_token": .string("web-\(revision)"),
                     ],
                     [
-                        "element_index": .number(21), "role": "AXButton", "description": "Unblock, Working, ade",
+                        "element_index": 2, "role": "AXScrollArea", "parent_index": 1, "element_token": .string("area-\(revision)"),
+                    ],
+                    [
+                        "element_index": .number(21), "role": "AXButton", "parent_index": 1, "selected": .bool(truncated && replaced), "description": replaced && !truncated ? "Bravo" : "Unblock, Working, ade",
                         "label": "Unblock, Working, ade", "enabled": true, "element_token": .string("tok-\(revision)"),
                     ],
                     [
@@ -531,6 +658,8 @@ private final class LocalHTTPFixture: @unchecked Sendable {
                 "structuredContent": [
                     "pid": .number(Double(window.pid)),
                     "window_id": .number(Double(window.id)),
+                    "truncated": .bool(truncated),
+                    "observations": .array(query == nil ? output(calls.contains { $0.tool == "click" }) : []),
                     "tree_markdown": "button Unblock, Working, ade",
                     "ui_tree_revision": .number(Double(revision)),
                     "elements": .array(elements),

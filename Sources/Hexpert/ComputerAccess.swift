@@ -358,3 +358,80 @@ extension NSRunningApplication {
         return FileManager.default.fileExists(atPath: framework.path)
     }
 }
+
+extension ComputerAccess {
+    @concurrent static func emptyEditor(in window: ComputerWindow, frame: CGRect) async -> Bool {
+        let app = AXUIElementCreateApplication(window.pid)
+        AXUIElementSetMessagingTimeout(app, 0.12)
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(app, kAXFocusedUIElementAttribute as CFString, &value) == .success,
+            let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return false }
+        let field = unsafeDowncast(value, to: AXUIElement.self)
+        AXUIElementSetMessagingTimeout(field, 0.12)
+        var role: CFTypeRef?
+        var count: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(field, kAXRoleAttribute as CFString, &role) == .success,
+            role as? String == kAXTextAreaRole, axFrame(of: field)?.integral == frame.integral,
+            AXUIElementCopyAttributeValue(field, kAXNumberOfCharactersAttribute as CFString, &count) == .success
+        else { return false }
+        return count as? Int == 0
+    }
+
+    @concurrent static func hasSecureFocus(_ pid: Int32) async -> Bool { secureFocus(pid) }
+
+    nonisolated static func secureFocus(_ pid: Int32) -> Bool {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.12)
+        var value: CFTypeRef?
+        let status = AXUIElementCopyAttributeValue(app, kAXFocusedUIElementAttribute as CFString, &value)
+        if status == .noValue || status == .attributeUnsupported { return false }
+        guard status == .success, let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return true }
+        let element = unsafeDowncast(value, to: AXUIElement.self)
+        for key in [kAXRoleAttribute, kAXSubroleAttribute] {
+            var role: CFTypeRef?
+            let result = AXUIElementCopyAttributeValue(element, key as CFString, &role)
+            if result == .cannotComplete || role as? String == kAXSecureTextFieldSubrole { return true }
+        }
+        return false
+    }
+}
+
+nonisolated final class WindowObserver: @unchecked Sendable {
+    private let observer: AXObserver
+    private let changes: WindowChanges
+
+    private init(_ observer: AXObserver, changes: WindowChanges) {
+        self.observer = observer
+        self.changes = changes
+    }
+
+    @concurrent static func make(_ window: ComputerWindow, changes: WindowChanges) async -> WindowObserver? {
+        guard AXIsProcessTrusted(), !Task.isCancelled else { return nil }
+        let app = AXUIElementCreateApplication(window.pid)
+        AXUIElementSetMessagingTimeout(app, 0.12)
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &value) == .success,
+            let windows = value as? [AXUIElement],
+            let element = windows.first(where: {
+                var id: CGWindowID = 0
+                return _AXUIElementGetWindow($0, &id) == .success && id == window.id
+            })
+        else { return nil }
+        var observer: AXObserver?
+        guard AXObserverCreate(window.pid, { _, _, _, context in
+            guard let context else { return }
+            let changes = Unmanaged<WindowChanges>.fromOpaque(context).takeUnretainedValue()
+            MainActor.assumeIsolated { changes.signal() }
+        }, &observer) == .success, let observer else { return nil }
+        for name in [kAXLayoutChangedNotification, kAXValueChangedNotification, kAXSelectedChildrenChangedNotification,
+            kAXCreatedNotification, kAXUIElementDestroyedNotification, kAXTitleChangedNotification] {
+            if Task.isCancelled { return nil }
+            AXObserverAddNotification(observer, element, name as CFString, Unmanaged.passUnretained(changes).toOpaque())
+        }
+        return WindowObserver(observer, changes: changes)
+    }
+
+    @MainActor func start() { CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes) }
+    @MainActor func stop() { CFRunLoopSourceInvalidate(AXObserverGetRunLoopSource(observer)) }
+    deinit { CFRunLoopSourceInvalidate(AXObserverGetRunLoopSource(observer)) }
+}

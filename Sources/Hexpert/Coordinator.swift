@@ -28,6 +28,7 @@ struct Card: Identifiable {
     let request: Request
     var answers: [String: Answer]
     var voice: HistoryEvent.Attempt.Speech?
+    var privateMode = false
     /// Providers in the order their first words arrived.
     var arrived: [String] = []
     var latency: [String: Duration] = [:]
@@ -102,7 +103,7 @@ enum ProbeResult: Equatable {
 }
 
 @Observable
-final class Coordinator {
+@MainActor final class Coordinator: Approver {
     private(set) var config: OverlayConfig
     var settingsPage: SettingsPage? = .assistant
     private(set) var meeting: HexMeeting?
@@ -173,16 +174,28 @@ final class Coordinator {
     @ObservationIgnored private var assistant: AgentSession?
     @ObservationIgnored private var assistantStartup: Task<Void, Never>?
     @ObservationIgnored private var knowledgeLoad: Task<Void, Never>?
+    @ObservationIgnored private var integrationTurn: Task<Void, Never>?
     @ObservationIgnored private var assistantTurn: Task<Void, Never>?
     @ObservationIgnored private var computer: ComputerUse?
+    @ObservationIgnored private var localTurn: Task<Void, Never>?
+    @ObservationIgnored private var localID = UUID()
+    private(set) var localActionID: UUID?
+    var stoppableRequestID: UUID? { assistantRequest?.id ?? localActionID }
+    @ObservationIgnored private var preparation: ClickPreparation?
+    @ObservationIgnored private var utterance: Task<Void, Never>?
+    @ObservationIgnored private var localComputer: ComputerUse?
+    @ObservationIgnored private let localBuffer = LiveWindowBuffer()
     @ObservationIgnored private let liveWindowBuffer = LiveWindowBuffer()
     @ObservationIgnored private lazy var control = AssistantControl { [weak self] in self?.interrupt() }
     @ObservationIgnored private let microphone = Microphone()
+    @ObservationIgnored private let micOn = NSSound(named: "minimal-on")
+    @ObservationIgnored private let micOff = NSSound(named: "minimal-off")
     @ObservationIgnored private var speechTask: Task<Void, Never>?
     @ObservationIgnored private var assistantListeningTask: Task<Void, Never>?
     @ObservationIgnored private var lastAssistantReplyAt: ContinuousClock.Instant?
     @ObservationIgnored private var speechPreview: SpeechPreview?
     @ObservationIgnored private var microphoneStart = Duration.zero
+    @ObservationIgnored private var speechApps: [DecisionApp]?
     @ObservationIgnored private var speechWindow: Task<ComputerWindow?, Never>?
     @ObservationIgnored private var stopWhenListening = false
     @ObservationIgnored private var approvalListener: ApprovalListener?
@@ -336,6 +349,11 @@ final class Coordinator {
 
     private func apply(_ changed: OverlayConfig) {
         let old = config
+        if changed.computerUse != old.computerUse || changed.hideFromSharing != old.hideFromSharing
+            || changed.localRouting != old.localRouting || changed.setupComplete != old.setupComplete {
+            cancelLocalTurn()
+            liveWindowBuffer.stop()
+        }
         if changed.hideFromSharing != old.hideFromSharing { dismissHighlight() }
         if changed.talkKey != old.talkKey || changed.dictationKey != old.dictationKey || changed.talkMode != old.talkMode
             || changed.speechModel != old.speechModel || changed.speechLanguage != old.speechLanguage || changed.microphone != old.microphone {
@@ -694,8 +712,17 @@ final class Coordinator {
                     openApp: { name in try await MacApps.open(named: name, allows: { computerSettings.allows($0) }) },
                     approve: { [weak self] request in await self?.requestApproval(request, fromAssistant: true) ?? false })
                 computer?.inputActive = { [weak self] active in self?.control.watchPointer(active) }
+                computer?.canDrive = { window in
+                    guard let current = await ComputerAccess.focused(in: [window.bundleID])?.value,
+                        current == window, !(await ComputerAccess.hasSecureFocus(window.pid)) else { return false }
+                    return NSWorkspace.shared.frontmostApplication?.processIdentifier == window.pid
+                }
+                computer?.emptyEditor = { await ComputerAccess.emptyEditor(in: $0, frame: $1) }
                 computer?.dismissDialogs = { ComputerAccess.dismissBlockingDialogs(pid: $0) }
-                computer?.onTrackWindow = { [weak self] win in self?.liveWindowBuffer.track(win) }
+                computer?.onTrackWindow = { [weak self] win in
+                    guard let self else { return nil }
+                    return liveWindowBuffer.track(win, settings: config.computerUse)
+                }
                 computer?.captureFrame = { [weak self] win in await self?.liveWindowBuffer.captureJPEG(for: win) }
                 computer?.highlight = { [weak self] window, frame in
                     guard let self else { throw CancellationError() }
@@ -746,6 +773,7 @@ final class Coordinator {
 
     private func resolveWindow(for bundleID: String, preferred: Task<ComputerWindow?, Never>?, retries: Int = 16) async throws -> ComputerWindow? {
         let captured = await preferred?.value
+        try Task.checkCancellation()
         try await MacApps.open(bundleID: bundleID)
         for attempt in 0..<retries {
             let list = try await ComputerAccess.windows(in: [bundleID], screenshot: false)
@@ -757,30 +785,63 @@ final class Coordinator {
                 }
                 return list.first
             }
-            if attempt + 1 < retries { try? await Task.sleep(for: .milliseconds(150)) }
+            if attempt + 1 < retries { try await Task.sleep(for: .milliseconds(150)) }
         }
         return nil
     }
 
-    private func speculativeWindow(for bundleID: String, preferred: ComputerWindow?) -> Task<ComputerWindow?, Never> {
-        Task {
-            for attempt in 0..<4 {
-                let list = (try? await ComputerAccess.windows(in: [bundleID], screenshot: false)) ?? []
-                if !list.isEmpty {
-                    if let preferred, preferred.bundleID == bundleID,
-                        let matched = list.first(where: { $0.id == preferred.id && $0.pid == preferred.pid })
-                    {
-                        return matched
-                    }
-                    return list.first
-                }
-                if attempt < 3 { try? await Task.sleep(for: .milliseconds(120)) }
-            }
-            return nil
+    private func cancelLocalTurn() {
+        localID = UUID()
+        if localActionID != nil { control.watchPointer(false) }
+        localActionID = nil
+        localTurn?.cancel()
+        localComputer?.stop()
+        localComputer = nil
+        localTurn = nil
+        localBuffer.stop()
+        preparation?.cancel()
+        preparation = nil
+        utterance?.cancel()
+        utterance = nil
+        for approval in approvals where approval.assistantRequest == nil { answer(approval.id, approved: false) }
+        updateStopGesture()
+    }
+
+    private func prepareClick(_ hint: SpeculationHint, focused: Task<ComputerWindow?, Never>?) async {
+        let id = localID
+        let window = await focused?.value
+        guard !Task.isCancelled, localID == id, localTurn == nil else { return }
+        guard hint.needsDesktop, let window, hint.appID == nil || hint.appID == window.bundleID,
+            config.computerUse.allows(window.bundleID), config.computerUse.allowInteraction,
+            NSWorkspace.shared.frontmostApplication?.processIdentifier == window.pid
+        else {
+            preparation?.cancel()
+            preparation = nil
+            return
         }
+        let safe = !(await ComputerAccess.hasSecureFocus(window.pid))
+        guard !Task.isCancelled, localID == id, localTurn == nil,
+            speech == .listening(.assistant) || assistantListening else { return }
+        if safe, preparation?.window == window { return }
+        preparation?.cancel()
+        preparation = nil
+        guard safe else { return }
+        preparation = ClickPreparation(window: window, settings: config.computerUse,
+            hideFromSharing: config.hideFromSharing, executable: ComputerAccess.helper,
+            authorized: { [weak self] in await self?.clickWindows(window).first != nil })
+    }
+
+    private func clickWindows(_ window: ComputerWindow) async -> [ComputerWindow] {
+        guard !Task.isCancelled, config.computerUse.allows(window.bundleID), config.computerUse.allowInteraction,
+            let focused = await ComputerAccess.focused(for: config.computerUse)?.value, focused == window,
+            !(await ComputerAccess.hasSecureFocus(window.pid)), !Task.isCancelled,
+            NSWorkspace.shared.frontmostApplication?.processIdentifier == window.pid
+        else { return [] }
+        return [focused]
     }
 
     func askAssistant(_ text: String) {
+        if speech == .transcribing(.assistant) { cancelSpeech() }
         askAssistant(text, focused: focusedWindow())
     }
 
@@ -789,47 +850,70 @@ final class Coordinator {
         focused: Task<ComputerWindow?, Never>?,
         voice: HistoryEvent.Attempt.Speech? = nil,
         retrying: Card? = nil,
-        continuousMode: Bool = false
+        continuousMode: Bool = false,
+        preparedApps: [DecisionApp]? = nil
     ) {
+        let busy = assistantRequest != nil || localTurn != nil
+        let prepared = voice == nil ? nil : preparation
+        if prepared != nil { preparation = nil }
+        if voice != nil { utterance = nil }
+        cancelLocalTurn()
+        let id = localID
         if retrying == nil, config.localRouting, let decider {
             let started = ContinuousClock.now
-            let apps = MacApps.list()
+            let apps = MacApps.list(reusing: preparedApps)
             let focusedApp = NSWorkspace.shared.frontmostApplication?.localizedName
             let computerUseAllowed = config.computerUse.hasAccess && config.computerUse.allowInteraction
             let recordingActive = recordingPhase == .recording
             let meetingsEnabled = config.meetingsEnabled
-            let busy = assistantRequest != nil
             let recentReply = lastAssistantReplyAt.map { ContinuousClock.now - $0 < .seconds(20) } ?? false
-            Task {
+            localTurn = Task {
+                defer {
+                    prepared?.cancel()
+                    if localID == id {
+                        localActionID = nil
+                        localTurn = nil
+                        localBuffer.stop()
+                        updateStopGesture()
+                    }
+                }
+                guard !Task.isCancelled else { return }
                 let outcome = await decider.decide(
                     text: text, apps: apps, focusedApp: focusedApp, computerUseAllowed: computerUseAllowed,
+                    allowLocalBatch: config.computerUse.autonomy == .autonomous,
                     recordingActive: recordingActive, meetingsEnabled: meetingsEnabled,
-                    continuousMode: continuousMode, assistantBusy: busy, recentAssistantReply: recentReply)
+                    continuousMode: continuousMode, assistantBusy: busy, recentAssistantReply: recentReply,
+                    macIntegrations: config.macIntegrations)
+                guard !Task.isCancelled else { return }
                 let handled = await handleLocalDecision(
-                    outcome, text: text, focused: focused, voice: voice, started: started, decider: decider)
-                if !handled {
+                    outcome, text: text, focused: focused, voice: voice, started: started, decider: decider, prepared: prepared)
+                if !handled, !Task.isCancelled {
                     var targetFocused = focused
-                    if computerUseAllowed {
+                    if computerUseAllowed, case .delegate = outcome.decision {
                         let hint = await decider.speculate(text: text, apps: apps, computerUseAllowed: true)
+                        guard !Task.isCancelled else { return }
                         if let appID = hint.appID, self.config.computerUse.allows(appID) {
-                            targetFocused = Task {
-                                try? await self.resolveWindow(for: appID, preferred: focused, retries: 24)
-                            }
+                            let resolved = try? await resolveWindow(for: appID, preferred: focused, retries: 24)
+                            guard !Task.isCancelled else { return }
+                            targetFocused = Task { resolved }
                         }
                     }
-                    dispatchToAssistant(text, focused: targetFocused, voice: voice, retrying: nil)
+                    dispatchToAssistant(text, focused: targetFocused, voice: voice, retrying: nil, apps: apps)
                 }
             }
+            updateStopGesture()
             return
         }
+        prepared?.cancel()
         dispatchToAssistant(text, focused: focused, voice: voice, retrying: retrying)
     }
 
     private func handleLocalDecision(
         _ outcome: DecisionResult, text: String, focused: Task<ComputerWindow?, Never>?,
-        voice: HistoryEvent.Attempt.Speech?, started: ContinuousClock.Instant, decider: DecisionEngine
+        voice: HistoryEvent.Attempt.Speech?, started: ContinuousClock.Instant, decider: DecisionEngine, prepared: ClickPreparation?
     ) async -> Bool {
         func showLocal(_ answer: Answer, reply: String, source: String = outcome.source) {
+            guard !Task.isCancelled else { return }
             lastAssistantReplyAt = .now
             let latency = ContinuousClock.now - started
             var card = Card(meeting: assistantLog(), request: .task(text), answers: ["local": answer], voice: voice)
@@ -846,6 +930,11 @@ final class Coordinator {
                 meeting: card.meeting)
         }
 
+        let turnID = localID
+        func watchLocalInput(_ active: Bool) {
+            if !Task.isCancelled, localID == turnID { control.watchPointer(active) }
+        }
+
         func cancelActiveIfAny() {
             if let active = assistantRequest { stopAssistantRequest(active.id) }
             control.clear()
@@ -859,6 +948,43 @@ final class Coordinator {
         case .stopAction:
             cancelActiveIfAny()
             return true
+        case .integration(let action):
+            cancelActiveIfAny()
+            runIntegration(action, text: text, source: outcome.source, voice: voice, started: started)
+            return true
+        case .desktopBatch(let plan):
+            guard config.localRouting, config.computerUse.autonomy == .autonomous,
+                config.computerUse.hasAccess, config.computerUse.allowInteraction else { return false }
+            cancelActiveIfAny()
+            localActionID = turnID
+            let settings = config.computerUse
+            do {
+                let host = try ComputerUse(
+                    config: config, limitedProviders: [], executable: ComputerAccess.helper, localPlan: plan,
+                    windows: { try await ComputerAccess.windows(for: settings, screenshot: $0) },
+                    openApp: { id in
+                        guard self.localID == turnID, self.config.computerUse.allows(id) else { throw CancellationError() }
+                        _ = try await self.resolveWindow(for: id, preferred: nil)
+                    },
+                    approve: { _ in false })
+                localComputer = host
+                defer {
+                    host.stop()
+                    if localComputer === host { localComputer = nil }
+                }
+                host.canDrive = { await self.clickWindows($0).first != nil }
+                host.emptyEditor = { await ComputerAccess.emptyEditor(in: $0, frame: $1) }
+                host.onTrackWindow = { window in
+                    guard self.localID == turnID else { return nil }
+                    return self.localBuffer.track(window, settings: self.config.computerUse)
+                }
+                host.inputActive = watchLocalInput
+                let summary = try await host.runLocalPlan()
+                showLocal(.done(summary), reply: summary)
+            } catch {
+                showLocal(.failed(error.localizedDescription), reply: "")
+            }
+            return true
         case .plan(let localTask, let cloudTask):
             guard config.computerUse.enabled, config.computerUse.allowInteraction else { return false }
             if let firstApp = localTask.compactMap({ step -> String? in
@@ -868,48 +994,30 @@ final class Coordinator {
                 return false
             }
             cancelActiveIfAny()
+            localActionID = localID
             let settings = config.computerUse
             let hideFromSharing = config.hideFromSharing
-            let isAutonomous = settings.autonomy == .autonomous
-            if cloudTask != nil, isAutonomous {
-                let prepSummary = localTask.map(\.descriptionText).joined(separator: " → ")
-                let prepTask: Task<ComputerWindow?, Never> = Task { [weak self] in
-                    guard let self else { return nil }
-                    let initial = await focused?.value
-                    do {
-                        let taskOutcome = try await LocalComputerAction.runTask(
-                            steps: localTask, initialWindow: initial, settings: settings, hideFromSharing: hideFromSharing,
-                            executable: ComputerAccess.helper,
-                            openApp: { id in try await self.resolveWindow(for: id, preferred: nil, retries: 24) },
-                            pick: { q, controls in await decider.pickControl(query: q, controls: controls) },
-                            windows: { id in try await ComputerAccess.windows(in: [id], screenshot: false) },
-                            approve: { _ in true },
-                            dismissDialogs: { ComputerAccess.dismissBlockingDialogs(pid: $0) },
-                            inputActive: { [weak self] active in self?.control.watchPointer(active) })
-                        switch taskOutcome {
-                        case .completed(_, let win, _): return win
-                        case .partial(let win, _): return win ?? initial
-                        case .declined, .notAllowed: return initial
-                        }
-                    } catch {
-                        logger.error("Parallel localTask failed: \(error.localizedDescription, privacy: .public)")
-                        return initial
-                    }
-                }
-                dispatchToAssistant(text, focused: prepTask, voice: voice, retrying: nil, localPrep: prepSummary)
-                return true
-            }
             do {
                 let initial = await focused?.value
                 let taskOutcome = try await LocalComputerAction.runTask(
                     steps: localTask, initialWindow: initial, settings: settings, hideFromSharing: hideFromSharing,
                     executable: ComputerAccess.helper,
+                    observe: { self.localBuffer.track($0, settings: self.config.computerUse) },
+                    quickPick: { await decider.pickControl(query: $0, controls: $1, rulesOnly: true) },
+                    focusedWindows: { await self.clickWindows($0) },
                     openApp: { id in try await self.resolveWindow(for: id, preferred: nil, retries: 24) },
                     pick: { q, controls in await decider.pickControl(query: q, controls: controls) },
-                    windows: { id in try await ComputerAccess.windows(in: [id], screenshot: false) },
+                    windows: { id in
+                        try Task.checkCancellation()
+                        guard self.config.computerUse.allows(id), self.config.computerUse.allowInteraction else { return [] }
+                        let windows = try await ComputerAccess.windows(in: [id], screenshot: false)
+                        try Task.checkCancellation()
+                        return windows
+                    },
                     approve: { [weak self] req in await self?.requestApproval(req, fromAssistant: false) ?? false },
                     dismissDialogs: { ComputerAccess.dismissBlockingDialogs(pid: $0) },
-                    inputActive: { [weak self] active in self?.control.watchPointer(active) })
+                    inputActive: watchLocalInput)
+                try Task.checkCancellation()
                 switch taskOutcome {
                 case .completed(let summary, let win, _):
                     if cloudTask != nil {
@@ -930,8 +1038,8 @@ final class Coordinator {
                     return true
                 }
             } catch {
-                logger.error("Local plan failed: \(error.localizedDescription, privacy: .public)")
-                return false
+                showLocal(.failed(error.localizedDescription), reply: "")
+                return true
             }
         case .openApp(let id, let name):
             cancelActiveIfAny()
@@ -942,67 +1050,50 @@ final class Coordinator {
                 showLocal(.failed(error.localizedDescription), reply: "")
             }
             return true
-        case .openInApp(let id, let name, let target):
-            guard config.computerUse.allows(id), config.computerUse.allowInteraction else { return false }
+        case .openInApp(_, _, let target), .clickControl(let target):
+            guard config.computerUse.hasAccess, config.computerUse.allowInteraction else { return false }
             cancelActiveIfAny()
+            localActionID = localID
             do {
-                guard let window = try await resolveWindow(for: id, preferred: focused) else { return false }
-                let clickOutcome = try await LocalComputerAction.click(
-                    window: window, query: target, settings: config.computerUse, hideFromSharing: config.hideFromSharing,
-                    executable: ComputerAccess.helper,
-                    pick: { q, controls in await decider.pickControl(query: q, controls: controls) },
-                    windows: { try await ComputerAccess.windows(in: [id], screenshot: false) },
-                    approve: { [weak self] request in await self?.requestApproval(request, fromAssistant: false) ?? false },
-                    inputActive: { [weak self] active in self?.control.watchPointer(active) })
-                switch clickOutcome {
-                case .clicked(let label, _, let source):
-                    let reply = "Opened \(name) → \(label)."
-                    showLocal(.done(reply), reply: reply, source: source)
-                    return true
-                case .declined:
-                    return true
-                case .notAllowed, .noMatch:
-                    return false
+                let window: ComputerWindow?
+                if case .openInApp(let id, _, _) = outcome.decision {
+                    guard config.computerUse.allows(id) else { return false }
+                    window = try await resolveWindow(for: id, preferred: focused)
+                } else {
+                    window = await focused?.value
                 }
-            } catch {
-                logger.error("Local navigation in \(name, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
-                return false
-            }
-        case .clickControl(let target):
-            guard config.computerUse.enabled, config.computerUse.allowInteraction else { return false }
-            cancelActiveIfAny()
-            let window: ComputerWindow?
-            if let captured = await focused?.value {
-                window = captured
-            } else {
-                window = await ComputerAccess.focused(for: config.computerUse)?.value
-            }
-            guard let window else { return false }
-            do {
+                try Task.checkCancellation()
+                guard let window, config.computerUse.allows(window.bundleID) else {
+                    showLocal(.failed("Focus an allowed window before asking for a click."), reply: "")
+                    return true
+                }
                 let clickOutcome = try await LocalComputerAction.click(
                     window: window, query: target, settings: config.computerUse, hideFromSharing: config.hideFromSharing,
-                    executable: ComputerAccess.helper,
+                    executable: ComputerAccess.helper, preparation: prepared,
+                    changes: localBuffer.track(window, settings: config.computerUse),
+                    quickPick: { await decider.pickControl(query: $0, controls: $1, rulesOnly: true) },
                     pick: { q, controls in await decider.pickControl(query: q, controls: controls) },
-                    windows: { try await ComputerAccess.windows(in: [window.bundleID], screenshot: false) },
+                    windows: { await self.clickWindows(window) },
                     approve: { [weak self] request in await self?.requestApproval(request, fromAssistant: false) ?? false },
-                    inputActive: { [weak self] active in self?.control.watchPointer(active) })
+                    inputActive: watchLocalInput)
                 switch clickOutcome {
                 case .clicked(let label, let windowName, let source):
                     let reply = "Clicked “\(label)” in \(windowName)."
                     showLocal(.done(reply), reply: reply, source: source)
                     return true
-                case .declined:
-                    return true
-                case .notAllowed, .noMatch:
-                    return false
+                case .declined, .notAllowed: return true
+                case .noMatch: return false
                 }
+            } catch let failure as LocalComputerAction.ClickFailure {
+                showLocal(.failed(failure.localizedDescription), reply: "")
+                return true
             } catch {
-                logger.error("Local click failed: \(error.localizedDescription, privacy: .public)")
                 return false
             }
         case .scrollWindow(let appID, let appName, let direction):
             guard config.computerUse.enabled, config.computerUse.allowInteraction else { return false }
             cancelActiveIfAny()
+            localActionID = localID
             do {
                 let window: ComputerWindow?
                 if let appID, config.computerUse.allows(appID) {
@@ -1018,7 +1109,7 @@ final class Coordinator {
                     executable: ComputerAccess.helper,
                     windows: { try await ComputerAccess.windows(in: [window.bundleID], screenshot: false) },
                     approve: { [weak self] request in await self?.requestApproval(request, fromAssistant: false) ?? false },
-                    inputActive: { [weak self] active in self?.control.watchPointer(active) })
+                    inputActive: watchLocalInput)
                 switch scrollOutcome {
                 case .clicked(_, let windowName, let source):
                     let reply = "Scrolled \(direction) in \(appName ?? windowName)."
@@ -1036,6 +1127,7 @@ final class Coordinator {
         case .typeInApp(let appID, let appName, let target, let literalText, let submit):
             guard config.computerUse.enabled, config.computerUse.allowInteraction else { return false }
             cancelActiveIfAny()
+            localActionID = localID
             do {
                 let window: ComputerWindow?
                 if let appID, config.computerUse.allows(appID) {
@@ -1053,7 +1145,7 @@ final class Coordinator {
                     pick: { q, controls in await decider.pickControl(query: q, controls: controls) },
                     windows: { try await ComputerAccess.windows(in: [window.bundleID], screenshot: false) },
                     approve: { [weak self] request in await self?.requestApproval(request, fromAssistant: false) ?? false },
-                    inputActive: { [weak self] active in self?.control.watchPointer(active) })
+                    inputActive: watchLocalInput)
                 switch outcome {
                 case .clicked(let label, let windowName, let source):
                     let reply = "\(label) in \(appName ?? windowName)."
@@ -1104,21 +1196,68 @@ final class Coordinator {
         }
     }
 
+    func approve(_ request: ApprovalRequest) async throws -> Bool {
+        await requestApproval(request, fromAssistant: true)
+    }
+
+    private func runIntegration(
+        _ action: LocalIntegration, text: String, source: String,
+        voice: HistoryEvent.Attempt.Speech?, started: ContinuousClock.Instant
+    ) {
+        let card = Card(meeting: assistantLog(), request: .task(text), answers: ["local": .waiting], voice: voice, privateMode: config.privateMode)
+        let request = conversation.begin(card.id, agent: "local")
+        conversation.start(card.id)
+        cards.append(card)
+        record(.request(.init(id: card.id, request: card.request, reasons: [], agents: ["local"])), meeting: card.meeting)
+        showOverlay()
+        integrationTurn = Task {
+            let answer: Answer
+            var reply = ""
+            do {
+                reply = try await action.run(with: ActionsMCP(approver: self), requestID: request.toolID) { label in
+                    guard self.conversation.authorizeTool(request.toolID) else { throw CancellationError() }
+                    self.showActivity(label, for: card.id, agent: "local")
+                }
+                try Task.checkCancellation()
+                answer = .done(reply)
+            } catch {
+                answer = Task.isCancelled || error is CancellationError ? .stopped("") : .failed(error.localizedDescription)
+            }
+            arrived(card: card.id, agent: "local", after: .now - started)
+            finish(answer, card: card, agent: "local", prompt: text, options: ["source": source],
+                text: reply, firstWords: reply.isEmpty ? nil : .now - started, asked: started)
+            if assistantRequest?.id == card.id {
+                integrationTurn = nil
+                endAssistantRequest(card.id)
+            }
+        }
+    }
+
+    private func showActivity(_ label: String?, for id: UUID, agent: String) {
+        conversation.showActivity(label, for: id)
+        guard let channel = ToolActivity.channel(forActivity: label),
+            let index = cards.firstIndex(where: { $0.id == id }),
+            cards[index].channels[agent]?.contains(channel) != true else { return }
+        cards[index].channels[agent, default: []].append(channel)
+    }
+
     private func dispatchToAssistant(
         _ text: String,
         focused: Task<ComputerWindow?, Never>?,
         voice: HistoryEvent.Attempt.Speech? = nil,
         retrying: Card? = nil,
-        localPrep: String? = nil
+        localPrep: String? = nil,
+        apps: [DecisionApp]? = nil
     ) {
         dismissHighlight()
+        if integrationTurn != nil, let active = assistantRequest { stopAssistantRequest(active.id) }
         if retrying == nil, startupFailure != nil, config.assistant == nil {
             limitedProviders.removeAll()
             connectAssistant()
         }
         let spec = assistantAgent
         let id = spec?.id ?? "assistant"
-        let card = retrying ?? Card(meeting: assistantLog(), request: .task(text), answers: [id: .waiting], voice: voice)
+        let card = retrying ?? Card(meeting: assistantLog(), request: .task(text), answers: [id: .waiting], voice: voice, privateMode: config.privateMode)
         if let index = cards.lastIndex(where: { $0.id == card.id }) {
             cards[index].answers = [id: .waiting]
         } else {
@@ -1155,7 +1294,7 @@ final class Coordinator {
         assistantTurn = Task {
             var prompt = Prompts.task(
                 text, at: date, requestID: requestID, interrupted: recovering ? request.lastSubmitted : nil,
-                localPrep: retrying == nil ? localPrep : nil)
+                localPrep: retrying == nil ? localPrep : nil, privateMode: config.privateMode || card.privateMode)
             await previous?.value
             if assistantState == .starting { await assistantStartup?.value }
             conversation.start(card.id)
@@ -1163,7 +1302,8 @@ final class Coordinator {
             var producedOutput = false
             do {
                 var session = try bindSession()
-                await applyAssistantOptions(to: session, spec: spec, forDesktop: isDesktopTask(text))
+                let desktop = isDesktopTask(text, apps: apps)
+                await applyAssistantOptions(to: session, spec: spec, forDesktop: desktop)
                 let updates: AsyncThrowingStream<AgentSession.Update, any Error>
                 do {
                     updates = try await session.redirect(prompt)
@@ -1172,10 +1312,10 @@ final class Coordinator {
                     connectAssistant()
                     await assistantStartup?.value
                     session = try bindSession()
-                    await applyAssistantOptions(to: session, spec: spec, forDesktop: isDesktopTask(text))
+                    await applyAssistantOptions(to: session, spec: spec, forDesktop: desktop)
                     prompt = Prompts.task(
                         text, at: date, requestID: requestID, interrupted: request.lastSubmitted,
-                        localPrep: retrying == nil ? localPrep : nil)
+                        localPrep: retrying == nil ? localPrep : nil, privateMode: config.privateMode || card.privateMode)
                     updates = try await session.prompt(prompt)
                 }
                 conversation.submitted(text, for: card.id)
@@ -1214,7 +1354,7 @@ final class Coordinator {
         }
     }
 
-    private func isDesktopTask(_ text: String) -> Bool {
+    private func isDesktopTask(_ text: String, apps: [DecisionApp]?) -> Bool {
         guard config.computerUse.hasAccess else { return false }
         let lower = text.lowercased()
         let cues = [
@@ -1223,7 +1363,7 @@ final class Coordinator {
             "abra ", "abre ", "clica", "digita", "escreve", "manda ", "envia ", "rola",
         ]
         if cues.contains(where: { lower.contains($0) }) { return true }
-        return MacApps.list().contains { app in
+        return (apps ?? MacApps.list()).contains { app in
             app.name.count >= 3 && lower.contains(app.name.lowercased())
         }
     }
@@ -1270,11 +1410,19 @@ final class Coordinator {
     }
 
     func stopAssistantRequest(_ id: UUID) {
+        if id == localActionID { return cancelLocalTurn() }
         guard let request = assistantRequest, request.id == id else { return }
         control.clear()
+        if let index = cards.firstIndex(where: { $0.id == id }), cards[index].answers[request.agent] == .waiting {
+            cards[index].answers[request.agent] = .stopped("")
+        }
+        if integrationTurn != nil {
+            endAssistantRequest(id)
+            integrationTurn = nil
+            return
+        }
         let previous = assistantTurn
         previous?.cancel()
-        if !request.started || assistantState == .starting { setAnswer(.stopped(""), card: id, agent: request.agent) }
         endAssistantRequest(id)
         guard assistantState == .ready, let session = assistant else { return }
         assistantTurn = Task {
@@ -1288,10 +1436,12 @@ final class Coordinator {
     }
 
     private func updateStopGesture() {
-        control.listen(assistantRequest != nil || speech != .idle)
+        control.listen(assistantRequest != nil || speech != .idle || localTurn != nil || assistantListening)
     }
 
     func interrupt() {
+        cancelLocalTurn()
+        stopContinuousAssistant()
         control.clear()
         if let request = assistantRequest { stopAssistantRequest(request.id) }
         if speech != .idle { cancelSpeech() }
@@ -1310,6 +1460,7 @@ final class Coordinator {
 
     private func suspendAssistantTools() {
         guard let id = assistantRequest?.id else { return }
+        integrationTurn?.cancel()
         conversation.suspend()
         computer?.endTurn()
         for approval in approvals where approval.assistantRequest == id { answer(approval.id, approved: false) }
@@ -1351,6 +1502,7 @@ final class Coordinator {
 
     /// Shows the request in the overlay and waits for the user, declining after two minutes without an answer.
     private func requestApproval(_ request: ApprovalRequest, fromAssistant: Bool) async -> Bool {
+        guard !Task.isCancelled else { return false }
         if fromAssistant, !conversation.authorizeTool(request.requestID) { return false }
         let approval = Approval(request: request, assistantRequest: fromAssistant ? assistantRequest?.id : nil)
         approvals.append(approval)
@@ -1360,7 +1512,7 @@ final class Coordinator {
             answer(approval.id, approved: false)
         }
         let approved = await withCheckedContinuation { approvalReplies[approval.id] = $0 }
-        return approved && (!fromAssistant || conversation.allowsTools(request.requestID))
+        return !Task.isCancelled && approved && (!fromAssistant || conversation.allowsTools(request.requestID))
     }
 
     func answer(_ id: UUID, approved: Bool) {
@@ -1425,8 +1577,7 @@ final class Coordinator {
                 guard engineState == .ready else {
                     throw HexEngineError(message: "The speech model isn’t ready. Check Settings › Speech.")
                 }
-                try microphone.start(deviceID: config.microphone)
-                microphoneStart = .now - startedAt
+                try startSpeechCapture(since: startedAt)
             } catch {
                 stopContinuousAssistant()
                 speechIssue = SpeechIssue(message: error.localizedDescription)
@@ -1436,13 +1587,10 @@ final class Coordinator {
             var segmenter = ContinuousVoiceSegmenter()
             var lastSpeculation = ContinuousClock.now - .milliseconds(500)
             var speculationTask: Task<Void, Never>?
-            var speculatedAppID: String?
-            var speculatedWindow: Task<ComputerWindow?, Never>?
             var preSwitchedDesktop = false
             var cachedApps: [DecisionApp]?
             defer {
                 speculationTask?.cancel()
-                speculatedWindow?.cancel()
             }
 
             while assistantListening && !Task.isCancelled {
@@ -1456,7 +1604,9 @@ final class Coordinator {
                     stopContinuousAssistant()
                     break
                 }
+                let speaking = segmenter.isSpeaking
                 let completed = segmenter.ingest(chunk)
+                if !speaking, segmenter.isSpeaking { cancelLocalTurn() }
 
                 // Speculative pre-warming while speaking (optional low-priority transcription never queues behind final utterances).
                 if segmenter.isSpeaking, config.localRouting, recordingPhase == .idle, meeting == nil,
@@ -1477,23 +1627,12 @@ final class Coordinator {
                                 .trimmingCharacters(in: .whitespacesAndNewlines),
                                 !partial.isEmpty, !Task.isCancelled, self.assistantListening
                             else { return }
-                            let hint = await decider.speculate(text: partial, apps: apps, computerUseAllowed: cuAllowed)
+                            let hint = await decider.speculate(
+                                text: partial, apps: apps, computerUseAllowed: cuAllowed,
+                                allowLocalBatch: self.config.computerUse.autonomy == .autonomous, timeout: .milliseconds(400))
                             guard !Task.isCancelled, self.assistantListening else { return }
-                            if let appID = hint.appID, appID != speculatedAppID {
-                                speculatedAppID = appID
-                                let current: ComputerWindow? = if let existing = speculatedWindow {
-                                    await existing.value
-                                } else {
-                                    await self.focusedWindow()?.value
-                                }
-                                guard !Task.isCancelled, self.assistantListening else { return }
-                                try? await MacApps.open(bundleID: appID)
-                                guard !Task.isCancelled, self.assistantListening else { return }
-                                if self.config.computerUse.allows(appID) {
-                                    speculatedWindow?.cancel()
-                                    speculatedWindow = self.speculativeWindow(for: appID, preferred: current)
-                                }
-                            }
+                            await self.prepareClick(hint, focused: self.focusedWindow())
+                            guard !Task.isCancelled else { return }
                             if hint.needsDesktop, !preSwitchedDesktop,
                                 self.assistantState == .ready, self.assistantRequest == nil,
                                 let session = self.assistant, let spec = self.assistantAgent
@@ -1509,28 +1648,34 @@ final class Coordinator {
                 for utteranceSamples in completed {
                     speculationTask?.cancel()
                     speculationTask = nil
-                    let focused = speculatedWindow ?? focusedWindow()
-                    speculatedWindow = nil
-                    speculatedAppID = nil
+                    let focused = focusedWindow()
                     preSwitchedDesktop = false
+                    let preparedApps = cachedApps
                     cachedApps = nil
                     guard let engine, engineState == .ready else { continue }
                     let model = config.speechModel
                     let language = config.speechLanguage
                     let capturedAt = ContinuousClock.now
                     let micStart = microphoneStart
-                    Task {
+                    utterance?.cancel()
+                    utterance = Task {
+                        defer {
+                            if !Task.isCancelled {
+                                self.preparation?.cancel()
+                                self.preparation = nil
+                            }
+                        }
                         do {
                             let text = try await engine.transcribe(samples: utteranceSamples, model: model, language: language, optional: false)
                                 .trimmingCharacters(in: .whitespacesAndNewlines)
-                            guard !text.isEmpty, self.assistantListening else { return }
+                            guard !Task.isCancelled, !text.isEmpty, self.assistantListening else { return }
                             let elapsed = ContinuousClock.now - capturedAt
                             self.logger.info("Continuous utterance (\(Double(utteranceSamples.count) / Double(WAV.sampleRate), privacy: .public)s) transcribed in \(elapsed, privacy: .public)")
                             self.askAssistant(
                                 text,
                                 focused: focused,
                                 voice: .init(model: model, language: language, microphoneStart: micStart, releaseToText: elapsed, reusedPreview: false),
-                                continuousMode: true)
+                                continuousMode: true, preparedApps: preparedApps)
                         } catch {
                             if !Task.isCancelled, self.assistantListening {
                                 self.logger.error("Continuous transcription failed: \(error.localizedDescription, privacy: .public)")
@@ -1544,15 +1689,30 @@ final class Coordinator {
 
     func stopContinuousAssistant() {
         guard assistantListening || assistantListeningTask != nil else { return }
+        cancelLocalTurn()
         assistantListeningTask?.cancel()
         assistantListeningTask = nil
         assistantListening = false
         if let active = assistantRequest {
             stopAssistantRequest(active.id)
         }
-        if speech == .idle {
-            _ = microphone.stop(keepWarm: !config.turnOffMicWhenIdle)
-        }
+        if speech == .idle { stopSpeechCapture() }
+    }
+
+    private func startSpeechCapture(since pressed: ContinuousClock.Instant) throws {
+        try microphone.start(deviceID: config.microphone)
+        microphoneStart = .now - pressed
+        micOff?.stop()
+        micOn?.play()
+    }
+
+    @discardableResult
+    private func stopSpeechCapture() -> [Float] {
+        guard microphone.isRunning else { return [] }
+        let samples = microphone.stop(keepWarm: !config.turnOffMicWhenIdle)
+        micOn?.stop()
+        micOff?.play()
+        return samples
     }
 
     private func syncMicStandby() {
@@ -1577,6 +1737,7 @@ final class Coordinator {
         speechIssue = nil
         showOverlay()
         if action == .assistant {
+            cancelLocalTurn()
             dismissHighlight()
             suspendAssistantTools()
             speechWindow = focusedWindow()
@@ -1600,8 +1761,7 @@ final class Coordinator {
                     speechIssue = SpeechIssue(message: "Microphone enabled. Try the shortcut again.")
                     return
                 }
-                try microphone.start(deviceID: config.microphone)
-                microphoneStart = .now - pressed
+                try startSpeechCapture(since: pressed)
             } catch {
                 cancelSpeech()
                 speechIssue = SpeechIssue(message: error.localizedDescription)
@@ -1613,9 +1773,7 @@ final class Coordinator {
             let language = config.speechLanguage
             var lastSpeculation = ContinuousClock.now - .milliseconds(450)
             var speculationTask: Task<Void, Never>?
-            var speculatedAppID: String?
             var preSwitchedDesktop = false
-            var cachedApps: [DecisionApp]?
             var lastPartial = ""
             var stablePartials = 0
             defer { speculationTask?.cancel() }
@@ -1636,8 +1794,8 @@ final class Coordinator {
                     ContinuousClock.now - lastSpeculation >= .milliseconds(450)
                 {
                     lastSpeculation = .now
-                    let apps = cachedApps ?? MacApps.list()
-                    cachedApps = apps
+                    let apps = speechApps ?? MacApps.list()
+                    speechApps = apps
                     let cuAllowed = config.computerUse.hasAccess && config.computerUse.allowInteraction
                     speculationTask = Task {
                         defer {
@@ -1653,19 +1811,12 @@ final class Coordinator {
                             lastPartial = partial
                             stablePartials = 0
                         }
-                        let hint = await decider.speculate(text: partial, apps: apps, computerUseAllowed: cuAllowed)
+                        let hint = await decider.speculate(
+                            text: partial, apps: apps, computerUseAllowed: cuAllowed,
+                            allowLocalBatch: self.config.computerUse.autonomy == .autonomous, timeout: .milliseconds(400))
                         guard !Task.isCancelled, self.speech == .listening(.assistant) else { return }
-                        if let appID = hint.appID, appID != speculatedAppID {
-                            speculatedAppID = appID
-                            let current = await self.speechWindow?.value
-                            guard !Task.isCancelled, self.speech == .listening(.assistant) else { return }
-                            try? await MacApps.open(bundleID: appID)
-                            guard !Task.isCancelled, self.speech == .listening(.assistant) else { return }
-                            if self.config.computerUse.allows(appID) {
-                                self.speechWindow?.cancel()
-                                self.speechWindow = self.speculativeWindow(for: appID, preferred: current)
-                            }
-                        }
+                        await self.prepareClick(hint, focused: self.speechWindow)
+                        guard !Task.isCancelled else { return }
                         if hint.needsDesktop, !preSwitchedDesktop,
                             self.assistantState == .ready, self.assistantRequest == nil,
                             let session = self.assistant, let spec = self.assistantAgent
@@ -1700,15 +1851,21 @@ final class Coordinator {
         }
         let released = ContinuousClock.now
         speechTask?.cancel()
-        let samples = microphone.stop(keepWarm: !config.turnOffMicWhenIdle)
+        let samples = stopSpeechCapture()
         let preview = speechPreview
         speechPreview = nil
         let focused = speechWindow
+        let preparedApps = speechApps
+        speechApps = nil
         speechWindow = nil
         speech = .transcribing(action)
         speechTask = Task {
             defer {
                 preview?.cancel()
+                if !Task.isCancelled, action == .assistant {
+                    preparation?.cancel()
+                    preparation = nil
+                }
                 if !Task.isCancelled {
                     speech = .idle
                     stopSuspendedRequest()
@@ -1733,7 +1890,7 @@ final class Coordinator {
                 switch action {
                 case .assistant:
                     askAssistant(text, focused: focused, voice: .init(
-                        model: model, language: language, microphoneStart: microphoneStart, releaseToText: elapsed, reusedPreview: draft != nil))
+                        model: model, language: language, microphoneStart: microphoneStart, releaseToText: elapsed, reusedPreview: draft != nil), preparedApps: preparedApps)
                 case .dictation:
                     do {
                         let inserted = try await DictationTarget.deliver(text, clipboard: .general)
@@ -1752,13 +1909,16 @@ final class Coordinator {
     }
 
     func cancelSpeech() {
+        preparation?.cancel()
+        preparation = nil
         speechTask?.cancel()
         speechTask = nil
         speechPreview?.cancel()
         speechPreview = nil
         speechWindow?.cancel()
         speechWindow = nil
-        _ = microphone.stop(keepWarm: !config.turnOffMicWhenIdle)
+        speechApps = nil
+        stopSpeechCapture()
         speech = .idle
         stopSuspendedRequest()
     }
@@ -1841,7 +2001,8 @@ final class Coordinator {
         let ready = config.agents.filter { agentStates[$0.id] == .ready }
         guard !ready.isEmpty else { return }
         let card = Card(
-            meeting: meeting.id, request: request, answers: Dictionary(uniqueKeysWithValues: ready.map { ($0.id, Answer.waiting) }))
+            meeting: meeting.id, request: request, answers: Dictionary(uniqueKeysWithValues: ready.map { ($0.id, Answer.waiting) }),
+            privateMode: config.privateMode)
         cards.append(card)
         record(.request(.init(id: card.id, request: request, reasons: reasons, agents: ready.map(\.id))), meeting: meeting.id)
 
@@ -1854,7 +2015,7 @@ final class Coordinator {
             let instructions = config.allInstructions
             let changed = sentInstructions[spec.id] == instructions ? nil : instructions
             sentInstructions[spec.id] = instructions
-            let prompt = Prompts.ask(name: config.name, newLines: unsent, request: request, instructions: changed)
+            let prompt = Prompts.ask(name: config.name, newLines: unsent, request: request, instructions: changed, privateMode: config.privateMode)
             let previous = turns[spec.id]
             turns[spec.id] = Task {
                 await session.cancelTurn()
@@ -1892,16 +2053,7 @@ final class Coordinator {
                 if firstActivity == nil { firstActivity = .now - asked }
                 switch update {
                 case .activity(let label):
-                    if assistantUpdates != nil { conversation.showActivity(label, for: card.id) }
-                    if let channel = ToolActivity.channel(forActivity: label),
-                        let idx = cards.firstIndex(where: { $0.id == card.id })
-                    {
-                        var list = cards[idx].channels[agent] ?? []
-                        if !list.contains(channel) {
-                            list.append(channel)
-                            cards[idx].channels[agent] = list
-                        }
-                    }
+                    showActivity(label, for: card.id, agent: agent)
                 case .text(let chunk):
                     if firstWords == nil {
                         let latency = ContinuousClock.now - asked
@@ -1945,7 +2097,7 @@ final class Coordinator {
                 .init(
                     request: card.id, agent: agent, options: options, prompt: prompt, outcome: outcome, text: text,
                     error: failure, firstWords: firstWords, duration: .now - asked, speech: card.voice, firstActivity: firstActivity)),
-            meeting: card.meeting)
+            meeting: card.meeting, privateMode: card.privateMode)
     }
 
     private func isCurrent(_ session: AgentSession) -> Bool {
@@ -1964,9 +2116,9 @@ final class Coordinator {
         cards[index].answers[agent] = answer
     }
 
-    private func record(_ event: HistoryEvent, meeting: String) {
+    private func record(_ event: HistoryEvent, meeting: String, privateMode: Bool = false) {
         do {
-            try history.append(event, meeting: meeting)
+            try history.append(event, meeting: meeting, privateMode: privateMode || config.privateMode)
         } catch {
             logger.error("Couldn't save history for \(meeting, privacy: .public): \(error.localizedDescription, privacy: .public)")
         }
@@ -2044,6 +2196,7 @@ final class Coordinator {
     }
 
     func shutdown() {
+        cancelLocalTurn()
         stopContinuousAssistant()
         microphone.stopStandby()
         control.clear()

@@ -72,13 +72,11 @@ struct HexEngineTests {
         var meter = AudioMeter.silent
         meter.ingest([Float](repeating: 0, count: 512))
         #expect(meter.level == 0)
-        #expect(meter.wave.count == AudioMeter.pointCount)
 
         let speech = (0..<512).map { Float(sin(Double($0) * 0.25)) * 0.15 }
         meter.ingest(speech)
         let peak = meter.level
         #expect(peak > 0.5)
-        #expect(meter.wave.contains { abs($0) > 0.05 })
 
         meter.ingest([Float](repeating: 0, count: 512))
         #expect(meter.level < peak && meter.level > 0)

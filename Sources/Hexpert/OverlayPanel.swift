@@ -86,24 +86,26 @@ final class OverlayPanel: NSPanel {
 
     // MARK: - Dragging
 
-    func drag(from event: NSEvent, islandSize: NSSize) {
+    func drag(from event: NSEvent, islandSize: NSSize, firstDrag: NSEvent? = nil) {
         let start = screenPoint(for: event)
         let origin = frame.origin
         var destination: (NSScreen, OverlayPosition)?
         dragging = true
         defer { dragging = false }
-        trackEvents(matching: [.leftMouseDragged, .leftMouseUp], timeout: .infinity, mode: .eventTracking) { event, stop in
-            guard let event else { return }
-            if event.type == .leftMouseUp { stop.pointee = true }
+        func move(_ event: NSEvent) {
             let now = screenPoint(for: event)
             let dx = now.x - start.x
             let dy = now.y - start.y
             guard destination != nil || hypot(dx, dy) > 3 else { return }
             guard let (screen, nearest) = nearestPosition(to: now) else { return }
             destination = (screen, nearest)
-            guard event.type == .leftMouseDragged else { return }
             setFrameOrigin(NSPoint(x: origin.x + dx, y: origin.y + dy))
             guide.show(on: screen, size: islandSize, nearest: nearest, below: self)
+        }
+        if let firstDrag { move(firstDrag) }
+        trackEvents(matching: [.leftMouseDragged, .leftMouseUp], timeout: .infinity, mode: .eventTracking) { event, stop in
+            guard let event, event.type != .leftMouseUp else { stop.pointee = true; return }
+            move(event)
         }
         guard let (screen, nearest) = destination else { return }
         guide.hide()
@@ -144,11 +146,19 @@ final class OverlayPanel: NSPanel {
 
 /// Tracks hover and pointer movement even when the panel isn't key and receives drags on the island's background.
 struct IslandMouseArea: NSViewRepresentable {
+    struct Press {
+        let tap: () -> Void
+        let hold: () -> Bool
+        let release: () -> Void
+    }
+
     let hover: (Bool) -> Void
+    var press: Press?
     let move: (CGPoint?) -> Void
 
     func makeNSView(context: Context) -> MouseView { MouseView() }
     func updateNSView(_ view: MouseView, context: Context) {
+        view.press = press
         view.hover = hover
         view.move = move
     }
@@ -157,9 +167,42 @@ struct IslandMouseArea: NSViewRepresentable {
         var hover: (Bool) -> Void = { _ in }
         var move: (CGPoint?) -> Void = { _ in }
 
+        var press: Press?
+        private var down: NSEvent?
+        private var holdTask: Task<Void, Never>?
+        private var held = false
+
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
         override func mouseDown(with event: NSEvent) {
-            (window as? OverlayPanel)?.drag(from: event, islandSize: bounds.size)
+            guard let press else {
+                (window as? OverlayPanel)?.drag(from: event, islandSize: bounds.size)
+                return
+            }
+            down = event
+            held = false
+            holdTask = Task { [weak self] in
+                do { try await Task.sleep(for: .milliseconds(320)) } catch { return }
+                guard let self, down != nil else { return }
+                held = press.hold()
+            }
+        }
+
+        override func mouseDragged(with event: NSEvent) {
+            guard let down, !held else { return }
+            let a = down.locationInWindow, b = event.locationInWindow
+            guard hypot(a.x - b.x, a.y - b.y) > 3 else { return }
+            holdTask?.cancel()
+            self.down = nil
+            (window as? OverlayPanel)?.drag(from: down, islandSize: bounds.size, firstDrag: event)
+        }
+
+        override func mouseUp(with event: NSEvent) {
+            guard down != nil else { return }
+            holdTask?.cancel()
+            down = nil
+            if held { press?.release() } else { press?.tap() }
+            held = false
         }
 
         override func updateTrackingAreas() {

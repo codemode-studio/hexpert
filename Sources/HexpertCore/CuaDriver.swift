@@ -25,6 +25,7 @@ extension WindowDriver {
     var isRunning: Bool { process?.isRunning == true }
 
     func start(window: ComputerWindow, inputs: [String], showCursor: Bool) async throws {
+        try Task.checkCancellation()
         let files = FileManager.default
         guard files.isExecutableFile(atPath: executable.path) else {
             throw ToolError("The Computer Use helper is missing. Reinstall Hexpert.")
@@ -69,23 +70,38 @@ extension WindowDriver {
         lifetime = pipe
         socket = path
         let deadline = ContinuousClock.now + .seconds(5)
-        while child.isRunning && process === child && ContinuousClock.now < deadline {
-            if files.fileExists(atPath: path) { return }
-            try await Task.sleep(for: .milliseconds(15))
+        do {
+            while child.isRunning && process === child && ContinuousClock.now < deadline {
+                try Task.checkCancellation()
+                if files.fileExists(atPath: path) { return }
+                try await Task.sleep(for: .milliseconds(15))
+            }
+            throw ToolError("The Computer Use helper couldn't start.")
+        } catch {
+            if process === child { stop() }
+            throw error
         }
-        throw ToolError("The Computer Use helper couldn't start.")
     }
 
     func call(_ tool: String, arguments: [String: JSONValue]) async throws -> JSONValue {
+        try Task.checkCancellation()
         guard let socket, let child = process, child.isRunning else { throw ToolError("Computer Use has stopped.") }
         // Cua's local transport accepts a single newline-delimited request per connection.
         let request: JSONValue = ["method": "call", "name": .string(tool), "args": .object(arguments), "session_id": "hexpert"]
         let reply: JSONValue
         do {
-            reply = try await LocalListener.request(request, at: socket, timeout: 12, maxReplyBytes: 8_388_608)
+            reply = try await withTaskCancellationHandler {
+                try await LocalListener.request(request, at: socket, timeout: 12, maxReplyBytes: 8_388_608)
+            } onCancel: {
+                Task { @MainActor [weak self] in
+                    if self?.process === child { self?.stop() }
+                }
+            }
         } catch {
+            try Task.checkCancellation()
             throw ToolError("The Computer Use helper didn't respond. Check the window before trying again.")
         }
+        try Task.checkCancellation()
         guard process === child, reply["ok"] == true, let result = reply["result"] else {
             throw ToolError("Computer Use couldn't reach that window.")
         }

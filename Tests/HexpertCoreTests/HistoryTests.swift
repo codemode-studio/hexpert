@@ -72,3 +72,31 @@ struct HistoryTests {
         #expect(meeting.requests[1].attempts.isEmpty)
     }
 }
+
+extension HistoryTests {
+    @Test func privateHistoryKeepsTimingsWithoutSavingRawInputOrIncompleteReplies() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "history-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let log = HistoryLog(folder: folder)
+        let id = UUID()
+        let agent = try #require(OverlayConfig.defaults(name: "Demo").agents.first)
+        try log.append(.session(.init(agent: agent, primer: "private primer")), meeting: "m", privateMode: true)
+        try log.append(.request(.init(id: id, request: .task("private request text"), reasons: [], agents: [agent.id])),
+                       meeting: "m", privateMode: true)
+        for outcome in [HistoryEvent.Attempt.Outcome.answered, .stopped, .failed] {
+            try log.append(.attempt(.init(
+                request: id, agent: agent.id, options: ["source": "rules"], prompt: "private prompt", outcome: outcome,
+                text: outcome == .answered ? "Email user@example.org" : "partial@example",
+                error: "Failed for +1 202-555-0142", firstWords: nil, duration: .seconds(1))), meeting: "m", privateMode: true)
+        }
+        let stored = try String(contentsOf: log.url(forMeeting: "m"), encoding: .utf8)
+        for raw in ["@", "private primer", "private request text", "private prompt", "555-0142"] {
+            #expect(!stored.contains(raw))
+        }
+        let meetings = await log.meetings()
+        let entry = try #require(meetings.first?.requests.first)
+        #expect(entry.request == .task("Private request"))
+        #expect(entry.attempts.map(\.text) == ["Email ••••", "", ""])
+        #expect(entry.attempts.first?.seconds == 1)
+    }
+}

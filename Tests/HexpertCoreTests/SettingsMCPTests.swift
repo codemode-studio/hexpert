@@ -26,6 +26,7 @@ final class SettingsMCPTests {
 
     @Test func `update_settings changes only the settings it's given`() async throws {
         var original = OverlayConfig.defaults(name: "Donald")
+        #expect(!original.privateMode)
         original.about = "iOS engineer"
         original.agents[1].enabled = false
         original.macIntegrations[.contacts] = false
@@ -35,7 +36,7 @@ final class SettingsMCPTests {
         let result = try await call(
             "update_settings",
             [
-                "facts": "Notice period: 30 days", "preset": "engineering-interview", "autoSuggest": false, "assistant": "codex",
+                "privateMode": true, "facts": "Notice period: 30 days", "preset": "engineering-interview", "autoSuggest": false, "assistant": "codex",
                 "macIntegrations": ["mail": false],
                 "computerUse": ["enabled": true, "allowedApps": ["com.apple.TextEdit"], "allowInteraction": false],
                 "meetingsEnabled": false, "meetingReminders": true, "followHexMeetings": true,
@@ -45,6 +46,7 @@ final class SettingsMCPTests {
 
         #expect(result["isError"] == nil)
         var expected = original
+        expected.privateMode = true
         expected.facts = "Notice period: 30 days"
         expected.preset = "engineering-interview"
         expected.autoSuggest = false
@@ -65,6 +67,7 @@ final class SettingsMCPTests {
         #expect(saved["agents"]?.arrayValue?.map { $0["id"]?.stringValue } == ["claude", "codex"])
         #expect(saved["agents"]?.arrayValue?.last?["enabled"] == false)
         #expect(saved["agents"]?.arrayValue?.first?["command"] == nil)
+        #expect(saved["privateMode"] == true)
         #expect(saved["macIntegrations"]?["mail"] == false)
         #expect(saved["macIntegrations"]?["contacts"] == false)
         #expect(saved["macIntegrations"]?["messages"] == true)

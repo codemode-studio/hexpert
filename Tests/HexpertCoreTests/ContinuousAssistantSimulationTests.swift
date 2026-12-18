@@ -63,6 +63,7 @@ import Testing
 
         enum ExpectedAction: Equatable {
             case localOpen(String)
+            case integration(LocalIntegration)
             case localQuit(String)
             case localType(String, String)
             case stopAction
@@ -113,6 +114,10 @@ import Testing
             Turn(spoken: "Para com isso", expected: .stopAction),
             Turn(spoken: "Fecha o open code", expected: .localQuit("ai.opencode.desktop")),
             Turn(spoken: "Abre o Spotify", expected: .localOpen("com.spotify.client")),
+            Turn(spoken: "Buscar contato João Silva", expected: .integration(.contact("João Silva"))),
+            Turn(spoken: "Draft a message to Ana saying “Meet at 5!”", expected: .integration(.message(to: "Ana", text: "Meet at 5!", send: false))),
+            Turn(spoken: "Find the file named Report.pdf", expected: .integration(.files("Report.pdf"))),
+            Turn(spoken: "Run my Focus shortcut", expected: .integration(.runShortcut("Focus"))),
         ]
 
         var assistantBusy = false
@@ -131,11 +136,13 @@ import Testing
                 meetingsEnabled: false,
                 continuousMode: true,
                 assistantBusy: assistantBusy,
-                recentAssistantReply: turn.recentReply
+                recentAssistantReply: turn.recentReply,
+                macIntegrations: MacIntegration.defaults
             )
 
             let actual: ExpectedAction =
                 switch result.decision {
+                case .integration(let action): .integration(action)
                 case .openApp(let id, _): .localOpen(id)
                 case .quitApp(let id, _, _): .localQuit(id)
                 case .typeInApp(let id, _, _, let text, _): .localType(id ?? "", text)
@@ -151,7 +158,7 @@ import Testing
             switch result.decision {
             case .ignore:
                 ignoredCount += 1
-            case .stopAction, .openApp, .quitApp, .typeInApp, .openInApp, .clickControl, .scrollWindow:
+            case .desktopBatch, .integration, .stopAction, .openApp, .quitApp, .typeInApp, .openInApp, .clickControl, .scrollWindow:
                 assistantBusy = false
             case .plan(_, let cloudTask):
                 if cloudTask != nil {

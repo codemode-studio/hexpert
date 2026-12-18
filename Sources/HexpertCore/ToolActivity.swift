@@ -84,7 +84,7 @@ public struct ToolActivity {
         }
     }
 
-    private static func label(for name: String?) -> String {
+    static func label(for name: String?) -> String {
         guard let name else { return "Working…" }
         if let action = ActionsMCP.Tool(rawValue: name) {
             return switch action {

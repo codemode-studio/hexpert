@@ -147,6 +147,7 @@ public struct SettingsMCP: MCPStdioServer {
                         "followHexMeetings": flag("Follow meetings started in the separate Hex app when available."),
                         "searchMeetings": flag("Let meeting providers search earlier meeting transcripts."),
                         "autoSuggest": flag("Suggest an answer whenever the other side asks a question."),
+                        "privateMode": flag("Mask sensitive details in the overlay and History."),
                         "hideFromSharing": flag("Keep the overlay out of screen shares and recordings."),
                         "allSpaces": flag("Show the overlay on every desktop Space."),
                         "position": [
@@ -320,6 +321,7 @@ public struct SettingsMCP: MCPStdioServer {
         case "followHexMeetings": config.followHexMeetings = try flag()
         case "searchMeetings": config.searchMeetings = try flag()
         case "autoSuggest": config.autoSuggest = try flag()
+        case "privateMode": config.privateMode = try flag()
         case "hideFromSharing": config.hideFromSharing = try flag()
         case "allSpaces": config.allSpaces = try flag()
         case "position":
@@ -404,6 +406,7 @@ public struct SettingsMCP: MCPStdioServer {
             "followHexMeetings": .bool(config.followHexMeetings),
             "searchMeetings": .bool(config.searchMeetings),
             "autoSuggest": .bool(config.autoSuggest),
+            "privateMode": .bool(config.privateMode),
             "hideFromSharing": .bool(config.hideFromSharing),
             "allSpaces": .bool(config.allSpaces),
             "position": .string(config.position.rawValue),

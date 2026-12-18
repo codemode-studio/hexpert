@@ -130,9 +130,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             item.representedObject = action
             applyShortcut(key, to: item)
         }
-        if let request = coordinator.assistantRequest {
+        if let requestID = coordinator.stoppableRequestID {
             let stop = menu.addItem(withTitle: "Stop Request", action: #selector(stopRequest(_:)), keyEquivalent: "")
-            stop.representedObject = request.id
+            stop.representedObject = requestID
         }
         if coordinator.config.meetingsEnabled, coordinator.config.setupComplete {
             menu.addItem(.separator())
@@ -146,6 +146,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         }
         menu.addItem(.separator())
+        let privacy = menu.addItem(withTitle: "Private Mode", action: #selector(togglePrivateMode), keyEquivalent: "")
+        privacy.state = coordinator.config.privateMode ? .on : .off
         menu.addItem(withTitle: "Settings…", action: #selector(showSettings), keyEquivalent: ",")
         menu.addItem(withTitle: "Check for Updates…", action: #selector(checkForUpdates), keyEquivalent: "")
         menu.addItem(.separator())
@@ -188,6 +190,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             return key.count == 1 ? key.lowercased() : nil
         }
+    }
+
+    @objc private func togglePrivateMode() {
+        coordinator.update { $0.privateMode.toggle() }
     }
 
     @objc private func toggleOverlay() {

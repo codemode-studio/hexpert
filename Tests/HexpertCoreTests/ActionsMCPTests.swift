@@ -59,6 +59,41 @@ final class ActionsMCPTests {
         ])
     }
 
+    @Test func `local sends and shortcuts use the same request scoped approvals and respect disabled integrations`() async throws {
+        let declining = FakeApprover(answer: false)
+        let server = ActionsMCP(approver: declining, store: store)
+        let send = LocalIntegration.message(to: "+12025550132", text: "On my way!", send: true)
+        for action in [send, .runShortcut("Morning")] {
+            await #expect(throws: ToolError.self) {
+                try await action.run(with: server, requestID: "active") { _ in }
+            }
+        }
+        #expect(declining.asked.withLock { $0 } == [
+            ApprovalRequest(summary: "Send “On my way!” to +12025550132", verb: "Send", requestID: "active"),
+            ApprovalRequest(summary: "Run the Shortcut “Morning”", verb: "Run", requestID: "active"),
+        ])
+        await #expect(throws: CancellationError.self) {
+            try await send.run(with: server, requestID: "stale") { _ in throw CancellationError() }
+        }
+        var config = try store.load()
+        config.macIntegrations[.messages] = false
+        try store.save(config)
+        await #expect(throws: ToolError.self) {
+            try await send.run(with: server, requestID: "disabled") { _ in }
+        }
+        #expect(declining.asked.withLock { $0.count } == 2)
+    }
+
+    @Test func `a local message needs one matching contact and an unambiguous address`() throws {
+        let ana: JSONValue = ["name": "Ana Lima", "phones": ["+12025550132"]]
+        #expect(try LocalIntegration.recipient(named: "ana", in: [ana]) == "+12025550132")
+        #expect(try LocalIntegration.recipient(named: "Joao", in: [["name": "João", "emails": ["joao@example.org"]]]) == "joao@example.org")
+        for matches: [JSONValue] in [[], [ana, ana], [["name": "Anabel", "phones": ["+12025550132"]]],
+            [["name": "Ana", "phones": ["+12025550132", "+12025550133"]]]] {
+            #expect(throws: ToolError.self) { try LocalIntegration.recipient(named: "Ana", in: matches) }
+        }
+    }
+
     @Test func `a running server hides disabled tools and refuses direct calls until reenabled`() async throws {
         let approver = FakeApprover(answer: false)
         let server = ActionsMCP(version: "1", approver: approver, store: store)

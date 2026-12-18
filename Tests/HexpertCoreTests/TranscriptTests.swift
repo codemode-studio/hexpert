@@ -481,7 +481,7 @@ struct OverlayConfigTests {
         let old = #"{"name":"Donald","about":"","hexPath":"/hex","agents":[{"id":"agy","name":"Antigravity","command":"agy","args":["acp"],"enabled":true,"options":{}}]}"#
         let config = try JSONDecoder().decode(OverlayConfig.self, from: Data(old.utf8))
         #expect(config.agents.map(\.id) == ["agy"])
-        #expect(config.position == .topRight)
+        #expect(config.position == .topCenter)
         #expect(config.autoSuggest)
         #expect(config.assistant == nil)
         #expect(config.assistantAgent?.id == "agy")

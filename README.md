@@ -55,11 +55,13 @@ To use **⌃⌘** for dictation, click the shortcut next to **Dictate Text**, ho
 
 ## Ask Hexpert
 
-Hold **⌃⌥D**, speak and release. A floating panel called the island shows what your assistant is doing and displays the reply as it arrives. You can also click the sparkles button or hover over the island and type in **Ask Hexpert**. Drag the waveform, timer or question to move the island to a corner or the center of the top or bottom edge.
+Hold **⌃⌥D**, speak and release. The compact island shows the provider or local icon, the current action and a red Stop button. Hover over the action to see your request. The island expands automatically for approvals, replies and errors.
+
+Click the round waveform to start continuous listening and click again to stop. Hover over it to choose a provider or type in **Ask Hexpert**. Drag the waveform to a corner or the center of the top or bottom edge. The island opens below the waveform at the top of the screen and above it at the bottom.
 
 **To correct a request**, hold **⌃⌥D** again and say “Use the version from Tuesday instead.” Hexpert pauses pending actions when you start speaking and sends your words when you finish. If the provider supports live corrections, the same reply continues. Otherwise Hexpert stops that reply and sends a new prompt. After a disconnect, it retries only a correction it knows never reached the provider, quoting the interrupted request for context.
 
-**To stop a request**, click the red button at the top right, choose **Stop Request** in the menu bar or press **Esc** twice quickly. Taking over the pointer during an interaction also stops the request. Your partial reply stays visible. Stop declines pending approvals. It can't undo completed actions.
+**To stop a request**, click the red button beside the action or at the top right of the expanded card, choose **Stop Request** in the menu bar or press **Esc** twice quickly. Taking over the pointer during an interaction also stops the request. Your partial reply stays visible. Stop declines pending approvals. It can't undo completed actions.
 
 - **Decline** refuses a single action. Unanswered approvals expire after two minutes.
 - **×** on an answer hides it while work continues.
@@ -67,9 +69,15 @@ Hold **⌃⌥D**, speak and release. A floating panel called the island shows wh
 
 Your assistant remembers recent requests. After five idle minutes, Hexpert starts a fresh session if the assistant has handled 32 requests or read at least 4 MB of window data. You can still find earlier replies in **History**.
 
+### Private Mode
+
+Turn on **Private Mode** during setup, from the menu bar, or in **Settings → Assistant → Overlay**. It is off by default. A lock appears in the expanded island while your original request stays visible, including any sensitive details you spoke or typed. Hexpert waits for a complete reply before displaying it. On-device rules mask common phone numbers, emails, addresses, links, card numbers, CPF/CNPJ, verification codes and API tokens. Click the eye beside a masked value to reveal it for ten seconds. Click again to hide it sooner. Revealing another value hides the first. Select **Review** to see the exact action and enable approval. **Hide** conceals the details again and disables approval. Details hide automatically after ten seconds.
+
+New private History entries omit the request text, prompt and session primer, and store masked replies. Previously saved entries are masked for display only. Detection can miss names, unusual formats and other free-form secrets. Private Mode does not change what providers receive, what appears in other apps, or what goes into separate meeting recordings and transcripts. **Hide from screen sharing** remains a separate setting.
+
 ### Dictate text
 
-Hold **⌃⌥V** anywhere and speak. Allow microphone access when macOS asks. If you released the shortcut during the permission prompt, hold it again. Hovering over the island reveals **Dictate** in the top row, and **Dictate Text** in the menu bar also starts dictation. Click **×** beside the waveform to cancel.
+Hold **⌃⌥V** anywhere and speak. Allow microphone access when macOS asks. If you released the shortcut during the permission prompt, hold it again. You can also hold the round waveform to dictate and release to finish. If you start with **Dictate** in the hover tray or **Dictate Text** in the menu bar, click the waveform to finish. Click the red stop button beside **Dictating** to cancel.
 
 With Accessibility access in **Settings → Speech**, Hexpert pastes your words at the cursor in the active app (restoring your clipboard afterward for text inputs). Otherwise, or in password fields and non-editable views, it copies the transcript to the clipboard. Hexpert never pastes into password fields or presses Send.
 
@@ -86,6 +94,7 @@ For registry agents, **Connect** opens an ACP session without a prompt or tools.
 ### What your agents receive
 
 - **Fast local actions** run through Hexpert's bundled Rust router (`hexpert-decide`) before calling an ACP provider. Clear commands like opening/switching apps, navigating to a thread/channel/control inside an allowed Computer Use app (such as “open T3 Code in the Unblock thread” or “click Unblock”, with click approval), stopping a running or background app (with confirmation), and starting/stopping a recording run locally without calling a cloud provider—even offline or when cloud providers are out of quota. In **Settings → Assistant**, choose **Download d1-2B (1.1 GB)** to install `llama-server` and Liquid AI's local `d1-2B` decision model for messy or indirect phrasing via `/v1/systemone`, or point `llamaServerPath` and `decisionModelPath` at your own files.
+- **Local desktop plans** use d1-2B when local routing and Autonomous Computer Use are enabled. Try “Zoom in twice in Preview”, `In a new TextEdit document, type "Hello"`, or “Calculate 4 plus 7 on Calculator”. Hexpert can prepare a plan while you speak. Only the final request can trigger input. For a transfer to a new document, Hexpert checks the result before switching apps and checks the inserted text afterward. Unsupported or uncertain plans can go to your provider. A failed local batch stops without replaying its inputs.
 - **Assistant** uses one provider. Pick a provider under **Settings → Assistant** to keep it pinned. **Automatic** starts with the first enabled provider. If it fails or reports a usage limit before replying, Hexpert switches to the next enabled provider, which receives your profile and enabled knowledge. Hexpert retries a new request only before any reply or tool activity. It never replays a spoken correction on another provider.
 - **Knowledge Base** accepts quick facts, files and folders of text or PDFs. Hexpert shares your profile and enabled knowledge with the assistant when its session starts or those settings change. This can happen before you ask a question.
 - **Meetings** share your profile, enabled knowledge and meeting context with *every enabled provider*, including one you enable during a recording.
@@ -96,6 +105,10 @@ Hexpert removes `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `XAI_API_KEY`, `GEMINI_AP
 ## Mac integrations
 
 Finder, Spotlight, Contacts, Mail, Messages and Shortcuts start enabled. Turn any of them off in **Settings → Mac Integrations** to remove its tools and block pending actions for that integration.
+
+With local routing on, Hexpert handles explicit contact and filename searches, literal Messages drafts, sending a dictated message, and listing or running Shortcuts on your Mac. Try “Find contact Ana Lima”, “Find files named Report.pdf”, or “Draft a message to Ana saying I’m on my way.” A named recipient needs a single matching contact with one usable number or, if there’s no number, one email address. If the match is unclear, Hexpert asks for a more specific recipient. Sending and running a Shortcut still require approval.
+
+The optional d1-2B model can recognize indirect lookups such as “Look for Ana Lima in my contacts”. Requests that need writing, multiple steps, or an unsupported phrasing can go to the assistant provider. A failed local action stays local.
 
 | Try asking | What happens |
 | --- | --- |
@@ -115,6 +128,10 @@ Computer Use starts off. Enable **Settings → Computer Use**, grant Accessibili
 - **Autonomous (Hands-Free):** Lets your local decision model and assistant drive any open non-protected app end-to-end (switching apps, clicking by accessibility control or screenshot coordinates, typing, pressing hotkeys, dragging, and verifying results) with no per-action popups. **Move your mouse** or press **Esc twice** at any moment to stop immediately. Password fields and security apps (Passwords, Keychain, Terminal, System Settings) remain strictly off-limits in both modes.
 
 When you start a request, Hexpert remembers which allowed window was frontmost. Ask “Where do I click?” to have it briefly outline a control. Turn off **Allow Interaction** to keep only reading and screenshots. **Show Assistant Cursor** displays the animated cursor overlay when **Hide from screen sharing** is off.
+
+The local router can prepare a helper for the frontmost allowed window while you speak. It waits for the final transcript before opening an app or clicking. For local clicks, Hexpert checks the control again just before sending input and looks for a change afterward. If it can’t confirm the click, it stops so you can check the result.
+
+While waiting for a control, Hexpert listens for Accessibility changes. In Autonomous mode with Screen Recording access, it can also watch for visual changes in that window. Those change signals stay on your Mac. The stream stops when the request ends. An assistant may still receive a screenshot for visual recovery.
 
 Screen access is on demand. For a screenshot, you need **Screen Recording** permission and a provider that accepts images. Hexpert leaves screenshots out of History; your provider may retain them.
 
@@ -157,8 +174,8 @@ For other agents, run `/Applications/Hexpert.app/Contents/MacOS/Hexpert` with th
 
 | Tool | What it does |
 | --- | --- |
-| `get_settings` | Reads `agents` (provider IDs, names and enabled states), the assistant, speech, Mac integrations, `computerUse`, profile, knowledge, meeting, preset and overlay settings |
-| `update_settings` | Changes only the supplied settings, including `assistant` (a provider ID or `null` for Automatic), `localRouting`, `decisionModelPath`, `llamaServerPath`, `talkKey`, `dictationKey`, `overlayKey`, `suggestKey`, `recordKey`, `talkMode`, `speechModel`, `speechLanguage`, `computerUse`, `meetingsEnabled`, `meetingReminders`, `autoSuggest`, `searchMeetings` and `followHexMeetings`. For example, `{"macIntegrations":{"messages":false}}` disables Messages and preserves the other switches |
+| `get_settings` | Reads `agents` (provider IDs, names and enabled states), the assistant, speech, `privateMode`, Mac integrations, `computerUse`, profile, knowledge, meeting, preset and overlay settings |
+| `update_settings` | Changes only the supplied settings, including `assistant` (a provider ID or `null` for Automatic), `privateMode`, `localRouting`, `decisionModelPath`, `llamaServerPath`, `talkKey`, `dictationKey`, `overlayKey`, `suggestKey`, `recordKey`, `talkMode`, `speechModel`, `speechLanguage`, `computerUse`, `meetingsEnabled`, `meetingReminders`, `autoSuggest`, `searchMeetings` and `followHexMeetings`. For example, `{"macIntegrations":{"messages":false}}` disables Messages and preserves the other switches |
 | `add_knowledge` | Adds files or folders to the knowledge base |
 | `remove_knowledge` | Removes files or folders from the knowledge base |
 | `write_note` | Saves a Markdown note, such as research about the company, to `~/.config/hexpert/notes/` and adds that folder to the knowledge base |
@@ -194,7 +211,7 @@ Only the active assistant gets the `hexpert-computer` server. Assistant tools re
 | `computer_screenshot` | Captures an image of the window |
 | `computer_click`, `computer_type`, `computer_scroll` | Interact with a control from the latest read when interaction is enabled |
 | `computer_click_point`, `computer_key`, `computer_drag` | Click screenshot coordinates, press keys/hotkeys, or drag inside a window when interaction is enabled |
-| `computer_batch` | Runs multiple UI steps (click, type with optional submit, key, scroll, wait) in a single fast call in Autonomous mode |
+| `computer_batch` | Runs up to 10 steps in Autonomous mode. Each key in a sequence counts separately. Verify an exact output before switching apps with focus. After switching, typing requires an empty field. A failed check stops the remaining steps. |
 
 `Hexpert actions` exposes Mac integrations over stdio. The assistant gets the enabled tools automatically. Another agent can use this server too, but only the running Hexpert can ask you to approve a message, moving files to the Trash or running a shortcut.
 

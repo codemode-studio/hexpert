@@ -404,6 +404,134 @@ import Testing
         #expect(exactNotes?["focused"]?["window_id"] == 302)
     }
 
+    @Test func `a local plan requires autonomy and an exact app and stops at unverified output without a provider`() async throws {
+        let plan = try #require(DesktopPlan([
+            "appId": "com.apple.calculator", "intent": "transfer", "argument": "3+4", "destination": "com.apple.TextEdit",
+        ]))
+        var config = OverlayConfig.defaults(name: "Test")
+        config.agents = []
+        config.setupComplete = true
+        config.computerUse.enabled = true
+        var opened: [String] = []
+        var visible = [ComputerWindow(id: 16, pid: 72, bundleID: "example.Other", app: plan.app, title: "Calculator")]
+        func makeHost() throws -> ComputerUse {
+            try ComputerUse(store: store, config: config, driver: driver, localPlan: plan,
+                windows: { [driver] _ in
+                    if driver.inputs.last?["text"] == "7" { driver.draft = "7" }
+                    return visible
+                }, openApp: { [driver] app in
+                    opened.append(app)
+                    if app == plan.destination {
+                        visible = [ComputerWindow(id: 17, pid: 73, bundleID: app, app: "TextEdit", title: "Previous")]
+                        driver.draft = ""
+                    }
+                }, approve: { _ in false })
+        }
+        #expect(throws: ToolError.self) { try makeHost() }
+        config.computerUse.autonomy = .autonomous
+        try store.save(config)
+        let host = try makeHost()
+        defer { host.stop() }
+        #expect(host.environment.isEmpty)
+        await #expect(throws: ToolError.self) { try await host.runLocalPlan() }
+        #expect(driver.inputs.isEmpty)
+        visible = [ComputerWindow(id: 16, pid: 72, bundleID: plan.app, app: "Calculator", title: "Calculator")]
+        opened.removeAll()
+        driver.draft = "17"
+        await #expect(throws: ToolError.self) { try await host.runLocalPlan() }
+        #expect(opened == [plan.app])
+        #expect(driver.inputs.compactMap { $0["key"]?.stringValue } == ["escape", "3", "+", "4", "="])
+        #expect(!driver.isRunning)
+        driver.inputs.removeAll()
+        driver.expectedWindowID = nil
+        driver.draft = "7"
+        driver.onHotkey = {
+            visible = [ComputerWindow(id: 18, pid: 73, bundleID: "com.apple.TextEdit", app: "TextEdit", title: "Untitled")]
+        }
+        opened.removeAll()
+        _ = try await host.runLocalPlan()
+        #expect(opened == [plan.app, plan.destination])
+        #expect(driver.inputs.last?["window_id"] == 18)
+        #expect(driver.inputs.last?["text"] == "7")
+        opened.removeAll()
+        config.localRouting = false
+        try store.save(config)
+        await #expect(throws: ToolError.self) { try await host.runLocalPlan() }
+        #expect(opened.isEmpty)
+    }
+
+    @Test func `a batch verifies the current output before switching apps and never replays an input`() async throws {
+        var opened: [String] = []
+        var destination = "Existing draft"
+        let (host, server) = try session(autonomy: .autonomous, openApp: { [driver] app in
+            opened.append(app)
+            driver.draft = destination
+        }) { _ in false }
+        defer { host.stop() }
+        driver.expectedWindowID = nil
+        driver.draft = "124"
+        let plan: JSONValue = ["steps": [
+            ["action": "key", "key": "return"],
+            ["action": "verify", "text": "24"],
+            ["action": "focus", "app": "Private"],
+            ["action": "type", "text": "24 attendees"],
+        ]]
+        host.beginTurn(focused: Task { window })
+        let miss = try await server.call("computer_batch", arguments: plan)
+        #expect(miss?["status"] == "needs_recovery")
+        #expect(miss?["completed"] == 1)
+        #expect(opened.isEmpty)
+        #expect(driver.inputs.count == 1)
+
+        host.beginTurn(focused: Task { window })
+        driver.inputs.removeAll()
+        driver.draft = "24"
+        let occupied = try await server.call("computer_batch", arguments: plan)
+        #expect(occupied?["status"] == "needs_recovery")
+        #expect(driver.inputs.map { $0["window_id"] } == [16])
+
+        host.beginTurn(focused: Task { window })
+        driver.inputs.removeAll()
+        opened.removeAll()
+        driver.draft = "24"
+        destination = ""
+        let success = try await server.call("computer_batch", arguments: plan)
+        #expect(success?["completed"] == 4)
+        #expect(opened == ["Private"])
+        #expect(driver.inputs.map { $0["window_id"] } == [16, 27])
+    }
+
+    @Test func `batched keys stop on focus loss and verifying typed text checks the whole value`() async throws {
+        let (host, server) = try session(autonomy: .autonomous) { _ in false }
+        defer { host.stop() }
+        host.beginTurn(focused: Task { window })
+        host.canDrive = { [driver] _ in driver.inputs.isEmpty }
+        await #expect(throws: ToolError.self) {
+            try await server.call("computer_batch", arguments: ["steps": [["action": "keys", "keys": ["down", "return"]]]])
+        }
+        #expect(driver.inputs.map { $0["key"] } == ["down"])
+        host.canDrive = { _ in true }
+        let plan: JSONValue = ["steps": [["action": "type", "text": "Item"], ["action": "verify"]]]
+        driver.draft = "Item 2"
+        let miss = try await server.call("computer_batch", arguments: plan)
+        #expect(miss?["status"] == "needs_recovery")
+        driver.draft = "Item"
+        let success = try await server.call("computer_batch", arguments: plan)
+        #expect(success?["verified"] == [1])
+    }
+
+    @Test func `a blocked new window never sends text to the previous document`() async throws {
+        let (host, server) = try session(autonomy: .autonomous) { _ in false }
+        defer { host.stop() }
+        host.beginTurn(focused: Task { window })
+        let result = try await server.call("computer_batch", arguments: ["steps": [
+            ["action": "key", "modifiers": ["cmd"], "key": "n"],
+            ["action": "type", "text": "Only for a new window"],
+        ]])
+        #expect(result?["status"] == "needs_recovery")
+        #expect(driver.inputs.count == 1)
+    }
+
     @Test func `computer_batch follows newly opened window after Cmd+N and Messages is allowed in Computer Use`() async throws {
         #expect(ComputerUseSettings.canAdd("com.apple.MobileSMS"))
         #expect(ComputerUseSettings.canAdd("com.apple.mail"))

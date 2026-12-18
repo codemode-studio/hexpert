@@ -22,9 +22,11 @@ impl AppInfo {
 #[derive(Debug, Clone, Default)]
 pub struct DecideRequest {
     pub text: String,
+    pub mac_integrations: Vec<String>,
     pub apps: Vec<AppInfo>,
     pub focused_app: Option<String>,
     pub computer_use_allowed: bool,
+    pub batch_apps: Vec<(String, String)>,
     pub recording_active: bool,
     pub meetings_enabled: bool,
     pub continuous_mode: bool,
@@ -75,9 +77,13 @@ impl DecideRequest {
             .unwrap_or(false);
         Ok(Self {
             text,
+            mac_integrations: v.get("macIntegrations").and_then(Value::as_array).unwrap_or_default()
+                .iter().filter_map(Value::as_str).map(str::to_string).collect(),
             apps,
             focused_app,
             computer_use_allowed,
+            batch_apps: v.get("batchApps").and_then(Value::as_array).unwrap_or_default().iter()
+                .filter_map(|a| Some((a.get("id")?.as_str()?.into(), a.get("role")?.as_str()?.into()))).collect(),
             recording_active,
             meetings_enabled,
             continuous_mode,
@@ -164,6 +170,12 @@ impl LocalStep {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
+    Batch(crate::planner::Plan),
+    Integration {
+        tool: &'static str,
+        target: String,
+        text: String,
+    },
     Plan {
         local_task: Vec<LocalStep>,
         cloud_task: Option<String>,
@@ -298,6 +310,21 @@ impl Decision {
             _ => unreachable!(),
         };
         match &self.action {
+            Action::Batch(plan) => {
+                map.insert("action".into(), Value::String("desktop_batch".into()));
+                map.insert("appId".into(), Value::String(plan.app.clone()));
+                map.insert("intent".into(), Value::String(plan.intent.into()));
+                map.insert("argument".into(), Value::String(plan.argument.clone()));
+                if let Some(dest) = &plan.destination {
+                    map.insert("destination".into(), Value::String(dest.clone()));
+                }
+            }
+            Action::Integration { tool, target, text } => {
+                map.insert("action".into(), Value::String("integration".into()));
+                map.insert("tool".into(), Value::String((*tool).into()));
+                map.insert("target".into(), Value::String(target.clone()));
+                map.insert("text".into(), Value::String(text.clone()));
+            }
             Action::Plan {
                 local_task,
                 cloud_task,

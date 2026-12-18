@@ -12,11 +12,11 @@ public struct HistoryLog: Sendable {
         folder.appending(path: "\(id).jsonl")
     }
 
-    public func append(_ event: HistoryEvent, meeting: String, at date: Date = .now) throws {
+    public func append(_ event: HistoryEvent, meeting: String, at date: Date = .now, privateMode: Bool = false) throws {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.withoutEscapingSlashes]
-        var line = try encoder.encode(Line(at: date, event: event))
+        var line = try encoder.encode(Line(at: date, event: privateMode ? event.masked : event))
         line.append(0x0A)
 
         let url = url(forMeeting: meeting)
@@ -108,9 +108,9 @@ public enum HistoryEvent: Sendable, Codable {
     case attempt(Attempt)
 
     public struct Meeting: Sendable, Codable {
-        public let title: String
+        public fileprivate(set) var title: String
         public let startedAt: Date
-        public let transcript: String
+        public fileprivate(set) var transcript: String
 
         public init(title: String, startedAt: Date, transcript: URL) {
             self.title = title
@@ -128,8 +128,8 @@ public enum HistoryEvent: Sendable, Codable {
 
     public struct Session: Sendable, Codable {
         public let agent: String
-        public let command: String
-        public let primer: String
+        public fileprivate(set) var command: String
+        public fileprivate(set) var primer: String
 
         public init(agent: AgentSpec, primer: String) {
             self.agent = agent.id
@@ -141,9 +141,9 @@ public enum HistoryEvent: Sendable, Codable {
     public struct Asked: Sendable, Codable {
         public let id: UUID
         public let kind: String
-        public let text: String?
+        public fileprivate(set) var text: String?
         /// Why the question detector fired, when the request came from the transcript.
-        public let reasons: [String]?
+        public fileprivate(set) var reasons: [String]?
         public let agents: [String]
 
         public init(id: UUID, request: Request, reasons: [String], agents: [String]) {
@@ -201,11 +201,11 @@ public enum HistoryEvent: Sendable, Codable {
 
         public let request: UUID
         public let agent: String
-        public let options: [String: String]
-        public let prompt: String
+        public fileprivate(set) var options: [String: String]
+        public fileprivate(set) var prompt: String
         public let outcome: Outcome
-        public let text: String
-        public let error: String?
+        public fileprivate(set) var text: String
+        public fileprivate(set) var error: String?
         public let speech: Speech?
         public let firstActivitySeconds: Double?
         public let firstWordsSeconds: Double?
@@ -226,6 +226,29 @@ public enum HistoryEvent: Sendable, Codable {
             self.firstActivitySeconds = firstActivity?.seconds
             self.firstWordsSeconds = firstWords.map(\.seconds)
             self.seconds = duration.seconds
+        }
+    }
+
+    fileprivate var masked: Self {
+        switch self {
+        case .meeting(var meeting):
+            meeting.title = PrivateText(meeting.title).masked
+            meeting.transcript = ""
+            return .meeting(meeting)
+        case .session(var session):
+            session.command = ""
+            session.primer = ""
+            return .session(session)
+        case .request(var request):
+            request.text = request.text.map { _ in "Private request" }
+            request.reasons = nil
+            return .request(request)
+        case .attempt(var attempt):
+            attempt.prompt = ""
+            attempt.text = attempt.outcome == .answered ? PrivateText(attempt.text).masked : ""
+            attempt.error = attempt.error.map { PrivateText($0).masked }
+            attempt.options = attempt.options.mapValues { PrivateText($0).masked }
+            return .attempt(attempt)
         }
     }
 
