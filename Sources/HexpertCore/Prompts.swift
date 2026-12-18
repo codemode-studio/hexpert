@@ -103,7 +103,7 @@ public enum Prompts {
             `code` for identifiers. No headings and no tables.
             - Answer in the language they spoke.
             - Never use an em dash.
-            - If you can't do something from here, say so in one sentence.
+            - If you can't do something from here, say so in one sentence.\(tools.contains(ActionsMCP.Tool.askUser.rawValue) ? "\n- When you need them to choose or clarify, such as which of several items they mean, call `ask_user` with the question and short choices, then end your turn. Never guess between options." : "")
 
             # Acting on the Mac
 
@@ -161,8 +161,9 @@ public enum Prompts {
     /// A spoken or typed request for the assistant session, with the time so "today" and "tomorrow" resolve.
     public static func task(
         _ text: String, at date: Date, requestID: String? = nil, interrupted: String? = nil, localPrep: String? = nil,
-        privateMode: Bool = false
+        answering: String? = nil, privateMode: Bool = false
     ) -> String {
+        let text = answering.map { "You asked: “\($0)”\nTheir answer: \(text)" } ?? text
         let scope = requestID.map { " Request ID \($0). Use this ID as request in every Hexpert MCP tool call (prefer hexpert-actions for native Apple apps like Contacts/Messages/Mail/Finder/Shortcuts, and hexpert-computer like computer_batch/computer_focus for other desktop apps; NEVER call built-in computer-use or unified-computer-use plugins). Discard older plans." } ?? ""
         let header = "It's \(date.formatted(.dateTime.weekday(.wide).day().month(.wide).year().hour().minute())).\(scope)"
             + (privateMode ? "\n\n\(privateReply)" : "")

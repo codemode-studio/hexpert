@@ -5,6 +5,24 @@ import Foundation
 /// Asks the user whether an action may run, such as sending a message. Returns false when they decline.
 public protocol Approver: Sendable {
     func approve(_ request: ApprovalRequest) async throws -> Bool
+    /// Shows a question from the assistant until the user answers. Returns false when Hexpert can't show it.
+    func ask(_ question: UserQuestion) async throws -> Bool
+}
+
+extension Approver {
+    public func ask(_ question: UserQuestion) async throws -> Bool { false }
+}
+
+public struct UserQuestion: Codable, Sendable, Equatable {
+    public let question: String
+    public let choices: [String]
+    package let requestID: String?
+
+    public init(question: String, choices: [String] = [], requestID: String? = nil) {
+        self.question = question
+        self.choices = choices
+        self.requestID = requestID
+    }
 }
 
 public struct ApprovalRequest: Codable, Sendable, Equatable {
@@ -61,7 +79,7 @@ public struct ActionsMCP: MCPStdioServer {
 
     public func call(_ name: String, arguments: JSONValue) async throws -> JSONValue? {
         guard let tool = Tool(rawValue: name) else { return nil }
-        try requireEnabled(tool.integration)
+        if let integration = tool.integration { try requireEnabled(integration) }
         return try await call(tool, arguments)
     }
 
@@ -80,9 +98,11 @@ public struct ActionsMCP: MCPStdioServer {
         case sendMessage = "send_message"
         case listShortcuts = "list_shortcuts"
         case runShortcut = "run_shortcut"
+        case askUser = "ask_user"
 
-        var integration: MacIntegration {
+        var integration: MacIntegration? {
             switch self {
+            case .askUser: nil
             case .findFiles: .spotlight
             case .listFolder, .open, .createFolder, .moveFiles, .copyFiles, .zipFiles, .trashFiles: .finder
             case .findContact: .contacts
@@ -93,7 +113,7 @@ public struct ActionsMCP: MCPStdioServer {
         }
 
         static func enabled(in config: OverlayConfig) -> [Tool] {
-            allCases.filter { config.macIntegrations[$0.integration] == true }
+            allCases.filter { tool in tool.integration.map { config.macIntegrations[$0] == true } ?? true }
         }
 
         var definition: JSONValue {
@@ -116,6 +136,10 @@ public struct ActionsMCP: MCPStdioServer {
             case .sendMessage: "Send an iMessage, with optional attachments, after the user approves. The recipient is a phone number or email address; use find_contact for a name."
             case .listShortcuts: "List the user's Shortcuts."
             case .runShortcut: "Run one of the user's Shortcuts, after the user approves, and return its output."
+            case .askUser:
+                "Ask the user a question when you need them to choose or clarify, such as which of several items they mean. "
+                    + "Hexpert shows it with a sound and waits however long they take; their answer arrives as your next prompt. "
+                    + "Offer up to 4 short choices when the options are known. End your turn right after calling it."
             }
         }
 
@@ -155,6 +179,11 @@ public struct ActionsMCP: MCPStdioServer {
                 object(["to": text("A phone number or email address."), "text": text("The message."), "attachments": paths], required: ["to"])
             case .listShortcuts: object([:], required: [])
             case .runShortcut: object(["name": text("The Shortcut's name."), "input": text("Text to pass to it.")], required: ["name"])
+            case .askUser:
+                object(
+                    ["question": text("One short question in the language the user spoke."),
+                     "choices": ["type": "array", "items": ["type": "string"], "maxItems": 4, "description": "Short answers the user can pick, such as product names."]],
+                    required: ["question"])
             }
         }
     }
@@ -182,6 +211,15 @@ public struct ActionsMCP: MCPStdioServer {
             command.append(target.contains("://") ? target : Self.expand(target))
             _ = try await Self.run("/usr/bin/open", command)
             return .string("Opened \(target).")
+        case .askUser:
+            let question = UserQuestion(
+                question: try Self.text(arguments, "question"),
+                choices: Array((arguments["choices"]?.arrayValue ?? []).compactMap(\.stringValue).filter { !$0.isEmpty }.prefix(4)),
+                requestID: requestID)
+            guard let approver, try await approver.ask(question) else {
+                throw ToolError("Hexpert couldn't show the question. Ask it in your reply instead.")
+            }
+            return .string("Hexpert is showing the question. End your turn now without repeating it; the user's answer arrives as your next prompt.")
         case .createFolder:
             let path = Self.expand(try Self.text(arguments, "path"))
             try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)
@@ -263,7 +301,7 @@ public struct ActionsMCP: MCPStdioServer {
     private func ask(_ tool: Tool, _ request: ApprovalRequest) async throws {
         guard let approver else { throw ToolError("This needs the user's approval in Hexpert, which isn't running this tool.") }
         guard try await approver.approve(request) else { throw ToolError("The user declined: \(request.summary).") }
-        try requireEnabled(tool.integration)
+        if let integration = tool.integration { try requireEnabled(integration) }
         try await AssistantMCP.checkRequest?()
     }
 

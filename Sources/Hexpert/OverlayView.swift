@@ -37,7 +37,7 @@ private let recording = Color(red: 1, green: 0.41, blue: 0.38)
 private let warningTint = Color(red: 1, green: 0.62, blue: 0.04)
 
 private struct Island: View {
-    enum Section: Hashable { case status, presets, approval, reminder, issue, answer, tray }
+    enum Section: Hashable { case status, presets, approval, question, reminder, issue, answer, tray }
 
     let coordinator: Coordinator
     let openSettings: () -> Void
@@ -144,6 +144,10 @@ private struct Island: View {
                     if let approval = coordinator.approvals.first {
                         ApprovalBody(coordinator: coordinator, approval: approval, standalone: !meeting && !speaking)
                             .id(approval.id)
+                    }
+                case .question:
+                    if let question = coordinator.pendingQuestion {
+                        QuestionBody(coordinator: coordinator, question: question)
                     }
                 case .reminder:
                     if let call = coordinator.upcoming {
@@ -262,7 +266,7 @@ private struct Island: View {
 
     private var sections: [Section] {
         if bodySection == .reminder { return [.reminder] }
-        if bodySection == .approval && !meeting && !speaking { return [.approval] }
+        if let body = bodySection, [.approval, .question].contains(body), !meeting && !speaking { return [body] }
         let needsHeader = meeting || showsTray || speaking || coordinator.assistantRequest != nil || coordinator.config.privateMode
         guard bodySection != nil || showsTray || meeting || coordinator.assistantRequest != nil else { return [] }
         let card: [Section] = (needsHeader ? [.status] : []) + [bodySection].compactMap { $0 }
@@ -272,6 +276,7 @@ private struct Island: View {
 
     private var bodySection: Section? {
         if !coordinator.approvals.isEmpty { .approval }
+        else if coordinator.pendingQuestion != nil { .question }
         else if choosingPreset && coordinator.meeting != nil { .presets }
         else if coordinator.speechIssue != nil || (coordinator.recordingIssue != nil && !typing) { .issue }
         else if coordinator.upcoming != nil && coordinator.assistantRequest == nil && coordinator.speech == .idle && !coordinator.assistantListening && !typing && question.isEmpty {
@@ -1054,6 +1059,42 @@ private struct ApprovalBody: View {
             guard reviewing else { return }
             do { try await Task.sleep(for: .seconds(10)) } catch { return }
             reviewing = false
+        }
+    }
+}
+
+private struct QuestionBody: View {
+    let coordinator: Coordinator
+    let question: UserQuestion
+
+    var body: some View {
+        VStack(alignment: .trailing, spacing: 8) {
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: "questionmark.bubble.fill")
+                    .foregroundStyle(.white.opacity(0.7))
+                    .frame(height: 26)
+                Text(question.question)
+                    .font(.system(size: 13.5, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.94))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.vertical, 5)
+                    .frame(maxWidth: .infinity, minHeight: 26, alignment: .leading)
+                IconButton(symbol: "xmark", size: 26, label: "Dismiss Question", action: coordinator.dismissQuestion)
+            }
+            .padding(.leading, 8)
+            if !question.choices.isEmpty {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) { choices }
+                    VStack(alignment: .trailing, spacing: 6) { choices }
+                }
+            }
+        }
+        .padding(8)
+    }
+
+    private var choices: some View {
+        ForEach(question.choices, id: \.self) { choice in
+            IslandAction(title: choice) { coordinator.answerQuestion(choice) }
         }
     }
 }

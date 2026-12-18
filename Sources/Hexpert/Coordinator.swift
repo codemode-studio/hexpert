@@ -190,6 +190,8 @@ enum ProbeResult: Equatable {
     @ObservationIgnored private let microphone = Microphone()
     @ObservationIgnored private let micOn = NSSound(named: "minimal-on")
     @ObservationIgnored private let micOff = NSSound(named: "minimal-off")
+    @ObservationIgnored private let questionSound = NSSound(named: "question")
+    private(set) var pendingQuestion: UserQuestion?
     @ObservationIgnored private var speechTask: Task<Void, Never>?
     @ObservationIgnored private var assistantListeningTask: Task<Void, Never>?
     @ObservationIgnored private var lastAssistantReplyAt: ContinuousClock.Instant?
@@ -862,6 +864,12 @@ enum ProbeResult: Equatable {
         if voice != nil { utterance = nil }
         cancelLocalTurn()
         let id = localID
+        if retrying == nil, !continuousMode, let question = pendingQuestion {
+            prepared?.cancel()
+            pendingQuestion = nil
+            dispatchToAssistant(text, focused: focused, voice: voice, answering: question.question)
+            return
+        }
         if retrying == nil, config.localRouting, let decider {
             let started = ContinuousClock.now
             let apps = MacApps.list(reusing: preparedApps)
@@ -1285,7 +1293,8 @@ enum ProbeResult: Equatable {
         voice: HistoryEvent.Attempt.Speech? = nil,
         retrying: Card? = nil,
         localPrep: String? = nil,
-        apps: [DecisionApp]? = nil
+        apps: [DecisionApp]? = nil,
+        answering: String? = nil
     ) {
         dismissHighlight()
         if integrationTurn != nil, let active = assistantRequest { stopAssistantRequest(active.id) }
@@ -1332,7 +1341,7 @@ enum ProbeResult: Equatable {
         assistantTurn = Task {
             var prompt = Prompts.task(
                 text, at: date, requestID: requestID, interrupted: recovering ? request.lastSubmitted : nil,
-                localPrep: retrying == nil ? localPrep : nil, privateMode: config.privateMode || card.privateMode)
+                localPrep: retrying == nil ? localPrep : nil, answering: answering, privateMode: config.privateMode || card.privateMode)
             await previous?.value
             if assistantState == .starting { await assistantStartup?.value }
             conversation.start(card.id)
@@ -1478,6 +1487,7 @@ enum ProbeResult: Equatable {
     }
 
     func interrupt() {
+        pendingQuestion = nil
         cancelLocalTurn()
         stopContinuousAssistant()
         control.clear()
@@ -1530,12 +1540,33 @@ enum ProbeResult: Equatable {
         do {
             approvalListener = try ApprovalListener(path: path, isActive: { [weak self] id in
                 await MainActor.run { self?.conversation.authorizeTool(id) ?? false }
+            }, ask: { [weak self] question in
+                await MainActor.run { self?.showQuestion(question) ?? false }
             }) { [weak self] request in
                 await self?.requestApproval(request, fromAssistant: true) ?? false
             }
         } catch {
             logger.error("Approvals unavailable: \(error.localizedDescription, privacy: .public)")
         }
+    }
+
+    private func showQuestion(_ question: UserQuestion) -> Bool {
+        guard conversation.authorizeTool(question.requestID) else { return false }
+        pendingQuestion = question
+        questionSound?.stop()
+        questionSound?.play()
+        showOverlay()
+        return true
+    }
+
+    func answerQuestion(_ reply: String) {
+        guard let question = pendingQuestion else { return }
+        pendingQuestion = nil
+        dispatchToAssistant(reply, focused: focusedWindow(), answering: question.question)
+    }
+
+    func dismissQuestion() {
+        pendingQuestion = nil
     }
 
     /// Shows the request in the overlay and waits for the user, declining after two minutes without an answer.

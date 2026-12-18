@@ -104,7 +104,7 @@ final class ActionsMCPTests {
         config.macIntegrations[.messages] = false
         try store.save(config)
 
-        #expect(server.tools.compactMap { $0["name"]?.stringValue } == ["find_files", "find_contact", "draft_email", "list_shortcuts", "run_shortcut"])
+        #expect(server.tools.compactMap { $0["name"]?.stringValue } == ["find_files", "find_contact", "draft_email", "list_shortcuts", "run_shortcut", "ask_user"])
         let create = try await call(server, "create_folder", ["path": .string(path)])
         let draft = try await call(server, "draft_message", ["to": "+15550100", "text": "Hello"])
         let send = try await call(server, "send_message", ["to": "+15550100", "text": "Hello"])
@@ -182,6 +182,20 @@ final class ActionsMCPTests {
         #expect(try await approver.approve(ApprovalRequest(summary: "Send “hi” to Ana", verb: "Send")))
         #expect(try await !approver.approve(ApprovalRequest(summary: "Run the Shortcut “Wipe”", verb: "Run")))
         #expect(seen.withLock { $0.map(\.summary) } == ["Send “hi” to Ana", "Run the Shortcut “Wipe”"])
+
+        let asked = Mutex<[UserQuestion]>([])
+        let questions = try ApprovalListener(path: path + "q", ask: { question in
+            asked.withLock { $0.append(question) }
+            return true
+        }) { _ in false }
+        defer { questions.stop() }
+        var config = try store.load()
+        for integration in MacIntegration.allCases { config.macIntegrations[integration] = false }
+        try store.save(config)
+        let server = ActionsMCP(version: "1", approver: SocketApprover(path: path + "q"), store: store)
+        let reply = try await call(server, "ask_user", ["question": "UGREEN or Anker?", "choices": ["UGREEN $29.99", "Anker $40.99"], "request": "r1"])
+        #expect(reply["isError"] == nil)
+        #expect(asked.withLock { $0 } == [UserQuestion(question: "UGREEN or Anker?", choices: ["UGREEN $29.99", "Anker $40.99"], requestID: "r1")])
     }
 
     @Test func `a warm assistant server refuses old requests before an action or approval`() async throws {

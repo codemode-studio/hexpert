@@ -52,7 +52,7 @@ public struct ToolActivity {
 
     public static func channel(for toolName: String?) -> ToolChannel? {
         guard let toolName else { return nil }
-        if let action = ActionsMCP.Tool(rawValue: toolName) { return .macIntegration(action.integration) }
+        if let action = ActionsMCP.Tool(rawValue: toolName) { return action.integration.map(ToolChannel.macIntegration) }
         if ComputerMCP.Tool(rawValue: toolName) != nil { return .computerUse }
         if ["meeting_status", "record_meeting", "stop_meeting", "list_meetings", "search_transcripts",
             "get_transcript", "get_meeting_notes", "get_chapters"].contains(toolName) {
@@ -102,6 +102,7 @@ public struct ToolActivity {
             case .sendMessage: "Preparing a message…"
             case .listShortcuts: "Finding shortcuts…"
             case .runShortcut: "Running a shortcut…"
+            case .askUser: "Asking you…"
             }
         }
         if let action = ComputerMCP.Tool(rawValue: name) {

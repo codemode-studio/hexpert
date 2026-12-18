@@ -11,11 +11,15 @@ public final class ApprovalListener: Sendable {
     /// Starts answering requests on `path` with `decide`, replacing a stale socket file left there.
     public init(
         path: String, isActive: @escaping @Sendable (String) async -> Bool = { _ in false },
+        ask: @escaping @Sendable (UserQuestion) async -> Bool = { _ in false },
         decide: @escaping @Sendable (ApprovalRequest) async -> Bool
     ) throws {
         listener = try LocalListener(path: path) { data in
             if let check = try? JSONDecoder().decode(AssistantMCP.Check.self, from: data) {
                 return ["active": .bool(await isActive(check.request))]
+            }
+            if let question = try? JSONDecoder().decode(UserQuestion.self, from: data) {
+                return ["asked": .bool(await ask(question))]
             }
             let request = try JSONDecoder().decode(ApprovalRequest.self, from: data)
             return ["approved": .bool(await decide(request))]
@@ -175,5 +179,9 @@ public struct SocketApprover: Approver {
 
     @concurrent public func approve(_ request: ApprovalRequest) async throws -> Bool {
         try await LocalListener.request(request, at: path)["approved"]?.boolValue == true
+    }
+
+    @concurrent public func ask(_ question: UserQuestion) async throws -> Bool {
+        try await LocalListener.request(question, at: path)["asked"]?.boolValue == true
     }
 }
