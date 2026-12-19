@@ -230,6 +230,14 @@ fn run_decide(req: &DecideRequest, engine: &mut SystemOneEngine) -> Decision {
             latency_ms: started.elapsed().as_secs_f64() * 1000.0,
         };
     }
+    if check_audience && systemone::is_tentative_handoff(&routed) {
+        return Decision {
+            action: Action::Delegate,
+            source: "systemone",
+            confidence: routed.map_or(0.0, |(_, confidence)| confidence),
+            latency_ms: started.elapsed().as_secs_f64() * 1000.0,
+        };
+    }
     let other_action = matches!(routed, Some((ref action, _)) if *action != Action::Delegate);
     if composed.is_none() && !other_action && search::names_site(&req.text) {
         if let Some(action) = engine.extractor().and_then(|e| search::extract(e, req)) {
@@ -455,6 +463,8 @@ mod tests {
         assert!(systemone::interpret_response(&choice("find_contact", 0.4), &request, &[]).is_none());
         assert_eq!(systemone::interpret_response(&choice("find_contact", 0.95), &request, &[]),
             Some((Action::Integration { tool: "find_contact", target: "Ana Lima".into(), text: String::new() }, 0.95)));
+        let asked = systemone::build_payload(&DecideRequest { continuous_mode: true, ..request.clone() }, &[]);
+        assert!(asked.get("questions").and_then(|q| q.get("audience")).is_some(), "{asked:?}");
         request.mac_integrations.clear();
         assert!(systemone::interpret_response(&choice("find_contact", 1.0), &request, &[]).is_none());
     }
@@ -656,6 +666,23 @@ mod tests {
             ]))]);
             assert!(matches!(systemone::interpret_response(&response, &request, &[0]), Some((Action::Delegate, _))));
         }
+
+        let follow_up = |ignore: f64| obj([("answers", obj([
+            ("route", obj([
+                ("choice", Value::String("open_app".into())),
+                ("probabilities", obj([("open_app", Value::Number(0.98 - ignore)), ("ignore", Value::Number(ignore))])),
+            ])),
+            ("app", obj([("choice", Value::String("app_0".into())), ("confidence", Value::Number(0.98))])),
+            ("audience", obj([("probabilities", obj([("assistant", Value::Number(0.55))]))])),
+        ]))]);
+        let mut likely = req("Open OpenCode for Marta");
+        likely.continuous_mode = true;
+        assert!(matches!(systemone::interpret_response(&follow_up(0.02), &likely, &[0]), Some((Action::Ignore, _))));
+        likely.recent_assistant_reply = true;
+        let heard = systemone::interpret_response(&follow_up(0.02), &likely, &[0]);
+        assert!(matches!(heard, Some((Action::Delegate, _))), "{heard:?}");
+        assert!(systemone::is_tentative_handoff(&heard));
+        assert!(matches!(systemone::interpret_response(&follow_up(0.4), &likely, &[0]), Some((Action::Ignore, _))));
     }
 
     #[test]

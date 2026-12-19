@@ -236,14 +236,15 @@ pub fn build_payload(req: &DecideRequest, selected: &[usize]) -> Value {
             (tool, Value::String("Look up a named person in Contacts or a named file on this Mac.".into())),
             ("delegate", Value::String("Any other task, including multi-step requests.".into())),
         ]);
-        return obj([
-            ("state", Value::String(req.text.clone())),
-            ("questions", obj([("route", obj([
-                ("type", Value::String("choice".into())),
-                ("instructions", Value::String("Is this a single, direct lookup request?".into())),
-                ("criteria", criteria),
-            ]))])),
-        ]);
+        let mut questions = BTreeMap::from([("route".to_string(), obj([
+            ("type", Value::String("choice".into())),
+            ("instructions", Value::String("Is this a single, direct lookup request?".into())),
+            ("criteria", criteria),
+        ]))]);
+        if req.continuous_mode || req.awaiting_answer {
+            questions.insert("audience".to_string(), audience_question());
+        }
+        return obj([("state", Value::String(req.text.clone())), ("questions", Value::Object(questions))]);
     }
     let mut app_criteria = BTreeMap::new();
     for (slot, &app_idx) in selected.iter().enumerate() {
@@ -342,33 +343,50 @@ pub fn build_payload(req: &DecideRequest, selected: &[usize]) -> Value {
         ("criteria", Value::Object(app_criteria)),
     ]));
     if req.continuous_mode || req.awaiting_answer {
-        questions.insert("audience".to_string(), obj([
-            ("type", Value::String("choice".into())),
-            ("instructions", Value::String("The microphone is always on. Who is the speaker talking to?".into())),
-            ("criteria", obj([
-                ("assistant", Value::String("The computer assistant: a request, command or question for it, including asking it to message, reply to or contact someone.".into())),
-                ("someone_else", Value::String("Speaking directly to another person who is present, small talk, thinking aloud, or filler.".into())),
-            ])),
-        ]));
+        questions.insert("audience".to_string(), audience_question());
     }
     obj([("state", Value::String(state)), ("questions", Value::Object(questions))])
 }
 
+fn audience_question() -> Value {
+    obj([
+        ("type", Value::String("choice".into())),
+        ("instructions", Value::String("The microphone is always on. Who is the speaker talking to?".into())),
+        ("criteria", obj([
+            ("assistant", Value::String("The computer assistant: a request, command or question for it, including asking it to message, reply to or contact someone.".into())),
+            ("someone_else", Value::String("Speaking directly to another person who is present, small talk, thinking aloud, or filler.".into())),
+        ])),
+    ])
+}
+
+const MIN_ADDRESSED: f64 = 0.66;
+
 /// Validates a `/v1/systemone` response in deterministic Rust code before authorizing a local action.
 pub fn interpret_response(resp: &Value, req: &DecideRequest, selected: &[usize]) -> Option<(Action, f64)> {
-    const MIN_ADDRESSED: f64 = 0.66;
+    const MIN_LIKELY_ADDRESSED: f64 = 0.5;
+    const MAX_IGNORE_WHEN_LIKELY: f64 = 0.3;
     let answers = resp.get("answers")?;
-    let (route_label, route_prob) = top_choice(answers.get("route")?)?;
+    let route = answers.get("route")?;
+    let (route_label, route_prob) = top_choice(route)?;
     let handoff = if (req.continuous_mode || req.awaiting_answer) && !crate::rules::names_hexpert(&req.text) {
         let addressed = answers.get("audience").and_then(|a| probability(a, "assistant")).unwrap_or(0.0);
         if addressed < MIN_ADDRESSED && route_label != "stop_action" {
-            return Some((Action::Ignore, 1.0 - addressed));
+            let in_conversation = req.awaiting_answer || req.recent_assistant_reply;
+            let likely = in_conversation
+                && addressed >= MIN_LIKELY_ADDRESSED
+                && probability(route, "ignore").is_some_and(|ignore| ignore <= MAX_IGNORE_WHEN_LIKELY);
+            return Some(if likely { (Action::Delegate, addressed) } else { (Action::Ignore, 1.0 - addressed) });
         }
         (addressed >= MIN_ADDRESSED).then_some((Action::Delegate, addressed))
     } else {
         None
     };
     interpret_action(answers, req, selected, &route_label, route_prob).or(handoff)
+}
+
+/// Mid-conversation speech d1 finds only likely, not clearly, meant for Hexpert reaches the agent but never drives the desktop.
+pub fn is_tentative_handoff(routed: &Option<(Action, f64)>) -> bool {
+    matches!(routed, Some((Action::Delegate, addressed)) if *addressed < MIN_ADDRESSED)
 }
 
 fn interpret_action(
