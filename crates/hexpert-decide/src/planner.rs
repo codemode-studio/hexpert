@@ -58,6 +58,11 @@ impl Plan {
                 _ => return None,
             };
             ("document", argument)
+        } else if let Some(text) = dictated(prefix, &words).filter(|_| targets.len() == 1 && role == "editor") {
+            if text.len() > 900 || text.contains(char::is_control) {
+                return None;
+            }
+            ("document", text.into())
         } else {
             if raw.contains(['-', '−', '%'])
                 || raw.as_bytes().windows(2).any(|w| matches!(w[0], b'.' | b',') && w[1].is_ascii_digit())
@@ -293,6 +298,23 @@ fn document(words: &[&str]) -> bool {
     literal_verb(rest)
 }
 
+/// Unquoted text after a new-document command, as speech never carries quotes; a second clause makes it ambiguous.
+fn dictated<'a>(prefix: &'a str, words: &[&str]) -> Option<&'a str> {
+    let start = (1..words.len()).rev().find(|&k| document(&words[..k]))?;
+    let spoken = &words[start..];
+    let line = prefix.trim().trim_end_matches('.');
+    let starts = line
+        .char_indices()
+        .filter(|&(i, c)| c.is_alphanumeric() && !line[..i].ends_with(char::is_alphanumeric))
+        .map(|(i, _)| i)
+        .collect::<Vec<_>>();
+    let text = &line[*starts.get(starts.len().checked_sub(spoken.len())?)?..];
+    if normalize(text) != spoken.join(" ") || text.contains([',', ';', ':', '!', '?']) || spoken.contains(&"then") {
+        return None;
+    }
+    Some(text)
+}
+
 fn literal_verb(words: &[&str]) -> bool {
     matches!(
         words,
@@ -329,6 +351,8 @@ mod tests {
     fn binds_complete_requests_to_advertised_apps() {
         for (command, intent, argument) in [
             ("In Writer, create a new document and type “Café at 5”", "document", "Café at 5"),
+            ("In a new Writer document, type Hello.", "document", "Hello"),
+            ("In a new Writer document, type the word Café", "document", "Café"),
             ("Zoom out three times in Viewer", "zoom_out", "3"),
             ("In Calc, subtract 2 from 13", "calculate", "13-2"),
             ("Calculate 8x6 on Calc", "calculate", "8*6"),
@@ -340,6 +364,7 @@ mod tests {
         }
         for (command, argument) in [
             ("Create a new text edit document and type “Hi”", "Hi"),
+            ("In a new text edit document, type hello.", "hello"),
             ("Use Calc for 3 plus 5 then put just the result in a new text edit document", "3+5"),
         ] {
             let mut req = request(command);
@@ -363,6 +388,8 @@ mod tests {
             "How do I create a new Writer document and type “example”?",
             "In a new Writer document, type “today”, not “tomorrow”",
             "In a new Writer document, type “hi” translated to Spanish",
+            "In a new Writer document, type hi, then save it",
+            "In a new Writer document, type hi then close it",
             "In Calc 3 plus .5",
             "Calculate 10% plus 2 on Calc",
             "Calculate 8/0 on Calc",

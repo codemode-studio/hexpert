@@ -613,7 +613,12 @@ package struct ComputerWindow: Equatable, Sendable {
             func syncFrontWindowIfNeeded() async throws {
                 guard windowMayHaveChanged else { return }
                 windowMayHaveChanged = false
-                let refreshed = try await allowedWindows(turn: turn).windows
+                var refreshed = try await allowedWindows(turn: turn).windows
+                for delay in newWindowExpected ? [60, 120, 240, 400] : [] {
+                    guard !refreshed.contains(where: { $0.pid == window.pid && !preNewWindowIDs.contains($0.id) }) else { break }
+                    try await Task.sleep(for: .milliseconds(delay))
+                    refreshed = try await allowedWindows(turn: turn).windows
+                }
                 listed = refreshed
                 let sameApp = refreshed.filter { $0.pid == window.pid && $0.bundleID == window.bundleID }
                 let nextWindow = newWindowExpected

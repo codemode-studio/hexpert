@@ -458,6 +458,7 @@ import Testing
         var opened: [String] = []
         var visible = [ComputerWindow(id: 16, pid: 72, bundleID: "example.Other", app: plan.app, title: "Calculator")]
         var leftoverExpression: String?
+        var openingWindow: ComputerWindow?
         func calculatorDisplay(after keys: [String], from leftover: String) -> String {
             var expression = leftover, entry = "", cleared = false
             for key in keys {
@@ -482,6 +483,12 @@ import Testing
                         driver.draft = calculatorDisplay(after: driver.inputs.compactMap { $0["key"]?.stringValue }, from: leftoverExpression)
                     }
                     if driver.inputs.last?["text"] == "7" { driver.draft = "7" }
+                    defer {
+                        if visible.isEmpty, let opening = openingWindow {
+                            visible = [opening]
+                            openingWindow = nil
+                        }
+                    }
                     return visible
                 }, openApp: { [driver] app in
                     opened.append(app)
@@ -510,8 +517,10 @@ import Testing
         driver.inputs.removeAll()
         driver.expectedWindowID = nil
         leftoverExpression = "1+"
+        // TextEdit's launch Open panel closes on Cmd+N before the new document is listed.
         driver.onHotkey = {
-            visible = [ComputerWindow(id: 18, pid: 73, bundleID: "com.apple.TextEdit", app: "TextEdit", title: "Untitled")]
+            visible = []
+            openingWindow = ComputerWindow(id: 18, pid: 73, bundleID: "com.apple.TextEdit", app: "TextEdit", title: "Untitled")
         }
         opened.removeAll()
         _ = try await host.runLocalPlan(engine: engine)
