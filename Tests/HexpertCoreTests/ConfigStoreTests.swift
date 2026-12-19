@@ -10,11 +10,24 @@ final class ConfigStoreTests {
         try? FileManager.default.removeItem(at: root)
     }
 
+    @Test func `only a fresh app launch proposes autonomous Computer Use and remembers opting out`() throws {
+        let store = ConfigStore(url: root.appending(path: "config.json"))
+        #expect(try !store.load().computerUse.enabled)
+        var setup = try store.loadForLaunch()
+        #expect(!setup.setupComplete && setup.computerUse.enabled && setup.computerUse.autonomy == .autonomous)
+        #expect(!setup.computerUse.allows("com.apple.passwords"))
+        #expect(try store.load() == setup)
+        setup.computerUse.enabled = false
+        setup.computerUse.autonomy = .supervised
+        try store.save(setup)
+        #expect(try store.loadForLaunch() == setup)
+    }
+
     @Test func `legacy and hand-edited configs keep unspecified Mac integrations enabled`() throws {
         let store = ConfigStore(url: root.appending(path: "config.json"))
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         try Data("{}".utf8).write(to: store.url)
-        let legacy = try store.load()
+        let legacy = try store.loadForLaunch()
         #expect(MacIntegration.allCases.allSatisfy { legacy.macIntegrations[$0] == true })
         #expect(legacy.meetingsEnabled && !legacy.meetingReminders && !legacy.followHexMeetings)
         #expect(!legacy.computerUse.enabled && legacy.computerUse.allowedApps.isEmpty)

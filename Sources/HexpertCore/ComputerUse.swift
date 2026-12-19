@@ -20,7 +20,7 @@ package struct ComputerWindow: Equatable, Sendable {
 
     var target: [String: JSONValue] { ["pid": .number(Double(pid)), "window_id": .number(Double(id))] }
 
-    var displayName: String {
+    package var displayName: String {
         let shortTitle = title.split(whereSeparator: \.isWhitespace).joined(separator: " ")
         if shortTitle.isEmpty || shortTitle == app { return app }
         return "“\(shortTitle.prefix(90))\(shortTitle.count > 90 ? "…" : "")” (\(app))"
@@ -140,13 +140,18 @@ package struct ComputerWindow: Equatable, Sendable {
         }
     }
 
-    package func runLocalPlan() async throws -> String {
+    package func runLocalPlan(engine: DecisionEngine) async throws -> String {
         guard let localPlan else { throw ToolError("No local desktop action is available.") }
         try Task.checkCancellation()
         beginTurn()
         inputActive(true)
-        defer { endTurn() }
-        _ = try await call(.batch, arguments: ["app": .string(localPlan.app), "steps": .array(localPlan.steps)])
+        let workflow = LocalWorkflow(engine: engine, settings: settings)
+        defer {
+            workflow.end()
+            endTurn()
+        }
+        _ = try await call(.batch, arguments: ["app": .string(localPlan.app), "steps": .array(localPlan.steps)], workflow: workflow)
+        guard workflow.finished else { throw LocalWorkflow.unverified }
         return localPlan.summary
     }
 
@@ -289,7 +294,7 @@ package struct ComputerWindow: Equatable, Sendable {
         try await validate(window, turn: turn)
     }
 
-    private func call(_ tool: ComputerMCP.Tool, arguments: JSONValue) async throws -> JSONValue {
+    private func call(_ tool: ComputerMCP.Tool, arguments: JSONValue, workflow: LocalWorkflow? = nil) async throws -> JSONValue {
         guard let turn, arguments["request"]?.stringValue == requestID, !busy, ComputerMCP.Tool.enabled(in: settings).contains(tool) else {
             throw ToolError("Computer Use needs an active assistant request and one action at a time.")
         }
@@ -576,7 +581,12 @@ package struct ComputerWindow: Equatable, Sendable {
             }
             var window: ComputerWindow
             if let appName = arguments["app"]?.stringValue, !appName.isEmpty, arguments["window_id"] == nil {
+                if let workflow {
+                    try await workflow.start([["action": "open", "app": .string(appName)]] + steps)
+                    try await workflow.open(appName)
+                }
                 window = try await openWindow(appName)
+                try await workflow?.confirm(window)
             } else {
                 window = try await target(arguments["window_id"], turn: turn, screenshot: false)
             }
@@ -669,6 +679,20 @@ package struct ComputerWindow: Equatable, Sendable {
                 if kind != "wait" { try await syncFrontWindowIfNeeded() }
                 if newWindowExpected && !newWindowObserved && kind != "wait" {
                     return try await recoveryPayload(failedStep: stepIndex, message: "No new window appeared. Stopped before continuing in the previous window.")
+                }
+                if let workflow {
+                    guard workflow.next == stepIndex + 1 else { throw LocalWorkflow.stopped }
+                    if kind == "focus", let app = step["app"]?.stringValue {
+                        try await workflow.open(app)
+                    } else {
+                        let allowed = try await workflow.authorize(
+                            window: window, target: step,
+                            current: {
+                                try await checkInput()
+                                return true
+                            }, review: { false })
+                        guard allowed else { throw LocalWorkflow.stopped }
+                    }
                 }
                 do {
                     switch kind {
@@ -859,6 +883,11 @@ package struct ComputerWindow: Equatable, Sendable {
                     let msg = error.errorDescription ?? ""
                     guard msg.contains("Couldn't find") || msg == WindowSnapshot.stale.errorDescription else { throw error }
                     return try await recoveryPayload(failedStep: stepIndex, message: error.localizedDescription)
+                }
+                if let workflow {
+                    try await syncFrontWindowIfNeeded()
+                    try await checkInput()
+                    try await workflow.confirm(window)
                 }
                 completed += 1
             }

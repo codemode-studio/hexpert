@@ -24,6 +24,38 @@ final class SettingsMCPTests {
         return try #require(reply["result"])
     }
 
+    @Test func `setup plans are read-only and share only the settings relevant to the requested goals`() async throws {
+        var config = OverlayConfig.defaults(name: "Private name")
+        config.facts = "Private facts"
+        config.agents = []
+        config.macIntegrations[.mail] = false
+        config.talkMode = .toggle
+        config.dictationKey = try #require(TalkKey(key: "B", modifiers: [.control, .option]))
+        try store.save(config)
+        let before = try Data(contentsOf: store.url)
+        let actions = ActionsMCP(approver: nil, store: store)
+        let input: JSONValue = ["goals": ["software", "creative", "office"]]
+        let planned = try await call("plan_setup", input)
+        let text = try #require(planned["content"]?.arrayValue?.first?["text"]?.stringValue)
+        let result = try JSONValue.decode(Data(text.utf8))
+        #expect(result == (try await actions.call("plan_setup", arguments: input)))
+        #expect(result["enabledProviders"] == [])
+        #expect(result["computerUse"] == "off")
+        #expect(result["interactionEnabled"] == false)
+        #expect(result["enabledIntegrations"]?.arrayValue?.contains("Mail") == false)
+        #expect(result["checks"]?["software"] != nil && result["checks"]?["creative"] != nil && result["checks"]?["office"] != nil)
+        #expect(result["checks"]?["dictation"] == nil)
+        #expect(!text.contains("Private name") && !text.contains("Private facts"))
+        let writing = try await actions.call("plan_setup", arguments: ["goals": ["dictation"]])
+        #expect(writing?["dictationShortcut"] == "⌃⌥B" && writing?["talkMode"] == "toggle")
+        #expect(writing?["enabledProviders"] == nil && writing?["computerUse"] == nil)
+        for goals: JSONValue in [[], ["unknown"], ["software", "software"]] {
+            let error = try await call("plan_setup", ["goals": goals])
+            #expect(error["isError"] == true)
+        }
+        #expect(try Data(contentsOf: store.url) == before)
+    }
+
     @Test func `update_settings changes only the settings it's given`() async throws {
         var original = OverlayConfig.defaults(name: "Donald")
         #expect(!original.privateMode)

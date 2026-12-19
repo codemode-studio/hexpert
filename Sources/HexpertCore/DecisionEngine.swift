@@ -64,22 +64,25 @@ public enum LocalStep: Sendable, Equatable {
     static func parse(_ value: JSONValue) -> LocalStep? {
         switch value["step"]?.stringValue {
         case "open_app":
-            guard let id = value["appId"]?.stringValue, let name = value["appName"]?.stringValue else { return nil }
+            guard let id = value["appId"]?.stringValue, !id.isEmpty, let name = value["appName"]?.stringValue, !name.isEmpty else { return nil }
             return .openApp(id: id, name: name)
         case "hotkey":
             guard let key = value["key"]?.stringValue, !key.isEmpty else { return nil }
-            let modifiers = (value["modifiers"]?.arrayValue ?? []).compactMap(\.stringValue)
+            guard let raw = value["modifiers"]?.arrayValue else { return nil }
+            let modifiers = raw.compactMap(\.stringValue)
+            guard raw.count == modifiers.count else { return nil }
             let label = value["label"]?.stringValue ?? ""
             return .hotkey(key: key, modifiers: modifiers, label: label)
         case "click_control":
             guard let target = value["target"]?.stringValue, !target.isEmpty else { return nil }
             return .clickControl(target: target)
         case "type_text":
-            guard let text = value["text"]?.stringValue, !text.isEmpty else { return nil }
+            guard let text = value["text"]?.stringValue, !text.isEmpty, let submit = value["submit"]?.boolValue,
+                value["target"] == nil || value["target"]?.stringValue?.isEmpty == false else { return nil }
             return .typeText(
                 target: value["target"]?.stringValue,
                 text: text,
-                submit: value["submit"]?.boolValue == true)
+                submit: submit)
         case "scroll":
             guard let direction = value["direction"]?.stringValue, ["up", "down", "left", "right"].contains(direction) else { return nil }
             return .scroll(direction: direction)
@@ -157,15 +160,17 @@ public struct DecisionResult: Sendable, Equatable {
     public let latencyMs: Double
     /// The request drops the running task ("wait, never mind, open Safari") instead of adding to it.
     public let interrupts: Bool
+    package let connector: Bool
 
     public static let delegateFallback = DecisionResult(decision: .delegate, source: "fallback", confidence: 0, latencyMs: 0)
 
-    public init(decision: LocalDecision, source: String, confidence: Double, latencyMs: Double, interrupts: Bool = false) {
+    public init(decision: LocalDecision, source: String, confidence: Double, latencyMs: Double, interrupts: Bool = false, connector: Bool = false) {
         self.decision = decision
         self.source = source
         self.confidence = confidence
         self.latencyMs = latencyMs
         self.interrupts = interrupts
+        self.connector = connector
     }
 
     static func parse(_ result: JSONValue) -> DecisionResult {
@@ -183,7 +188,7 @@ public struct DecisionResult: Sendable, Equatable {
             case "plan":
                 if let rawSteps = result["localTask"]?.arrayValue,
                     case let parsed = rawSteps.compactMap(LocalStep.parse),
-                    !parsed.isEmpty
+                    !parsed.isEmpty, parsed.count == rawSteps.count
                 {
                     .plan(localTask: parsed, cloudTask: result["cloudTask"]?.stringValue)
                 } else { .delegate }
@@ -206,11 +211,14 @@ public struct DecisionResult: Sendable, Equatable {
                     .scrollWindow(appID: result["appId"]?.stringValue, appName: result["appName"]?.stringValue, direction: direction)
                 } else { .delegate }
             case "type_in_app":
-                if let text = result["text"]?.stringValue, !text.isEmpty {
+                if let text = result["text"]?.stringValue, !text.isEmpty, let submit = result["submit"]?.boolValue,
+                    result["target"] == nil || result["target"]?.stringValue?.isEmpty == false,
+                    result["appId"] == nil || result["appId"]?.stringValue?.isEmpty == false
+                {
                     .typeInApp(
                         appID: result["appId"]?.stringValue, appName: result["appName"]?.stringValue,
                         target: result["target"]?.stringValue, text: text,
-                        submit: result["submit"]?.boolValue == true)
+                        submit: submit)
                 } else { .delegate }
             case "quit_app":
                 if let id = result["appId"]?.stringValue, let name = result["appName"]?.stringValue {
@@ -230,7 +238,7 @@ public struct DecisionResult: Sendable, Equatable {
             }
         return DecisionResult(
             decision: decision, source: source, confidence: confidence, latencyMs: latencyMs,
-            interrupts: result["interrupts"] == .bool(true))
+            interrupts: result["interrupts"] == .bool(true), connector: decision == .delegate && result["connector"] == true)
     }
 }
 
@@ -358,6 +366,15 @@ public actor DecisionEngine {
             return SpeculationHint.parse(result)
         } catch {
             return .empty
+        }
+    }
+
+    func workflow(_ params: JSONValue) async throws -> JSONValue {
+        do {
+            return try await request("workflow", params, timeout: .seconds(3))
+        } catch {
+            try Task.checkCancellation()
+            throw ToolError("The local workflow stopped. Check the window before trying again.")
         }
     }
 

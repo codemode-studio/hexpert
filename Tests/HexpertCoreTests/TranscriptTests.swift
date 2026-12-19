@@ -168,6 +168,71 @@ struct PermissionPolicyTests {
         #expect(choice(click, allowing: ComputerMCP.toolNames(for: config.computerUse)) == "reject")
     }
 
+    @MainActor @Test func `connected MCP approvals are explicit, one time and limited to the current turn and session`() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "acp-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let provider = #"""
+            set -e
+            read -r init
+            echo '{"id":1,"result":{}}'
+            read -r new
+            echo '{"id":2,"result":{"sessionId":"s"}}'
+            read -r prompt
+            options='[{"kind":"allow_always","optionId":"always"},{"kind":"allow_once","optionId":"allow"},{"kind":"reject_once","optionId":"reject"}]'
+            request() {
+                printf '{"id":%s,"method":"session/request_permission","params":{"sessionId":"%s",%s,"options":%s}}\n' "$1" "$2" "$3" "$options"
+                read -r reply
+                printf '%s\n' "$reply" >> "$0"
+            }
+            claude='"toolCall":{"kind":"other","toolCallId":"a","name":"mcp__calendar__list","rawInput":{"day":"today"}}'
+            codex='"_meta":{"is_mcp_tool_approval":true},"toolCall":{"toolCallId":"b","kind":"execute"}'
+            request 10 s "$claude"
+            request 11 s "$claude"
+            request 12 s "$codex"
+            echo '{"method":"session/update","params":{"sessionId":"other","update":{"sessionUpdate":"tool_call","toolCallId":"b","kind":"execute","_meta":{"is_mcp_tool_call":true},"rawInput":{"server":"issues","tool":"create","arguments":{"title":"hello"}}}}}'
+            request 13 s "$codex"
+            echo '{"method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call","toolCallId":"b","kind":"execute","_meta":{"is_mcp_tool_call":true},"rawInput":{"server":"issues","tool":"create","arguments":{"title":"hello"}}}}}'
+            request 14 s "$codex"
+            request 15 s "$codex"
+            request 16 s '"toolCall":{"toolCallId":"c","kind":"execute","name":"mcp__calendar__list","rawInput":{}}'
+            request 17 s '"toolCall":{"toolCallId":"d","kind":"other","name":"mcp__hexpert-actions__open","rawInput":{}}'
+            request 18 other '"toolCall":{"toolCallId":"e","kind":"other","name":"mcp__calendar__list","rawInput":{}}'
+            printf '{"id":20,"method":"session/request_permission","params":{"sessionId":"s","toolCall":{"toolCallId":"f","kind":"other","name":"mcp__drafts__read","rawInput":{}},"options":%s}}\n' "$options"
+            echo '{"method":"$/cancel_request","params":{"requestId":20}}'
+            echo '{"method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Withdrawn"}}}}'
+            read -r reply
+            printf '%s\n' "$reply" >> "$0"
+            echo '{"id":3,"result":{"stopReason":"end_turn"}}'
+            read -r prompt
+            request 19 s "$claude"
+            echo '{"id":4,"result":{"stopReason":"end_turn"}}'
+            """#
+        let responses = folder.appending(path: "responses")
+        let spec = AgentSpec(id: "test", name: "Test", command: "/bin/sh", args: ["-c", provider, responses.path], enabled: true)
+        let session = try AgentSession(spec: spec, environment: [:], logURL: folder.appending(path: "log"), allowedTools: ["open"])
+        _ = try await session.start(cwd: folder, mcpServers: [])
+        var reviews: [String] = []
+        let (answers, user) = AsyncStream.makeStream(of: Bool.self)
+        let updates = try await session.redirect("Use MCP", review: { summary in
+            if summary.contains("drafts") {
+                for await answer in answers { return answer }
+                return false
+            }
+            reviews.append(summary)
+            return summary.contains("issues")
+        })
+        for try await update in updates where update == .text("Withdrawn") { user.yield(true) }
+        user.finish()
+        for try await _ in try await session.prompt("Plain request") {}
+        await session.stop()
+        #expect(reviews == ["Allow calendar to run list once?\n{\"day\":\"today\"}", "Allow issues to run create once?\n{\"title\":\"hello\"}"])
+        let replies = try Data(contentsOf: responses).split(separator: 10)
+        let choices = try replies.map { try JSONValue.decode($0)["result"]?["outcome"]?["optionId"]?.stringValue }
+        #expect(choices == ["reject", "reject", "reject", "reject", "allow", "reject", "reject", "reject", "reject", nil, "reject"])
+        let withdrawal = try #require(replies.first { try JSONValue.decode($0)["id"] == 20 })
+        #expect(try JSONValue.decode(withdrawal)["result"]?["outcome"]?["outcome"] == "cancelled")
+    }
+
     @Test func `overlapping Claude and Codex tool calls show safe activity and only enabled tools get permission`() async throws {
         let folder = FileManager.default.temporaryDirectory.appending(path: "acp-\(UUID())")
         defer { try? FileManager.default.removeItem(at: folder) }

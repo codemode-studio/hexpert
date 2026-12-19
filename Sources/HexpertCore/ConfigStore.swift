@@ -26,6 +26,15 @@ public struct ConfigStore: Sendable {
         return try JSONDecoder().decode(OverlayConfig.self, from: Data(contentsOf: url))
     }
 
+    package func loadForLaunch() throws -> OverlayConfig {
+        if exists { return try load() }
+        var setup = OverlayConfig.defaults(name: OverlayConfig.systemFirstName)
+        setup.computerUse.enabled = true
+        setup.computerUse.autonomy = .autonomous
+        try save(setup)
+        return setup
+    }
+
     /// Moves in the settings folder an earlier version kept at `legacyFolder`, unless this store's folder
     /// already exists, and repoints knowledge sources that were inside it.
     public func moveIn(from legacyFolder: URL) throws {

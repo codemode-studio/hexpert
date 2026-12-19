@@ -89,8 +89,7 @@ pub fn decide(req: &DecideRequest) -> Option<Action> {
 }
 
 fn decide_command(req: &DecideRequest, raw: &str, norm: &str) -> Option<Action> {
-    // Hard safety guards: negations, cancellations, past tense reports, and how/what/why questions.
-    if is_explicit_cancel_or_prohibition(norm) || is_informational_question(norm) || is_general_negation(norm) {
+    if not_a_command(norm) {
         return None;
     }
 
@@ -219,8 +218,15 @@ fn requires_message_tool(norm: &str) -> bool {
 
 fn blocks_normalized(norm: &str) -> bool {
     is_explicit_cancel_or_prohibition(norm)
-        || is_informational_question(norm)
+        || is_informational_question(strip_leading_polite(norm))
         || is_compound_or_compose_request(norm)
+}
+
+pub(crate) fn not_a_command(norm: &str) -> bool {
+    norm.is_empty()
+        || is_explicit_cancel_or_prohibition(norm)
+        || is_informational_question(strip_leading_polite(norm))
+        || is_general_negation(norm)
 }
 
 pub(crate) fn is_compound_or_compose_request(norm: &str) -> bool {
@@ -332,8 +338,6 @@ fn is_explicit_cancel_or_prohibition(norm: &str) -> bool {
     false
 }
 
-/// Broader negation guard used only for Tier 0 rules so indirect utterances like
-/// "I don't need OpenCode lingering around anymore" fall through to Tier 1 `d1-2B`.
 fn is_general_negation(norm: &str) -> bool {
     const NEGATIONS: &[&str] = &["don t", "dont", "do not", "no need", "nao ", "nao precisa"];
     let padded = format!(" {norm} ");
@@ -351,6 +355,13 @@ fn is_informational_question(norm: &str) -> bool {
         "how do i ",
         "how can i ",
         "how to ",
+        "show me how ",
+        "walk me through ",
+        "help me set up ",
+        "me ajuda a configurar ",
+        "me ajude a configurar ",
+        "ayudame a configurar ",
+        "explicame ",
         "what is ",
         "whats ",
         "what s ",
@@ -979,29 +990,11 @@ fn extract_literal_type_clause(clause_raw: &str, clause_norm: &str) -> Option<Lo
     ];
     let lower = clause_raw.trim().to_lowercase();
     let matched_prefix = TYPE_PREFIXES.iter().find(|p| lower.starts_with(*p))?;
-    let mut literal = clause_raw.trim()[matched_prefix.len()..].trim().to_string();
-
-    // Check for explicit trailing submit ("and press enter", "and hit enter", "and send").
-    let mut submit = false;
-    for tail in [
-        " and press enter",
-        " and hit enter",
-        " and press return",
-        " and submit",
-        " and send",
-        " e aperta enter",
-        " e envia",
-    ] {
-        if literal.to_lowercase().ends_with(tail) {
-            literal.truncate(literal.len() - tail.len());
-            submit = true;
-            break;
-        }
-    }
+    let (literal, submit) = split_submission(&clause_raw.trim()[matched_prefix.len()..]);
 
     // Reject open-ended noun phrases after "write " ("write a greeting", "write something nice").
     if *matched_prefix == "write " || *matched_prefix == "escreve " || *matched_prefix == "escreva " {
-        let lit_norm = normalize(&literal);
+        let lit_norm = normalize(literal);
         if lit_norm.starts_with("a ")
             || lit_norm.starts_with("an ")
             || lit_norm.starts_with("some ")
@@ -1013,10 +1006,7 @@ fn extract_literal_type_clause(clause_raw: &str, clause_norm: &str) -> Option<Lo
         }
     }
 
-    let cleaned = clean_literal_text(strip_trailing_document_phrase(&literal))
-        .trim_end_matches('.')
-        .trim()
-        .to_string();
+    let cleaned = clean_literal_text(strip_trailing_document_phrase(literal).trim_end_matches('.'));
     if cleaned.is_empty() || cleaned.len() > 500 {
         return None;
     }
@@ -1124,7 +1114,8 @@ fn extract_type_in_app(raw: &str, norm: &str, apps: &[AppInfo]) -> Option<Action
             {
                 continue;
             }
-            let message = clean_literal_text(strip_trailing_document_phrase(msg_raw));
+            let (literal, trailing_submit) = split_submission(msg_raw);
+            let message = clean_literal_text(strip_trailing_document_phrase(literal));
             if message.is_empty() || message.len() > 500 {
                 continue;
             }
@@ -1134,7 +1125,7 @@ fn extract_type_in_app(raw: &str, norm: &str, apps: &[AppInfo]) -> Option<Action
                     app_name: Some(app.name),
                     target: Some(target),
                     text: message,
-                    submit: *submit,
+                    submit: *submit || trailing_submit,
                 });
             }
             if let Some(app_query) = extract_open_target(&prefix_norm) {
@@ -1144,7 +1135,7 @@ fn extract_type_in_app(raw: &str, norm: &str, apps: &[AppInfo]) -> Option<Action
                         app_name: Some(app.name.clone()),
                         target: None,
                         text: message,
-                        submit: *submit,
+                        submit: *submit || trailing_submit,
                     });
                 }
             }
@@ -1228,7 +1219,28 @@ fn strip_trailing_document_phrase(raw: &str) -> &str {
     raw
 }
 
+fn split_submission(raw: &str) -> (&str, bool) {
+    let literal = raw.trim();
+    let command = literal.trim_end_matches(['.', '!', '?']);
+    let lower = command.to_ascii_lowercase();
+    for tail in [
+        " and press enter", " and hit enter", " and press return", " and submit", " and send",
+        " e aperta enter", " e envia", " y pulsa enter", " y envia", " y envía",
+    ] {
+        if let Some(prefix) = lower.strip_suffix(tail) {
+            return (command[..prefix.len()].trim_end(), true);
+        }
+    }
+    (literal, false)
+}
+
 fn clean_literal_text(raw: &str) -> String {
+    let quoted = raw.trim().trim_end_matches(['.', '!', '?']);
+    for (start, end) in [('"', '"'), ('\'', '\''), ('“', '”'), ('‘', '’')] {
+        if let Some(text) = quoted.strip_prefix(start).and_then(|v| v.strip_suffix(end)) {
+            return text.to_owned();
+        }
+    }
     let mut s = raw.trim().trim_matches(|c| matches!(c, '"' | '\'' | '“' | '”' | '‘' | '’' | ':' | ',')).trim().to_string();
     // Strip common spoken filler hesitation ("um", "uh") cleanly.
     for filler in [" um ", " uh ", " uhm "] {
@@ -1600,9 +1612,6 @@ fn extract_open_in_app(norm: &str, apps: &[AppInfo]) -> Option<(AppInfo, String)
         "go to ",
         "show me ",
         "show ",
-        "select ",
-        "click ",
-        "click on ",
         "abre ",
         "abrir ",
         "muda pro ",
@@ -1611,12 +1620,8 @@ fn extract_open_in_app(norm: &str, apps: &[AppInfo]) -> Option<(AppInfo, String)
         "vai pro ",
         "vai pra ",
         "vai para ",
-        "clica em ",
-        "clica no ",
-        "clica na ",
-        "seleciona ",
     ];
-    let rest = NAV_PREFIXES.iter().find_map(|p| s.strip_prefix(p))?.trim();
+    let rest = click_target(s).or_else(|| NAV_PREFIXES.iter().find_map(|p| s.strip_prefix(p)))?.trim();
     if rest.is_empty() {
         return None;
     }
@@ -1870,8 +1875,13 @@ pub fn resolve_app<'a>(query: &str, apps: &'a [AppInfo], require_running: bool) 
     (score >= 80 && score >= second + 4).then_some(winner)
 }
 
-/// The one app named somewhere in the utterance, if exactly one is.
-pub fn mentioned_app<'a>(text: &str, apps: &'a [AppInfo]) -> Option<&'a AppInfo> {
+pub(crate) enum AppMention<'a> {
+    Unspecified,
+    Named(&'a AppInfo),
+    Ambiguous,
+}
+
+pub(crate) fn mentioned_app<'a>(text: &str, apps: &'a [AppInfo]) -> AppMention<'a> {
     let normalized = normalize(text);
     let words = normalized.split_whitespace().collect::<Vec<_>>();
     let mut found: Option<&AppInfo> = None;
@@ -1879,13 +1889,13 @@ pub fn mentioned_app<'a>(text: &str, apps: &'a [AppInfo]) -> Option<&'a AppInfo>
         for gram in words.windows(len) {
             if let Some(app) = resolve_app(&gram.join(" "), apps, false) {
                 match found {
-                    Some(seen) if seen.id != app.id => return None,
+                    Some(seen) if seen.id != app.id => return AppMention::Ambiguous,
                     _ => found = Some(app),
                 }
             }
         }
     }
-    found
+    found.map_or(AppMention::Unspecified, AppMention::Named)
 }
 
 /// Scores every app against a spoken name, best first, trying the words as said and with number words as digits.
@@ -1951,17 +1961,33 @@ fn spoken_score(query_compact: &str, app: &AppInfo) -> u32 {
     80 + u32::from(app.running) * 2
 }
 
+pub fn requests_connector(text: &str) -> bool {
+    let normalized = normalize(text);
+    let request = strip_leading_polite(&normalized);
+    if !has_phrase(request, "mcp") || not_a_command(request) {
+        return false;
+    }
+    let mut words = Vec::new();
+    for word in request.split_whitespace() {
+        if matches!(word, "type" | "dictate" | "saying" | "digita" | "dizendo" | "escribe" | "diciendo") {
+            return false;
+        }
+        if word == "mcp" {
+            return words.iter().rev().take(5).any(|w| matches!(*w,
+                "via" | "through" | "using" | "use" | "with" | "usando" | "usa" | "pelo" | "com" | "por" | "con"));
+        }
+        words.push(word);
+    }
+    false
+}
+
 pub fn speculate(req: &DecideRequest) -> (Option<AppInfo>, bool) {
     let raw = req.text.trim();
-    if raw.is_empty() {
+    if raw.is_empty() || requests_connector(raw) {
         return (None, false);
     }
     let norm = normalize(raw);
-    if norm.is_empty()
-        || is_explicit_cancel_or_prohibition(&norm)
-        || is_informational_question(&norm)
-        || is_general_negation(&norm)
-    {
+    if not_a_command(&norm) {
         return (None, false);
     }
 

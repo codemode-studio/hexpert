@@ -446,6 +446,8 @@ import Testing
     }
 
     @Test func `a local plan requires autonomy and an exact app and stops at unverified output without a provider`() async throws {
+        let engine = try makeDecisionEngine()
+        defer { Task { await engine.stop() } }
         let plan = try #require(DesktopPlan([
             "appId": "com.apple.calculator", "intent": "transfer", "argument": "3+4", "destination": "com.apple.TextEdit",
         ]))
@@ -475,12 +477,12 @@ import Testing
         let host = try makeHost()
         defer { host.stop() }
         #expect(host.environment.isEmpty)
-        await #expect(throws: ToolError.self) { try await host.runLocalPlan() }
+        await #expect(throws: ToolError.self) { try await host.runLocalPlan(engine: engine) }
         #expect(driver.inputs.isEmpty)
         visible = [ComputerWindow(id: 16, pid: 72, bundleID: plan.app, app: "Calculator", title: "Calculator")]
         opened.removeAll()
         driver.draft = "17"
-        await #expect(throws: ToolError.self) { try await host.runLocalPlan() }
+        await #expect(throws: ToolError.self) { try await host.runLocalPlan(engine: engine) }
         #expect(opened == [plan.app])
         #expect(driver.inputs.compactMap { $0["key"]?.stringValue } == ["escape", "3", "+", "4", "="])
         #expect(!driver.isRunning)
@@ -491,14 +493,14 @@ import Testing
             visible = [ComputerWindow(id: 18, pid: 73, bundleID: "com.apple.TextEdit", app: "TextEdit", title: "Untitled")]
         }
         opened.removeAll()
-        _ = try await host.runLocalPlan()
+        _ = try await host.runLocalPlan(engine: engine)
         #expect(opened == [plan.app, plan.destination])
         #expect(driver.inputs.last?["window_id"] == 18)
         #expect(driver.inputs.last?["text"] == "7")
         opened.removeAll()
         config.localRouting = false
         try store.save(config)
-        await #expect(throws: ToolError.self) { try await host.runLocalPlan() }
+        await #expect(throws: ToolError.self) { try await host.runLocalPlan(engine: engine) }
         #expect(opened.isEmpty)
     }
 
@@ -679,6 +681,17 @@ import Testing
         #expect(openSnap.findElementIndex(matching: nil, textInputOnly: true) == nil)
         #expect(openSnap.findElementIndex(matching: "search", textInputOnly: true) == 37)
         #expect(openSnap.findElementIndex(matching: "new document", textInputOnly: false) == 39)
+        let ambiguous = try WindowSnapshot(
+            window: openPanel, query: nil,
+            state: [
+                "pid": 72, "window_id": 403, "tree_markdown": "Two conversations",
+                "elements": [
+                    ["element_index": 38, "role": "AXTextArea", "label": "Message", "value": ""],
+                    ["element_index": 39, "role": "AXTextArea", "label": "Message", "value": ""],
+                ],
+            ])
+        #expect(ambiguous.findElementIndex(matching: nil, textInputOnly: true) == nil)
+        #expect(ambiguous.findElementIndex(matching: "Message", textInputOnly: true) == nil)
     }
 }
 

@@ -1,6 +1,6 @@
 use crate::json::{Value, obj, parse};
-use crate::rules::{is_interactive_role, normalize};
-use crate::types::{Action, AppInfo, ControlInfo, DecideRequest, PickControlRequest};
+use crate::rules::{AppMention, is_interactive_role, mentioned_app, normalize};
+use crate::types::{Action, ControlInfo, DecideRequest, PickControlRequest};
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -356,17 +356,25 @@ pub fn build_payload(req: &DecideRequest, selected: &[usize]) -> Value {
 
 /// Validates a `/v1/systemone` response in deterministic Rust code before authorizing a local action.
 pub fn interpret_response(resp: &Value, req: &DecideRequest, selected: &[usize]) -> Option<(Action, f64)> {
-    const MIN_CONFIDENCE: f64 = 0.72;
     const MIN_ADDRESSED: f64 = 0.66;
     let answers = resp.get("answers")?;
     let (route_label, route_prob) = top_choice(answers.get("route")?)?;
-    if let Some(audience) = answers.get("audience") {
-        let addressed = probability(audience, "assistant").unwrap_or(1.0);
-        let command = route_prob >= MIN_CONFIDENCE && route_label != "delegate";
-        if addressed < MIN_ADDRESSED && !command && !crate::rules::names_hexpert(&req.text) {
+    let handoff = if (req.continuous_mode || req.awaiting_answer) && !crate::rules::names_hexpert(&req.text) {
+        let addressed = answers.get("audience").and_then(|a| probability(a, "assistant")).unwrap_or(0.0);
+        if addressed < MIN_ADDRESSED && route_label != "stop_action" {
             return Some((Action::Ignore, 1.0 - addressed));
         }
-    }
+        (addressed >= MIN_ADDRESSED).then_some((Action::Delegate, addressed))
+    } else {
+        None
+    };
+    interpret_action(answers, req, selected, &route_label, route_prob).or(handoff)
+}
+
+fn interpret_action(
+    answers: &Value, req: &DecideRequest, selected: &[usize], route_label: &str, route_prob: f64,
+) -> Option<(Action, f64)> {
+    const MIN_CONFIDENCE: f64 = 0.72;
     if route_prob < MIN_CONFIDENCE {
         return None;
     }
@@ -378,7 +386,27 @@ pub fn interpret_response(resp: &Value, req: &DecideRequest, selected: &[usize])
         };
     }
 
-    match route_label.as_str() {
+    let target_app = || {
+        let named = match mentioned_app(&req.text, &req.apps) {
+            AppMention::Named(app) => Some(app),
+            AppMention::Unspecified => None,
+            AppMention::Ambiguous => return None,
+        };
+        let selected_app = answers.get("app").and_then(top_choice)
+            .filter(|(key, prob)| *prob >= MIN_CONFIDENCE && key != "none");
+        if let Some((key, prob)) = selected_app {
+            let index = key.strip_prefix("app_")?.parse::<usize>().ok()?;
+            let app = req.apps.get(*selected.get(index)?)?;
+            if app.id != named?.id {
+                return None;
+            }
+            Some((named, route_prob.min(prob)))
+        } else {
+            Some((named, if named.is_some() { MIN_CONFIDENCE } else { route_prob }))
+        }
+    };
+
+    match route_label {
         "ignore" => Some((Action::Ignore, route_prob)),
         "stop_action" if req.assistant_busy => Some((Action::StopAction, route_prob)),
         "start_recording" if req.meetings_enabled => Some((Action::StartRecording, route_prob)),
@@ -387,60 +415,32 @@ pub fn interpret_response(resp: &Value, req: &DecideRequest, selected: &[usize])
             if !req.computer_use_allowed || !crate::rules::requests_control(&req.text) {
                 return None;
             }
-            if let Some((app_key, app_prob)) = answers.get("app").and_then(top_choice) {
-                if app_prob >= MIN_CONFIDENCE && app_key != "none" {
-                    if let Some(app) = app_key
-                        .strip_prefix("app_")
-                        .and_then(|s| s.parse::<usize>().ok())
-                        .and_then(|slot| selected.get(slot))
-                        .and_then(|&idx| req.apps.get(idx))
-                    {
-                        return Some((
-                            Action::OpenInApp {
-                                app_id: app.id.clone(),
-                                app_name: app.name.clone(),
-                                target: req.text.clone(),
-                            },
-                            route_prob.min(app_prob),
-                        ));
-                    }
-                }
-            }
-            Some((
-                Action::ClickControl {
+            let (app, confidence) = target_app()?;
+            let action = match app {
+                Some(app) => Action::OpenInApp {
+                    app_id: app.id.clone(),
+                    app_name: app.name.clone(),
                     target: req.text.clone(),
                 },
-                route_prob,
-            ))
+                None => Action::ClickControl { target: req.text.clone() },
+            };
+            Some((action, confidence))
         }
         "scroll_down" | "scroll_up" if req.computer_use_allowed => {
             let direction = if route_label == "scroll_up" { "up" } else { "down" }.to_string();
-            let app = answers
-                .get("app")
-                .and_then(top_choice)
-                .filter(|(k, p)| *p >= MIN_CONFIDENCE && k != "none")
-                .and_then(|(k, _)| k.strip_prefix("app_").and_then(|s| s.parse::<usize>().ok()))
-                .and_then(|slot| selected.get(slot))
-                .and_then(|&idx| req.apps.get(idx));
+            let (app, confidence) = target_app()?;
             Some((
                 Action::ScrollWindow {
                     app_id: app.map(|a| a.id.clone()),
                     app_name: app.map(|a| a.name.clone()),
                     direction,
                 },
-                route_prob,
+                confidence,
             ))
         }
         "open_app" | "quit_app" => {
-            let picked = answers
-                .get("app")
-                .and_then(top_choice)
-                .filter(|(key, prob)| *prob >= MIN_CONFIDENCE && key != "none")
-                .and_then(|(key, prob)| Some((req.apps.get(*selected.get(key.strip_prefix("app_")?.parse::<usize>().ok()?)?)?, prob)));
-            let (app, app_prob): (&AppInfo, f64) = match picked {
-                Some(found) => found,
-                None => (crate::rules::mentioned_app(&req.text, &req.apps)?, MIN_CONFIDENCE),
-            };
+            let (app, confidence) = target_app()?;
+            let app = app?;
             if route_label == "quit_app" {
                 if !app.running {
                     return None;
@@ -451,7 +451,7 @@ pub fn interpret_response(resp: &Value, req: &DecideRequest, selected: &[usize])
                         app_name: app.name.clone(),
                         force: false,
                     },
-                    route_prob.min(app_prob),
+                    confidence,
                 ))
             } else {
                 Some((
@@ -459,7 +459,7 @@ pub fn interpret_response(resp: &Value, req: &DecideRequest, selected: &[usize])
                         app_id: app.id.clone(),
                         app_name: app.name.clone(),
                     },
-                    route_prob.min(app_prob),
+                    confidence,
                 ))
             }
         }
@@ -537,20 +537,19 @@ pub fn interpret_control_response(
     let answers = resp.get("answers")?;
     let control = answers.get("control")?;
     let (key, prob) = top_choice(control)?;
-    if key == "none" {
-        return None;
-    }
-    let none_prob = control
-        .get("probabilities")
-        .and_then(|p| p.get("none"))
-        .and_then(Value::as_f64)
-        .unwrap_or(0.0);
-    if prob < 0.42 || prob < none_prob + 0.08 {
+    const MIN_CONTROL: f64 = 0.90;
+    if !(MIN_CONTROL..=1.0).contains(&prob) {
         return None;
     }
     let slot: usize = key.strip_prefix("ctrl_")?.parse().ok()?;
     let &ctrl_idx = selected.get(slot)?;
     let ctrl = req.controls.get(ctrl_idx)?;
+    let label = normalize(&ctrl.label);
+    if label.is_empty() || req.controls.iter().enumerate().any(|(i, other)| {
+        i != ctrl_idx && (other.index == ctrl.index || (other.role == ctrl.role && normalize(&other.label) == label))
+    }) {
+        return None;
+    }
     Some((ctrl.index, ctrl.label.clone(), prob))
 }
 

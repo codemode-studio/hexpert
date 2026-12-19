@@ -68,7 +68,7 @@ struct SetupView: View {
                     .font(.callout)
                     .foregroundStyle(.secondary)
                 Spacer()
-                Button("Start Using Hexpert", action: finish)
+                Button(startTitle, action: finish)
                     .buttonStyle(.borderedProminent)
                     .controlSize(.large)
                     .keyboardShortcut(.defaultAction)
@@ -324,6 +324,11 @@ struct SetupView: View {
 
     private var hasDecisionModel: Bool {
         coordinator.decisionModelState == .ready || coordinator.hasLocalDecisionModelFiles
+    }
+
+    private var startTitle: String {
+        let settings = coordinator.config.computerUse
+        return settings.enabled && settings.autonomy == .autonomous ? "Start with Autonomous Control" : "Start Using Hexpert"
     }
 
     private var ready: Bool {

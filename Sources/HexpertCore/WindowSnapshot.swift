@@ -63,18 +63,39 @@ struct WindowSnapshot {
         elements.contains { $0["role"]?.stringValue == "AXTextArea" && $0["enabled"] != false }
     }
 
-    func hasText(at index: Int) -> Bool {
-        let value = elements.first { $0["element_index"] == .number(Double(index)) }?["value"]?.stringValue
-        return value?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+    func editor(matching original: JSONValue) -> JSONValue? {
+        let matches = elements.filter {
+            $0["role"] == original["role"] && $0["element_index"] == original["element_index"]
+                && $0["automation_id"] == original["automation_id"] && $0["parent_index"] == original["parent_index"]
+                && $0["enabled"] != false && $0["secure"] != true && $0["subrole"] != "AXSecureTextField"
+                && $0["role"] != "AXSecureTextField"
+        }
+        return matches.count == 1 ? matches.first : nil
     }
 
-    var hasNonEmptyTextArea: Bool {
-        elements.contains { el in
-            guard el["role"]?.stringValue == "AXTextArea",
-                let val = el["value"]?.stringValue
-            else { return false }
-            return !val.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    func showsDestination(_ name: String?, editor: JSONValue) -> Bool {
+        guard let name else { return true }
+        let destination = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !destination.isEmpty else { return false }
+        let editorNames = ["placeholder", "title", "label", "description"].compactMap { editor[$0]?.stringValue?.lowercased() }
+        return ([window.title.lowercased()] + titles + editorNames).contains { Self.title($0, names: destination) }
+    }
+
+    func showsInsertion(_ text: String, in field: JSONValue) -> Bool {
+        guard let value = editor(matching: field)?["value"]?.stringValue else { return false }
+        let before = field["value"]?.stringValue ?? ""
+        return value != before && value.ranges(of: text).count > before.ranges(of: text).count
+    }
+
+    func showsSubmission(_ text: String, in field: JSONValue, since before: WindowSnapshot) -> Bool {
+        guard editor(matching: field)?["value"] == "", !truncated, !before.truncated else { return false }
+        func occurrences(_ snapshot: WindowSnapshot) -> Int {
+            (snapshot.elements + snapshot.observations).count { item in
+                item["role"] == "AXStaticText" && item["secure"] != true
+                    && (item["value"] == .string(text) || Self.displayLabel(of: item) == text)
+            }
         }
+        return occurrences(self) > occurrences(before)
     }
 
     func findElementIndex(matching query: String?, textInputOnly: Bool) -> Int? {
@@ -125,11 +146,12 @@ struct WindowSnapshot {
                 }
                 return best
             }
-            if let best = candidates.map({ ($0, score($0)) }).filter({ $0.1 > 0 }).max(by: { $0.1 < $1.1 })?.0,
-                case .number(let n) = best["element_index"], let idx = Int(exactly: n)
-            {
-                return idx
-            }
+            let matches = candidates.map { ($0, score($0)) }.filter { $0.1 > 0 }
+            guard let top = matches.map({ $0.1 }).max() else { return nil }
+            let tied = matches.filter { $0.1 == top }.map { $0.0 }
+            let choices = textInputOnly && tied.count > 1 ? tied.filter { $0["focused"] == true } : tied
+            guard !textInputOnly || choices.count == 1, case .number(let n) = choices.first?["element_index"] else { return nil }
+            return Int(exactly: n)
         }
         if textInputOnly && (needle == nil || needle?.isEmpty == true) {
             let inputs = candidates.filter { el in
@@ -143,7 +165,7 @@ struct WindowSnapshot {
                 }
                 return true
             }
-            func rank(_ el: JSONValue) -> (Int, Double) {
+            func rank(_ el: JSONValue) -> Int {
                 let role = el["role"]?.stringValue ?? ""
                 let subrole = el["subrole"]?.stringValue ?? ""
                 let focused = el["focused"] == true
@@ -152,9 +174,6 @@ struct WindowSnapshot {
                 let isSecondary = subrole == "AXSearchField" || text.contains("search") || text.contains("find")
                     || text == "to:" || text.hasPrefix("to:")
                 let isCompose = text.contains("message") || text.contains("write") || text.contains("reply") || text.contains("compose")
-                let w: Double = if case .number(let n) = el["frame"]?["w"] { n } else { 0 }
-                let h: Double = if case .number(let n) = el["frame"]?["h"] { n } else { 0 }
-                let area = max(0, w * h)
                 let tier: Int
                 if focused && role != "AXComboBox" && !isSecondary {
                     tier = 6
@@ -171,13 +190,13 @@ struct WindowSnapshot {
                 } else {
                     tier = 0
                 }
-                return (tier, area)
+                return tier
             }
-            if let best = inputs.max(by: { rank($0) < rank($1) }),
-                case .number(let n) = best["element_index"], let idx = Int(exactly: n)
-            {
-                return idx
-            }
+            let ranked = inputs.map { ($0, rank($0)) }
+            guard let top = ranked.map({ $0.1 }).max(), top > 0 else { return nil }
+            let best = ranked.filter { $0.1 == top }
+            guard best.count == 1, case .number(let n) = best.first?.0["element_index"] else { return nil }
+            return Int(exactly: n)
         }
         return nil
     }
@@ -418,6 +437,11 @@ struct WindowSnapshot {
         let approval: ApprovalRequest
         var parameters: [String: JSONValue] = [:]
         var deliveryMode: String = "background"
+
+        var workflowTarget: JSONValue {
+            ["role": element["role"] ?? .null, "index": element["element_index"] ?? .null,
+                "identifier": element["automation_id"] ?? .null, "label": WindowSnapshot.displayLabel(of: element).map(JSONValue.string) ?? .null]
+        }
 
         func input(in fresh: WindowSnapshot) throws -> [String: JSONValue] {
             let token = try fresh.token(for: element)

@@ -56,7 +56,9 @@ fn plan(answer: &Value, req: &DecideRequest) -> Option<Action> {
     let said = normalize(&req.text);
     let spoken: Vec<&str> = said.split_whitespace().collect();
     let words = normalize(query);
-    if !format!(" {said} ").contains(&format!(" {named} "))
+    if crate::rules::not_a_command(&said)
+        || crate::rules::is_compound_or_compose_request(&said)
+        || !format!(" {said} ").contains(&format!(" {named} "))
         || words.is_empty()
         || format!(" {words} ").contains(&format!(" {named} "))
         || !words.split_whitespace().all(|w| spoken.contains(&w))
@@ -99,6 +101,15 @@ mod tests {
         assert_eq!(answer("Search Amazon for a mug", r#"{"site":"Amazon","query":"ceramic mug"}"#), None, "invented word");
         assert_eq!(answer("Open Amazon", r#"{"site":"Amazon","query":"Amazon"}"#), None, "nothing to search");
         assert_eq!(answer("Tell Ana I ordered the hub on Amazon", r#"{"site":"Amazon","query":"I ordered the hub on Amazon"}"#), None, "a sentence about the site");
+        for text in [
+            "Don't open Google for Orion",
+            "How do I search Google for Orion?",
+            "Don't search Google for Orion",
+            "Não pesquisa Orion no Google",
+            "Search Google for Orion and then email the first link",
+        ] {
+            assert_eq!(answer(text, r#"{"site":"Google","query":"Orion"}"#), None, "{text}");
+        }
         assert_eq!(answer("Find me something nice", r#"{"site":null,"query":null}"#), None);
         assert_eq!(answer("Find coffee shops near me", r#"{"site":"Google Maps","query":"coffee shops"}"#), None, "site never named");
     }

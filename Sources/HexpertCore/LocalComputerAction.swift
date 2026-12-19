@@ -9,22 +9,21 @@ package enum LocalClickOutcome: Sendable, Equatable {
 
 package enum LocalTaskOutcome: Sendable, Equatable {
     case completed(summary: String, window: ComputerWindow?, completedSteps: [String])
+    case handoff(window: ComputerWindow?, summary: String)
     case partial(window: ComputerWindow?, completedSteps: [String])
     case declined
     case notAllowed
 }
 
-/// Runs a local Computer Use navigation click directly via `cua-driver` + `hexpert-decide`,
-/// preserving allowed-app boundaries, password exclusion, and per-click user approval without calling a cloud provider.
 @MainActor package enum LocalComputerAction {
     package typealias Picker = @MainActor (String, [DecisionControl]) async -> ControlPickResult
 
     package struct ClickFailure: LocalizedError {
         package let errorDescription: String?
-        package var unconfirmedClick: String? = nil
     }
 
     package static func click(
+        engine: DecisionEngine,
         window: ComputerWindow,
         query: String,
         settings: ComputerUseSettings,
@@ -40,12 +39,13 @@ package enum LocalTaskOutcome: Sendable, Equatable {
         inputActive: (Bool) -> Void = { _ in }
     ) async throws -> LocalClickOutcome {
         try await click(
-            window: window, query: query, settings: settings, hideFromSharing: hideFromSharing,
+            engine: engine, window: window, query: query, settings: settings, hideFromSharing: hideFromSharing,
             driver: CuaDriver(executable: executable), preparation: preparation, changes: changes, focus: focus,
             quickPick: quickPick, pick: pick, windows: windows, approve: approve, inputActive: inputActive)
     }
 
     static func click(
+        engine: DecisionEngine,
         window: ComputerWindow,
         query: String,
         settings: ComputerUseSettings,
@@ -61,6 +61,9 @@ package enum LocalTaskOutcome: Sendable, Equatable {
         inputActive: (Bool) -> Void = { _ in }
     ) async throws -> LocalClickOutcome {
         guard settings.allows(window.bundleID), settings.allowInteraction else { return .notAllowed }
+        let workflow = LocalWorkflow(engine: engine, settings: settings)
+        defer { workflow.end() }
+        try await workflow.start([LocalStep.clickControl(target: query).operation])
         let autonomous = settings.autonomy == .autonomous
         let showCursor = settings.showCursor && !hideFromSharing
         if autonomous { inputActive(true) }
@@ -72,13 +75,16 @@ package enum LocalTaskOutcome: Sendable, Equatable {
         if warm == nil {
             try await driver.start(window: window, inputs: autonomous ? ["click"] : [], showCursor: autonomous && showCursor)
         }
-        return try await performClick(
-            window: window, query: query, driver: driver, autonomous: autonomous, showCursor: showCursor,
+        let result = try await performClick(
+            workflow: workflow, window: window, query: query, driver: driver, autonomous: autonomous, showCursor: showCursor,
             changes: changes, focus: focus, quickPick: quickPick, pick: pick, windows: windows, approve: approve, inputActive: inputActive)
+        if case .clicked = result { try await workflow.confirm(window) }
+        if case .noMatch = result { try await workflow.unavailable() }
+        return result
     }
 
     private static func performClick(
-        window: ComputerWindow, query: String, driver: any WindowDriver, autonomous: Bool, showCursor: Bool,
+        workflow: LocalWorkflow, window: ComputerWindow, query: String, driver: any WindowDriver, autonomous: Bool, showCursor: Bool,
         changes: WindowChanges?, focus: CGRect? = nil, coldLaunch: Bool = false, foreground: Bool = false,
         quickPick: Picker?, pick: (String, [DecisionControl]) async -> ControlPickResult,
         windows: () async throws -> [ComputerWindow],
@@ -136,14 +142,21 @@ package enum LocalTaskOutcome: Sendable, Equatable {
         guard let index = chosen.index else { return .noMatch }
         let action = try snapshot.action(.click, arguments: ["element": .number(Double(index))], autonomous: foreground && autonomous)
         let label = WindowSnapshot.displayLabel(of: action.element) ?? chosen.label ?? query
-        if !autonomous {
-            driver.stop()
-            try await validate()
-            guard await approve(action.approval) else { return .declined }
-            try await validate()
-            try await driver.start(window: window, input: action.tool, showCursor: showCursor)
-            inputActive(true)
-        }
+        let authorized = try await workflow.authorize(
+            window: window, target: action.workflowTarget,
+            current: {
+                try await validate()
+                return true
+            },
+            review: {
+                driver.stop()
+                guard await approve(action.approval) else { return false }
+                try await validate()
+                try await driver.start(window: window, input: action.tool, showCursor: showCursor)
+                inputActive(true)
+                return true
+            })
+        guard authorized else { return .declined }
         var fresh = try await read(driver: driver, window: window, query: nil)
         if let filter, fresh.truncated, !fresh.containsElement(at: index) {
             fresh = try await read(driver: driver, window: window, query: filter)
@@ -171,196 +184,13 @@ package enum LocalTaskOutcome: Sendable, Equatable {
         } catch is CancellationError {
             throw CancellationError()
         } catch {
-            throw ClickFailure(errorDescription: "Couldn’t confirm the click. \(error.localizedDescription)", unconfirmedClick: label)
+            throw ClickFailure(errorDescription: "Couldn’t confirm the click. \(error.localizedDescription)")
         }
-        throw ClickFailure(errorDescription: "Couldn’t confirm the click on “\(label)”. Check the window before trying again.", unconfirmedClick: label)
-    }
-
-    package static func scroll(
-        window: ComputerWindow,
-        direction: String,
-        settings: ComputerUseSettings,
-        hideFromSharing: Bool,
-        executable: URL,
-        windows: () async throws -> [ComputerWindow],
-        approve: (ApprovalRequest) async -> Bool,
-        inputActive: (Bool) -> Void = { _ in }
-    ) async throws -> LocalClickOutcome {
-        try await scroll(
-            window: window, direction: direction, settings: settings, hideFromSharing: hideFromSharing,
-            driver: CuaDriver(executable: executable), windows: windows, approve: approve, inputActive: inputActive)
-    }
-
-    static func scroll(
-        window: ComputerWindow,
-        direction: String,
-        settings: ComputerUseSettings,
-        hideFromSharing: Bool,
-        driver: any WindowDriver,
-        windows: () async throws -> [ComputerWindow],
-        approve: (ApprovalRequest) async -> Bool,
-        inputActive: (Bool) -> Void = { _ in }
-    ) async throws -> LocalClickOutcome {
-        guard settings.allows(window.bundleID), settings.allowInteraction else { return .notAllowed }
-
-        let autonomous = settings.autonomy == .autonomous
-        let showCursor = settings.showCursor && !hideFromSharing
-        defer { driver.stop() }
-        try await driver.start(window: window, inputs: autonomous ? ["scroll"] : [], showCursor: autonomous && showCursor)
-        guard try await windows().contains(window) else { return .noMatch }
-        let snapshot = try await read(driver: driver, window: window, query: nil)
-        guard let index = snapshot.scrollableElementIndex() else { return .noMatch }
-
-        let action = try snapshot.action(.scroll, arguments: ["element": .number(Double(index)), "direction": .string(direction)])
-        let input: [String: JSONValue]
-        if autonomous {
-            guard try await windows().contains(window) else { return .noMatch }
-            input = try action.input(in: snapshot)
-        } else {
-            driver.stop()
-            guard try await windows().contains(window) else { return .noMatch }
-            guard await approve(action.approval) else { return .declined }
-            guard try await windows().contains(window) else { return .noMatch }
-            try await driver.start(window: window, input: action.tool, showCursor: showCursor)
-            guard try await windows().contains(window) else { return .noMatch }
-            let fresh = try await read(driver: driver, window: window, query: nil)
-            input = try action.input(in: fresh)
-        }
-
-        inputActive(true)
-        defer { inputActive(false) }
-        _ = try await driver.call(action.tool, arguments: input)
-        return .clicked(label: "Scrolled \(direction)", windowName: window.displayName, source: "systemone")
-    }
-
-    package static func typeAndSend(
-        window: ComputerWindow,
-        target: String?,
-        text: String,
-        submit: Bool,
-        settings: ComputerUseSettings,
-        hideFromSharing: Bool,
-        executable: URL,
-        pick: (String, [DecisionControl]) async -> ControlPickResult,
-        windows: () async throws -> [ComputerWindow],
-        approve: (ApprovalRequest) async -> Bool,
-        inputActive: (Bool) -> Void = { _ in }
-    ) async throws -> LocalClickOutcome {
-        try await typeAndSend(
-            window: window, target: target, text: text, submit: submit, settings: settings, hideFromSharing: hideFromSharing,
-            driver: CuaDriver(executable: executable), pick: pick, windows: windows, approve: approve, inputActive: inputActive)
-    }
-
-    static func typeAndSend(
-        window: ComputerWindow,
-        target: String?,
-        text: String,
-        submit: Bool,
-        settings: ComputerUseSettings,
-        hideFromSharing: Bool,
-        driver: any WindowDriver,
-        pick: (String, [DecisionControl]) async -> ControlPickResult,
-        windows: () async throws -> [ComputerWindow],
-        approve: (ApprovalRequest) async -> Bool,
-        inputActive: (Bool) -> Void = { _ in }
-    ) async throws -> LocalClickOutcome {
-        guard settings.allows(window.bundleID), settings.allowInteraction else { return .notAllowed }
-        let autonomous = settings.autonomy == .autonomous
-        let showCursor = settings.showCursor && !hideFromSharing
-        defer { driver.stop() }
-
-        let driverTools = ["click", "type_text", "set_value", "press_key"]
-        try await driver.start(window: window, inputs: autonomous ? driverTools : [], showCursor: autonomous && showCursor)
-        guard try await windows().contains(window) else { return .noMatch }
-
-        var clickedLabel: String?
-        var source = "rules"
-
-        if let target, !target.isEmpty {
-            var usedQuery: String? = target.split(whereSeparator: \.isWhitespace).count <= 2 ? target : nil
-            var snapshot = try await read(driver: driver, window: window, query: usedQuery)
-            var controls = snapshot.clickableControls()
-            if controls.isEmpty, usedQuery != nil {
-                usedQuery = nil
-                snapshot = try await read(driver: driver, window: window, query: nil)
-                controls = snapshot.clickableControls()
-            }
-            guard !controls.isEmpty else { return .noMatch }
-            let chosen = await pick(target, controls)
-            guard let index = chosen.index else { return .noMatch }
-            source = chosen.source
-            let clickAction = try snapshot.action(.click, arguments: ["element": .number(Double(index))], autonomous: autonomous)
-            clickedLabel = WindowSnapshot.displayLabel(of: clickAction.element) ?? chosen.label ?? target
-            if !autonomous {
-                let verb = submit ? "Send" : "Type"
-                let summary = "\(verb) “\(text.prefix(120))” in \(window.displayName) → \(clickedLabel ?? target)?"
-                driver.stop()
-                guard await approve(ApprovalRequest(summary: summary, verb: verb)) else { return .declined }
-                guard try await windows().contains(window) else { return .noMatch }
-                try await driver.start(window: window, inputs: driverTools, showCursor: showCursor)
-                let fresh = try await read(driver: driver, window: window, query: usedQuery)
-                let clickInput = try clickAction.input(in: fresh)
-                inputActive(true)
-                _ = try await driver.call(clickAction.tool, arguments: clickInput)
-                inputActive(false)
-            } else {
-                let clickInput = try clickAction.input(in: snapshot)
-                inputActive(true)
-                _ = try await driver.call(clickAction.tool, arguments: clickInput)
-                inputActive(false)
-            }
-            try await Task.sleep(for: .milliseconds(220))
-        }
-
-        let editorSnap = try await read(driver: driver, window: window, query: nil)
-        guard let inputIdx = editorSnap.findElementIndex(matching: nil, textInputOnly: true) else { return .noMatch }
-        let typeAction = try editorSnap.action(
-            .type, arguments: ["element": .number(Double(inputIdx)), "text": .string(text)], autonomous: autonomous)
-
-        let typeInput: [String: JSONValue]
-        if autonomous || target != nil {
-            typeInput = try typeAction.input(in: editorSnap)
-        } else {
-            let verb = submit ? "Send" : "Type"
-            let summary = "\(verb) “\(text.prefix(120))” in \(window.displayName)?"
-            driver.stop()
-            guard await approve(ApprovalRequest(summary: summary, verb: verb)) else { return .declined }
-            guard try await windows().contains(window) else { return .noMatch }
-            try await driver.start(window: window, inputs: driverTools, showCursor: showCursor)
-            let fresh = try await read(driver: driver, window: window, query: nil)
-            typeInput = try typeAction.input(in: fresh)
-        }
-
-        inputActive(true)
-        defer { inputActive(false) }
-        do {
-            _ = try await driver.call(typeAction.tool, arguments: typeInput)
-        } catch {
-            guard autonomous, typeAction.tool == "type_text",
-                error.localizedDescription.localizedCaseInsensitiveContains("focus")
-            else { throw error }
-            let clickAction = try editorSnap.action(.click, arguments: ["element": .number(Double(inputIdx))], autonomous: true)
-            _ = try await driver.call(clickAction.tool, arguments: try clickAction.input(in: editorSnap))
-            try await Task.sleep(for: .milliseconds(80))
-            let refocused = try await read(driver: driver, window: window, query: nil)
-            guard let retryIdx = refocused.findElementIndex(matching: nil, textInputOnly: true) else { throw error }
-            let retryAction = try refocused.action(
-                .type, arguments: ["element": .number(Double(retryIdx)), "text": .string(text)], autonomous: true)
-            _ = try await driver.call(retryAction.tool, arguments: try retryAction.input(in: refocused))
-        }
-        if submit {
-            var keyInput = window.target
-            keyInput["delivery_mode"] = autonomous ? "foreground" : "background"
-            keyInput["post_action_wait"] = "none"
-            keyInput["key"] = "return"
-            _ = try await driver.call("press_key", arguments: keyInput)
-        }
-        let targetNote = clickedLabel.map { " → \($0)" } ?? ""
-        return .clicked(label: "\(submit ? "Sent" : "Typed") “\(text)”\(targetNote)", windowName: window.displayName, source: source)
+        throw ClickFailure(errorDescription: "Couldn’t confirm the click on “\(label)”. Check the window before trying again.")
     }
 
     package static func runTask(
-        steps: [LocalStep],
+        engine: DecisionEngine, steps: [LocalStep], handoff: Bool = false,
         initialWindow: ComputerWindow?,
         settings: ComputerUseSettings,
         hideFromSharing: Bool,
@@ -376,13 +206,13 @@ package enum LocalTaskOutcome: Sendable, Equatable {
         inputActive: (Bool) -> Void = { _ in }
     ) async throws -> LocalTaskOutcome {
         try await runTask(
-            steps: steps, initialWindow: initialWindow, settings: settings, hideFromSharing: hideFromSharing,
+            engine: engine, steps: steps, handoff: handoff, initialWindow: initialWindow, settings: settings, hideFromSharing: hideFromSharing,
             driver: CuaDriver(executable: executable), observe: observe, quickPick: quickPick, focusedWindows: focusedWindows, openApp: openApp, pick: pick, windows: windows,
             approve: approve, dismissDialogs: dismissDialogs, inputActive: inputActive)
     }
 
     static func runTask(
-        steps: [LocalStep],
+        engine: DecisionEngine, steps: [LocalStep], handoff: Bool = false,
         initialWindow: ComputerWindow?,
         settings: ComputerUseSettings,
         hideFromSharing: Bool,
@@ -398,249 +228,239 @@ package enum LocalTaskOutcome: Sendable, Equatable {
         inputActive: (Bool) -> Void = { _ in }
     ) async throws -> LocalTaskOutcome {
         guard !steps.isEmpty else { return .partial(window: initialWindow, completedSteps: []) }
-        guard settings.enabled, settings.allowInteraction else { return .notAllowed }
+        guard settings.hasAccess, settings.allowInteraction else { return .notAllowed }
+        let workflow = LocalWorkflow(engine: engine, settings: settings)
         let autonomous = settings.autonomy == .autonomous
         let showCursor = settings.showCursor && !hideFromSharing
-        let allTools = ["click", "type_text", "set_value", "press_key", "hotkey", "scroll"]
-
         var currentWindow = initialWindow
-        var boundWindow: ComputerWindow?
         var completed: [String] = []
-        var justOpened = false
+        var destination: String?
         defer {
+            workflow.end()
             inputActive(false)
             driver.stop()
         }
 
-        func bindDriver(to window: ComputerWindow) async throws {
-            if boundWindow == window, driver.isRunning { return }
-            driver.stop()
-            try await driver.start(window: window, inputs: autonomous ? allTools : [], showCursor: autonomous && showCursor)
-            boundWindow = window
-        }
-
-        func refreshFrontWindow(
-            for window: ComputerWindow,
-            waitForChange: Bool,
-            excluding existingIDs: Set<UInt32>? = nil
-        ) async throws -> ComputerWindow {
-            let attempts = waitForChange ? 10 : 1
-            for attempt in 0..<attempts {
-                let list = try await windows(window.bundleID)
-                if let front = list.first {
-                    let isNew = if let existingIDs { !existingIDs.contains(front.id) } else { front != window }
-                    if isNew {
-                        currentWindow = front
-                        return front
-                    }
-                }
-                if attempt + 1 < attempts {
-                    try await Task.sleep(for: .milliseconds(120))
-                }
-            }
-            return window
-        }
-
-        for step in steps {
+        func current(_ window: ComputerWindow) async throws -> Bool {
             try Task.checkCancellation()
-            switch step {
-            case .openApp(let id, let name):
+            guard settings.allows(window.bundleID) else { return false }
+            if let focusedWindows { return await focusedWindows(window).first == window }
+            return try await windows(window.bundleID).first == window
+        }
+
+        func validate(_ window: ComputerWindow) async throws {
+            guard try await current(window) else { throw LocalWorkflow.stopped }
+            try Task.checkCancellation()
+        }
+
+        func partial() async throws -> LocalTaskOutcome {
+            try await workflow.unavailable()
+            return .partial(window: currentWindow, completedSteps: completed)
+        }
+
+        func bind(_ window: ComputerWindow, tools: [String]) async throws {
+            driver.stop()
+            try await validate(window)
+            try await driver.start(window: window, inputs: tools, showCursor: !tools.isEmpty && showCursor)
+        }
+
+        func perform(
+            _ action: WindowSnapshot.Action, in window: ComputerWindow, approval: ApprovalRequest,
+            submit: Bool = false
+        ) async throws -> (before: WindowSnapshot, result: JSONValue)? {
+            let tools = submit ? [action.tool, "press_key"] : [action.tool]
+            let approved = try await workflow.authorize(
+                window: window, target: action.workflowTarget, empty: action.element["value"] == "",
+                destination: submit, current: { try await current(window) },
+                review: {
+                    driver.stop()
+                    guard await approve(approval) else { return false }
+                    try await bind(window, tools: tools)
+                    return true
+                })
+            guard approved else { return nil }
+            let before = try await read(driver: driver, window: window, query: nil)
+            let input = try action.input(in: before)
+            if submit, !before.showsDestination(destination, editor: action.element) { throw LocalWorkflow.stopped }
+            try await validate(window)
+            inputActive(true)
+            defer { inputActive(false) }
+            return (before, try await driver.call(action.tool, arguments: input))
+        }
+
+        try await workflow.start(steps.map(\.operation), handoff: handoff)
+        while let index = workflow.next {
+            try Task.checkCancellation()
+            guard steps.indices.contains(index), index == completed.count else { throw LocalWorkflow.stopped }
+            let step = steps[index]
+            if case .openApp(let id, _) = step {
                 guard settings.allows(id) else { return .notAllowed }
                 driver.stop()
-                boundWindow = nil
-                guard let win = try await openApp(id) else {
-                    return .partial(window: currentWindow, completedSteps: completed)
-                }
-                currentWindow = win
-                justOpened = true
-                completed.append("Opened \(name)")
-
+                try await workflow.open(id)
+                guard let opened = try await openApp(id), opened.bundleID == id else { throw LocalWorkflow.stopped }
+                try await workflow.confirm(opened)
+                currentWindow = opened
+                destination = nil
+                completed.append(step.descriptionText)
+                continue
+            }
+            guard var window = currentWindow else { return try await partial() }
+            guard settings.allows(window.bundleID) else { return .notAllowed }
+            var summary = step.descriptionText
+            var receipt = false
+            switch step {
+            case .openApp: throw LocalWorkflow.stopped
             case .hotkey(let key, let modifiers, let label):
-                justOpened = false
-                guard var window = currentWindow else { return .partial(window: nil, completedSteps: completed) }
-                guard settings.allows(window.bundleID) else { return .notAllowed }
-                if !autonomous {
-                    let chord = (modifiers + [key]).joined(separator: "+")
-                    let summary = label.isEmpty ? "Press \(chord) in \(window.displayName)?" : "\(label) (\(chord)) in \(window.displayName)?"
-                    driver.stop()
-                    boundWindow = nil
-                    guard await approve(ApprovalRequest(summary: summary, verb: "Allow")) else { return .declined }
-                } else if dismissDialogs(window.pid) {
-                    // Wait for the dismissed modal/sheet window to finish closing before capturing pre-hotkey windows.
-                    window = try await refreshFrontWindow(for: window, waitForChange: true)
-                    try await Task.sleep(for: .milliseconds(120))
+                if autonomous, dismissDialogs(window.pid) {
+                    try await validate(window)
                 }
-                try await bindDriver(to: window)
-                let isNewWindowShortcut = modifiers == ["cmd"] && key == "n"
-                let existingIDs: Set<UInt32>? =
-                    if isNewWindowShortcut {
-                        Set((try? await windows(window.bundleID))?.map(\.id) ?? [window.id])
-                    } else {
-                        nil
-                    }
-                func sendChord(to targetWindow: ComputerWindow) async throws {
-                    var input = targetWindow.target
-                    input["delivery_mode"] = "foreground"
-                    input["post_action_wait"] = "none"
-                    if modifiers.isEmpty {
-                        input["key"] = .string(key)
-                    } else {
-                        input["keys"] = .array((modifiers + [key]).map(JSONValue.string))
-                    }
-                    inputActive(true)
-                    _ = try await driver.call(modifiers.isEmpty ? "press_key" : "hotkey", arguments: input)
-                    inputActive(false)
-                }
-                try await sendChord(to: window)
-                var updated = try await refreshFrontWindow(for: window, waitForChange: !modifiers.isEmpty, excluding: existingIDs)
-                if updated == window, isNewWindowShortcut {
-                    // Retry after dismissing any blocking modal alert/sheet (e.g. unsaved-changes quit prompt).
-                    if autonomous, dismissDialogs(updated.pid) {
-                        updated = try await refreshFrontWindow(for: updated, waitForChange: true)
-                        try await Task.sleep(for: .milliseconds(120))
-                        let preRetryIDs = Set((try? await windows(updated.bundleID))?.map(\.id) ?? [updated.id])
-                        try await sendChord(to: updated)
-                        updated = try await refreshFrontWindow(for: updated, waitForChange: true, excluding: preRetryIDs)
-                    }
-                    // macOS Open File panels (e.g. cold-launched document apps) have a Search field + "New Document" button, never an AXTextArea.
-                    if updated == window, let snap = try? await read(driver: driver, window: updated, query: nil) {
-                        if !snap.hasTextArea,
-                            let btnIdx = snap.findElementIndex(matching: "new document", textInputOnly: false),
-                            let clickAction = try? snap.action(.click, arguments: ["element": .number(Double(btnIdx))], autonomous: true),
-                            let clickInput = try? clickAction.input(in: snap)
-                        {
-                            inputActive(true)
-                            _ = try? await driver.call(clickAction.tool, arguments: clickInput)
-                            inputActive(false)
-                            updated = try await refreshFrontWindow(for: updated, waitForChange: true, excluding: existingIDs)
-                        } else if snap.hasNonEmptyTextArea {
-                            // Never silently type into an existing non-empty document when a new document wasn't created.
-                            return .partial(window: currentWindow, completedSteps: completed)
+                let chord = (modifiers + [key]).joined(separator: "+")
+                let question = label.isEmpty ? "Press \(chord) in \(window.displayName)?" : "\(label) (\(chord)) in \(window.displayName)?"
+                let permitted = try await workflow.authorize(
+                    window: window, target: step.operation, current: { try await current(window) },
+                    review: { await approve(ApprovalRequest(summary: question, verb: "Allow")) })
+                guard permitted else { return .declined }
+                let tool = modifiers.isEmpty ? "press_key" : "hotkey"
+                let newDocument = modifiers == ["cmd"] && key == "n"
+                try await bind(window, tools: [tool])
+                let previous = newDocument ? Set(try await windows(window.bundleID).map(\.id)) : []
+                var input = window.target
+                input["delivery_mode"] = "foreground"
+                input["post_action_wait"] = "none"
+                if modifiers.isEmpty { input["key"] = .string(key) }
+                else { input["keys"] = .array((modifiers + [key]).map(JSONValue.string)) }
+                try await validate(window)
+                inputActive(true)
+                let result = try await driver.call(tool, arguments: input)
+                inputActive(false)
+                if newDocument {
+                    let changes = observe(window)
+                    for delay in [60, 120, 240, 400, 0] {
+                        let revision = changes?.revision
+                        if let front = try await windows(window.bundleID).first, !previous.contains(front.id),
+                            front.pid == window.pid, front.bundleID == window.bundleID {
+                            window = front
+                            break
                         }
+                        guard delay > 0, let changes, let revision else { break }
+                        try await changes.wait(after: revision, timeout: .milliseconds(delay))
                     }
+                    guard !previous.contains(window.id) else { throw LocalWorkflow.unverified }
+                    destination = nil
+                } else {
+                    guard result["structuredContent"]?["effect"] == "confirmed" else { throw LocalWorkflow.unverified }
                 }
-                currentWindow = updated
-                completed.append(label.isEmpty ? "Pressed \((modifiers + [key]).joined(separator: "+"))" : label)
 
             case .clickControl(let target):
-                let waitForHydration = justOpened
-                justOpened = false
-                guard let window = currentWindow else { return .partial(window: nil, completedSteps: completed) }
-                guard settings.allows(window.bundleID) else { return .notAllowed }
+                try await bind(window, tools: autonomous ? ["click"] : [])
                 if autonomous { inputActive(true) }
                 defer { inputActive(false) }
-                try await bindDriver(to: window)
-                try Task.checkCancellation()
+                let cold = index > 0 && steps[index - 1].operation["action"] == "open"
                 let outcome = try await performClick(
-                    window: window, query: target, driver: driver, autonomous: autonomous, showCursor: showCursor,
-                    changes: observe(window), coldLaunch: waitForHydration && window.isElectron, foreground: true,
+                    workflow: workflow, window: window, query: target, driver: driver,
+                    autonomous: autonomous, showCursor: showCursor,
+                    changes: observe(window), coldLaunch: cold && window.isElectron, foreground: true,
                     quickPick: quickPick, pick: pick, windows: {
-                        if let focusedWindows { return await focusedWindows(window) }
-                        return try await windows(window.bundleID)
+                        try await current(window) ? [window] : []
                     }, approve: approve, inputActive: inputActive)
-                if !autonomous { boundWindow = nil }
                 switch outcome {
                 case .declined: return .declined
                 case .notAllowed: return .notAllowed
-                case .noMatch: return .partial(window: currentWindow, completedSteps: completed)
-                case .clicked(let label, _, _): completed.append("Clicked “\(label)”")
+                case .noMatch: return try await partial()
+                case .clicked(let label, _, _):
+                    summary = "Clicked “\(label)”"
+                    destination = target
                 }
-                currentWindow = try await refreshFrontWindow(for: window, waitForChange: false)
+                guard let updated = try await windows(window.bundleID).first,
+                    updated.id == window.id, updated.pid == window.pid else { throw LocalWorkflow.unverified }
+                window = updated
 
             case .typeText(let target, let text, let submit):
-                guard let window = currentWindow else { return .partial(window: nil, completedSteps: completed) }
-                guard settings.allows(window.bundleID) else { return .notAllowed }
-                try await bindDriver(to: window)
-                var editorSnap = try await read(driver: driver, window: window, query: target)
-                let inputIdx: Int
-                if let found = editorSnap.findElementIndex(matching: target, textInputOnly: true) {
-                    inputIdx = found
-                } else if target != nil {
-                    let full = try await read(driver: driver, window: window, query: nil)
-                    guard let found = full.findElementIndex(matching: target, textInputOnly: true) else {
-                        return .partial(window: currentWindow, completedSteps: completed)
-                    }
-                    editorSnap = full
-                    inputIdx = found
-                } else {
-                    return .partial(window: currentWindow, completedSteps: completed)
+                try await bind(window, tools: autonomous && !submit ? ["type_text"] : [])
+                let snapshot = try await read(driver: driver, window: window, query: nil)
+                guard let field = snapshot.findElementIndex(matching: target, textInputOnly: true) else {
+                    return try await partial()
                 }
-                if submit, editorSnap.hasText(at: inputIdx) {
-                    return .partial(window: currentWindow, completedSteps: completed)
+                let action = try snapshot.action(
+                    .type, arguments: ["element": .number(Double(field)), "text": .string(text)], autonomous: autonomous)
+                let editor = action.element
+                if submit {
+                    guard editor["value"] == "", snapshot.showsDestination(destination, editor: editor),
+                        !text.contains(where: \.isNewline) else { return try await partial() }
                 }
-                let typeAction = try editorSnap.action(
-                    .type, arguments: ["element": .number(Double(inputIdx)), "text": .string(text)], autonomous: autonomous)
-                let typeInput: [String: JSONValue]
-                if autonomous {
-                    typeInput = try typeAction.input(in: editorSnap)
-                } else {
-                    let verb = submit ? "Send" : "Type"
-                    let summary = "\(verb) “\(text.prefix(120))” in \(window.displayName)?"
-                    driver.stop()
-                    boundWindow = nil
-                    guard await approve(ApprovalRequest(summary: summary, verb: verb)) else { return .declined }
-                    try await driver.start(window: window, inputs: allTools, showCursor: showCursor)
-                    boundWindow = window
-                    let fresh = try await read(driver: driver, window: window, query: editorSnap.query)
-                    typeInput = try typeAction.input(in: fresh)
-                }
-                inputActive(true)
-                do {
-                    _ = try await driver.call(typeAction.tool, arguments: typeInput)
-                } catch {
-                    guard autonomous, typeAction.tool == "type_text",
-                        error.localizedDescription.localizedCaseInsensitiveContains("focus")
-                    else { throw error }
-                    let clickAction = try editorSnap.action(.click, arguments: ["element": .number(Double(inputIdx))], autonomous: true)
-                    _ = try await driver.call(clickAction.tool, arguments: try clickAction.input(in: editorSnap))
-                    try await Task.sleep(for: .milliseconds(90))
-                    var fallback = window.target
-                    fallback["text"] = .string(text)
-                    fallback["literal"] = true
-                    fallback["delivery_mode"] = "foreground"
-                    fallback["post_action_wait"] = "none"
-                    _ = try await driver.call("type_text", arguments: fallback)
+                let destinationName = destination.map { " to “\($0)”" } ?? ""
+                let verb = submit ? "Send" : "Type"
+                let approval = ApprovalRequest(summary: "\(verb) “\(text)”\(destinationName) in \(window.displayName)?", verb: verb)
+                guard try await perform(action, in: window, approval: approval, submit: submit) != nil else { return .declined }
+                let changes = observe(window)
+                let draft = try await observeChange(driver: driver, window: window, changes: changes) { snapshot in
+                    if !submit { return snapshot.showsInsertion(text, in: editor) }
+                    guard let updated = snapshot.editor(matching: editor) else { return false }
+                    return updated["value"] == .string(text) && updated["focused"] == true
                 }
                 if submit {
-                    var keyInput = window.target
-                    keyInput["delivery_mode"] = autonomous ? "foreground" : "background"
-                    keyInput["post_action_wait"] = "none"
-                    keyInput["key"] = "return"
-                    _ = try await driver.call("press_key", arguments: keyInput)
+                    let updated = draft.editor(matching: editor)
+                    let visible = updated.map { draft.showsDestination(destination, editor: $0) } ?? false
+                    try await workflow.readback(value: updated?["value"]?.stringValue, focused: updated?["focused"] == true,
+                        allowed: try await current(window) && visible)
+                    var key = window.target
+                    key["delivery_mode"] = autonomous ? "foreground" : "background"
+                    key["post_action_wait"] = "none"
+                    key["key"] = "return"
+                    try await validate(window)
+                    inputActive(true)
+                    do {
+                        _ = try await driver.call("press_key", arguments: key)
+                    } catch is CancellationError {
+                        throw CancellationError()
+                    } catch {
+                        try await bind(window, tools: [])
+                    }
+                    inputActive(false)
+                    try await validate(window)
+                    let after = try await observeChange(driver: driver, window: window, changes: changes) {
+                        $0.showsSubmission(text, in: editor, since: draft)
+                    }
+                    guard let cleared = after.editor(matching: editor), after.showsDestination(destination, editor: cleared),
+                        after.showsSubmission(text, in: editor, since: draft) else { throw LocalWorkflow.unverified }
+                    receipt = true
+                } else if !draft.showsInsertion(text, in: editor) {
+                    throw LocalWorkflow.unverified
                 }
-                inputActive(false)
-                completed.append("\(submit ? "Sent" : "Typed") “\(text)”")
 
             case .scroll(let direction):
-                guard let window = currentWindow else { return .partial(window: nil, completedSteps: completed) }
-                guard settings.allows(window.bundleID) else { return .notAllowed }
-                try await bindDriver(to: window)
-                let snap = try await read(driver: driver, window: window, query: nil)
-                guard let idx = snap.scrollableElementIndex() else {
-                    return .partial(window: currentWindow, completedSteps: completed)
+                try await bind(window, tools: autonomous ? ["scroll"] : [])
+                let snapshot = try await read(driver: driver, window: window, query: nil)
+                guard let field = snapshot.scrollableElementIndex() else { return try await partial() }
+                let action = try snapshot.action(.scroll, arguments: ["element": .number(Double(field)), "direction": .string(direction)])
+                guard let scrolled = try await perform(action, in: window, approval: action.approval) else { return .declined }
+                if scrolled.result["structuredContent"]?["effect"] != "confirmed" {
+                    let after = try await read(driver: driver, window: window, query: nil)
+                    guard scrolled.before.diffTree != after.diffTree else { throw LocalWorkflow.unverified }
                 }
-                let action = try snap.action(.scroll, arguments: ["element": .number(Double(idx)), "direction": .string(direction)])
-                let scrollInput: [String: JSONValue]
-                if autonomous {
-                    scrollInput = try action.input(in: snap)
-                } else {
-                    driver.stop()
-                    boundWindow = nil
-                    guard await approve(action.approval) else { return .declined }
-                    try await driver.start(window: window, inputs: allTools, showCursor: showCursor)
-                    boundWindow = window
-                    let fresh = try await read(driver: driver, window: window, query: nil)
-                    scrollInput = try action.input(in: fresh)
-                }
-                inputActive(true)
-                _ = try await driver.call(action.tool, arguments: scrollInput)
-                inputActive(false)
-                completed.append("Scrolled \(direction)")
             }
+            try await validate(window)
+            try await workflow.confirm(window, receipt: receipt)
+            currentWindow = window
+            completed.append(summary)
         }
-
+        guard workflow.finished, completed.count == steps.count else { throw LocalWorkflow.stopped }
         let summary = completed.joined(separator: " → ") + "."
+        if workflow.handoff { return .handoff(window: currentWindow, summary: summary) }
         return .completed(summary: summary, window: currentWindow, completedSteps: completed)
+    }
+
+    private static func observeChange(
+        driver: any WindowDriver, window: ComputerWindow, changes: WindowChanges?, matches: (WindowSnapshot) -> Bool
+    ) async throws -> WindowSnapshot {
+        for delay in [60, 120, 240, 0] {
+            try Task.checkCancellation()
+            let revision = changes?.revision
+            let snapshot = try await read(driver: driver, window: window, query: nil)
+            guard !matches(snapshot), delay > 0, let changes, let revision else { return snapshot }
+            try await changes.wait(after: revision, timeout: .milliseconds(delay))
+        }
+        throw LocalWorkflow.unverified
     }
 
     private static func read(driver: any WindowDriver, window: ComputerWindow, query: String?) async throws -> WindowSnapshot {

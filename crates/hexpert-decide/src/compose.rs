@@ -108,19 +108,39 @@ pub fn plan(answer: &Value, req: &DecideRequest) -> Option<Action> {
         "draft" => false,
         _ => return None,
     };
-    let spoken = format!(" {} ", normalize(&req.text));
+    let message = field("message")?;
+    let (prefix, suffix) = req.text.rsplit_once(message)?;
+    if (prefix.ends_with(char::is_alphanumeric) && message.starts_with(char::is_alphanumeric))
+        || (message.ends_with(char::is_alphanumeric) && suffix.starts_with(char::is_alphanumeric))
+    {
+        return None;
+    }
+    let instruction = format!("{prefix} {suffix}");
+    let normalized = normalize(&instruction);
+    if crate::rules::not_a_command(&normalized) {
+        return None;
+    }
+    let spoken = format!(" {normalized} ");
     let said = |s: &str| {
         let s = normalize(s);
         !s.is_empty() && spoken.contains(&format!(" {s} "))
     };
-    let message = field("message").filter(|m| said(m))?;
     let target = match field("target") {
         Some(t) if said(t) => Some(t),
         Some(_) => return None,
         None => None,
     };
     let app = match field("app") {
-        Some(name) => find_app(&req.apps, name)?,
+        Some(name) => {
+            let named = find_app(&req.apps, name)?;
+            if !said(name) && !matches!(
+                crate::rules::mentioned_app(&instruction, &req.apps),
+                crate::rules::AppMention::Named(app) if app.id == named.id
+            ) {
+                return None;
+            }
+            named
+        }
         None => find_app(&req.apps, req.focused_app.as_deref()?)?,
     };
     let mut steps = vec![LocalStep::OpenApp { app_id: app.id.clone(), app_name: app.name.clone() }];
@@ -184,6 +204,26 @@ mod tests {
                 if local_task[0] == LocalStep::OpenApp { app_id: "com.tinyspeck.slackmacgap".into(), app_name: "Slack".into() }
                     && local_task[1] == LocalStep::TypeText { target: None, text: "até já".into(), submit: false }
         ));
+    }
+
+    #[test]
+    fn outgoing_words_cannot_supply_their_own_destination_or_change_punctuation() {
+        let draft = answer("draft", Some("Slack"), Some("Ana"), Some("Thanks"));
+        for text in ["Show me how to draft Thanks to Ana in Slack", "Don't type Thanks to Ana in Slack"] {
+            assert_eq!(super::plan(&draft, &request(text)), None, "{text}");
+        }
+        let draft = answer("draft", Some("Slack"), Some("Ana"), Some("I don't need a ride"));
+        assert!(super::plan(&draft, &request("In Slack draft to Ana: I don't need a ride")).is_some());
+        let req = request("In Slack tell the team: Ana, please check the T3 Code budget of $15.00");
+        let words = "Ana, please check the T3 Code budget of $15.00";
+        for answer in [
+            answer("send", Some("Slack"), Some("Ana"), Some(words)),
+            answer("send", Some("T3 Code"), Some("team"), Some(words)),
+            answer("send", Some("Slack"), Some("team"), Some("Ana, please check the T3 Code budget of $15,00")),
+            answer("send", Some("Slack"), Some("team"), Some("15.0")),
+        ] {
+            assert_eq!(super::plan(&answer, &req), None, "{}", answer.encode());
+        }
     }
 
     #[test]

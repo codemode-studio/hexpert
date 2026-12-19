@@ -99,10 +99,11 @@ public struct ActionsMCP: MCPStdioServer {
         case listShortcuts = "list_shortcuts"
         case runShortcut = "run_shortcut"
         case askUser = "ask_user"
+        case planSetup = "plan_setup"
 
         var integration: MacIntegration? {
             switch self {
-            case .askUser: nil
+            case .askUser, .planSetup: nil
             case .findFiles: .spotlight
             case .listFolder, .open, .createFolder, .moveFiles, .copyFiles, .zipFiles, .trashFiles: .finder
             case .findContact: .contacts
@@ -136,6 +137,7 @@ public struct ActionsMCP: MCPStdioServer {
             case .sendMessage: "Send an iMessage, with optional attachments, after the user approves. The recipient is a phone number or email address; use find_contact for a name."
             case .listShortcuts: "List the user's Shortcuts."
             case .runShortcut: "Run one of the user's Shortcuts, after the user approves, and return its output."
+            case .planSetup: SetupGoal.toolDescription
             case .askUser:
                 "Ask the user a question when you need them to choose or clarify, such as which of several items they mean. "
                     + "Hexpert shows it with a sound and waits however long they take; their answer arrives as your next prompt. "
@@ -179,6 +181,7 @@ public struct ActionsMCP: MCPStdioServer {
                 object(["to": text("A phone number or email address."), "text": text("The message."), "attachments": paths], required: ["to"])
             case .listShortcuts: object([:], required: [])
             case .runShortcut: object(["name": text("The Shortcut's name."), "input": text("Text to pass to it.")], required: ["name"])
+            case .planSetup: SetupGoal.schema
             case .askUser:
                 object(
                     ["question": text("One short question in the language the user spoke."),
@@ -211,6 +214,8 @@ public struct ActionsMCP: MCPStdioServer {
             command.append(target.contains("://") ? target : Self.expand(target))
             _ = try await Self.run("/usr/bin/open", command)
             return .string("Opened \(target).")
+        case .planSetup:
+            return try SetupGoal.plan(arguments, config: store.load())
         case .askUser:
             let question = UserQuestion(
                 question: try Self.text(arguments, "question"),

@@ -39,6 +39,7 @@ public struct SettingsMCP: MCPStdioServer {
 
     enum Tool: String, CaseIterable {
         case getSettings = "get_settings"
+        case planSetup = "plan_setup"
         case updateSettings = "update_settings"
         case addKnowledge = "add_knowledge"
         case removeKnowledge = "remove_knowledge"
@@ -50,6 +51,7 @@ public struct SettingsMCP: MCPStdioServer {
 
         private var description: String {
             switch self {
+            case .planSetup: SetupGoal.toolDescription
             case .getSettings:
                 "Read the assistant provider, speech, Mac integrations, profile, knowledge sources, meeting presets, instructions and overlay settings."
             case .updateSettings:
@@ -65,6 +67,7 @@ public struct SettingsMCP: MCPStdioServer {
 
         private var inputSchema: JSONValue {
             switch self {
+            case .planSetup: SetupGoal.schema
             case .getSettings:
                 ["type": "object", "properties": [:]]
             case .updateSettings:
@@ -206,6 +209,8 @@ public struct SettingsMCP: MCPStdioServer {
     func call(_ tool: Tool, arguments: JSONValue) async throws -> JSONValue {
         var config = try store.load()
         switch tool {
+        case .planSetup:
+            return try SetupGoal.plan(arguments, config: config)
         case .getSettings:
             return await settings(config)
         case .updateSettings:

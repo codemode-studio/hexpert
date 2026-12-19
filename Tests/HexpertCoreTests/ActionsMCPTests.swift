@@ -104,7 +104,7 @@ final class ActionsMCPTests {
         config.macIntegrations[.messages] = false
         try store.save(config)
 
-        #expect(server.tools.compactMap { $0["name"]?.stringValue } == ["find_files", "find_contact", "draft_email", "list_shortcuts", "run_shortcut", "ask_user"])
+        #expect(server.tools.compactMap { $0["name"]?.stringValue } == ["find_files", "find_contact", "draft_email", "list_shortcuts", "run_shortcut", "ask_user", "plan_setup"])
         let create = try await call(server, "create_folder", ["path": .string(path)])
         let draft = try await call(server, "draft_message", ["to": "+15550100", "text": "Hello"])
         let send = try await call(server, "send_message", ["to": "+15550100", "text": "Hello"])

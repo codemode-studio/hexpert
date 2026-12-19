@@ -918,7 +918,7 @@ enum ProbeResult: Equatable {
                     outcome, text: text, focused: focused, voice: voice, started: started, decider: decider, prepared: prepared)
                 if !handled, !Task.isCancelled {
                     var targetFocused = focused
-                    if computerUseAllowed, case .delegate = outcome.decision {
+                    if computerUseAllowed, !outcome.connector, case .delegate = outcome.decision {
                         let hint = await decider.speculate(text: text, apps: apps, computerUseAllowed: true)
                         guard !Task.isCancelled else { return }
                         if let appID = hint.appID, self.config.computerUse.allows(appID) {
@@ -927,7 +927,7 @@ enum ProbeResult: Equatable {
                             targetFocused = Task { resolved }
                         }
                     }
-                    dispatchToAssistant(text, focused: targetFocused, voice: voice, retrying: nil, apps: apps)
+                    dispatchToAssistant(text, focused: targetFocused, voice: voice, apps: apps, connector: outcome.connector)
                 }
             }
             updateStopGesture()
@@ -1000,16 +1000,13 @@ enum ProbeResult: Equatable {
             return false
         }
 
-        /// Asks for a missing permission, or hands the request to the assistant instead of showing a local error.
-        func recover(from error: any Error, completed: String? = nil) -> Bool {
+        func stopLocal(_ error: any Error) -> Bool {
             if let permission = error as? ComputerAccess {
                 permission.request()
                 showLocal(.failed("Hexpert needs \(permission.rawValue) permission for that. Allow it in System Settings, then try again."), reply: "")
                 return true
             }
-            logger.notice("Local action handed to the assistant: \(error.localizedDescription, privacy: .public)")
-            guard let completed else { return false }
-            dispatchToAssistant(text, focused: focused, voice: voice, localPrep: completed)
+            showLocal(.failed(error.localizedDescription), reply: "")
             return true
         }
 
@@ -1053,20 +1050,23 @@ enum ProbeResult: Equatable {
                     return self.localBuffer.track(window, settings: self.config.computerUse)
                 }
                 host.inputActive = watchLocalInput
-                let summary = try await host.runLocalPlan()
+                let summary = try await host.runLocalPlan(engine: decider)
                 showLocal(.done(summary), reply: summary)
             } catch is CancellationError {
             } catch {
-                return recover(from: error, completed: "some of these steps before it stopped")
+                return stopLocal(error)
             }
             return true
-        case .plan(let localTask, let cloudTask):
-            guard config.computerUse.enabled, config.computerUse.allowInteraction else { return false }
-            if let firstApp = localTask.compactMap({ step -> String? in
-                if case .openApp(let id, _) = step { return id }
-                return nil
-            }).first, !config.computerUse.allows(firstApp) {
-                return false
+        case .plan, .typeInApp, .scrollWindow:
+            guard let (localTask, cloudTask) = outcome.decision.workflow,
+                config.computerUse.hasAccess, config.computerUse.allowInteraction,
+                localTask.allSatisfy({ step in
+                    if case .openApp(let id, _) = step { return config.computerUse.allows(id) }
+                    return true
+                })
+            else {
+                showLocal(.failed("Computer Use isn’t allowed for this request."), reply: "")
+                return true
             }
             guard makeRoom() else { return true }
             localActionID = localID
@@ -1075,12 +1075,16 @@ enum ProbeResult: Equatable {
             do {
                 let initial = await focused?.value
                 let taskOutcome = try await LocalComputerAction.runTask(
-                    steps: localTask, initialWindow: initial, settings: settings, hideFromSharing: hideFromSharing,
+                    engine: decider, steps: localTask, handoff: cloudTask != nil,
+                    initialWindow: initial, settings: settings, hideFromSharing: hideFromSharing,
                     executable: ComputerAccess.helper,
                     observe: { self.localBuffer.track($0, settings: self.config.computerUse) },
                     quickPick: { await decider.pickControl(query: $0, controls: $1, rulesOnly: true) },
                     focusedWindows: { await self.clickWindows($0) },
-                    openApp: { id in try await self.resolveWindow(for: id, preferred: nil, retries: 24) },
+                    openApp: { id in
+                        guard self.localID == turnID, self.config.computerUse.allows(id) else { throw CancellationError() }
+                        return try await self.resolveWindow(for: id, preferred: focused, retries: 24)
+                    },
                     pick: { q, controls in await decider.pickControl(query: q, controls: controls) },
                     windows: { id in
                         try Task.checkCancellation()
@@ -1094,37 +1098,24 @@ enum ProbeResult: Equatable {
                     inputActive: watchLocalInput)
                 try Task.checkCancellation()
                 switch taskOutcome {
-                case .completed(let summary, let win, _):
-                    if cloudTask != nil {
-                        let nextFocused: Task<ComputerWindow?, Never>? = win.map { w in Task { w } } ?? focused
-                        dispatchToAssistant(text, focused: nextFocused, voice: voice, retrying: nil, localPrep: summary)
-                        return true
-                    }
+                case .completed(let summary, _, _):
                     showLocal(.done(summary), reply: summary)
-                    return true
-                case .declined:
-                    return true
-                case .notAllowed:
-                    return false
-                case .partial(_, let completedSteps) where cloudTask == nil:
-                    let app = localTask.lazy.compactMap { if case .openApp(_, let name) = $0 { name } else { nil } }.first ?? "that app"
-                    let stuck = localTask.indices.contains(completedSteps.count) ? localTask[completedSteps.count] : nil
-                    showLocal(.failed(Self.stuckMessage(stuck, app: app)), reply: "")
-                    return true
-                case .partial(let win, let completedSteps):
+                case .handoff(let win, let summary):
+                    guard let cloudTask, !cloudTask.isEmpty else { return true }
                     let nextFocused: Task<ComputerWindow?, Never>? = win.map { w in Task { w } } ?? focused
-                    let prep = completedSteps.isEmpty ? nil : completedSteps.joined(separator: " → ")
-                    dispatchToAssistant(text, focused: nextFocused, voice: voice, retrying: nil, localPrep: prep)
-                    return true
+                    dispatchToAssistant(cloudTask, focused: nextFocused, voice: voice, localPrep: summary)
+                case .declined: break
+                case .notAllowed:
+                    showLocal(.failed("Computer Use isn’t allowed for this request."), reply: "")
+                case .partial(let window, let completed):
+                    let stuck = localTask.indices.contains(completed.count) ? localTask[completed.count] : nil
+                    showLocal(.failed(Self.stuckMessage(stuck, app: window?.displayName ?? "that app")), reply: "")
                 }
+                return true
             } catch is CancellationError {
                 return true
-            } catch where cloudTask == nil && !(error is ComputerAccess) {
-                logger.notice("Local plan stopped: \(error.localizedDescription, privacy: .public)")
-                showLocal(.failed("Hexpert couldn’t finish that. Nothing else was changed."), reply: "")
-                return true
             } catch {
-                return recover(from: error, completed: "some of these steps before it stopped")
+                return stopLocal(error)
             }
         case .openApp(let id, let name):
             guard makeRoom() else { return true }
@@ -1132,7 +1123,7 @@ enum ProbeResult: Equatable {
                 try await MacApps.open(bundleID: id)
                 showLocal(.done("Opened \(name)."), reply: "Opened \(name).")
             } catch {
-                return recover(from: error)
+                return stopLocal(error)
             }
             return true
         case .openInApp(_, _, let target), .clickControl(let target):
@@ -1150,7 +1141,7 @@ enum ProbeResult: Equatable {
                 try Task.checkCancellation()
                 guard let window, config.computerUse.allows(window.bundleID) else { return false }
                 let clickOutcome = try await LocalComputerAction.click(
-                    window: window, query: target, settings: config.computerUse, hideFromSharing: config.hideFromSharing,
+                    engine: decider, window: window, query: target, settings: config.computerUse, hideFromSharing: config.hideFromSharing,
                     executable: ComputerAccess.helper, preparation: prepared,
                     changes: localBuffer.track(window, settings: config.computerUse),
                     focus: ComputerAccess.focusedFrame(pid: window.pid),
@@ -1167,82 +1158,10 @@ enum ProbeResult: Equatable {
                 case .declined, .notAllowed: return true
                 case .noMatch: return false
                 }
-            } catch let failure as LocalComputerAction.ClickFailure {
-                return recover(from: failure, completed: failure.unconfirmedClick.map { "a click on “\($0)” that it couldn’t confirm" })
             } catch is CancellationError {
                 return true
             } catch {
-                return recover(from: error)
-            }
-        case .scrollWindow(let appID, let appName, let direction):
-            guard config.computerUse.enabled, config.computerUse.allowInteraction else { return false }
-            guard makeRoom() else { return true }
-            localActionID = localID
-            do {
-                let window: ComputerWindow?
-                if let appID, config.computerUse.allows(appID) {
-                    window = try await resolveWindow(for: appID, preferred: focused)
-                } else if let captured = await focused?.value {
-                    window = captured
-                } else {
-                    window = await ComputerAccess.focused(for: config.computerUse)?.value
-                }
-                guard let window else { return false }
-                let scrollOutcome = try await LocalComputerAction.scroll(
-                    window: window, direction: direction, settings: config.computerUse, hideFromSharing: config.hideFromSharing,
-                    executable: ComputerAccess.helper,
-                    windows: { try await ComputerAccess.windows(in: [window.bundleID], screenshot: false) },
-                    approve: { [weak self] request in (try? await self?.requestApproval(request, fromAssistant: false)) ?? false },
-                    inputActive: watchLocalInput)
-                switch scrollOutcome {
-                case .clicked(_, let windowName, let source):
-                    let reply = "Scrolled \(direction) in \(appName ?? windowName)."
-                    showLocal(.done(reply), reply: reply, source: source)
-                    return true
-                case .declined:
-                    return true
-                case .notAllowed, .noMatch:
-                    return false
-                }
-            } catch {
-                logger.error("Local scroll failed: \(error.localizedDescription, privacy: .public)")
-                return false
-            }
-        case .typeInApp(let appID, let appName, let target, let literalText, let submit):
-            guard config.computerUse.enabled, config.computerUse.allowInteraction else { return false }
-            guard makeRoom() else { return true }
-            localActionID = localID
-            do {
-                let window: ComputerWindow?
-                if let appID, config.computerUse.allows(appID) {
-                    window = try await resolveWindow(for: appID, preferred: focused)
-                } else if let captured = await focused?.value {
-                    window = captured
-                } else {
-                    window = await ComputerAccess.focused(for: config.computerUse)?.value
-                }
-                guard let window else { return false }
-                let outcome = try await LocalComputerAction.typeAndSend(
-                    window: window, target: target, text: literalText, submit: submit,
-                    settings: config.computerUse, hideFromSharing: config.hideFromSharing,
-                    executable: ComputerAccess.helper,
-                    pick: { q, controls in await decider.pickControl(query: q, controls: controls) },
-                    windows: { try await ComputerAccess.windows(in: [window.bundleID], screenshot: false) },
-                    approve: { [weak self] request in (try? await self?.requestApproval(request, fromAssistant: false)) ?? false },
-                    inputActive: watchLocalInput)
-                switch outcome {
-                case .clicked(let label, let windowName, let source):
-                    let reply = "\(label) in \(appName ?? windowName)."
-                    showLocal(.done(reply), reply: reply, source: source)
-                    return true
-                case .declined:
-                    return true
-                case .notAllowed, .noMatch:
-                    return false
-                }
-            } catch {
-                logger.error("Local type/send failed: \(error.localizedDescription, privacy: .public)")
-                return false
+                return stopLocal(error)
             }
         case .openURL(let url, let site, let query):
             guard makeRoom() else { return true }
@@ -1339,7 +1258,8 @@ enum ProbeResult: Equatable {
         retrying: Card? = nil,
         localPrep: String? = nil,
         apps: [DecisionApp]? = nil,
-        answering: String? = nil
+        answering: String? = nil,
+        connector: Bool = false
     ) {
         dismissHighlight()
         if integrationTurn != nil, let active = assistantRequest { stopAssistantRequest(active.id) }
@@ -1377,19 +1297,28 @@ enum ProbeResult: Equatable {
         let date = Date.now
         let requestID = actionServers.isEmpty ? nil : request.toolID
         let recovering = assistantState == .starting
+        let review: AgentSession.ConnectorReview?
+        if connector {
+            review = { [weak self] summary in
+                let approval = ApprovalRequest(summary: summary, verb: "Allow Once", requestID: request.toolID)
+                return (try? await self?.requestApproval(approval, fromAssistant: true, canDefer: false)) ?? false
+            }
+        } else {
+            review = nil
+        }
         func bindSession() throws -> AgentSession {
             guard !Task.isCancelled, assistantRequest?.id == card.id else { throw AgentError.cancelled }
             if let startupFailure { throw startupFailure }
             if case .failed(let message) = assistantState { throw AgentError.rpc(message) }
             guard let assistant, assistantState == .ready else { throw AgentError.cancelled }
-            if conversation.allowsTools(request.toolID) { computer?.beginTurn(requestID: request.toolID, focused: focused) }
+            if !connector, conversation.allowsTools(request.toolID) { computer?.beginTurn(requestID: request.toolID, focused: focused) }
             return assistant
         }
         assistantTurn = Task {
             var prompt = Prompts.task(
                 text, at: date, requestID: requestID, interrupted: recovering ? request.lastSubmitted : nil,
                 localPrep: retrying == nil ? localPrep : nil, answering: answering, localSince: since,
-                privateMode: config.privateMode || card.privateMode)
+                privateMode: config.privateMode || card.privateMode, connector: connector)
             await previous?.value
             if assistantState == .starting { await assistantStartup?.value }
             conversation.start(card.id)
@@ -1397,11 +1326,11 @@ enum ProbeResult: Equatable {
             var producedOutput = false
             do {
                 var session = try bindSession()
-                let desktop = isDesktopTask(text, apps: apps)
+                let desktop = !connector && isDesktopTask(text, apps: apps)
                 await applyAssistantOptions(to: session, spec: spec, forDesktop: desktop)
                 let updates: AsyncThrowingStream<AgentSession.Update, any Error>
                 do {
-                    updates = try await session.redirect(prompt)
+                    updates = try await session.redirect(prompt, review: review)
                 } catch is AgentSession.UnsentCorrection {
                     guard !Task.isCancelled, assistant === session else { throw AgentError.cancelled }
                     connectAssistant()
@@ -1410,8 +1339,9 @@ enum ProbeResult: Equatable {
                     await applyAssistantOptions(to: session, spec: spec, forDesktop: desktop)
                     prompt = Prompts.task(
                         text, at: date, requestID: requestID, interrupted: request.lastSubmitted,
-                        localPrep: retrying == nil ? localPrep : nil, privateMode: config.privateMode || card.privateMode)
-                    updates = try await session.prompt(prompt)
+                        localPrep: retrying == nil ? localPrep : nil, privateMode: config.privateMode || card.privateMode,
+                        connector: connector)
+                    updates = try await session.prompt(prompt, review: review)
                 }
                 conversation.submitted(text, for: card.id)
                 let outcome = await stream(prompt, to: session, card: card, agent: id, asked: asked, assistantUpdates: updates)
@@ -1433,7 +1363,7 @@ enum ProbeResult: Equatable {
                 endAssistantRequest(card.id)
                 if selectBackup(after: spec) {
                     connectAssistant()
-                    if allowRetry, prior == nil, !active.usedTools {
+                    if allowRetry, prior == nil, !active.usedTools, !connector, localPrep == nil {
                         askAssistant(text, focused: focused, voice: voice, retrying: card)
                     }
                 } else {
@@ -1628,26 +1558,31 @@ enum ProbeResult: Equatable {
         pendingQuestion = nil
     }
 
-    /// Shows the request in the overlay and waits for the user however long they take. An agent's tool call can't stay
-    /// open that long, so after a while it's told to end its turn, and a later approval tells it to go ahead.
-    private func requestApproval(_ request: ApprovalRequest, fromAssistant: Bool) async throws -> Bool {
+    private func requestApproval(_ request: ApprovalRequest, fromAssistant: Bool, canDefer: Bool = true) async throws -> Bool {
         guard !Task.isCancelled else { return false }
         if fromAssistant, !conversation.authorizeTool(request.requestID) { return false }
         preApproved.removeAll { ContinuousClock.now - $0.at > .seconds(900) }
-        if fromAssistant, let index = preApproved.firstIndex(where: { $0.summary == request.summary }) {
+        if fromAssistant, canDefer, let index = preApproved.firstIndex(where: { $0.summary == request.summary }) {
             preApproved.remove(at: index)
             return true
         }
         let approval = Approval(request: request, assistantRequest: fromAssistant ? assistantRequest?.id : nil)
         approvals.append(approval)
         showOverlay()
-        if fromAssistant {
-            Task {
-                try? await Task.sleep(for: .seconds(40))
-                deferApproval(approval.id)
-            }
+        let timeout = Task {
+            guard fromAssistant else { return }
+            do { try await Task.sleep(for: .seconds(canDefer ? 40 : 120)) }
+            catch { return }
+            if canDefer { deferApproval(approval.id) }
+            else { answer(approval.id, approved: false) }
         }
-        guard let approved = await withCheckedContinuation({ approvalReplies[approval.id] = $0 }) else {
+        defer { timeout.cancel() }
+        let response = await withTaskCancellationHandler {
+            await withCheckedContinuation { approvalReplies[approval.id] = $0 }
+        } onCancel: {
+            Task { @MainActor in self.answer(approval.id, approved: false) }
+        }
+        guard let approved = response else {
             throw HexEngineError(message: "The user hasn't answered yet. Hexpert keeps the request on screen and tells you when they approve. End your turn now without retrying or trying another way.")
         }
         return !Task.isCancelled && approved && (!fromAssistant || conversation.allowsTools(request.requestID))

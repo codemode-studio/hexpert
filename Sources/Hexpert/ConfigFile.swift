@@ -40,11 +40,8 @@ enum ConfigFile {
     /// Reads the config, writing the defaults on first launch. A file that doesn't load is left alone.
     static func load() -> OverlayConfig {
         try? FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
-        let firstLaunch = !store.exists
         do {
-            let config = try store.load()
-            if firstLaunch { save(config) }
-            return config
+            return try store.loadForLaunch()
         } catch {
             logger.error("Couldn't read \(store.url.path, privacy: .public), using defaults: \(error.localizedDescription, privacy: .public)")
             return OverlayConfig.defaults(name: OverlayConfig.systemFirstName)

@@ -5,7 +5,38 @@ import Testing
 
 @testable import HexpertCore
 
+private let routerBinary = Result<URL, Error> {
+    let package = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    let build = Process()
+    build.executableURL = URL(filePath: "/usr/bin/env")
+    build.currentDirectoryURL = package
+    build.arguments = ["cargo", "build", "--locked", "--quiet", "--bin", "hexpert-decide", "--target-dir", "target"]
+    try build.run()
+    build.waitUntilExit()
+    try #require(build.terminationStatus == 0)
+    return package.appending(path: "target/debug/hexpert-decide")
+}
+
+func makeDecisionEngine() throws -> DecisionEngine {
+    try DecisionEngine(executable: routerBinary.get())
+}
+
 struct DecisionEngineTests {
+    @Test func `only explicit MCP requests can start connector review and they do not prepare desktop input`() async throws {
+        let engine = try makeDecisionEngine()
+        let apps = [DecisionApp(id: "test.project", name: "Workspace", running: false)]
+        let text = "Open Workspace using its MCP"
+        let hint = await engine.speculate(text: text, apps: apps, computerUseAllowed: true)
+        #expect(hint.appID == nil && !hint.needsDesktop)
+        let result = await engine.decide(text: text, apps: apps, computerUseAllowed: true, recordingActive: false, meetingsEnabled: false)
+        #expect(result.connector && result.decision == .delegate)
+        for ordinary in ["Open Workspace", "What is MCP?", "Type ‘use MCP’", "Don't use MCP"] {
+            let other = await engine.decide(text: ordinary, apps: apps, computerUseAllowed: true, recordingActive: false, meetingsEnabled: false)
+            #expect(!other.connector)
+        }
+        await engine.stop()
+    }
+
     @Test func `parses all local router responses and falls back to delegate on incomplete payloads`() {
         let quit = DecisionResult.parse([
             "action": "quit_app", "appId": "ai.opencode.desktop", "appName": "OpenCode",
@@ -116,6 +147,13 @@ struct DecisionEngineTests {
                 cloudTask: "write a short five word greeting"))
 
         #expect(DecisionResult.parse(["action": "plan", "localTask": .array([])]).decision == .delegate)
+        let missingDestination = DecisionResult.parse([
+            "action": "plan", "localTask": [
+                ["step": "click_control"],
+                ["step": "type_text", "text": "See you tomorrow", "submit": true],
+            ],
+        ])
+        #expect(missingDestination.decision == .delegate)
     }
 
     @Test func `communicates with a stdio decision helper and falls back cleanly after stop`() async throws {
@@ -229,6 +267,8 @@ struct DecisionEngineTests {
     }
 
     @MainActor @Test func `local computer action falls back to full tree on ASR typo, excludes passwords, and clicks after approval`() async throws {
+        let engine = try makeDecisionEngine()
+        defer { Task { await engine.stop() } }
         let window = ComputerWindow(id: 10041, pid: 99907, bundleID: "com.t3tools.t3code", app: "T3 Code (Nightly)", title: "T3 Code (Nightly)", isElectron: true)
         var allowed = ComputerUseSettings()
         allowed.enabled = true
@@ -244,7 +284,7 @@ struct DecisionEngineTests {
         otherApp.allowInteraction = true
         otherApp.showCursor = false
         let blocked = try await LocalComputerAction.click(
-            window: window, query: "unblock",
+            engine: engine, window: window, query: "unblock",
             settings: otherApp,
             hideFromSharing: true, driver: driver,
             pick: { _, _ in .none }, windows: { [window] }, approve: { _ in true })
@@ -255,7 +295,7 @@ struct DecisionEngineTests {
         var seenControls: [DecisionControl] = []
         var approvalPrompt: String?
         let outcome = try await LocalComputerAction.click(
-            window: window, query: "on block", settings: allowed, hideFromSharing: true, driver: driver,
+            engine: engine, window: window, query: "on block", settings: allowed, hideFromSharing: true, driver: driver,
             pick: { _, controls in
                 seenControls = controls
                 return ControlPickResult(index: 21, label: "Unblock, Working, ade", source: "rules", confidence: 0.96, latencyMs: 0.1)
@@ -273,7 +313,7 @@ struct DecisionEngineTests {
         // Declined approval stops without sending click.
         let declinedDriver = FakeLocalDriver(window: window)
         let declined = try await LocalComputerAction.click(
-            window: window, query: "unblock", settings: allowed, hideFromSharing: true, driver: declinedDriver,
+            engine: engine, window: window, query: "unblock", settings: allowed, hideFromSharing: true, driver: declinedDriver,
             pick: { _, _ in ControlPickResult(index: 21, label: "Unblock, Working, ade", source: "rules", confidence: 0.96, latencyMs: 0.1) },
             windows: { [window] },
             approve: { _ in false })
@@ -283,14 +323,15 @@ struct DecisionEngineTests {
         // Local scroll targets AXWebArea/AXScrollArea and asks approval before scrolling.
         let scrollDriver = FakeLocalDriver(window: window)
         var scrollApproval: String?
-        let scrolled = try await LocalComputerAction.scroll(
-            window: window, direction: "down", settings: allowed, hideFromSharing: true, driver: scrollDriver,
-            windows: { [window] },
+        let scrolled = try await LocalComputerAction.runTask(
+            engine: engine, steps: [.scroll(direction: "down")], initialWindow: window,
+            settings: allowed, hideFromSharing: true, driver: scrollDriver,
+            openApp: { _ in nil }, pick: { _, _ in .none }, windows: { _ in [window] },
             approve: { req in
                 scrollApproval = req.summary
                 return true
             })
-        #expect(scrolled == .clicked(label: "Scrolled down", windowName: "T3 Code (Nightly)", source: "systemone"))
+        #expect(scrolled == .completed(summary: "Scrolled down.", window: window, completedSteps: ["Scrolled down"]))
         #expect(scrollApproval == "Scroll down in T3 Code (Nightly)?")
         #expect(scrollDriver.calls.filter { $0.tool == "scroll" }.count == 1)
 
@@ -302,7 +343,7 @@ struct DecisionEngineTests {
         let autoDriver = FakeLocalDriver(window: window)
         autoDriver.truncated = true
         let autoClick = try await LocalComputerAction.click(
-            window: window, query: "unblock", settings: autonomous, hideFromSharing: true, driver: autoDriver,
+            engine: engine, window: window, query: "unblock", settings: autonomous, hideFromSharing: true, driver: autoDriver,
             pick: { _, _ in ControlPickResult(index: 21, label: "Unblock, Working, ade", source: "systemone", confidence: 0.96, latencyMs: 0.1) },
             windows: { [window] },
             approve: { _ in
@@ -313,7 +354,7 @@ struct DecisionEngineTests {
         #expect(autoDriver.calls.map(\.tool) == ["get_window_state", "get_window_state", "click", "get_window_state"])
         let stale = FakeLocalDriver(window: window)
         _ = try? await LocalComputerAction.click(
-            window: window, query: "unblock", settings: autonomous, hideFromSharing: true, driver: stale,
+            engine: engine, window: window, query: "unblock", settings: autonomous, hideFromSharing: true, driver: stale,
             pick: { _, _ in
                 stale.replaced = true
                 return ControlPickResult(index: 21, label: "Unblock", source: "rules", confidence: 1, latencyMs: 0)
@@ -323,7 +364,7 @@ struct DecisionEngineTests {
         unchanged.reflectsClick = false
         await #expect(throws: LocalComputerAction.ClickFailure.self) {
             try await LocalComputerAction.click(
-                window: window, query: "unblock", settings: autonomous, hideFromSharing: true, driver: unchanged,
+                engine: engine, window: window, query: "unblock", settings: autonomous, hideFromSharing: true, driver: unchanged,
                 pick: { _, _ in ControlPickResult(index: 21, label: "Unblock", source: "rules", confidence: 1, latencyMs: 0) },
                 windows: { [window] }, approve: { _ in true })
         }
@@ -344,7 +385,7 @@ struct DecisionEngineTests {
             changes?.signal()
         }
         let delayed = try await LocalComputerAction.click(
-            window: window, query: "bravo", settings: autonomous, hideFromSharing: true,
+            engine: engine, window: window, query: "bravo", settings: autonomous, hideFromSharing: true,
             driver: cold, preparation: prepared, changes: changes,
             quickPick: { _, controls in
                 picks += 1
@@ -361,6 +402,8 @@ struct DecisionEngineTests {
     }
 
     @MainActor @Test func `a click can change a separate output without changing the button`() async throws {
+        let engine = try makeDecisionEngine()
+        defer { Task { await engine.stop() } }
         let window = ComputerWindow(id: 43, pid: 17, bundleID: "example.Editor", app: "Editor", title: "Document")
         var settings = ComputerUseSettings()
         settings.enabled = true
@@ -372,7 +415,7 @@ struct DecisionEngineTests {
             driver.output = output
             defer { #expect(driver.calls.filter { $0.tool == "click" }.count == 1) }
             return try await LocalComputerAction.click(
-                window: window, query: "unblock", settings: settings, hideFromSharing: true, driver: driver,
+                engine: engine, window: window, query: "unblock", settings: settings, hideFromSharing: true, driver: driver,
                 pick: { _, _ in ControlPickResult(index: 21, label: "Unblock", source: "rules", confidence: 1, latencyMs: 0) },
                 windows: { [window] }, approve: { _ in false })
         }
@@ -398,6 +441,8 @@ struct DecisionEngineTests {
     }
 
     @MainActor @Test func `local task executes multi-step plan, follows new window after Cmd+N, and reports partial progress on miss`() async throws {
+        let engine = try makeDecisionEngine()
+        defer { Task { await engine.stop() } }
         let oldDoc = ComputerWindow(id: 201, pid: 500, bundleID: "com.apple.TextEdit", app: "TextEdit", title: "Untitled 1")
         let newDoc = ComputerWindow(id: 202, pid: 500, bundleID: "com.apple.TextEdit", app: "TextEdit", title: "Untitled 2")
         var settings = ComputerUseSettings()
@@ -408,7 +453,7 @@ struct DecisionEngineTests {
         var frontWindow = oldDoc
         let driver = FakePlanDriver(currentWindow: { frontWindow }, onHotkey: { frontWindow = newDoc })
         let outcome = try await LocalComputerAction.runTask(
-            steps: [
+            engine: engine, steps: [
                 .openApp(id: "com.apple.TextEdit", name: "TextEdit"),
                 .hotkey(key: "n", modifiers: ["cmd"], label: "New document"),
                 .typeText(target: nil, text: "Shipping Hexpert 0.2.12", submit: false),
@@ -434,7 +479,7 @@ struct DecisionEngineTests {
         // Partial fallback preserves the focused window and already-completed steps for cloud continuation.
         let partialDriver = FakePlanDriver(currentWindow: { oldDoc }, onHotkey: {})
         let partial = try await LocalComputerAction.runTask(
-            steps: [
+            engine: engine, steps: [
                 .openApp(id: "com.apple.TextEdit", name: "TextEdit"),
                 .clickControl(target: "Nonexistent Button"),
             ],
@@ -464,7 +509,7 @@ struct DecisionEngineTests {
             textValue: { modalFront == oldDoc ? "existing notes" : "" },
             onHotkey: { if !modalActive { modalFront = newDoc } })
         let clearedOutcome = try await LocalComputerAction.runTask(
-            steps: [
+            engine: engine, steps: [
                 .openApp(id: "com.apple.TextEdit", name: "TextEdit"),
                 .hotkey(key: "n", modifiers: ["cmd"], label: "New document"),
                 .typeText(target: nil, text: "fresh draft", submit: false),
@@ -495,26 +540,27 @@ struct DecisionEngineTests {
             currentWindow: { oldDoc },
             textValue: { "existing notes" },
             onHotkey: {})
-        let stuckOutcome = try await LocalComputerAction.runTask(
-            steps: [
-                .openApp(id: "com.apple.TextEdit", name: "TextEdit"),
-                .hotkey(key: "n", modifiers: ["cmd"], label: "New document"),
-                .typeText(target: nil, text: "should not overwrite", submit: false),
-            ],
-            initialWindow: nil,
-            settings: settings,
-            hideFromSharing: true,
-            driver: stuckDriver,
-            openApp: { _ in oldDoc },
-            pick: { _, _ in .none },
-            windows: { _ in [oldDoc] },
-            approve: { _ in true })
-        #expect(stuckOutcome == .partial(window: oldDoc, completedSteps: ["Opened TextEdit"]))
+        await #expect(throws: ToolError.self) {
+            try await LocalComputerAction.runTask(
+                engine: engine, steps: [
+                    .openApp(id: "com.apple.TextEdit", name: "TextEdit"),
+                    .hotkey(key: "n", modifiers: ["cmd"], label: "New document"),
+                    .typeText(target: nil, text: "should not overwrite", submit: false),
+                ],
+                initialWindow: nil,
+                settings: settings,
+                hideFromSharing: true,
+                driver: stuckDriver,
+                openApp: { _ in oldDoc },
+                pick: { _, _ in .none },
+                windows: { _ in [oldDoc] },
+                approve: { _ in true })
+        }
         #expect(stuckDriver.calls.filter { $0.tool == "type_text" }.isEmpty)
 
         let draftDriver = FakePlanDriver(currentWindow: { oldDoc }, textValue: { "Summarize what you changed" }, onHotkey: {})
         let draftOutcome = try await LocalComputerAction.runTask(
-            steps: [.openApp(id: "com.apple.TextEdit", name: "TextEdit"), .typeText(target: nil, text: "run the tests", submit: true)],
+            engine: engine, steps: [.openApp(id: "com.apple.TextEdit", name: "TextEdit"), .typeText(target: nil, text: "run the tests", submit: true)],
             initialWindow: nil,
             settings: settings,
             hideFromSharing: true,
@@ -525,6 +571,69 @@ struct DecisionEngineTests {
             approve: { _ in true })
         #expect(draftOutcome == .partial(window: oldDoc, completedSteps: ["Opened TextEdit"]))
         #expect(!draftDriver.calls.contains { ["type_text", "press_key"].contains($0.tool) })
+
+        let unchanged = FakePlanDriver(currentWindow: { oldDoc }, textValue: { "Unrelated notes" }, onHotkey: {})
+        unchanged.acceptsTyping = false
+        await #expect(throws: ToolError.self) {
+            try await LocalComputerAction.runTask(
+                engine: engine, steps: [.typeText(target: nil, text: "See you tomorrow", submit: false)], handoff: true,
+                initialWindow: oldDoc, settings: settings, hideFromSharing: true, driver: unchanged,
+                openApp: { _ in nil }, pick: { _, _ in .none }, windows: { _ in [oldDoc] }, approve: { _ in true })
+        }
+
+        let lostDraft = FakePlanDriver(currentWindow: { oldDoc }, onHotkey: {})
+        lostDraft.acceptsTyping = false
+        _ = try? await LocalComputerAction.runTask(
+            engine: engine, steps: [.typeText(target: nil, text: "See you tomorrow", submit: true)],
+            initialWindow: oldDoc, settings: settings, hideFromSharing: true, driver: lostDraft,
+            openApp: { _ in nil }, pick: { _, _ in .none }, windows: { _ in [oldDoc] }, approve: { _ in true })
+        #expect(lostDraft.calls.contains { $0.tool == "type_text" })
+        #expect(!lostDraft.calls.contains { $0.tool == "press_key" })
+    }
+
+    @MainActor @Test func `only a new visible message confirms one approved send even if the driver loses its reply`() async throws {
+        let engine = try makeDecisionEngine()
+        defer { Task { await engine.stop() } }
+        let window = ComputerWindow(id: 31, pid: 120, bundleID: "example.chat", app: "Chat", title: "Design team")
+        var settings = ComputerUseSettings()
+        settings.enabled = true
+        settings.autonomy = .autonomous
+        let text = "Can we move the review to Friday?"
+        var approvals: [ApprovalRequest] = []
+        var active = true
+
+        func send(_ driver: FakePlanDriver) async throws -> LocalTaskOutcome {
+            try await LocalComputerAction.runTask(
+                engine: engine, steps: [.typeText(target: nil, text: text, submit: true)], handoff: true,
+                initialWindow: window, settings: settings, hideFromSharing: true, driver: driver,
+                openApp: { _ in nil }, pick: { _, _ in .none }, windows: { _ in active ? [window] : [] },
+                approve: { approval in
+                    approvals.append(approval)
+                    if driver.delivery == .changedWindow { active = false }
+                    return driver.delivery != .declined
+                })
+        }
+        for delivery in [FakePlanDriver.Delivery.declined, .noReceipt, .visible, .lostReply, .changedWindow] {
+            let driver = FakePlanDriver(currentWindow: { window }, onHotkey: {})
+            driver.delivery = delivery
+            approvals.removeAll()
+            switch delivery {
+            case .declined:
+                #expect(try await send(driver) == .declined)
+            case .noReceipt, .changedWindow:
+                await #expect(throws: ToolError.self) { try await send(driver) }
+            case .visible, .lostReply:
+                guard case .handoff(let target, _) = try await send(driver) else {
+                    Issue.record("Expected a verified handoff")
+                    continue
+                }
+                #expect(target == window)
+            }
+            #expect(approvals.count == 1)
+            #expect(approvals.first?.summary.contains(text) == true && approvals.first?.summary.contains("Design team") == true)
+            let actions = driver.calls.map(\.tool).filter { $0 != "get_window_state" }
+            #expect(actions == (delivery == .declined || delivery == .changedWindow ? [] : ["type_text", "press_key"]))
+        }
     }
 
     private func sha256Hex(_ data: Data) -> String {
@@ -689,7 +798,7 @@ private final class LocalHTTPFixture: @unchecked Sendable {
                 ]
             ]
         }
-        return ["structuredContent": ["effect": "ok"]]
+        return ["structuredContent": ["effect": tool == "scroll" ? "confirmed" : "ok"]]
     }
 
     func stop() { isRunning = false }
@@ -703,6 +812,11 @@ private final class LocalHTTPFixture: @unchecked Sendable {
     private(set) var isRunning = false
     private(set) var calls: [Call] = []
     private var revision = 0
+    enum Delivery { case declined, visible, lostReply, noReceipt, changedWindow }
+    var delivery = Delivery.noReceipt
+    private var message: String?
+    var acceptsTyping = true
+    private var typed: String?
 
     init(
         currentWindow: @escaping () -> ComputerWindow,
@@ -720,6 +834,15 @@ private final class LocalHTTPFixture: @unchecked Sendable {
 
     func call(_ tool: String, arguments: [String: JSONValue]) async throws -> JSONValue {
         calls.append(Call(tool: tool, arguments: arguments))
+        if tool == "type_text" {
+            if acceptsTyping { typed = arguments["text"]?.stringValue }
+            return ["structuredContent": ["effect": "confirmed"]]
+        }
+        if tool == "press_key", arguments["key"] == "return", let typed {
+            if delivery == .visible || delivery == .lostReply { message = typed }
+            self.typed = nil
+            if delivery == .lostReply { throw ToolError("Driver reply lost") }
+        }
         if tool == "hotkey" {
             onHotkey()
             return ["structuredContent": ["effect": "ok"]]
@@ -727,6 +850,7 @@ private final class LocalHTTPFixture: @unchecked Sendable {
         if tool == "get_window_state" {
             revision += 1
             let win = currentWindow()
+            let receipts: [JSONValue] = message.map { [["role": "AXStaticText", "value": .string($0)]] } ?? []
             return [
                 "structuredContent": [
                     "pid": .number(Double(win.pid)),
@@ -736,10 +860,10 @@ private final class LocalHTTPFixture: @unchecked Sendable {
                     "elements": .array([
                         [
                             "element_index": .number(1), "role": "AXTextArea", "label": "Document",
-                            "value": .string(textValue()),
+                            "value": .string(typed ?? textValue()), "focused": true,
                             "enabled": true, "element_token": .string("doc-\(win.id)-\(revision)"),
                         ],
-                    ]),
+                    ] + receipts),
                 ]
             ]
         }

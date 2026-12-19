@@ -6,6 +6,7 @@ mod search;
 mod planner;
 mod systemone;
 mod types;
+mod workflow;
 
 use crate::json::{Value, obj, parse};
 use crate::systemone::SystemOneEngine;
@@ -18,6 +19,7 @@ fn main() {
     let stdout = io::stdout();
     let mut out = io::BufWriter::new(stdout.lock());
     let mut engine = SystemOneEngine::new();
+    let mut workflows = workflow::Workflows::default();
 
     for line in stdin.lock().lines() {
         let Ok(line) = line else { break };
@@ -25,14 +27,14 @@ fn main() {
         if trimmed.is_empty() {
             continue;
         }
-        let reply = handle_line(trimmed, &mut engine);
+        let reply = handle_line(trimmed, &mut engine, &mut workflows);
         if writeln!(out, "{}", reply.encode()).is_err() || out.flush().is_err() {
             break;
         }
     }
 }
 
-fn handle_line(line: &str, engine: &mut SystemOneEngine) -> Value {
+fn handle_line(line: &str, engine: &mut SystemOneEngine, workflows: &mut workflow::Workflows) -> Value {
     let req = match parse(line) {
         Ok(v) => v,
         Err(err) => return error_reply(Value::Null, -32700, &err),
@@ -44,6 +46,10 @@ fn handle_line(line: &str, engine: &mut SystemOneEngine) -> Value {
     let params = req.get("params");
 
     match method {
+        "workflow" => match workflows.event(params.unwrap_or(&Value::Null)) {
+            Ok(result) => ok_reply(id, result),
+            Err(message) => error_reply(id, -32602, message),
+        },
         "ping" => ok_reply(
             id,
             obj([
@@ -71,6 +77,9 @@ fn handle_line(line: &str, engine: &mut SystemOneEngine) -> Value {
             let mut reply = run_decide(&decide_req, engine).to_json();
             if let Value::Object(map) = &mut reply {
                 map.insert("interrupts".into(), Value::Bool(rules::interrupts(&decide_req)));
+                if map.get("action").and_then(Value::as_str) == Some("delegate") && rules::requests_connector(&decide_req.text) {
+                    map.insert("connector".into(), Value::Bool(true));
+                }
             }
             ok_reply(id, reply)
         }
@@ -141,6 +150,17 @@ fn handle_line(line: &str, engine: &mut SystemOneEngine) -> Value {
 
 fn run_decide(req: &DecideRequest, engine: &mut SystemOneEngine) -> Decision {
     let started = Instant::now();
+    let check_audience = req.continuous_mode && !rules::names_hexpert(&req.text);
+    if !req.awaiting_answer && rules::requests_connector(&req.text) {
+        let ignored = check_audience
+            && (!engine.is_ready() || matches!(engine.route(req), Some((Action::Ignore, _)) | None));
+        return Decision {
+            action: if ignored { Action::Ignore } else { Action::Delegate },
+            source: "rules",
+            confidence: 1.0,
+            latency_ms: started.elapsed().as_secs_f64() * 1000.0,
+        };
+    }
     let ruled = rules::decide(req);
     if req.awaiting_answer && ruled.is_none() {
         let routed = engine.route(req);
@@ -170,7 +190,7 @@ fn run_decide(req: &DecideRequest, engine: &mut SystemOneEngine) -> Decision {
             latency_ms: started.elapsed().as_secs_f64() * 1000.0,
         };
     }
-    if req.continuous_mode && !engine.is_ready() && !rules::names_hexpert(&req.text) {
+    if check_audience && !engine.is_ready() {
         // Without d1 nothing can tell a request from talk in the room, so only speech addressed to Hexpert counts.
         return Decision {
             action: Action::Ignore,
@@ -190,10 +210,18 @@ fn run_decide(req: &DecideRequest, engine: &mut SystemOneEngine) -> Decision {
     }
     let blocked = rules::blocks_local_action(&req.text);
     let (composed, routed) = if rules::forbids_action(&req.text) {
-        (None, None)
+        (None, if check_audience { engine.route(req) } else { None })
     } else {
-        engine.route_and_compose(req, !blocked)
+        engine.route_and_compose(req, !blocked || check_audience)
     };
+    if check_audience && routed.is_none() {
+        return Decision {
+            action: Action::Ignore,
+            source: "fallback",
+            confidence: 0.0,
+            latency_ms: started.elapsed().as_secs_f64() * 1000.0,
+        };
+    }
     if let Some((Action::Ignore, confidence)) = routed {
         return Decision {
             action: Action::Ignore,
@@ -361,6 +389,7 @@ mod tests {
         let reply = handle_line(
             r#"{"id":1,"method":"decide","params":{"text":"Draft a message to Alex Example saying On my way!","computerUseAllowed":true,"macIntegrations":["messages","contacts"]}}"#,
             &mut engine,
+            &mut workflow::Workflows::default(),
         );
         let result = reply.get("result").unwrap();
         assert_eq!(result.get("action").and_then(Value::as_str), Some("integration"), "{result:?}");
@@ -487,7 +516,7 @@ mod tests {
         let resolve = |query: &str| {
             let apps = Value::Array(two.iter().map(|a| obj([("id", Value::String(a.id.clone())), ("name", Value::String(a.name.clone()))])).collect());
             let line = obj([("id", Value::Number(1.0)), ("method", Value::String("resolve_app".into())), ("params", obj([("query", Value::String(query.into())), ("apps", apps)]))]);
-            handle_line(&line.encode(), &mut SystemOneEngine::new()).get("result").cloned().unwrap_or(Value::Null)
+            handle_line(&line.encode(), &mut SystemOneEngine::new(), &mut workflow::Workflows::default()).get("result").cloned().unwrap_or(Value::Null)
         };
         assert_eq!(resolve("t3 code nightly").get("appId").and_then(Value::as_str), Some("com.t3tools.t3code"));
         let both = resolve("tree code");
@@ -592,6 +621,44 @@ mod tests {
     }
 
     #[test]
+    fn quoted_text_and_submit_are_separate_instructions() {
+        for (spoken, expected, submit) in [
+            (r#""Budget 2.0" and send"#, "Budget 2.0", true),
+            ("“This is a draft and send”", "This is a draft and send", false),
+            ("“Tem um café.” and press Return.", "Tem um café.", true),
+            (r#""Open the report and send it to Mia""#, "Open the report and send it to Mia", false),
+        ] {
+            let request = req(&format!("Open T3 Code in the Planning thread and type {spoken}"));
+            assert!(matches!(rules::decide(&request), Some(Action::TypeInApp {
+                text, submit: will_submit, ..
+            }) if text == expected && will_submit == submit), "{spoken}");
+        }
+    }
+
+    #[test]
+    fn audience_and_app_identity_must_support_the_proposed_command() {
+        let reply = parse(
+            r#"{"answers":{"route":{"choice":"open_app","confidence":0.98},"app":{"choice":"app_0","confidence":0.98},"audience":{"probabilities":{"assistant":0.05,"someone_else":0.95}}}}"#,
+        ).unwrap();
+        let mut chatter = req("She was explaining how to open OpenCode");
+        chatter.continuous_mode = true;
+        assert!(matches!(systemone::interpret_response(&reply, &chatter, &[0]), Some((Action::Ignore, _))));
+        let unavailable = req("Would you bring up the photo editor?");
+        let unrelated = parse(r#"{"answers":{"route":{"choice":"open_app","confidence":0.98},"app":{"choice":"app_0","confidence":0.98}}}"#).unwrap();
+        assert_eq!(systemone::interpret_response(&unrelated, &unavailable, &[0]), None);
+
+        let mut request = req("Please open my photo editor and improve the contrast");
+        request.continuous_mode = true;
+        for confidence in [0.52, 0.98] {
+            let response = obj([("answers", obj([
+                ("route", obj([("choice", Value::String("open_app".into())), ("confidence", Value::Number(confidence))])),
+                ("audience", obj([("probabilities", obj([("assistant", Value::Number(0.96))]))])),
+            ]))]);
+            assert!(matches!(systemone::interpret_response(&response, &request, &[0]), Some((Action::Delegate, _))));
+        }
+    }
+
+    #[test]
     fn validates_systemone_response_against_live_apps() {
         let r = req("shut down opencode");
         let selected: Vec<usize> = (0..r.apps.len()).collect();
@@ -644,11 +711,30 @@ mod tests {
             systemone::interpret_control_response(&pick_resp, &pick_req, &[0, 1]).map(|x| x.0),
             Some(5)
         );
+        let uncertain = parse(r#"{"answers":{"control":{"choice":"ctrl_1","probabilities":{"ctrl_1":0.57,"ctrl_0":0.39,"none":0.04}}}}"#).unwrap();
+        assert_eq!(systemone::interpret_control_response(&uncertain, &pick_req, &[0, 1]), None);
+        let mut duplicate = pick_req.clone();
+        duplicate.controls.push(crate::types::ControlInfo { index: 7, label: "Send message".into(), role: "AXButton".into() });
+        assert_eq!(systemone::interpret_control_response(&pick_resp, &duplicate, &[0, 1]), None);
 
         let scroll_resp = parse(
             r#"{"answers":{"route":{"type":"choice","choice":"scroll_down","probabilities":{"scroll_down":0.94},"confidence":0.94},"app":{"type":"choice","choice":"none","probabilities":{"none":0.91},"confidence":0.91}}}"#,
         )
         .unwrap();
+        let named = req("Scroll down in Slack");
+        assert!(matches!(
+            systemone::interpret_response(&scroll_resp, &named, &selected),
+            Some((Action::ScrollWindow { app_id: Some(id), .. }, _)) if id == "com.tinyspeck.slackmacgap"
+        ));
+        let wrong_app = parse(
+            r#"{"answers":{"route":{"choice":"scroll_up","confidence":0.98},"app":{"choice":"app_0","confidence":0.98}}}"#,
+        ).unwrap();
+        assert_eq!(systemone::interpret_response(&wrong_app, &req("Scroll up in Notes"), &selected), None);
+        assert_eq!(systemone::interpret_response(&scroll_resp, &req("Scroll down in Notes or Slack"), &selected), None);
+        assert!(matches!(
+            systemone::interpret_response(&ui_focused, &req("Toggle mute in Slack"), &selected),
+            Some((Action::OpenInApp { app_id, .. }, _)) if app_id == "com.tinyspeck.slackmacgap"
+        ));
         assert_eq!(
             systemone::interpret_response(&scroll_resp, &req("Scroll down a bit"), &selected).map(|x| x.0),
             Some(Action::ScrollWindow {
@@ -701,12 +787,13 @@ mod tests {
     #[test]
     fn json_rpc_round_trip_works() {
         let mut engine = SystemOneEngine::new();
-        let ping = handle_line(r#"{"id":1,"method":"ping"}"#, &mut engine);
+        let ping = handle_line(r#"{"id":1,"method":"ping"}"#, &mut engine, &mut workflow::Workflows::default());
         assert_eq!(ping.get("result").and_then(|r| r.get("modelReady")).and_then(Value::as_bool), Some(false));
 
         let decide = handle_line(
             r#"{"id":2,"method":"decide","params":{"text":"Stop open code from running in background","recordingActive":false,"meetingsEnabled":true,"apps":[{"id":"ai.opencode.desktop","name":"OpenCode","running":true,"background":true}]}}"#,
             &mut engine,
+            &mut workflow::Workflows::default(),
         );
         assert_eq!(
             decide.get("result").and_then(|r| r.get("action")).and_then(Value::as_str),
@@ -722,7 +809,7 @@ mod tests {
                 ("text", Value::String(text.into())), ("assistantBusy", Value::Bool(true)), ("continuousMode", Value::Bool(true)),
                 ("apps", Value::Array(sample_apps().iter().map(|a| obj([("id", Value::String(a.id.clone())), ("name", Value::String(a.name.clone()))])).collect())),
             ]))]);
-            handle_line(&line.encode(), &mut SystemOneEngine::new()).get("result").and_then(|r| r.get("interrupts")).and_then(Value::as_bool)
+            handle_line(&line.encode(), &mut SystemOneEngine::new(), &mut workflow::Workflows::default()).get("result").and_then(|r| r.get("interrupts")).and_then(Value::as_bool)
         };
         assert_eq!(interrupts("Wait, never mind, open Slack"), Some(true));
         assert_eq!(interrupts("Stop"), Some(true));
@@ -733,6 +820,8 @@ mod tests {
     #[test]
     fn routes_open_in_app_and_click_control_and_picks_interactive_elements() {
         for phrase in [
+            "Tap on the Unblock thread in T3 Code",
+            "Press the Unblock thread in T3 Code",
             "open t3 code in the Unblock thread",
             "Go to the Unblock thread in T3 Code",
             "Abre o T3 Code na thread Unblock",
@@ -899,6 +988,19 @@ mod tests {
         });
         assert_eq!(app.as_ref().map(|a| a.id.as_str()), Some("com.t3tools.t3code"));
         assert!(desktop);
+
+        let connector = req("Open T3 Code in the Roadmap thread using its MCP");
+        assert_eq!(rules::speculate(&connector), (None, false));
+        assert_eq!(run_decide(&connector, &mut SystemOneEngine::new()).action, Action::Delegate);
+        assert!(rules::requests_connector("Confira minha agenda usando o MCP conectado"));
+        assert!(rules::requests_connector("Revisa el correo con mi MCP"));
+        assert!(!rules::requests_connector("Type use the MCP in Notes"));
+        assert!(!rules::requests_connector("Click MCP settings"));
+        assert!(!rules::requests_connector("Help me set up Blender with MCP"));
+        assert!(!rules::requests_connector("Can you explain how to use MCP?"));
+        assert!(!rules::requests_connector("Me ajuda a configurar o editor com MCP"));
+        assert!(!rules::requests_connector("Explícame cómo usar una cuenta con MCP"));
+        assert!(!rules::requests_connector("Don't use the MCP"));
 
         // Negations and quit commands must never speculate opening an app.
         let (neg_app, neg_desktop) = rules::speculate(&DecideRequest {

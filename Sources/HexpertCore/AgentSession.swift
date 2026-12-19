@@ -89,6 +89,11 @@ public actor AgentSession {
     private let output: FileHandle
     private let logURL: URL
     private let allowedTools: [String]
+    package typealias ConnectorReview = @MainActor @Sendable (String) async -> Bool
+    private var review: ConnectorReview?
+    private var connectors: [String: ConnectorCall] = [:]
+    private var reviewed: Set<String> = []
+    private var reviewing: [String: (id: JSONValue, task: Task<Void, Never>)] = [:]
     private var mcpCalls: [String: String] = [:]
     private var activity = ToolActivity()
 
@@ -107,7 +112,7 @@ public actor AgentSession {
     public private(set) var optionValues: [String: String] = [:]
     public var hasStopped: Bool { exitError != nil }
 
-    /// `allowedTools` are the MCP tools the agent may use without asking; every other tool is refused.
+    /// The agent may use the listed Hexpert tools without an ACP permission prompt.
     public init(spec: AgentSpec, environment: [String: String], logURL: URL, allowedTools: [String] = PermissionPolicy.hexTools) throws {
         self.spec = spec
         self.logURL = logURL
@@ -194,6 +199,10 @@ public actor AgentSession {
     /// Streams reply text and changes to the current tool activity in order, throwing
     /// `AgentError.cancelled` when `cancelTurn()` cut it short.
     public func prompt(_ text: String) throws -> AsyncThrowingStream<Update, any Error> {
+        try prompt(text, review: nil)
+    }
+
+    package func prompt(_ text: String, review: ConnectorReview?) throws -> AsyncThrowingStream<Update, any Error> {
         try Task.checkCancellation()
         if let exitError { throw exitError }
         guard let sessionID else { throw AgentError.notStarted }
@@ -202,6 +211,7 @@ public actor AgentSession {
         let id = takeID()
         turn = continuation
         turnRequestID = id
+        self.review = review
         producedOutput = false
         do {
             try send(["jsonrpc": "2.0", "id": .number(Double(id)), "method": "session/prompt",
@@ -216,12 +226,12 @@ public actor AgentSession {
 
     /// A correction owns the remaining output of the running prompt. Only a proven non-delivery
     /// may be retried as a new prompt, since retrying an accepted instruction could run it twice.
-    package func redirect(_ text: String) async throws -> AsyncThrowingStream<Update, any Error> {
+    package func redirect(_ text: String, review: ConnectorReview? = nil) async throws -> AsyncThrowingStream<Update, any Error> {
         try Task.checkCancellation()
         guard exitError == nil else { throw UnsentCorrection() }
-        guard turnRequestID != nil else { return try prompt(text) }
-        guard canSteer, turn != nil, let sessionID else {
-            return try await replaceTurn(with: text)
+        guard turnRequestID != nil else { return try prompt(text, review: review) }
+        guard canSteer, turn != nil, let sessionID, review == nil, self.review == nil else {
+            return try await replaceTurn(with: text, review: review)
         }
         guard steeringID == nil else { throw AgentError.busy }
         let (stream, continuation) = AsyncThrowingStream.makeStream(of: Update.self, throwing: (any Error).self)
@@ -251,9 +261,9 @@ public actor AgentSession {
         }
     }
 
-    private func replaceTurn(with text: String) async throws -> AsyncThrowingStream<Update, any Error> {
+    private func replaceTurn(with text: String, review: ConnectorReview? = nil) async throws -> AsyncThrowingStream<Update, any Error> {
         guard await cancelTurn() else { throw UnsentCorrection() }
-        return try prompt(text)
+        return try prompt(text, review: review)
     }
 
     /// Ends the reply immediately, then waits for the agent to be ready for another prompt.
@@ -265,6 +275,7 @@ public actor AgentSession {
         }
         guard let id = turnRequestID, let sessionID else { return exitError == nil }
         if let turn {
+            cancelReviews()
             turn.finish(throwing: AgentError.cancelled)
             self.turn = nil
             try? send(["jsonrpc": "2.0", "method": "session/cancel", "params": ["sessionId": .string(sessionID)]])
@@ -369,10 +380,46 @@ public actor AgentSession {
         if let method, let id {
             respond(to: method, id: id, params: message["params"] ?? .null)
         } else if let method {
-            if method == "session/update" { handleUpdate(message["params"]?["update"]) }
+            if method == "session/update", review == nil || message["params"]?["sessionId"]?.stringValue == sessionID {
+                handleUpdate(message["params"]?["update"])
+            } else if method == "$/cancel_request", let request = message["params"]?["requestId"],
+                let call = reviewing.first(where: { $0.value.id == request })?.key
+            {
+                cancelReview(call)
+            }
         } else if case .number(let number)? = id, let requestID = Int(exactly: number) {
             handleResponse(requestID, message)
         }
+    }
+
+    private func cancelReview(_ call: String) {
+        guard let pending = reviewing.removeValue(forKey: call) else { return }
+        pending.task.cancel()
+        try? send(["jsonrpc": "2.0", "id": pending.id, "result": ["outcome": ["outcome": "cancelled"]]])
+    }
+
+    private func cancelReviews() {
+        for call in reviewing.keys { cancelReview(call) }
+        connectors.removeAll()
+        reviewed.removeAll()
+        review = nil
+    }
+
+    private func requestReview(id: JSONValue, call: String, params: JSONValue, review: @escaping ConnectorReview) -> Bool {
+        let announcement = connectors.removeValue(forKey: call)
+        guard !call.isEmpty, let active = turnRequestID, params["sessionId"]?.stringValue == sessionID,
+            let connector = ConnectorCall.requested(params, announced: announcement),
+            let allow = ConnectorCall.once(params, allow: true),
+            let reject = ConnectorCall.once(params, allow: false),
+            reviewed.insert(call).inserted else { return false }
+        let task = Task {
+            guard !Task.isCancelled else { return }
+            let approved = await review(connector.summary)
+            guard !Task.isCancelled, active == turnRequestID, reviewing.removeValue(forKey: call)?.id == id else { return }
+            try? send(["jsonrpc": "2.0", "id": id, "result": approved ? allow : reject])
+        }
+        reviewing[call] = (id, task)
+        return true
     }
 
     private func respond(to method: String, id: JSONValue, params: JSONValue) {
@@ -381,6 +428,10 @@ public actor AgentSession {
         let reply: JSONValue
         if method == "session/request_permission", turn == nil {
             reply = ["jsonrpc": "2.0", "id": id, "result": ["outcome": ["outcome": "cancelled"]]]
+        } else if method == "session/request_permission", let review {
+            if let callID, requestReview(id: id, call: callID, params: params, review: review) { return }
+            let decision = ConnectorCall.once(params, allow: false) ?? ["outcome": ["outcome": "cancelled"]]
+            reply = ["jsonrpc": "2.0", "id": id, "result": decision]
         } else if method == "session/request_permission" {
             let announced = callID.flatMap { mcpCalls.removeValue(forKey: $0) }
             let decision = PermissionPolicy.response(to: params, allowing: allowedTools, announcedTool: announced)
@@ -409,6 +460,15 @@ public actor AgentSession {
             guard let id = update["toolCallId"]?.stringValue else { return }
             let previous = activity.current
             let status = update["status"]?.stringValue
+            if review != nil {
+                if update["sessionUpdate"] == "tool_call", !["completed", "failed", "cancelled"].contains(status) {
+                    cancelReview(id)
+                    connectors[id] = ConnectorCall(announcement: update)
+                } else if update["rawInput"] != nil || update["name"] != nil || ["completed", "failed", "cancelled"].contains(status) {
+                    connectors[id] = nil
+                    cancelReview(id)
+                }
+            }
             if status == "completed" || status == "failed" || status == "cancelled" {
                 mcpCalls[id] = nil
                 activity.finish(id)
@@ -471,6 +531,7 @@ public actor AgentSession {
     }
 
     private func endTurn(throwing error: (any Error)?) {
+        cancelReviews()
         cancellationTimeout?.cancel()
         cancellationTimeout = nil
         mcpCalls.removeAll()

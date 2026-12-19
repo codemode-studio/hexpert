@@ -109,8 +109,11 @@ public enum Prompts {
 
             - Answer self-contained questions directly without touching the desktop. A focused app alone does not imply a request to use it.
             - When the user asks for a result in a specific app, use that app and verify the result there. A related button press alone does not complete the task.
-            - \(tools.isEmpty ? "Mac actions are off." : "The ONLY approved tools are Hexpert's MCP tools: " + tools.joined(separator: ", ") + ".")
-            - Never call built-in shell, file, browser, or third-party computer-use plugins (such as `computer-use` or `unified-computer-use`); Hexpert always declines them. Only call tools on Hexpert's MCP servers (`hexpert-computer`, `hexpert-actions`, `hexpert-meetings`, `hex`).
+            - \(tools.isEmpty ? "Mac actions are off." : "Hexpert provides these tools: " + tools.joined(separator: ", ") + ".")
+            - Never call built-in shell, file, browser, or third-party computer-use plugins (such as `computer-use` or `unified-computer-use`); use only Hexpert tools unless the current request explicitly allows a connected MCP tool. Never grant persistent access or bypass a refusal.
+            - For setup help, use `plan_setup` when available and combine all relevant goals. Start with the next missing check. \
+            Ask about provider preference when needed. Guide the user through sign-in and installation without requesting secrets. \
+            A saved setting alone never proves access. Verify with a read-only check before proposing any changes.
             - If a tool asks for approval, let Hexpert ask. If the user declines, stop and say so in a few words.
             - Confirm what you did in one short line. Only report actions that succeeded. Omit recipients, message contents and credentials from confirmations.
             """
@@ -161,15 +164,19 @@ public enum Prompts {
     /// A spoken or typed request for the assistant session, with the time so "today" and "tomorrow" resolve.
     public static func task(
         _ text: String, at date: Date, requestID: String? = nil, interrupted: String? = nil, localPrep: String? = nil,
-        answering: String? = nil, localSince: [String] = [], privateMode: Bool = false
+        answering: String? = nil, localSince: [String] = [], privateMode: Bool = false, connector: Bool = false
     ) -> String {
         let text = answering.map { "You asked: “\($0)”\nTheir answer: \(text)" } ?? text
-        let scope = requestID.map { " Request ID \($0). Use this ID as request in every Hexpert MCP tool call (prefer hexpert-actions for native Apple apps like Contacts/Messages/Mail/Finder/Shortcuts, and hexpert-computer like computer_batch/computer_focus for other desktop apps; NEVER call built-in computer-use or unified-computer-use plugins). Don't resume unfinished plans from earlier requests, but keep what you learned from them." } ?? ""
+        let scope = connector ? """
+             Use only the requested, already connected MCP service for this turn. Ask through ACP for one-time approval with \
+            the complete arguments before each call. Do not use the desktop, open any app, run shell commands or change settings. \
+            If the connection or approval is unavailable, explain what is missing and how to check it. Never claim success without a tool result.
+            """ : requestID.map { " Request ID \($0). Use this ID as request in every Hexpert MCP tool call (prefer hexpert-actions for native Apple apps like Contacts/Messages/Mail/Finder/Shortcuts, and hexpert-computer like computer_batch/computer_focus for other desktop apps; NEVER call built-in computer-use or unified-computer-use plugins). Don't resume unfinished plans from earlier requests, but keep what you learned from them." } ?? ""
         let since = localSince.isEmpty ? "" : " Since your last turn, Hexpert did this on its own: \(localSince.joined(separator: "; "))."
         let header = "It's \(date.formatted(.dateTime.weekday(.wide).day().month(.wide).year().hour().minute())).\(scope)\(since)"
             + (privateMode ? "\n\n\(privateReply)" : "")
         let prep = localPrep.flatMap {
-            $0.isEmpty ? nil : "\n\nHexpert already completed \($0). Check the current window and skip those steps. Use Hexpert’s computer_batch with the request ID for further actions. Never use shell or osascript."
+            $0.isEmpty ? nil : "\n\nHexpert already completed \($0). Do not repeat those steps. Work only on the remaining instruction. Never use shell or osascript."
         } ?? ""
         guard let interrupted else { return "\(header)\(prep)\n\n\(text)" }
         let quote = interrupted.prefix(4_000).split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
