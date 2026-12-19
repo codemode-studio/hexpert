@@ -326,10 +326,19 @@ struct WindowSnapshot {
 
     func scrollableElementIndex() -> Int? {
         let preferredRoles = ["AXScrollArea", "AXWebArea", "AXOutline", "AXTable", "AXList", "AXGroup", "AXWindow"]
+        func inToolbar(_ element: JSONValue) -> Bool {
+            var parent = element["parent_index"]
+            for _ in 0..<elements.count {
+                guard let index = parent, let next = elements.first(where: { $0["element_index"] == index }) else { return false }
+                if next["role"] == "AXToolbar" { return true }
+                parent = next["parent_index"]
+            }
+            return false
+        }
         for wanted in preferredRoles {
             if let el = elements.first(where: {
                 $0["role"]?.stringValue == wanted && $0["enabled"] != false
-                    && $0["subrole"] != "AXSecureTextField" && $0["secure"] != true
+                    && $0["subrole"] != "AXSecureTextField" && $0["secure"] != true && !inToolbar($0)
             }), case .number(let n) = el["element_index"], let idx = Int(exactly: n) {
                 return idx
             }

@@ -335,6 +335,19 @@ struct DecisionEngineTests {
         #expect(scrollApproval == "Scroll down in T3 Code (Nightly)?")
         #expect(scrollDriver.calls.filter { $0.tool == "scroll" }.count == 1)
 
+        // Preview exposes no scroll area for an image, so the scroll goes to the window rather than a toolbar group.
+        let viewerDriver = FakeLocalDriver(window: window)
+        viewerDriver.elements = { revision in [
+            ["element_index": 0, "role": "AXWindow", "element_token": .string("window-\(revision)")],
+            ["element_index": 1, "role": "AXToolbar", "parent_index": 0, "element_token": .string("toolbar-\(revision)")],
+            ["element_index": 3, "role": "AXGroup", "parent_index": 1, "element_token": .string("zoom-\(revision)")],
+        ] }
+        _ = try await LocalComputerAction.runTask(
+            engine: engine, steps: [.scroll(direction: "down")], initialWindow: window,
+            settings: allowed, hideFromSharing: true, driver: viewerDriver,
+            openApp: { _ in nil }, pick: { _, _ in .none }, windows: { _ in [window] }, approve: { _ in true })
+        #expect(viewerDriver.calls.first { $0.tool == "scroll" }?.arguments["element_token"]?.stringValue?.hasPrefix("window-") == true)
+
         // Autonomous input must use a fresh token and verify the result.
         var autonomous = ComputerUseSettings()
         autonomous.enabled = true
@@ -750,6 +763,7 @@ private final class LocalHTTPFixture: @unchecked Sendable {
     var truncated = false
     var reflectsClick = true
     var output: (Bool) -> [JSONValue] = { _ in [] }
+    var elements: ((Int) -> [JSONValue])?
     private var revision = 0
 
     init(window: ComputerWindow) { self.window = window }
@@ -765,7 +779,9 @@ private final class LocalHTTPFixture: @unchecked Sendable {
             revision += 1
             let query = arguments["query"]?.stringValue
             let elements: [JSONValue]
-            if query == "on block" {
+            if let custom = self.elements {
+                elements = custom(revision)
+            } else if query == "on block" {
                 elements = []
             } else {
                 elements = [
