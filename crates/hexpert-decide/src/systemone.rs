@@ -171,7 +171,7 @@ impl SystemOneEngine {
         if !self.is_ready() || req.controls.is_empty() {
             return None;
         }
-        let selected = select_candidate_controls(req, 16);
+        let selected = select_candidate_controls(req, 32);
         if selected.is_empty() {
             return None;
         }

@@ -11,8 +11,8 @@ config=${1:-release}
 hex_version=3.8.1
 hex_sha256=dc6046879d69053b1766a3e4dd67eaa85726104b294eae6ef82be9555740a648
 hex_team=5NZ4Q7NXJ4
-cua_version=0.76.2
-cua_sha256=0537e6ab6e97fff056eb1ce02d93af4e5d4161102805db606e93e9f22b7500c0
+cua_version=0.77.0
+cua_sha256=dab1ffe7aceb198fe2c1b28093c1f29261f7b93dd02a984d0b5ba2b5c3663eac
 cua_team=YCK386LBJ7
 
 swift build -c "$config" --product Hexpert
