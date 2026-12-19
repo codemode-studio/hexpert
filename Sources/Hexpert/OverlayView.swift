@@ -63,21 +63,40 @@ private struct Island: View {
     private var speaking: Bool { coordinator.speech != .idle || coordinator.assistantListening }
     private var meeting: Bool { coordinator.meeting != nil || coordinator.recordingPhase != .idle }
 
-    private var compactRequest: AssistantConversation.Request? {
-        guard let request = coordinator.assistantRequest, !meeting, coordinator.speech == .idle,
-              !hovering, !typing, question.isEmpty, viewing == nil || viewing == request.id,
-              bodySection == .answer || bodySection == nil,
-              let card = coordinator.cards.last, card.id == request.id else { return nil }
-        if hidden == request.id { return request }
-        switch card.answers[request.agent] {
-        case .waiting: return request
-        case .streaming(let text) where coordinator.config.privateMode || text.allSatisfy(\.isWhitespace): return request
-        default: return nil
+    private var engaged: Bool { hovering || typing || !question.isEmpty || viewing != nil }
+
+    private enum Glance {
+        case working(AssistantConversation.Request)
+        case local(String)
+        case result(Card, agent: String, answer: Answer)
+
+        var key: String {
+            switch self {
+            case .working(let request): "working \(request.id)"
+            case .local: "local"
+            case .result(let card, _, _): "result \(card.id)"
+            }
         }
     }
 
+    private var glance: Glance? {
+        guard !meeting, coordinator.speech == .idle, !engaged, bodySection == nil else { return nil }
+        let request = coordinator.assistantRequest
+        let last = coordinator.cards.last
+        if let request, last?.id == request.id { return .working(request) }
+        if let activity = coordinator.localActivity { return .local(activity) }
+        if let last, last.id != hidden, let entry = last.answers.first, entry.value.isFinished {
+            return .result(last, agent: entry.key, answer: entry.value)
+        }
+        return request.map(Glance.working)
+    }
+
+    private var expiringResult: UUID? {
+        if case .result(let card, "local", .done(_)) = glance { card.id } else { nil }
+    }
+
     var body: some View {
-        let activity = compactRequest
+        let glance = glance
         let position = coordinator.config.position
         let anchor = UnitPoint(
             x: position.column == .left ? 0 : position.column == .right ? 1 : 0.5,
@@ -86,17 +105,9 @@ private struct Island: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: position.alignment)
             .overlay(alignment: position.alignment) {
                 Group {
-                    if let activity {
-                        capsule {
-                            LiveStatusBadge(
-                                request: activity, config: coordinator.config,
-                                responding: shownCard?.arrived.contains(activity.agent) == true, compact: true
-                            )
-                            .id(activity.id)
-                            .frame(height: 26)
-                            .background(IslandMouseArea(hover: haloHover) { _ in })
-                            .padding(.trailing, 11)
-                        }
+                    if let glance {
+                        glanceCapsule(glance)
+                            .frame(maxWidth: 340, alignment: position.alignment)
                     } else if !sections.isEmpty {
                         panel
                     } else if speaking {
@@ -105,7 +116,7 @@ private struct Island: View {
                 }
                 .transition(reduceMotion ? .opacity : .scale(scale: 0.9, anchor: anchor).combined(with: .opacity))
                 .padding(position.isTop ? .top : .bottom, 48)
-                .animation(reduceMotion ? nil : .smooth(duration: 0.22), value: activity?.id)
+                .animation(reduceMotion ? nil : .smooth(duration: 0.22), value: glance?.key)
                 .animation(reduceMotion ? nil : .smooth(duration: 0.22), value: sections)
                 .animation(reduceMotion ? nil : .smooth(duration: 0.2), value: speaking)
             }
@@ -115,11 +126,23 @@ private struct Island: View {
             }
             .onChange(of: coordinator.cards.last?.id) {
                 choosingPreset = false
-                viewing = nil
                 if coordinator.assistantRequest != nil {
+                    viewing = nil
                     leaving?.cancel()
                     hovering = false
+                } else if viewing != nil {
+                    viewing = coordinator.cards.last?.id
                 }
+            }
+            .onChange(of: engaged) { wasEngaged, isEngaged in
+                guard wasEngaged, !isEngaged, !meeting, let last = coordinator.cards.last,
+                      last.id != coordinator.assistantRequest?.id else { return }
+                hidden = last.id
+            }
+            .task(id: expiringResult) {
+                guard let id = expiringResult else { return }
+                do { try await Task.sleep(for: .seconds(3)) } catch { return }
+                hidden = id
             }
             .onChange(of: sections) { tooltip.clear() }
             .onAppear {
@@ -137,6 +160,37 @@ private struct Island: View {
                 outsideClicks.map(NSEvent.removeMonitor)
                 outsideClicks = nil
             }
+    }
+
+    private func glanceCapsule(_ glance: Glance) -> some View {
+        capsule {
+            glanceLabel(glance)
+                .id(glance.key)
+                .frame(height: 26)
+                .background(IslandMouseArea(hover: haloHover, press: .init(tap: expand, hold: { false }, release: {})) { _ in })
+                .padding(.trailing, 11)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction(.default) { expand() }
+    }
+
+    @ViewBuilder private func glanceLabel(_ glance: Glance) -> some View {
+        let config = coordinator.config
+        switch glance {
+        case .working(let request):
+            let responding = coordinator.cards.last { $0.id == request.id }?.arrived.contains(request.agent) == true
+            LiveStatusBadge(agent: request.agent, target: .working(request, responding: responding, config: config), config: config)
+        case .local(let activity):
+            LiveStatusBadge(agent: "local", target: .init(phase: config.display(activity), channel: nil), config: config)
+        case .result(_, let agent, let answer):
+            ResultLine(agent: agent, answer: answer, config: config)
+        }
+    }
+
+    private func expand() {
+        leaving?.cancel()
+        hovering = true
     }
 
     private func capsule(@ViewBuilder content: () -> some View) -> some View {
@@ -248,7 +302,7 @@ private struct Island: View {
     private func haloHover(_ inside: Bool) {
         guard inside else { return hover(false) }
         leaving?.cancel()
-        guard !speaking || coordinator.assistantRequest != nil else { return }
+        guard !speaking || coordinator.assistantRequest != nil || glance != nil else { return }
         leaving = Task {
             do { try await Task.sleep(for: .milliseconds(420)) } catch { return }
             hovering = true
@@ -279,7 +333,7 @@ private struct Island: View {
         if bodySection == .reminder { return [.reminder] }
         if let body = bodySection, [.approval, .question].contains(body), !meeting { return [body] }
         let needsHeader = meeting || showsTray || coordinator.assistantRequest != nil || coordinator.config.privateMode
-        guard bodySection != nil || showsTray || meeting || coordinator.assistantRequest != nil else { return [] }
+        guard bodySection != nil || showsTray || meeting else { return [] }
         let card: [Section] = (needsHeader ? [.status] : []) + [bodySection].compactMap { $0 }
         guard showsTray else { return card }
         return card + [.tray]
@@ -293,7 +347,7 @@ private struct Island: View {
         else if coordinator.upcoming != nil && coordinator.assistantRequest == nil && coordinator.speech == .idle && !coordinator.assistantListening && !typing && question.isEmpty {
             .reminder
         }
-        else if shownCard != nil { .answer }
+        else if shownCard != nil && (meeting || engaged) { .answer }
         else { nil }
     }
 
@@ -600,7 +654,8 @@ private struct AnswerBody: View {
 
     var body: some View {
         let agents = coordinator.config.agents
-        let failed = agents.map(\.id).filter { if case .failed = card.answers[$0] { !card.arrived.contains($0) } else { false } }
+        let ids = agents.map(\.id) + card.answers.keys.filter { id in !agents.contains { $0.id == id } }.sorted()
+        let failed = ids.filter { if case .failed = card.answers[$0] { !card.arrived.contains($0) } else { false } }
         let shown = (card.arrived + failed).filter { card.answers[$0] != .abstained }
         let current = chosen.flatMap { shown.contains($0) ? $0 : nil } ?? shown.first
         let waiting = agents.filter { card.answers[$0.id] == .waiting }
@@ -661,6 +716,53 @@ private struct AnswerBody: View {
 
 extension Answer {
     fileprivate var isStopped: Bool { if case .stopped = self { true } else { false } }
+
+    fileprivate var isFinished: Bool {
+        switch self {
+        case .done, .failed, .stopped: true
+        case .waiting, .streaming, .abstained: false
+        }
+    }
+}
+
+private struct ResultLine: View {
+    let agent: String
+    let answer: Answer
+    let config: OverlayConfig
+
+    var body: some View {
+        HStack(spacing: 6) {
+            if case .failed = answer {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 11))
+                    .foregroundStyle(warningTint)
+            } else {
+                ProviderIcon(id: agent, size: 14)
+            }
+            Text(text)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .foregroundStyle(.white.opacity(0.86))
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private var text: String {
+        switch answer {
+        case .failed(let message): config.display(message)
+        case .stopped: "Stopped"
+        case .done where config.privateMode && agent != "local": "Answer ready"
+        case .done(let reply): config.display(Self.firstLine(of: reply))
+        case .waiting, .streaming, .abstained: ""
+        }
+    }
+
+    private static func firstLine(of reply: String) -> String {
+        let line = Suggestion(reply).say.split(whereSeparator: \.isNewline)
+            .lazy.map { $0.trimmingCharacters(in: .whitespaces) }
+            .first { !$0.isEmpty } ?? ""
+        return (try? AttributedString(markdown: line)).map { String($0.characters) } ?? line
+    }
 }
 
 private struct AnswerText: View {
@@ -730,32 +832,31 @@ private struct Shimmer: ViewModifier {
 }
 
 private struct LiveStatusBadge: View {
-    private struct Status: Equatable {
+    struct Status: Equatable {
         let phase: String
         let channel: ToolChannel?
+
+        static func working(_ request: AssistantConversation.Request, responding: Bool, config: OverlayConfig) -> Status {
+            guard request.started else { return Status(phase: "Connecting…", channel: nil) }
+            let fallback = responding ? "Responding…" : "Thinking…"
+            return Status(phase: request.activity.map(config.display) ?? fallback, channel: request.activeChannel)
+        }
     }
 
-    let request: AssistantConversation.Request
+    let agent: String
+    let target: Status
     let config: OverlayConfig
-    let responding: Bool
-    var compact = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var shown = Status(phase: "Connecting…", channel: nil)
     @State private var pendingUpdate: Task<Void, Never>?
     @State private var lastSwitch = ContinuousClock.now
 
-    private var target: Status {
-        guard request.started else { return Status(phase: "Connecting…", channel: nil) }
-        let fallback = responding ? "Responding…" : "Thinking…"
-        return Status(phase: request.activity.map(config.display) ?? fallback, channel: request.activeChannel)
-    }
-
     private var isMacIntegration: Bool { shown.channel?.isMacIntegration == true }
 
     private var label: some View {
         HStack(spacing: 6) {
-            ProviderIcon(id: request.agent, size: 14)
+            ProviderIcon(id: agent, size: 14)
             if let channel = shown.channel {
                 if case .macIntegration(let integration) = channel {
                     MacAppIcon(integration: integration, size: 14)
@@ -776,39 +877,20 @@ private struct LiveStatusBadge: View {
     }
 
     var body: some View {
-        let agentName = config.agents.first { $0.id == request.agent }?.name
-            ?? (request.agent == "local" ? "Local" : request.agent)
-        Group {
-            if compact {
-                label
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel("\(agentName) · \(shown.phase)")
-            } else {
-                label
-                    .font(.system(size: 12, weight: .medium))
-                    .padding(.horizontal, 8)
-                    .frame(height: 26)
-                    .background(
-                        isMacIntegration ? Color(red: 0.25, green: 0.58, blue: 1.0).opacity(0.16) : Color.white.opacity(0.08),
-                        in: .capsule
-                    )
-                    .overlay {
-                        if isMacIntegration {
-                            Capsule().strokeBorder(Color(red: 0.40, green: 0.72, blue: 1.0).opacity(0.28), lineWidth: 0.75)
-                        }
-                    }
-                    .islandTip("\(agentName) · \(shown.phase)")
+        let agentName = config.agents.first { $0.id == agent }?.name
+            ?? (agent == "local" ? "Local" : agent)
+        label
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("\(agentName) · \(shown.phase)")
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: shown)
+            .onAppear {
+                shown = target
+                lastSwitch = .now
             }
-        }
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: shown)
-        .onAppear {
-            shown = target
-            lastSwitch = .now
-        }
-        .onChange(of: target) { _, next in
-            scheduleTransition(to: next)
-        }
-        .onDisappear { pendingUpdate?.cancel() }
+            .onChange(of: target) { _, next in
+                scheduleTransition(to: next)
+            }
+            .onDisappear { pendingUpdate?.cancel() }
     }
 
     private func scheduleTransition(to next: Status) {

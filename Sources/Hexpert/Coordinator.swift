@@ -183,6 +183,7 @@ enum ProbeResult: Equatable {
     @ObservationIgnored private var localTurn: Task<Void, Never>?
     @ObservationIgnored private var localID = UUID()
     private(set) var localActionID: UUID?
+    private(set) var localActivity: String?
     var stoppableRequestID: UUID? { assistantRequest?.id ?? localActionID }
     @ObservationIgnored private var preparation: ClickPreparation?
     @ObservationIgnored private var utterance: Task<Void, Never>?
@@ -816,6 +817,7 @@ enum ProbeResult: Equatable {
         localID = UUID()
         if localActionID != nil { control.watchPointer(false) }
         localActionID = nil
+        localActivity = nil
         localTurn?.cancel()
         localComputer?.stop()
         localComputer = nil
@@ -897,11 +899,13 @@ enum ProbeResult: Equatable {
             let recordingActive = recordingPhase == .recording
             let meetingsEnabled = config.meetingsEnabled
             let recentReply = lastAssistantReplyAt.map { ContinuousClock.now - $0 < .seconds(20) } ?? false
+            if !continuousMode { localActivity = "Thinking…" }
             localTurn = Task {
                 defer {
                     prepared?.cancel()
                     if localID == id {
                         localActionID = nil
+                        localActivity = nil
                         localTurn = nil
                         localBuffer.stop()
                         updateStopGesture()
@@ -918,6 +922,7 @@ enum ProbeResult: Equatable {
                 let mode: RoutingLog.Mode = continuousMode ? .continuous : voice == nil ? .typed : .held
                 logRouting { try $0.decision(outcome, id: routingID, mode: mode, config: self.config) }
                 guard !Task.isCancelled else { return }
+                if case .ignore = outcome.decision {} else if localActivity == nil { localActivity = "Thinking…" }
                 if let question, pendingQuestion == question {
                     switch outcome.decision {
                     case .ignore: return
@@ -1000,6 +1005,10 @@ enum ProbeResult: Equatable {
             if !Task.isCancelled, localID == turnID { control.watchPointer(active) }
         }
 
+        func working(_ label: String) {
+            if !Task.isCancelled, localID == turnID { localActivity = label }
+        }
+
         func stopAgent() {
             if let active = assistantRequest { stopAssistantRequest(active.id) }
             control.clear()
@@ -1044,6 +1053,7 @@ enum ProbeResult: Equatable {
                 config.computerUse.hasAccess, config.computerUse.allowInteraction else { return false }
             guard makeRoom() else { return true }
             localActionID = turnID
+            working("Working…")
             let settings = config.computerUse
             do {
                 let host = try ComputerUse(
@@ -1088,6 +1098,7 @@ enum ProbeResult: Equatable {
             }
             guard makeRoom() else { return true }
             localActionID = localID
+            working("Working…")
             let settings = config.computerUse
             let hideFromSharing = config.hideFromSharing
             do {
@@ -1138,6 +1149,7 @@ enum ProbeResult: Equatable {
             }
         case .openApp(let id, let name):
             guard makeRoom() else { return true }
+            working("Opening \(name)…")
             do {
                 try await MacApps.open(bundleID: id)
                 showLocal(.done("Opened \(name)."), reply: "Opened \(name).")
@@ -1149,6 +1161,7 @@ enum ProbeResult: Equatable {
             guard config.computerUse.hasAccess, config.computerUse.allowInteraction else { return false }
             guard makeRoom() else { return true }
             localActionID = localID
+            working("Finding “\(target)”…")
             do {
                 let window: ComputerWindow?
                 if case .openInApp(let id, _, _) = outcome.decision {
@@ -1194,6 +1207,7 @@ enum ProbeResult: Equatable {
             let request = ApprovalRequest(
                 summary: "Stop \(name) from running?", verb: "Stop", requestID: UUID().uuidString)
             guard (try? await requestApproval(request, fromAssistant: false)) == true else { return true }
+            working("Stopping \(name)…")
             do {
                 let stopped = try await MacApps.quit(bundleID: id, force: force)
                 let message = stopped ? "Stopped \(name)." : "\(name) wasn’t running."
@@ -1299,10 +1313,9 @@ enum ProbeResult: Equatable {
         }
         guard let spec, assistantState == .ready || assistantState == .starting else {
             let reason: String =
-                switch assistantState {
-                case .failed(let message): message
-                default: "Turn on a provider in Settings to use the assistant."
-                }
+                if !config.agents.contains(where: \.enabled) { "No provider is turned on." }
+                else if case .failed(let message) = assistantState { message }
+                else { "Turn on a provider in Settings to use the assistant." }
             return setAnswer(.failed(reason), card: card.id, agent: id)
         }
         let asked = ContinuousClock.now
