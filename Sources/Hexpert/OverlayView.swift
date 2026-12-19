@@ -34,6 +34,7 @@ extension OverlayPosition {
 }
 
 private let recording = Color(red: 1, green: 0.41, blue: 0.38)
+private let gold = Color(red: 1, green: 0.81, blue: 0.42)
 private let warningTint = Color(red: 1, green: 0.62, blue: 0.04)
 
 private struct Island: View {
@@ -43,6 +44,7 @@ private struct Island: View {
     let openSettings: () -> Void
     @State private var hovering = false
     @State private var leaving: Task<Void, Never>?
+    @State private var outsideClicks: Any?
     @State private var choosingPreset = false
     /// The newest card the user hid. A newer one shows again.
     @State private var hidden: UUID?
@@ -93,7 +95,7 @@ private struct Island: View {
                             .id(activity.id)
                             .frame(height: 26)
                             .background(IslandMouseArea(hover: haloHover) { _ in })
-                            StopButton.request(activity.id, coordinator: coordinator)
+                            .padding(.trailing, 11)
                         }
                     } else if !sections.isEmpty {
                         panel
@@ -120,6 +122,21 @@ private struct Island: View {
                 }
             }
             .onChange(of: sections) { tooltip.clear() }
+            .onAppear {
+                outsideClicks = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { _ in
+                    switch bodySection {
+                    case .issue:
+                        if coordinator.speechIssue != nil { coordinator.speechIssue = nil } else { coordinator.clearRecordingIssue() }
+                    case .reminder: coordinator.dismissReminder()
+                    case .answer: collapse()
+                    default: if showsTray { collapse() }
+                    }
+                }
+            }
+            .onDisappear {
+                outsideClicks.map(NSEvent.removeMonitor)
+                outsideClicks = nil
+            }
     }
 
     private func capsule(@ViewBuilder content: () -> some View) -> some View {
@@ -137,7 +154,7 @@ private struct Island: View {
                 switch section {
                 case .status:
                     StatusRow(coordinator: coordinator, card: bodySection == .answer ? shownCard : nil,
-                              tray: showsTray, close: collapse)
+                              tray: showsTray)
                 case .presets:
                     PresetList(coordinator: coordinator, openSettings: openSettings) { choosingPreset = false }
                 case .approval:
@@ -174,18 +191,12 @@ private struct Island: View {
                                 if NSPasteboard.general.setString(text, forType: .string) { coordinator.speechIssue = nil }
                             }
                         }
-                        IconButton(symbol: "xmark", size: 26, label: "Dismiss") {
-                            if coordinator.speechIssue != nil { coordinator.speechIssue = nil } else { coordinator.clearRecordingIssue() }
-                        }
                     }
-                    .padding(.leading, 16).padding(.trailing, 8).padding(.bottom, 12)
+                    .padding(.horizontal, 16).padding(.bottom, 12)
                     .padding(.top, sections.first == .issue ? 8 : 0)
                 case .answer:
                     if let card = shownCard {
-                        AnswerBody(coordinator: coordinator, card: card, page: { viewing = $0 }) {
-                            hidden = coordinator.cards.last?.id
-                            viewing = nil
-                        }
+                        AnswerBody(coordinator: coordinator, card: card, page: { viewing = $0 })
                     }
                 case .tray:
                     Tray(
@@ -208,7 +219,7 @@ private struct Island: View {
             pointer = point
             updateTooltip()
         })
-        .glass(RoundedRectangle(cornerRadius: 20, style: .continuous), approval: bodySection == .approval)
+        .glass(RoundedRectangle(cornerRadius: 20, style: .continuous), approval: [.approval, .question].contains(bodySection))
         .overlay(alignment: isTop ? .bottomLeading : .topLeading) {
             if let tip = tooltip.current {
                 TooltipPill(text: coordinator.config.display(tip.text), shortcut: tip.shortcut)
@@ -266,8 +277,8 @@ private struct Island: View {
 
     private var sections: [Section] {
         if bodySection == .reminder { return [.reminder] }
-        if let body = bodySection, [.approval, .question].contains(body), !meeting && !speaking { return [body] }
-        let needsHeader = meeting || showsTray || speaking || coordinator.assistantRequest != nil || coordinator.config.privateMode
+        if let body = bodySection, [.approval, .question].contains(body), !meeting { return [body] }
+        let needsHeader = meeting || showsTray || coordinator.assistantRequest != nil || coordinator.config.privateMode
         guard bodySection != nil || showsTray || meeting || coordinator.assistantRequest != nil else { return [] }
         let card: [Section] = (needsHeader ? [.status] : []) + [bodySection].compactMap { $0 }
         guard showsTray else { return card }
@@ -316,39 +327,6 @@ private struct Island: View {
 
 // MARK: - Status
 
-private struct StopButton: View {
-    static func request(_ id: UUID, coordinator: Coordinator) -> Self {
-        Self(label: "Stop Request", shortcut: "Esc Esc") { coordinator.stopAssistantRequest(id) }
-    }
-
-    let label: String
-    var shortcut: String? = nil
-    var size: CGFloat = 26
-    let action: () -> Void
-    @Environment(\.islandPointer) private var pointer
-    @State private var frame = CGRect.zero
-
-    var body: some View {
-        let hovering = pointer.map { frame.contains($0) } ?? false
-        let crimson = Color(red: 1, green: 0.27, blue: 0.23)
-        Button(action: action) {
-            Image(systemName: "stop.fill")
-                .font(.system(size: size * 0.38, weight: .bold))
-                .foregroundStyle(Color(red: 1, green: hovering ? 0.41 : 0.32, blue: hovering ? 0.38 : 0.28))
-                .frame(width: size, height: size)
-                .background(crimson.opacity(hovering ? 0.28 : 0.17), in: .circle)
-                .overlay {
-                    Circle().strokeBorder(crimson.opacity(hovering ? 0.42 : 0.28), lineWidth: 1)
-                }
-                .contentShape(.circle)
-        }
-        .buttonStyle(.pressable)
-        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("island")) } action: { frame = $0 }
-        .accessibilityLabel(label)
-        .islandTip(label, shortcut: shortcut)
-    }
-}
-
 private struct SpeechStatus: View {
     let coordinator: Coordinator
 
@@ -362,12 +340,8 @@ private struct SpeechStatus: View {
             .lineLimit(1)
             .fixedSize()
             .modifier(Shimmer())
-        if coordinator.assistantListening {
-            StopButton(label: "Stop Listening", shortcut: coordinator.config.talkKey.symbols.joined(),
-                       action: coordinator.stopContinuousAssistant)
-        } else {
-            StopButton(label: "Cancel Speech", action: coordinator.cancelSpeech)
-        }
+            .frame(height: 26)
+            .padding(.trailing, 11)
     }
 }
 
@@ -375,16 +349,12 @@ private struct StatusRow: View {
     let coordinator: Coordinator
     let card: Card?
     let tray: Bool
-    let close: () -> Void
 
     private var speaking: Bool { coordinator.speech != .idle || coordinator.assistantListening }
     private var meeting: Bool { coordinator.meeting != nil || coordinator.recordingPhase != .idle }
 
     var body: some View {
         HStack(spacing: 7) {
-            if meeting {
-                meetingStatus
-            }
             if coordinator.config.privateMode {
                 Image(systemName: "lock.fill")
                     .font(.system(size: 11))
@@ -400,11 +370,9 @@ private struct StatusRow: View {
                 provider
             }
             Spacer(minLength: 0)
-            if speaking {
-                SpeechStatus(coordinator: coordinator)
-            } else if coordinator.meeting != nil, coordinator.recordingPhase != .finishing {
+            if !speaking, coordinator.meeting != nil, coordinator.recordingPhase != .finishing {
                 Chip(title: "Suggest", help: "Suggest something to say", shortcut: coordinator.config.suggestKey.symbols.joined()) { coordinator.ask(.suggest) }
-            } else if tray && !meeting && card == nil {
+            } else if !speaking, tray && !meeting && card == nil {
                 Button { coordinator.toggleSpeech(.dictation) } label: {
                     Label("Dictate", systemImage: "keyboard")
                         .font(.system(size: 12, weight: .medium))
@@ -415,11 +383,6 @@ private struct StatusRow: View {
                 }
                 .buttonStyle(.pressable)
                 .islandTip("Dictate into active app", shortcut: coordinator.config.dictationKey.symbols.joined())
-            }
-            if let request = coordinator.assistantRequest {
-                StopButton.request(request.id, coordinator: coordinator)
-            } else if !meeting && (card != nil || tray) {
-                IconButton(symbol: "xmark", size: 26, label: "Collapse Island", action: close)
             }
         }
         .font(.system(size: 12.5))
@@ -454,30 +417,6 @@ private struct StatusRow: View {
         .frame(maxWidth: 120, alignment: .leading)
         .disabled(agents.isEmpty || coordinator.assistantRequest != nil)
     }
-
-    @ViewBuilder private var meetingStatus: some View {
-        if coordinator.recordingPhase == .starting || coordinator.recordingPhase == .finishing {
-            Text(coordinator.recordingPhase.action)
-                .modifier(Shimmer())
-        } else if let meeting = coordinator.meeting {
-            if coordinator.recordingPhase == .recording {
-                StopButton(label: "Stop Recording", shortcut: coordinator.config.recordKey.symbols.joined(),
-                           size: 24, action: coordinator.toggleRecording)
-            } else {
-                Image(systemName: "waveform").foregroundStyle(recording)
-            }
-            TimelineView(.periodic(from: .now, by: 1)) { context in
-                Text(elapsed(since: meeting.startedAt, at: context.date)).monospacedDigit()
-            }
-        }
-    }
-
-    private func elapsed(since start: Date, at now: Date) -> String {
-        let seconds = max(0, Int(now.timeIntervalSince(start)))
-        let (hours, minutes) = (seconds / 3600, seconds / 60 % 60)
-        return hours > 0
-            ? String(format: "%d:%02d:%02d", hours, minutes, seconds % 60) : String(format: "%02d:%02d", minutes, seconds % 60)
-    }
 }
 
 private struct Halo: View {
@@ -500,13 +439,19 @@ private struct Halo: View {
         case .listening(.dictation): "Insert Dictated Text"
         case .listening(.assistant): "Finish Speaking"
         case .transcribing: "Cancel Transcription"
-        case .idle: coordinator.assistantListening ? "Stop Listening" : "Talk to Hexpert"
+        case .idle:
+            coordinator.assistantListening ? "Stop Listening" : coordinator.assistantRequest != nil ? "Stop Request" : "Talk to Hexpert"
         }
     }
 
     private func tap() {
         switch coordinator.speech {
-        case .idle: coordinator.toggleSpeech(.assistant)
+        case .idle:
+            if !coordinator.assistantListening, let request = coordinator.assistantRequest {
+                coordinator.stopAssistantRequest(request.id)
+            } else {
+                coordinator.toggleSpeech(.assistant)
+            }
         case .listening(let action): coordinator.finishSpeech(action)
         case .transcribing: coordinator.cancelSpeech()
         }
@@ -519,6 +464,7 @@ private struct Halo: View {
         )
         .frame(width: 38, height: 38)
         .background { Color.clear.glass(Circle()) }
+        .background { VoiceGlow(listening: listening, meter: coordinator.audioMeter) }
         .scaleEffect(inside && !reduceMotion ? 1.04 : 1)
         .animation(.easeOut(duration: 0.14), value: inside)
         .animation(.smooth(duration: reduceMotion ? 0 : 0.22), value: listening)
@@ -556,7 +502,6 @@ private struct HaloWave: View, Animatable {
         TimelineView(.animation(minimumInterval: 1.0 / 30, paused: level == 0 && (shimmer == 0 || reduceMotion))) { context in
             let volume = level > 0 ? Double(meter().level) : 0
             let time = context.date.timeIntervalSinceReferenceDate
-            let pulse = reduceMotion ? 0 : volume * 1.6
             Canvas { graphics, size in
                 let heights = [4.0, 9, 15, 7.5, 12, 4.5]
                 let sweep = time.truncatingRemainder(dividingBy: 0.86) / 0.86 * 1.8 - 0.32
@@ -580,10 +525,6 @@ private struct HaloWave: View, Animatable {
                     }
                     graphics.fill(bar(phase), with: .color(color))
                 }
-            }
-            .overlay {
-                Circle().stroke(recording.opacity(level * (0.7 + volume * 0.25)), lineWidth: 1.4)
-                    .padding(-1.5 - pulse)
             }
         }
     }
@@ -627,7 +568,6 @@ private struct ReminderBody: View {
                 }
                 .allowsHitTesting(false)
                 Spacer(minLength: 0)
-                IconButton(symbol: "xmark", size: 26, label: "Dismiss Reminder", action: coordinator.dismissReminder)
             }
             .font(.system(size: 12.5, weight: .medium))
             .foregroundStyle(.white.opacity(0.65))
@@ -656,7 +596,6 @@ private struct AnswerBody: View {
     let coordinator: Coordinator
     let card: Card
     let page: (UUID) -> Void
-    let hide: () -> Void
     @State private var chosen: String?
 
     var body: some View {
@@ -682,42 +621,22 @@ private struct AnswerBody: View {
                 .fixedSize(horizontal: false, vertical: true)
             }
             HStack(spacing: 4) {
-                if let request {
-                    LiveStatusBadge(request: request, config: coordinator.config, responding: current != nil)
-                        .id(request.id)
-                } else if current == nil, waiting.isEmpty {
+                if request == nil, current == nil, waiting.isEmpty {
                     Text(card.answers.values.contains(where: \.isStopped) ? "Stopped before answering" : "Nothing to suggest")
                         .font(.system(size: 12.5))
                         .foregroundStyle(.white.opacity(0.6))
                         .padding(.leading, 8)
                         .frame(height: 26)
-                } else {
+                } else if request == nil {
                     ForEach(shown, id: \.self) { id in
                         ProviderChip(
                             agent: agents.first { $0.id == id }, id: id, latency: card.latency[id], stopped: card.answers[id]?.isStopped == true,
                             channels: card.channels[id] ?? [], selected: id == current
                         ) { chosen = id }
                     }
-                    if !waiting.isEmpty {
-                        HStack(spacing: 5) {
-                            ForEach(waiting) { agent in
-                                ProviderIcon(id: agent.id, size: 14)
-                                    .islandTip("\(agent.name) is still answering")
-                            }
-                            Text("Thinking…")
-                                .font(.system(size: 12.5, weight: .medium))
-                                .lineLimit(1)
-                                .modifier(Shimmer())
-                        }
-                        .padding(.horizontal, 8)
-                        .frame(height: 26)
-                    }
                 }
                 Spacer(minLength: 0)
                 pager
-                if coordinator.meeting != nil || coordinator.assistantRequest != nil {
-                    IconButton(symbol: "xmark", size: 22, label: "Hide Answer", action: hide)
-                }
             }
             .padding([.horizontal, .bottom], 8)
         }
@@ -751,9 +670,7 @@ private struct AnswerText: View {
     var body: some View {
         switch answer {
         case .streaming where privateMode:
-            Text("Preparing private reply…")
-                .font(.system(size: 12.5, weight: .medium))
-                .modifier(Shimmer())
+            EmptyView()
         case .stopped where privateMode:
             Text("Stopped").foregroundStyle(.secondary)
         case .done(let text) where privateMode:
@@ -1028,9 +945,6 @@ private struct ApprovalBody: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.vertical, 5)
                     .frame(maxWidth: .infinity, minHeight: 26, alignment: .leading)
-                if standalone, let request = coordinator.assistantRequest {
-                    StopButton.request(request.id, coordinator: coordinator)
-                }
             }
             .padding(.leading, 8)
             HStack(spacing: 8) {
@@ -1079,20 +993,18 @@ private struct QuestionBody: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.vertical, 5)
                     .frame(maxWidth: .infinity, minHeight: 26, alignment: .leading)
-                IconButton(symbol: "xmark", size: 26, label: "Dismiss Question", action: coordinator.dismissQuestion)
             }
-            .padding(.leading, 8)
-            if !question.choices.isEmpty {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 8) { choices }
-                    VStack(alignment: .trailing, spacing: 6) { choices }
-                }
+            .padding(.horizontal, 8)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) { choices }
+                VStack(alignment: .trailing, spacing: 6) { choices }
             }
         }
         .padding(8)
     }
 
-    private var choices: some View {
+    @ViewBuilder private var choices: some View {
+        IslandAction(title: "Skip", action: coordinator.dismissQuestion)
         ForEach(question.choices, id: \.self) { choice in
             IslandAction(title: choice) { coordinator.answerQuestion(choice) }
         }
@@ -1268,17 +1180,55 @@ private struct Glass<S: InsettableShape>: ViewModifier {
             }
             .overlay {
                 if approval {
-                    let gold = Color(red: 1, green: 0.81, blue: 0.42)
                     shape.strokeBorder(
-                        LinearGradient(colors: [gold.opacity(0.54), gold.opacity(0.28)], startPoint: .top, endPoint: .bottom),
-                        lineWidth: 0.75
+                        LinearGradient(colors: [gold.opacity(0.9), gold.opacity(0.55)], startPoint: .top, endPoint: .bottom),
+                        lineWidth: 1
                     )
                 } else {
                     shape.strokeBorder(.white.opacity(0.08))
                 }
             }
             .clipShape(shape)
+            .background { BreathingGlow(shape: shape, color: gold, radius: 14, active: approval) }
             .shadow(color: .black.opacity(0.4), radius: 18, y: 12)
+    }
+}
+
+private struct VoiceGlow: View {
+    let listening: Bool
+    let meter: () -> AudioMeter
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !listening || reduceMotion)) { _ in
+            let voice = listening && !reduceMotion ? Double(meter().level) : 0
+            Circle().fill(recording)
+                .blur(radius: 7 + voice * 6)
+                .scaleEffect(1 + voice * 0.18)
+                .opacity(listening ? 0.32 + voice * 0.5 : 0)
+        }
+        .animation(.easeOut(duration: 0.3), value: listening)
+    }
+}
+
+private struct BreathingGlow<S: Shape>: View {
+    let shape: S
+    let color: Color
+    let radius: CGFloat
+    let active: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        ZStack {
+            if active {
+                shape.fill(color).blur(radius: radius)
+                    .phaseAnimator(reduceMotion ? [0.5] : [0.3, 0.62]) { glow, level in glow.opacity(level) } animation: { _ in
+                        .easeInOut(duration: 1.6)
+                    }
+                    .transition(.opacity)
+            }
+        }
+        .animation(.easeOut(duration: 0.3), value: active)
     }
 }
 

@@ -55,13 +55,13 @@ To use **⌃⌘** for dictation, click the shortcut next to **Dictate Text**, ho
 
 ## Ask Hexpert
 
-Hold **⌃⌥D**, speak and release. The compact island shows the provider or local icon, the current action and a red Stop button. Hover over the action to see your request. The island expands automatically for approvals, replies and errors.
+Hold **⌃⌥D**, speak and release. The compact island shows the provider or local icon and the current action. Hover over the action to see your request. The island expands automatically for approvals, replies and errors.
 
-Click the round waveform to start continuous listening and click again to stop. Hover over it to choose a provider or type in **Ask Hexpert**. Drag the waveform to a corner or the center of the top or bottom edge. The island opens below the waveform at the top of the screen and above it at the bottom.
+Click the round waveform to start continuous listening and click again to stop. While listening, you can keep talking as Hexpert works: a request Hexpert can do itself runs right away, or waits until the assistant stops using the screen, and when the assistant asks you something, your next reply answers it. Click anywhere outside the island to put an answer away. Hover over it to choose a provider or type in **Ask Hexpert**. Drag the waveform to a corner or the center of the top or bottom edge. The island opens below the waveform at the top of the screen and above it at the bottom.
 
 **To correct a request**, hold **⌃⌥D** again and say “Use the version from Tuesday instead.” Hexpert pauses pending actions when you start speaking and sends your words when you finish. If the provider supports live corrections, the same reply continues. Otherwise Hexpert stops that reply and sends a new prompt. After a disconnect, it retries only a correction it knows never reached the provider, quoting the interrupted request for context.
 
-**To stop a request**, click the red button beside the action or at the top right of the expanded card, choose **Stop Request** in the menu bar or press **Esc** twice quickly. Taking over the pointer during an interaction also stops the request. Your partial reply stays visible. Stop declines pending approvals. It can't undo completed actions.
+**To stop a request**, click the round waveform, choose **Stop Request** in the menu bar or press **Esc** twice quickly. Taking over the pointer during an interaction also stops the request. Your partial reply stays visible. Stop declines pending approvals. It can't undo completed actions.
 
 - **Decline** refuses a single action. Unanswered approvals expire after two minutes.
 - **×** on an answer hides it while work continues.
@@ -77,7 +77,7 @@ New private History entries omit the request text, prompt and session primer, an
 
 ### Dictate text
 
-Hold **⌃⌥V** anywhere and speak. Allow microphone access when macOS asks. If you released the shortcut during the permission prompt, hold it again. You can also hold the round waveform to dictate and release to finish. If you start with **Dictate** in the hover tray or **Dictate Text** in the menu bar, click the waveform to finish. Click the red stop button beside **Dictating** to cancel.
+Hold **⌃⌥V** anywhere and speak. Allow microphone access when macOS asks. If you released the shortcut during the permission prompt, hold it again. You can also hold the round waveform to dictate and release to finish. If you start with **Dictate** in the hover tray or **Dictate Text** in the menu bar, click the waveform to finish. Press **Esc** twice to cancel.
 
 With Accessibility access in **Settings → Speech**, Hexpert pastes your words at the cursor in the active app (restoring your clipboard afterward for text inputs). Otherwise, or in password fields and non-editable views, it copies the transcript to the clipboard. Hexpert never pastes into password fields or presses Send.
 
@@ -145,7 +145,7 @@ Hexpert can record your microphone and system audio on separate tracks and trans
 
 Get everyone’s permission before recording. Press **⌃⌥R**, choose **Start Recording** from the menu bar or **Settings → Meetings**, or click **Record & Join** when an upcoming call reminder appears. You can also ask the assistant to start or stop a recording and confirm in the island. macOS may request Microphone and Screen & System Audio Recording access. The system track can include other apps playing sound.
 
-For calendar reminders, turn on **Remind me 1 minute before video calls** in **Settings → Meetings**. macOS requires Full Calendar Access to read events. Hexpert checks nearby events locally and never edits them. It looks for Google Meet, Zoom, Microsoft Teams, Webex, Slack Huddle and FaceTime links. **Join** opens the call. **Record & Join** also starts recording. Dismiss the reminder with × or let it expire. A calendar event alone never starts recording.
+For calendar reminders, turn on **Remind me 1 minute before video calls** in **Settings → Meetings**. macOS requires Full Calendar Access to read events. Hexpert checks nearby events locally and never edits them. It looks for Google Meet, Zoom, Microsoft Teams, Webex, Slack Huddle and FaceTime links. **Join** opens the call. **Record & Join** also starts recording. Click outside the island to dismiss the reminder, or let it expire. A calendar event alone never starts recording.
 
 ### During the call
 

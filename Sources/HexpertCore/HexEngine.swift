@@ -139,7 +139,14 @@ public actor HexEngine {
             var request = request("/transcriptions?model=\(model)&language=\(language)", method: "POST")
             request.timeoutInterval = timeout
             request.setValue("audio/wav", forHTTPHeaderField: "Content-Type")
-            let (data, response) = try await session.upload(for: request, from: wav)
+            let data: Data, response: URLResponse
+            do {
+                (data, response) = try await session.upload(for: request, from: wav)
+            } catch let error as URLError where error.code == .networkConnectionLost && attempt < 2 {
+                // URLSession can reuse a keep-alive connection the engine just closed. Transcribing again is harmless.
+                attempt += 1
+                continue
+            }
             do {
                 try await Self.check(response, body: { data })
                 return try Self.transcript(from: data)

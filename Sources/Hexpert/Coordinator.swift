@@ -195,6 +195,8 @@ enum ProbeResult: Equatable {
     @ObservationIgnored private let questionSound = NSSound(named: "question")
     private(set) var pendingQuestion: UserQuestion?
     @ObservationIgnored private var localSince: [(at: ContinuousClock.Instant, text: String)] = []
+    /// Requests Hexpert can do itself, held while the agent drives the screen so the two don't fight over it.
+    @ObservationIgnored private var afterAgentTurn: [(text: String, voice: HistoryEvent.Attempt.Speech?)] = []
     @ObservationIgnored private var speechTask: Task<Void, Never>?
     @ObservationIgnored private var assistantListeningTask: Task<Void, Never>?
     @ObservationIgnored private var lastAssistantReplyAt: ContinuousClock.Instant?
@@ -868,13 +870,15 @@ enum ProbeResult: Equatable {
         if voice != nil { utterance = nil }
         cancelLocalTurn()
         let id = localID
-        if retrying == nil, !continuousMode, let question = pendingQuestion {
+        let routesLocally = retrying == nil && config.localRouting && decider != nil
+        if retrying == nil, !(continuousMode && routesLocally), let question = pendingQuestion {
             prepared?.cancel()
             pendingQuestion = nil
             dispatchToAssistant(text, focused: focused, voice: voice, answering: question.question)
             return
         }
-        if retrying == nil, config.localRouting, let decider {
+        let question = continuousMode ? pendingQuestion : nil
+        if routesLocally, let decider {
             let started = ContinuousClock.now
             let apps = MacApps.list(reusing: preparedApps)
             let focusedApp = NSWorkspace.shared.frontmostApplication?.localizedName
@@ -898,8 +902,18 @@ enum ProbeResult: Equatable {
                     allowLocalBatch: config.computerUse.autonomy == .autonomous,
                     recordingActive: recordingActive, meetingsEnabled: meetingsEnabled,
                     continuousMode: continuousMode, assistantBusy: busy, recentAssistantReply: recentReply,
-                    macIntegrations: config.macIntegrations)
+                    awaitingAnswer: question != nil, macIntegrations: config.macIntegrations)
                 guard !Task.isCancelled else { return }
+                if let question, pendingQuestion == question {
+                    switch outcome.decision {
+                    case .ignore: return
+                    case .stopAction: dismissQuestion()
+                    default:
+                        pendingQuestion = nil
+                        dispatchToAssistant(text, focused: focused, voice: voice, answering: question.question)
+                    }
+                    return
+                }
                 let handled = await handleLocalDecision(
                     outcome, text: text, focused: focused, voice: voice, started: started, decider: decider, prepared: prepared)
                 if !handled, !Task.isCancelled {
@@ -921,6 +935,11 @@ enum ProbeResult: Equatable {
         }
         prepared?.cancel()
         dispatchToAssistant(text, focused: focused, voice: voice, retrying: retrying)
+    }
+
+    private func assistantDrivesScreen(_ request: AssistantConversation.Request) -> Bool {
+        request.activeChannel == .computerUse
+            || cards.last { $0.id == request.id }?.channels.values.contains { $0.contains(.computerUse) } == true
     }
 
     private static func stuckMessage(_ step: LocalStep?, app: String) -> String {
@@ -964,9 +983,21 @@ enum ProbeResult: Equatable {
             if !Task.isCancelled, localID == turnID { control.watchPointer(active) }
         }
 
-        func cancelActiveIfAny() {
+        func stopAgent() {
             if let active = assistantRequest { stopAssistantRequest(active.id) }
             control.clear()
+        }
+
+        /// A local action runs beside the agent's task unless it drops that task, or both would drive the screen,
+        /// in which case it waits for the agent's turn to end.
+        func makeRoom(usesScreen: Bool = true) -> Bool {
+            guard let active = assistantRequest, !outcome.interrupts else {
+                stopAgent()
+                return true
+            }
+            guard usesScreen, assistantDrivesScreen(active) else { return true }
+            afterAgentTurn.append((text, voice))
+            return false
         }
 
         /// Asks for a missing permission, or hands the request to the assistant instead of showing a local error.
@@ -988,16 +1019,16 @@ enum ProbeResult: Equatable {
         case .ignore:
             return true
         case .stopAction:
-            cancelActiveIfAny()
+            stopAgent()
             return true
         case .integration(let action):
-            cancelActiveIfAny()
+            guard makeRoom(usesScreen: false) else { return false }
             runIntegration(action, text: text, source: outcome.source, voice: voice, started: started)
             return true
         case .desktopBatch(let plan):
             guard config.localRouting, config.computerUse.autonomy == .autonomous,
                 config.computerUse.hasAccess, config.computerUse.allowInteraction else { return false }
-            cancelActiveIfAny()
+            guard makeRoom() else { return true }
             localActionID = turnID
             let settings = config.computerUse
             do {
@@ -1037,7 +1068,7 @@ enum ProbeResult: Equatable {
             }).first, !config.computerUse.allows(firstApp) {
                 return false
             }
-            cancelActiveIfAny()
+            guard makeRoom() else { return true }
             localActionID = localID
             let settings = config.computerUse
             let hideFromSharing = config.hideFromSharing
@@ -1096,7 +1127,7 @@ enum ProbeResult: Equatable {
                 return recover(from: error, completed: "some of these steps before it stopped")
             }
         case .openApp(let id, let name):
-            cancelActiveIfAny()
+            guard makeRoom() else { return true }
             do {
                 try await MacApps.open(bundleID: id)
                 showLocal(.done("Opened \(name)."), reply: "Opened \(name).")
@@ -1106,7 +1137,7 @@ enum ProbeResult: Equatable {
             return true
         case .openInApp(_, _, let target), .clickControl(let target):
             guard config.computerUse.hasAccess, config.computerUse.allowInteraction else { return false }
-            cancelActiveIfAny()
+            guard makeRoom() else { return true }
             localActionID = localID
             do {
                 let window: ComputerWindow?
@@ -1145,7 +1176,7 @@ enum ProbeResult: Equatable {
             }
         case .scrollWindow(let appID, let appName, let direction):
             guard config.computerUse.enabled, config.computerUse.allowInteraction else { return false }
-            cancelActiveIfAny()
+            guard makeRoom() else { return true }
             localActionID = localID
             do {
                 let window: ComputerWindow?
@@ -1179,7 +1210,7 @@ enum ProbeResult: Equatable {
             }
         case .typeInApp(let appID, let appName, let target, let literalText, let submit):
             guard config.computerUse.enabled, config.computerUse.allowInteraction else { return false }
-            cancelActiveIfAny()
+            guard makeRoom() else { return true }
             localActionID = localID
             do {
                 let window: ComputerWindow?
@@ -1214,7 +1245,7 @@ enum ProbeResult: Equatable {
                 return false
             }
         case .quitApp(let id, let name, let force):
-            cancelActiveIfAny()
+            guard makeRoom(usesScreen: false) else { return false }
             let request = ApprovalRequest(
                 summary: "Stop \(name) from running?", verb: "Stop", requestID: UUID().uuidString)
             guard (try? await requestApproval(request, fromAssistant: false)) == true else { return true }
@@ -1499,6 +1530,7 @@ enum ProbeResult: Equatable {
 
     func interrupt() {
         pendingQuestion = nil
+        afterAgentTurn = []
         for approval in approvals where approval.deferred { answer(approval.id, approved: false) }
         cancelLocalTurn()
         stopContinuousAssistant()
@@ -1516,6 +1548,15 @@ enum ProbeResult: Equatable {
         lastAssistantReplyAt = .now
         suspendAssistantTools()
         conversation.finish(id, at: .now)
+        guard !afterAgentTurn.isEmpty else { return }
+        let queued = afterAgentTurn
+        afterAgentTurn = []
+        Task {
+            for request in queued {
+                askAssistant(request.text, focused: focusedWindow(), voice: request.voice)
+                await localTurn?.value
+            }
+        }
     }
 
     private func suspendAssistantTools() {

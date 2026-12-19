@@ -67,8 +67,11 @@ fn handle_line(line: &str, engine: &mut SystemOneEngine) -> Value {
                 Ok(r) => r,
                 Err(err) => return error_reply(id, -32602, &err),
             };
-            let decision = run_decide(&decide_req, engine);
-            ok_reply(id, decision.to_json())
+            let mut reply = run_decide(&decide_req, engine).to_json();
+            if let Value::Object(map) = &mut reply {
+                map.insert("interrupts".into(), Value::Bool(rules::interrupts(&decide_req)));
+            }
+            ok_reply(id, reply)
         }
         "pick_control" => {
             let Some(params) = params else {
@@ -674,6 +677,18 @@ mod tests {
             decide.get("result").and_then(|r| r.get("appName")).and_then(Value::as_str),
             Some("OpenCode")
         );
+
+        let interrupts = |text: &str| {
+            let line = obj([("id", Value::Number(3.0)), ("method", Value::String("decide".into())), ("params", obj([
+                ("text", Value::String(text.into())), ("assistantBusy", Value::Bool(true)), ("continuousMode", Value::Bool(true)),
+                ("apps", Value::Array(sample_apps().iter().map(|a| obj([("id", Value::String(a.id.clone())), ("name", Value::String(a.name.clone()))])).collect())),
+            ]))]);
+            handle_line(&line.encode(), &mut SystemOneEngine::new()).get("result").and_then(|r| r.get("interrupts")).and_then(Value::as_bool)
+        };
+        assert_eq!(interrupts("Wait, never mind, open Slack"), Some(true));
+        assert_eq!(interrupts("Stop"), Some(true));
+        assert_eq!(interrupts("Open Slack"), Some(false));
+        assert_eq!(interrupts("Stop OpenCode"), Some(false));
     }
 
     #[test]
@@ -894,6 +909,7 @@ mod tests {
             continuous_mode: true,
             assistant_busy: busy,
             recent_assistant_reply: recent,
+            awaiting_answer: false,
         };
 
         // 1. Mid-action stop interrupts Codex/Computer Use without ending listening.
@@ -1007,6 +1023,17 @@ mod tests {
         assert_eq!(rules::decide(&cont("yes go ahead", false, true)), None);
         // Same filler with no recent reply is ignored.
         assert_eq!(rules::decide(&cont("yeah", false, false)), Some(Action::Ignore));
+
+        // 6. While the assistant's question is on screen, a reply answers it, side speech waits and "never mind" drops it.
+        let answering = |text: &str| DecideRequest { awaiting_answer: true, ..cont(text, false, false) };
+        for reply in ["Green", "The cheaper one", "Yeah", "A segunda opção", "La más barata"] {
+            assert_eq!(rules::decide(&cont(reply, false, false)), Some(Action::Ignore), "chatter without a question: {reply}");
+            assert_eq!(rules::decide(&answering(reply)), Some(Action::Delegate), "answer: {reply}");
+        }
+        for chatter in ["Hey babe, what's for dinner tonight?", "Um", "The blue one and"] {
+            assert_eq!(rules::decide(&answering(chatter)), Some(Action::Ignore), "side speech: {chatter}");
+        }
+        assert_eq!(rules::decide(&answering("never mind")), Some(Action::StopAction));
     }
 
     #[test]

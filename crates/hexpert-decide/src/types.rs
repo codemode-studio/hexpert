@@ -32,6 +32,7 @@ pub struct DecideRequest {
     pub continuous_mode: bool,
     pub assistant_busy: bool,
     pub recent_assistant_reply: bool,
+    pub awaiting_answer: bool,
 }
 
 impl DecideRequest {
@@ -75,6 +76,7 @@ impl DecideRequest {
             .get("recentAssistantReply")
             .and_then(Value::as_bool)
             .unwrap_or(false);
+        let awaiting_answer = v.get("awaitingAnswer").and_then(Value::as_bool).unwrap_or(false);
         Ok(Self {
             text,
             mac_integrations: v.get("macIntegrations").and_then(Value::as_array).unwrap_or_default()
@@ -89,6 +91,7 @@ impl DecideRequest {
             continuous_mode,
             assistant_busy,
             recent_assistant_reply,
+            awaiting_answer,
         })
     }
 }

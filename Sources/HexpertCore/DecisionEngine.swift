@@ -154,14 +154,17 @@ public struct DecisionResult: Sendable, Equatable {
     public let source: String
     public let confidence: Double
     public let latencyMs: Double
+    /// The request drops the running task ("wait, never mind, open Safari") instead of adding to it.
+    public let interrupts: Bool
 
     public static let delegateFallback = DecisionResult(decision: .delegate, source: "fallback", confidence: 0, latencyMs: 0)
 
-    public init(decision: LocalDecision, source: String, confidence: Double, latencyMs: Double) {
+    public init(decision: LocalDecision, source: String, confidence: Double, latencyMs: Double, interrupts: Bool = false) {
         self.decision = decision
         self.source = source
         self.confidence = confidence
         self.latencyMs = latencyMs
+        self.interrupts = interrupts
     }
 
     static func parse(_ result: JSONValue) -> DecisionResult {
@@ -218,7 +221,9 @@ public struct DecisionResult: Sendable, Equatable {
             case "ignore": .ignore
             default: .delegate
             }
-        return DecisionResult(decision: decision, source: source, confidence: confidence, latencyMs: latencyMs)
+        return DecisionResult(
+            decision: decision, source: source, confidence: confidence, latencyMs: latencyMs,
+            interrupts: result["interrupts"] == .bool(true))
     }
 }
 
@@ -267,6 +272,7 @@ public actor DecisionEngine {
         continuousMode: Bool = false,
         assistantBusy: Bool = false,
         recentAssistantReply: Bool = false,
+        awaitingAnswer: Bool = false,
         macIntegrations: [MacIntegration: Bool] = [:],
         timeout: Duration = .milliseconds(1500)
     ) async -> DecisionResult {
@@ -283,6 +289,7 @@ public actor DecisionEngine {
                 "continuousMode": .bool(continuousMode),
                 "assistantBusy": .bool(assistantBusy),
                 "recentAssistantReply": .bool(recentAssistantReply),
+                "awaitingAnswer": .bool(awaitingAnswer),
                 "macIntegrations": .array(MacIntegration.allCases.filter { macIntegrations[$0] == true }.map { .string($0.rawValue) }),
             ], timeout: timeout)
             return DecisionResult.parse(result)

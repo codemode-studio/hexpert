@@ -14,6 +14,16 @@ pub fn decide(req: &DecideRequest) -> Option<Action> {
         return Some(Action::Ignore);
     }
 
+    if req.awaiting_answer {
+        return Some(if is_stop_action_command(&norm) {
+            Action::StopAction
+        } else if req.continuous_mode && is_side_speech(&norm, req) {
+            Action::Ignore
+        } else {
+            Action::Delegate
+        });
+    }
+
     // Mid-action stop/cancel commands ("stop", "stop doing that", "hold on", "never mind")
     // stop the active task immediately without stopping continuous listening.
     if is_stop_action_command(&norm) {
@@ -489,6 +499,13 @@ fn strip_leading_filler(mut s: &str) -> &str {
     s
 }
 
+/// Whether the request explicitly drops the running task ("wait, never mind, open Safari") rather than adding one.
+pub fn interrupts(req: &DecideRequest) -> bool {
+    let norm = normalize(req.text.trim());
+    is_stop_action_command(&norm)
+        || (strip_interrupt_prefix(&norm).is_some() && decide_command(req, req.text.trim(), &norm).is_none())
+}
+
 fn strip_interrupt_prefix(norm: &str) -> Option<&str> {
     let s = norm
         .strip_prefix("oh ")
@@ -574,6 +591,29 @@ fn should_ignore_in_continuous_mode(norm: &str, req: &DecideRequest) -> bool {
         return true;
     }
 
+    if is_side_speech(norm, req) {
+        return true;
+    }
+
+    // 4. Short follow-ups right after an assistant reply ("yes", "make it shorter", "send it").
+    if req.recent_assistant_reply && words.len() <= 8 {
+        const FOLLOWUPS: &[&str] = &[
+            "yes", "yeah", "no", "nope", "do it", "go ahead", "send it", "try again", "shorter",
+            "longer", "sim", "nao", "pode", "manda", "faz isso", "mais curto",
+        ];
+        if FOLLOWUPS.iter().any(|p| has_phrase(norm, p)) {
+            return false;
+        }
+    }
+
+    // 5. Require at least one clear assistant/computer/question intent signal in continuous mode;
+    // otherwise treat casual side-speech as ambient conversation and ignore it silently.
+    !has_assistant_intent(norm, &words, &req.apps)
+}
+
+/// Talking to someone else ("babe, what's for dinner") or trailing off mid-sentence.
+fn is_side_speech(norm: &str, req: &DecideRequest) -> bool {
+    let words: Vec<&str> = norm.split_whitespace().collect();
     // 2. Clear bystander / talking-to-someone-else phrases (unless wake-addressed or containing an
     // explicit desktop/messaging command like "Open Messages and text Amor" or "Text my wife...").
     const BYSTANDER: &[&str] = &[
@@ -591,26 +631,10 @@ fn should_ignore_in_continuous_mode(norm: &str, req: &DecideRequest) -> bool {
     }
 
     // 3. Broken / abandoned trailing fragments (like "um yeah i'll be the record and").
-    if let Some(&last) = words.last() {
-        if matches!(last, "and" | "or" | "the" | "a" | "an" | "to" | "of" | "um" | "uh" | "but" | "so" | "because") {
-            return true;
-        }
-    }
-
-    // 4. Short follow-ups right after an assistant reply ("yes", "make it shorter", "send it").
-    if req.recent_assistant_reply && words.len() <= 8 {
-        const FOLLOWUPS: &[&str] = &[
-            "yes", "yeah", "no", "nope", "do it", "go ahead", "send it", "try again", "shorter",
-            "longer", "sim", "nao", "pode", "manda", "faz isso", "mais curto",
-        ];
-        if FOLLOWUPS.iter().any(|p| has_phrase(norm, p)) {
-            return false;
-        }
-    }
-
-    // 5. Require at least one clear assistant/computer/question intent signal in continuous mode;
-    // otherwise treat casual side-speech as ambient conversation and ignore it silently.
-    !has_assistant_intent(norm, &words, &req.apps)
+    matches!(
+        words.last(),
+        Some(&("and" | "or" | "the" | "a" | "an" | "to" | "of" | "um" | "uh" | "but" | "so" | "because"))
+    )
 }
 
 fn has_explicit_computer_action(norm: &str, words: &[&str], apps: &[AppInfo]) -> bool {
