@@ -15,13 +15,11 @@ pub fn decide(req: &DecideRequest) -> Option<Action> {
     }
 
     if req.awaiting_answer {
-        return Some(if is_stop_action_command(&norm) {
-            Action::StopAction
-        } else if req.continuous_mode && is_side_speech(&norm, req) {
-            Action::Ignore
+        return if is_stop_action_command(&norm) {
+            Some(Action::StopAction)
         } else {
-            Action::Delegate
-        });
+            trails_off(&norm).then_some(Action::Ignore)
+        };
     }
 
     // Mid-action stop/cancel commands ("stop", "stop doing that", "hold on", "never mind")
@@ -76,14 +74,14 @@ pub fn decide(req: &DecideRequest) -> Option<Action> {
             if let Some(action) = decide_command(&sub, remainder, remainder) {
                 return Some(action);
             }
-            if req.continuous_mode && should_ignore_in_continuous_mode(remainder, req) {
+            if req.continuous_mode && trails_off(remainder) {
                 return Some(if req.assistant_busy { Action::StopAction } else { Action::Ignore });
             }
             return None;
         }
     }
 
-    if req.continuous_mode && should_ignore_in_continuous_mode(&norm, req) {
+    if req.continuous_mode && trails_off(&norm) {
         return Some(Action::Ignore);
     }
 
@@ -565,139 +563,18 @@ fn strip_interrupt_prefix(norm: &str) -> Option<&str> {
     None
 }
 
-/// Filters out bystander chatter, filler, side conversations ("talking to my wife"), and broken
-/// fragments when the assistant is continuously listening so Hexpert doesn't wake Codex/Claude on noise.
-fn should_ignore_in_continuous_mode(norm: &str, req: &DecideRequest) -> bool {
-    // Explicit wake word ("hey hexpert ...") always reaches the assistant.
-    if has_phrase(norm, "hexpert") || has_phrase(norm, "expert") {
-        return false;
-    }
-
-    let words: Vec<&str> = norm.split_whitespace().collect();
-    if words.is_empty() {
-        return true;
-    }
-
-    // 1. Pure filler / backchannels / hesitations.
-    const PURE_FILLER: &[&str] = &[
-        "um", "uh", "hmm", "hm", "mm", "mhm", "ah", "oh", "eh", "yeah", "yep", "yup", "ok", "okay",
-        "alright", "all right", "right", "sure", "cool", "nice", "wow", "haha", "lol", "thanks",
-        "thank you", "one second", "one sec", "a second", "just a second", "let me see", "lets see",
-        "let s see", "i see", "got it", "makes sense", "hold on", "hang on", "wait a second",
-        "be right back", "excuse me", "sorry", "never mind", "nevermind", "beleza", "valeu",
-        "obrigado", "obrigada", "calma", "pera", "pera ai", "um segundo", "entendi",
-    ];
-    if PURE_FILLER.contains(&norm) {
-        return true;
-    }
-
-    if is_side_speech(norm, req) {
-        return true;
-    }
-
-    // 4. Short follow-ups right after an assistant reply ("yes", "make it shorter", "send it").
-    if req.recent_assistant_reply && words.len() <= 8 {
-        const FOLLOWUPS: &[&str] = &[
-            "yes", "yeah", "no", "nope", "do it", "go ahead", "send it", "try again", "shorter",
-            "longer", "sim", "nao", "pode", "manda", "faz isso", "mais curto",
-        ];
-        if FOLLOWUPS.iter().any(|p| has_phrase(norm, p)) {
-            return false;
-        }
-    }
-
-    // 5. Require at least one clear assistant/computer/question intent signal in continuous mode;
-    // otherwise treat casual side-speech as ambient conversation and ignore it silently.
-    !has_assistant_intent(norm, &words, &req.apps)
+pub fn names_hexpert(text: &str) -> bool {
+    let norm = normalize(text);
+    has_phrase(&norm, "hexpert") || has_phrase(&norm, "expert")
 }
 
-/// Talking to someone else ("babe, what's for dinner") or trailing off mid-sentence.
-fn is_side_speech(norm: &str, req: &DecideRequest) -> bool {
-    let words: Vec<&str> = norm.split_whitespace().collect();
-    // 2. Clear bystander / talking-to-someone-else phrases (unless wake-addressed or containing an
-    // explicit desktop/messaging command like "Open Messages and text Amor" or "Text my wife...").
-    const BYSTANDER: &[&str] = &[
-        "babe", "baby", "honey", "sweetie", "sweetheart", "my wife", "my husband", "mom", "dad",
-        "guys", "everyone", "bro", "dude", "whats for dinner", "what s for dinner", "for dinner",
-        "for lunch", "for breakfast", "grab the keys", "be right there", "almost done",
-        "give me a minute", "how was your day", "did you see the game", "what are we eating",
-        "talking to my", "talk to her", "talk to him", "tell him", "tell her", "no way",
-        "getting cold", "gonna rain", "amor", "vida", "o que tem pra jantar", "ja estou indo",
-    ];
-    if BYSTANDER.iter().any(|p| has_phrase(norm, p))
-        && !has_explicit_computer_action(norm, &words, &req.apps)
-    {
-        return true;
-    }
-
-    // 3. Broken / abandoned trailing fragments (like "um yeah i'll be the record and").
+/// A sentence abandoned mid-way ("um yeah i'll be the record and"). Whether finished speech is meant for
+/// Hexpert is d1's call.
+fn trails_off(norm: &str) -> bool {
     matches!(
-        words.last(),
-        Some(&("and" | "or" | "the" | "a" | "an" | "to" | "of" | "um" | "uh" | "but" | "so" | "because"))
+        norm.split_whitespace().last(),
+        Some("and" | "or" | "the" | "a" | "an" | "to" | "of" | "um" | "uh" | "but" | "so" | "because")
     )
-}
-
-fn has_explicit_computer_action(norm: &str, words: &[&str], apps: &[AppInfo]) -> bool {
-    const ACTIONS: &[&str] = &[
-        "open ", "launch ", "switch to ", "go to ", "close ", "quit ",
-        "text ", "message ", "email ", "draft", "compose", "reply", "send ",
-        "remind me", "schedule ", "write ", "type ", "search for", "look up",
-        "create a ", "new document", "manda ", "envia ", "abre ", "agenda ",
-        "lembra ", "escreve ", "digita ",
-    ];
-    if ACTIONS.iter().any(|p| has_phrase(norm, p.trim_end())) {
-        return true;
-    }
-    if words.len() >= 2 {
-        let compact = norm.replace(' ', "");
-        for app in apps {
-            let name_norm = normalize(&app.name);
-            let base = normalize(app.name.split('(').next().unwrap_or(&app.name));
-            if base.len() >= 4 && (has_phrase(norm, &base) || compact.contains(&base.replace(' ', ""))) {
-                return true;
-            }
-            if name_norm.len() >= 4 && has_phrase(norm, &name_norm) {
-                return true;
-            }
-        }
-    }
-    false
-}
-
-fn has_assistant_intent(norm: &str, words: &[&str], apps: &[AppInfo]) -> bool {
-    // Explicit polite/directive framing toward an assistant.
-    const DIRECTIVE_PHRASES: &[&str] = &[
-        "can you", "could you", "would you", "please", "help me", "tell me", "show me", "give me",
-        "remind me", "let me know", "check my", "open my", "find my", "read my", "search for",
-        "look up", "what is", "what s", "whats", "what time", "when is", "when s", "where is",
-        "who is", "how do i", "how to", "why did", "why is", "explain", "summarize", "summarise",
-        "translate", "rewrite", "draft", "reply", "respond", "compose", "create", "schedule",
-        "book", "set a", "add a", "fix", "debug", "refactor", "implement", "work on", "write",
-        "type", "send", "text", "message", "email", "click", "press", "hit", "scroll", "select", "open", "close", "quit",
-        "launch", "switch to", "go to", "record", "recap", "pode", "voce pode", "por favor",
-        "me ajuda", "me diz", "me mostra", "resume", "explica", "traduz", "escreve", "digita",
-        "manda", "envia", "abre", "fecha", "procura", "busca", "cria", "agenda", "lembra",
-    ];
-    if DIRECTIVE_PHRASES.iter().any(|p| has_phrase(norm, p)) {
-        return true;
-    }
-
-    // Mentions a known app on this Mac together with at least 2 words.
-    if words.len() >= 2 {
-        let compact = norm.replace(' ', "");
-        for app in apps {
-            let name_norm = normalize(&app.name);
-            let base = normalize(app.name.split('(').next().unwrap_or(&app.name));
-            if base.len() >= 4 && (has_phrase(norm, &base) || compact.contains(&base.replace(' ', ""))) {
-                return true;
-            }
-            if name_norm.len() >= 4 && has_phrase(norm, &name_norm) {
-                return true;
-            }
-        }
-    }
-
-    false
 }
 
 pub(crate) fn strip_leading_polite(mut s: &str) -> &str {

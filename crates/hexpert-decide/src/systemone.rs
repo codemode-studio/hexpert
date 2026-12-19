@@ -166,6 +166,11 @@ impl SystemOneEngine {
         })
     }
 
+    pub fn route(&mut self, req: &DecideRequest) -> Option<(Action, f64)> {
+        self.is_ready();
+        route_with(self.server.as_ref()?, req)
+    }
+
     /// Evaluates ambiguous or semantically phrased control targets via `/v1/systemone`.
     pub fn pick_control(&mut self, req: &PickControlRequest) -> Option<(i64, String, f64)> {
         if !self.is_ready() || req.controls.is_empty() {
@@ -307,8 +312,10 @@ pub fn build_payload(req: &DecideRequest, selected: &[usize]) -> Value {
         Some(name) => format!("\nFocused app: {name}"),
         None => String::new(),
     };
+    let replied = if req.recent_assistant_reply { "\nThe assistant just replied to the speaker." } else { "" };
+    let asked = if req.awaiting_answer { "\nThe assistant just asked the speaker a question." } else { "" };
     let state = format!(
-        "Voice transcript: {}{focused_line}\nMeetings enabled: {}\nRecording active: {}",
+        "Voice transcript: {}{focused_line}\nMeetings enabled: {}\nRecording active: {}{replied}{asked}",
         req.text,
         if req.meetings_enabled { "yes" } else { "no" },
         if req.recording_active { "yes" } else { "no" }
@@ -320,40 +327,46 @@ pub fn build_payload(req: &DecideRequest, selected: &[usize]) -> Value {
         "Choose the single route that matches the speaker's final intent. Use delegate whenever unsure or when the request asks to do something inside an app."
     };
 
-    obj([
-        ("state", Value::String(state)),
+    let mut questions = BTreeMap::new();
+    questions.insert("route".to_string(), obj([
+        ("type", Value::String("choice".into())),
+        ("instructions", Value::String(route_instructions.into())),
+        ("criteria", route_criteria),
+    ]));
+    questions.insert("app".to_string(), obj([
+        ("type", Value::String("choice".into())),
         (
-            "questions",
-            obj([
-                (
-                    "route",
-                    obj([
-                        ("type", Value::String("choice".into())),
-                        ("instructions", Value::String(route_instructions.into())),
-                        ("criteria", route_criteria),
-                    ]),
-                ),
-                (
-                    "app",
-                    obj([
-                        ("type", Value::String("choice".into())),
-                        (
-                            "instructions",
-                            Value::String("Which application did the speaker explicitly name (even if it is already focused)? Allow phonetic spelling. Pick none if no app was named.".into()),
-                        ),
-                        ("criteria", Value::Object(app_criteria)),
-                    ]),
-                ),
-            ]),
+            "instructions",
+            Value::String("Which application did the speaker explicitly name (even if it is already focused)? Allow phonetic spelling. Pick none if no app was named.".into()),
         ),
-    ])
+        ("criteria", Value::Object(app_criteria)),
+    ]));
+    if req.continuous_mode || req.awaiting_answer {
+        questions.insert("audience".to_string(), obj([
+            ("type", Value::String("choice".into())),
+            ("instructions", Value::String("The microphone is always on. Who is the speaker talking to?".into())),
+            ("criteria", obj([
+                ("assistant", Value::String("The computer assistant: a request, command or question for it, including asking it to message, reply to or contact someone.".into())),
+                ("someone_else", Value::String("Speaking directly to another person who is present, small talk, thinking aloud, or filler.".into())),
+            ])),
+        ]));
+    }
+    obj([("state", Value::String(state)), ("questions", Value::Object(questions))])
 }
 
 /// Validates a `/v1/systemone` response in deterministic Rust code before authorizing a local action.
 pub fn interpret_response(resp: &Value, req: &DecideRequest, selected: &[usize]) -> Option<(Action, f64)> {
     const MIN_CONFIDENCE: f64 = 0.72;
+    const MIN_ADDRESSED: f64 = 0.66;
     let answers = resp.get("answers")?;
     let (route_label, route_prob) = top_choice(answers.get("route")?)?;
+    if let Some(audience) = answers.get("audience") {
+        let addressed = probability(audience, "assistant").unwrap_or(1.0);
+        let command = route_prob >= MIN_CONFIDENCE && route_label != "delegate";
+        if addressed < MIN_ADDRESSED && !command && !crate::rules::names_hexpert(&req.text) {
+            return Some((Action::Ignore, 1.0 - addressed));
+        }
+    }
     if route_prob < MIN_CONFIDENCE {
         return None;
     }
@@ -539,6 +552,10 @@ pub fn interpret_control_response(
     let &ctrl_idx = selected.get(slot)?;
     let ctrl = req.controls.get(ctrl_idx)?;
     Some((ctrl.index, ctrl.label.clone(), prob))
+}
+
+fn probability(answer: &Value, label: &str) -> Option<f64> {
+    answer.get("probabilities")?.get(label)?.as_f64()
 }
 
 fn top_choice(answer: &Value) -> Option<(String, f64)> {

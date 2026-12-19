@@ -141,6 +141,16 @@ fn handle_line(line: &str, engine: &mut SystemOneEngine) -> Value {
 fn run_decide(req: &DecideRequest, engine: &mut SystemOneEngine) -> Decision {
     let started = Instant::now();
     let ruled = rules::decide(req);
+    if req.awaiting_answer && ruled.is_none() {
+        let routed = engine.route(req);
+        let ignored = matches!(routed, Some((Action::Ignore, _)));
+        return Decision {
+            action: if ignored { Action::Ignore } else { Action::Delegate },
+            source: if routed.is_some() { "systemone" } else { "rules" },
+            confidence: routed.map_or(1.0, |(_, c)| c),
+            latency_ms: started.elapsed().as_secs_f64() * 1000.0,
+        };
+    }
     if let Some(Action::Plan { cloud_task: Some(_), .. }) = ruled {
         if let (Some(action), _) = engine.route_and_compose(req, false) {
             return Decision {
@@ -174,6 +184,14 @@ fn run_decide(req: &DecideRequest, engine: &mut SystemOneEngine) -> Decision {
     } else {
         engine.route_and_compose(req, !blocked)
     };
+    if let Some((Action::Ignore, confidence)) = routed {
+        return Decision {
+            action: Action::Ignore,
+            source: "systemone",
+            confidence,
+            latency_ms: started.elapsed().as_secs_f64() * 1000.0,
+        };
+    }
     if let Some(action) = composed {
         return Decision {
             action,
@@ -962,34 +980,19 @@ mod tests {
             })
         );
 
-        // 3. Bystander chatter, talking to wife/coworkers, filler, and broken fragments MUST be ignored!
-        for chatter in [
-            "Um yeah, I'll be the record and",
+        // 3. Abandoned sentences are dropped; finished speech goes to d1, which judges side conversations,
+        // so real requests in any language are never thrown away by a word list.
+        for fragment in ["Um yeah, I'll be the record and", "Um", "So I was going to the"] {
+            assert_eq!(rules::decide(&cont(fragment, false, false)), Some(Action::Ignore), "fragment: {fragment}");
+        }
+        for speech in [
+            "Search Amazon for a USB-C hub",
+            "How many meetings do I have today?",
+            "Responde pra Ana que eu vou atrasar",
+            "¿Cuántas reuniones tengo hoy?",
             "Hey babe, what's for dinner tonight?",
-            "Honey did you grab the keys?",
-            "Yeah bro I'm almost done give me a minute",
-            "Tell her I'll be right there",
-            "How was your day?",
-            "Did you see the game last night?",
-            "This coffee is getting cold",
-            "Um",
-            "Yeah okay cool",
-            "One second",
-            "Let me see",
-            "Haha no way",
-            "Sorry I was talking to my wife",
-            "Amor o que tem pra jantar",
         ] {
-            assert_eq!(
-                rules::decide(&cont(chatter, false, false)),
-                Some(Action::Ignore),
-                "expected Ignore for idle chatter: {chatter}"
-            );
-            assert_eq!(
-                rules::decide(&cont(chatter, true, false)),
-                Some(Action::Ignore),
-                "expected Ignore for chatter while Codex is working: {chatter}"
-            );
+            assert_eq!(rules::decide(&cont(speech, false, false)), None, "left to d1: {speech}");
         }
 
         // 4. Real commands & assistant tasks STILL route cleanly in continuous mode!
@@ -1018,20 +1021,12 @@ mod tests {
             );
         }
 
-        // 5. Short follow-up right after an assistant reply reaches the assistant.
-        assert_eq!(rules::decide(&cont("make it shorter", false, true)), None);
-        assert_eq!(rules::decide(&cont("yes go ahead", false, true)), None);
-        // Same filler with no recent reply is ignored.
-        assert_eq!(rules::decide(&cont("yeah", false, false)), Some(Action::Ignore));
-
-        // 6. While the assistant's question is on screen, a reply answers it, side speech waits and "never mind" drops it.
+        // 5. While the assistant's question is on screen, "never mind" drops it, a trailing fragment waits,
+        // and anything else answers it unless d1 hears side speech.
         let answering = |text: &str| DecideRequest { awaiting_answer: true, ..cont(text, false, false) };
-        for reply in ["Green", "The cheaper one", "Yeah", "A segunda opção", "La más barata"] {
-            assert_eq!(rules::decide(&cont(reply, false, false)), Some(Action::Ignore), "chatter without a question: {reply}");
-            assert_eq!(rules::decide(&answering(reply)), Some(Action::Delegate), "answer: {reply}");
-        }
-        for chatter in ["Hey babe, what's for dinner tonight?", "Um", "The blue one and"] {
-            assert_eq!(rules::decide(&answering(chatter)), Some(Action::Ignore), "side speech: {chatter}");
+        assert_eq!(rules::decide(&answering("The blue one and")), Some(Action::Ignore));
+        for reply in ["Green", "The cheaper one", "A segunda opção", "La más barata"] {
+            assert_eq!(run_decide(&answering(reply), &mut SystemOneEngine::new()).action, Action::Delegate, "answer: {reply}");
         }
         assert_eq!(rules::decide(&answering("never mind")), Some(Action::StopAction));
     }
