@@ -1183,8 +1183,8 @@ enum ProbeResult: Equatable {
                     approve: { [weak self] request in (try? await self?.requestApproval(request, fromAssistant: false)) ?? false },
                     inputActive: watchLocalInput)
                 switch clickOutcome {
-                case .clicked(let label, let windowName, let source):
-                    let reply = "Clicked “\(label)” in \(windowName)."
+                case .clicked(let label, let appName, let source):
+                    let reply = "Clicked “\(label)” in \(appName)."
                     showLocal(.done(reply), reply: reply, source: source)
                     return true
                 case .declined, .notAllowed: return true

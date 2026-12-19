@@ -1,7 +1,7 @@
 import Foundation
 
 package enum LocalClickOutcome: Sendable, Equatable {
-    case clicked(label: String, windowName: String, source: String)
+    case clicked(label: String, appName: String, source: String)
     case declined
     case notAllowed
     case noMatch
@@ -178,7 +178,7 @@ package enum LocalTaskOutcome: Sendable, Equatable {
                 let after = try await read(driver: driver, window: window, query: nil)
                 try Task.checkCancellation()
                 if after.changedControl(action.element, since: fresh) || result["structuredContent"]?["effect"] == "confirmed" {
-                    return .clicked(label: label, windowName: window.displayName, source: chosen.source)
+                    return .clicked(label: label, appName: window.app, source: chosen.source)
                 }
             }
         } catch is CancellationError {

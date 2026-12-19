@@ -305,7 +305,7 @@ struct DecisionEngineTests {
                 approvalPrompt = req.summary
                 return true
             })
-        #expect(outcome == .clicked(label: "Unblock, Working, ade", windowName: "T3 Code (Nightly)", source: "rules"))
+        #expect(outcome == .clicked(label: "Unblock, Working, ade", appName: "T3 Code (Nightly)", source: "rules"))
         #expect(approvalPrompt == "Click “Unblock, Working, ade” in T3 Code (Nightly)?")
         #expect(!seenControls.contains(where: { $0.label.contains("Password") }))
         #expect(driver.calls.filter { $0.tool == "click" }.count == 1)
@@ -363,7 +363,7 @@ struct DecisionEngineTests {
                 Issue.record("Autonomous local click must not prompt")
                 return false
             })
-        #expect(autoClick == .clicked(label: "Unblock, Working, ade", windowName: "T3 Code (Nightly)", source: "systemone"))
+        #expect(autoClick == .clicked(label: "Unblock, Working, ade", appName: "T3 Code (Nightly)", source: "systemone"))
         #expect(autoDriver.calls.map(\.tool) == ["get_window_state", "get_window_state", "click", "get_window_state"])
         let stale = FakeLocalDriver(window: window)
         _ = try? await LocalComputerAction.click(
@@ -411,7 +411,7 @@ struct DecisionEngineTests {
         #expect(picks == 2)
         #expect(cold.calls.isEmpty)
         #expect(preparing.calls.filter { $0.tool == "click" }.count == 1)
-        #expect(delayed == .clicked(label: "Bravo", windowName: window.displayName, source: "rules"))
+        #expect(delayed == .clicked(label: "Bravo", appName: window.app, source: "rules"))
     }
 
     @MainActor @Test func `a click can change a separate output without changing the button`() async throws {
@@ -435,7 +435,7 @@ struct DecisionEngineTests {
         let result = try await click { clicked in
             [["role": "AXStaticText", "label": "Preview", "parent_index": 2, "value": clicked ? "Unlocked" : "Locked"]]
         }
-        #expect(result == .clicked(label: "Unblock, Working, ade", windowName: window.displayName, source: "rules"))
+        #expect(result == .clicked(label: "Unblock, Working, ade", appName: "Editor", source: "rules"))
         let field = try await click { clicked in
             [["role": "AXTextField", "label": "Title", "parent_index": 1, "value": clicked ? "New title" : "Draft"]]
         }
