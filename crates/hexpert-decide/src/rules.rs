@@ -1061,11 +1061,13 @@ fn extract_type_in_app(raw: &str, norm: &str, apps: &[AppInfo]) -> Option<Action
             {
                 continue;
             }
-            let message = clean_literal_text(msg_raw);
+            let message = clean_literal_text(drop_connective(msg_raw));
             if message.is_empty() || message.len() > 500 {
                 continue;
             }
-            let (app, target) = extract_app_and_target_for_send(&prefix_norm, apps);
+            let Some((named, rest)) = split_channel(&prefix_norm, apps) else { return Some(Action::Delegate) };
+            let (opened, target) = extract_app_and_target_for_send(&rest, apps);
+            let app = named.or(opened);
             if app.is_some() || target.is_some() {
                 return Some(Action::TypeInApp {
                     app_id: app.as_ref().map(|a| a.id.clone()),
@@ -1143,6 +1145,48 @@ fn extract_type_in_app(raw: &str, norm: &str, apps: &[AppInfo]) -> Option<Action
     }
 
     None
+}
+
+/// "saying that I might be late" and "dizendo que vou me atrasar" carry the message after the connecting word.
+pub(crate) fn drop_connective(msg_raw: &str) -> &str {
+    let msg = msg_raw.trim_start();
+    let lower = msg.to_lowercase();
+    if lower.starts_with("que ") {
+        return &msg[4..];
+    }
+    const SUBJECTS: &[&str] = &[
+        "i", "we", "you", "he", "she", "they", "it", "the", "my", "our", "your", "there", "this", "a", "an",
+    ];
+    match lower.strip_prefix("that ").and_then(|rest| rest.split([' ', '\'', '’']).next()) {
+        Some(next) if SUBJECTS.contains(&next) => &msg[5..],
+        _ => msg,
+    }
+}
+
+/// Splits "send a message on WhatsApp to Ana" into the installed app and the rest of the request. `None` when it
+/// names a channel that is not installed: the assistant answers instead of typing into whichever app is in front.
+fn split_channel(prefix_norm: &str, apps: &[AppInfo]) -> Option<(Option<AppInfo>, String)> {
+    const CHANNEL: &[&str] = &[" on ", " via ", " through ", " using ", " pelo ", " pela ", " usando "];
+    const PLACE: &[&str] = &[" in ", " no ", " na ", " en ", " por "];
+    const END: &[&str] = &[" to ", " for ", " pra ", " pro ", " para ", " a "];
+    let padded = format!(" {prefix_norm} ");
+    for (markers, must_resolve) in [(CHANNEL, true), (PLACE, false)] {
+        for marker in markers {
+            let Some(start) = padded.find(marker) else { continue };
+            let tail = &padded[start + marker.len()..];
+            let end = END.iter().filter_map(|e| tail.find(e)).min().unwrap_or(tail.len());
+            let name = clean_app_query(&tail[..end]);
+            match resolve_app(&name, apps, false) {
+                Some(app) => {
+                    let rest = format!("{}{}", &padded[..start], &tail[end..]);
+                    return Some((Some(app.clone()), rest.split_whitespace().collect::<Vec<_>>().join(" ")));
+                }
+                None if must_resolve && !name.is_empty() => return None,
+                None => {}
+            }
+        }
+    }
+    Some((None, prefix_norm.to_string()))
 }
 
 fn extract_app_and_target_for_send(prefix_norm: &str, apps: &[AppInfo]) -> (Option<AppInfo>, Option<String>) {

@@ -136,7 +136,7 @@ pub fn direct(req: &DecideRequest) -> Option<Action> {
     if literal.is_none() && crate::rules::is_compound_or_compose_request(&normalize(body)) {
         return Some(Action::Delegate);
     }
-    let body = literal.unwrap_or(body);
+    let body = literal.unwrap_or_else(|| crate::rules::drop_connective(body));
     if body.trim().is_empty()
         || body.len() > 2000
         || target.split_whitespace().count() > 6

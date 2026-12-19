@@ -437,6 +437,7 @@ mod tests {
         for (phrase, tool, expected_text) in [
             ("Hey Hexpert, draft a message to Ana saying Hi", "draft_message", "Hi"),
             ("Send a message to Ana saying Hello!", "send_message", "Hello!"),
+            ("Send a message to Ana saying that I'm on my way", "send_message", "I'm on my way"),
             ("Manda uma mensagem para Ana dizendo “Não, amanhã!”", "send_message", "Não, amanhã!"),
             ("List my shortcuts", "list_shortcuts", ""),
         ] {
@@ -643,6 +644,18 @@ mod tests {
                 text, submit: will_submit, ..
             }) if text == expected && will_submit == submit), "{spoken}");
         }
+        for (spoken, expected) in [
+            ("Hexpert, can you send a message on Slack to Connor saying that I might be late for our meeting", "I might be late for our meeting"),
+            ("Send a message on Slack to Connor saying that works for me", "that works for me"),
+            ("Manda uma mensagem no Slack pra Connor dizendo que vou me atrasar", "vou me atrasar"),
+        ] {
+            let decided = rules::decide(&req(spoken));
+            assert!(matches!(&decided, Some(Action::TypeInApp {
+                app_name: Some(app), target: Some(to), text, submit: true, ..
+            }) if app == "Slack" && to == "connor" && text == expected), "{spoken}: {decided:?}");
+        }
+        let not_installed = req("Send a message on WhatsApp to Connor saying that I might be late for our meeting");
+        assert_eq!(rules::decide(&not_installed), Some(Action::Delegate));
     }
 
     #[test]
