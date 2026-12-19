@@ -314,6 +314,18 @@ private struct AssistantPage: View {
                     } label: {
                         RowLabel("Local Decision Model", symbol: "cpu", detail: coordinator.decisionModelDetail)
                     }
+                    Toggle(isOn: coordinator.binding(\.routingLog)) {
+                        RowLabel(
+                            "Log Routing Decisions", symbol: "list.bullet.rectangle",
+                            detail: "Records what Hexpert hears, including speech it ignores, on this Mac only.")
+                    }
+                    if coordinator.hasRoutingLog {
+                        LabeledContent {
+                            Button("Delete All", role: .destructive, action: coordinator.deleteRoutingLog)
+                        } label: {
+                            RowLabel("Saved Routing Logs", symbol: "folder")
+                        }
+                    }
                 }
             } footer: {
                 if provider.wrappedValue == nil, coordinator.config.agents.filter(\.enabled).count > 1 {

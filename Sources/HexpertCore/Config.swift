@@ -128,6 +128,8 @@ public struct OverlayConfig: Codable, Sendable, Equatable {
     public var assistant: String?
     /// Handle clear local actions (open/quit apps, start/stop recording) in Rust before calling an ACP provider.
     public var localRouting: Bool
+    /// Append every local routing decision to a daily JSON Lines file on this Mac, for benchmarking the router.
+    public var routingLog: Bool
     /// Optional path to a local System One GGUF model (such as d1-2B) for `hexpert-decide`.
     public var decisionModelPath: String?
     /// Optional path to a `llama-server` executable that supports `/v1/systemone`.
@@ -172,6 +174,7 @@ public struct OverlayConfig: Codable, Sendable, Equatable {
             agents: [.claude, .codex],
             assistant: nil,
             localRouting: true,
+            routingLog: false,
             decisionModelPath: nil,
             llamaServerPath: nil,
             macIntegrations: MacIntegration.defaults,
@@ -241,6 +244,7 @@ extension OverlayConfig {
         agents = try value(.agents, defaults.agents)
         assistant = try container.decodeIfPresent(String.self, forKey: .assistant)
         localRouting = try value(.localRouting, defaults.localRouting)
+        routingLog = try value(.routingLog, defaults.routingLog)
         decisionModelPath = try container.decodeIfPresent(String.self, forKey: .decisionModelPath)
         llamaServerPath = try container.decodeIfPresent(String.self, forKey: .llamaServerPath)
         macIntegrations = try defaults.macIntegrations.merging(value(.macIntegrations, [:])) { _, saved in saved }

@@ -87,6 +87,7 @@ public struct SettingsMCP: MCPStdioServer {
                             "description": "The provider ID from get_settings for spoken and typed assistant requests, or null for Automatic. Automatic starts with the first enabled provider and can switch to another enabled provider on a failure before output.",
                         ],
                         "localRouting": flag("Route clear local commands (open/quit apps, start/stop recording) through the local Rust router before calling an ACP provider."),
+                        "routingLog": flag("Record every local routing decision, including speech Hexpert ignores, to daily files on this Mac for benchmarking. Not written in private mode."),
                         "decisionModelPath": [
                             "type": ["string", "null"],
                             "description": "Optional path to a local System One GGUF model (such as d1-2B) used by hexpert-decide, or null to disable.",
@@ -287,6 +288,7 @@ public struct SettingsMCP: MCPStdioServer {
                 throw ToolError("No provider \(value.stringValue ?? "that"). Providers: \(config.agents.map(\.id).joined(separator: ", ")).")
             }
         case "localRouting": config.localRouting = try flag()
+        case "routingLog": config.routingLog = try flag()
         case "decisionModelPath":
             config.decisionModelPath = value == .null || value == "" ? nil : try text()
         case "llamaServerPath":
@@ -383,6 +385,7 @@ public struct SettingsMCP: MCPStdioServer {
             }),
             "assistant": config.assistant.map(JSONValue.string) ?? .null,
             "localRouting": .bool(config.localRouting),
+            "routingLog": .bool(config.routingLog),
             "decisionModelPath": config.decisionModelPath.map(JSONValue.string) ?? .null,
             "llamaServerPath": config.llamaServerPath.map(JSONValue.string) ?? .null,
             "macIntegrations": .object(Dictionary(uniqueKeysWithValues: config.macIntegrations.map { ($0.key.rawValue, .bool($0.value)) })),

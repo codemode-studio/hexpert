@@ -107,6 +107,7 @@ enum ProbeResult: Equatable {
 @Observable
 @MainActor final class Coordinator: Approver {
     private(set) var config: OverlayConfig
+    private(set) var hasRoutingLog = FileManager.default.fileExists(atPath: ConfigFile.routing.path)
     var settingsPage: SettingsPage? = .assistant
     private(set) var meeting: HexMeeting?
     private(set) var recordingPhase = RecordingPhase.idle
@@ -214,6 +215,7 @@ enum ProbeResult: Equatable {
     @ObservationIgnored private var sentInstructions: [String: String] = [:]
     @ObservationIgnored private var optionsCache = OptionsCache.load()
     @ObservationIgnored private let history = HistoryLog(folder: ConfigFile.history)
+    @ObservationIgnored private let routingLog = RoutingLog(folder: ConfigFile.routing)
     @ObservationIgnored private var configModified = ConfigFile.store.modified
 
     init() {
@@ -615,6 +617,15 @@ enum ProbeResult: Equatable {
         decisionModelState = .notInstalled
     }
 
+    func deleteRoutingLog() {
+        do {
+            try routingLog.delete()
+        } catch {
+            logger.error("Couldn't delete the routing log: \(error.localizedDescription, privacy: .public)")
+        }
+        hasRoutingLog = FileManager.default.fileExists(atPath: ConfigFile.routing.path)
+    }
+
     func removeDecisionModel() {
         decisionInstallTask?.cancel()
         decisionInstallTask = nil
@@ -903,6 +914,9 @@ enum ProbeResult: Equatable {
                     recordingActive: recordingActive, meetingsEnabled: meetingsEnabled,
                     continuousMode: continuousMode, assistantBusy: busy, recentAssistantReply: recentReply,
                     awaitingAnswer: question != nil, macIntegrations: config.macIntegrations)
+                let routingID = UUID()
+                let mode: RoutingLog.Mode = continuousMode ? .continuous : voice == nil ? .typed : .held
+                logRouting { try $0.decision(outcome, id: routingID, mode: mode, config: self.config) }
                 guard !Task.isCancelled else { return }
                 if let question, pendingQuestion == question {
                     switch outcome.decision {
@@ -915,7 +929,8 @@ enum ProbeResult: Equatable {
                     return
                 }
                 let handled = await handleLocalDecision(
-                    outcome, text: text, focused: focused, voice: voice, started: started, decider: decider, prepared: prepared)
+                    outcome, text: text, focused: focused, voice: voice, started: started, decider: decider, prepared: prepared,
+                    routingID: routingID)
                 if !handled, !Task.isCancelled {
                     var targetFocused = focused
                     if computerUseAllowed, !outcome.connector, case .delegate = outcome.decision {
@@ -955,10 +970,12 @@ enum ProbeResult: Equatable {
 
     private func handleLocalDecision(
         _ outcome: DecisionResult, text: String, focused: Task<ComputerWindow?, Never>?,
-        voice: HistoryEvent.Attempt.Speech?, started: ContinuousClock.Instant, decider: DecisionEngine, prepared: ClickPreparation?
+        voice: HistoryEvent.Attempt.Speech?, started: ContinuousClock.Instant, decider: DecisionEngine, prepared: ClickPreparation?,
+        routingID: UUID
     ) async -> Bool {
         func showLocal(_ answer: Answer, reply: String, source: String = outcome.source) {
             guard !Task.isCancelled else { return }
+            logRouting(answer, id: routingID)
             if case .done(let summary) = answer, !config.privateMode {
                 localSince = Array((localSince + [(.now, "“\(text)” → \(summary)")]).suffix(5))
             }
@@ -1020,7 +1037,7 @@ enum ProbeResult: Equatable {
             return true
         case .integration(let action):
             guard makeRoom(usesScreen: false) else { return false }
-            runIntegration(action, text: text, source: outcome.source, voice: voice, started: started)
+            runIntegration(action, text: text, source: outcome.source, voice: voice, started: started, routingID: routingID)
             return true
         case .desktopBatch(let plan):
             guard config.localRouting, config.computerUse.autonomy == .autonomous,
@@ -1053,6 +1070,7 @@ enum ProbeResult: Equatable {
                 let summary = try await host.runLocalPlan(engine: decider)
                 showLocal(.done(summary), reply: summary)
             } catch is CancellationError {
+                logRouting(.stopped(""), id: routingID)
             } catch {
                 return stopLocal(error)
             }
@@ -1113,6 +1131,7 @@ enum ProbeResult: Equatable {
                 }
                 return true
             } catch is CancellationError {
+                logRouting(.stopped(""), id: routingID)
                 return true
             } catch {
                 return stopLocal(error)
@@ -1159,6 +1178,7 @@ enum ProbeResult: Equatable {
                 case .noMatch: return false
                 }
             } catch is CancellationError {
+                logRouting(.stopped(""), id: routingID)
                 return true
             } catch {
                 return stopLocal(error)
@@ -1212,7 +1232,7 @@ enum ProbeResult: Equatable {
 
     private func runIntegration(
         _ action: LocalIntegration, text: String, source: String,
-        voice: HistoryEvent.Attempt.Speech?, started: ContinuousClock.Instant
+        voice: HistoryEvent.Attempt.Speech?, started: ContinuousClock.Instant, routingID: UUID
     ) {
         let card = Card(meeting: assistantLog(), request: .task(text), answers: ["local": .waiting], voice: voice, privateMode: config.privateMode)
         let request = conversation.begin(card.id, agent: "local")
@@ -1233,6 +1253,7 @@ enum ProbeResult: Equatable {
             } catch {
                 answer = Task.isCancelled || error is CancellationError ? .stopped("") : .failed(error.localizedDescription)
             }
+            logRouting(answer, id: routingID)
             arrived(card: card.id, agent: "local", after: .now - started)
             finish(answer, card: card, agent: "local", prompt: text, options: ["source": source],
                 text: reply, firstWords: reply.isEmpty ? nil : .now - started, asked: started)
@@ -2200,6 +2221,28 @@ enum ProbeResult: Equatable {
     private func setAnswer(_ answer: Answer, card id: UUID, agent: String) {
         guard let index = cards.firstIndex(where: { $0.id == id }) else { return }
         cards[index].answers[agent] = answer
+    }
+
+    private func logRouting(_ write: (RoutingLog) throws -> Void) {
+        guard RoutingLog.isEnabled(config) else { return }
+        do {
+            try write(routingLog)
+            if !hasRoutingLog { hasRoutingLog = true }
+        } catch {
+            logger.error("Couldn't save the routing log: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    private func logRouting(_ answer: Answer, id: UUID) {
+        let outcome: (RoutingLog.Outcome, String)? =
+            switch answer {
+            case .done(let detail): (.done, detail)
+            case .failed(let detail): (.failed, detail)
+            case .stopped(let detail): (.stopped, detail)
+            case .waiting, .streaming, .abstained: nil
+            }
+        guard let (kind, detail) = outcome else { return }
+        logRouting { try $0.outcome(kind, detail: detail, id: id, config: config) }
     }
 
     private func record(_ event: HistoryEvent, meeting: String, privateMode: Bool = false) {

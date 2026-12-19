@@ -75,6 +75,10 @@ Turn on **Private Mode** during setup, from the menu bar, or in **Settings → A
 
 New private History entries omit the request text, prompt and session primer, and store masked replies. Previously saved entries are masked for display only. Detection can miss names, unusual formats and other free-form secrets. Private Mode does not change what providers receive, what appears in other apps, or what goes into separate meeting recordings and transcripts. **Hide from screen sharing** remains a separate setting.
 
+### Routing log
+
+To measure how well local routing handles your real requests, turn on **Log Routing Decisions** in **Settings → Assistant** (shown while **Fast Local Actions** is on). It is off by default and is never written in Private Mode. Each held, typed or continuous-listening request the local router sees, including overheard speech it decides to ignore, is appended with the router's answer and the local action's result to `~/Library/Application Support/Hexpert/routing/<YYYY-MM-DD>.jsonl`. The log stays on this Mac. Dictation is never logged. **Delete All** removes every routing log. `scripts/replay-routing` replays the logs through any build of `hexpert-decide` and lists the requests whose action changed.
+
 ### Dictate text
 
 Hold **⌃⌥V** anywhere and speak. Allow microphone access when macOS asks. If you released the shortcut during the permission prompt, hold it again. You can also hold the round waveform to dictate and release to finish. If you start with **Dictate** in the hover tray or **Dictate Text** in the menu bar, click the waveform to finish. Press **Esc** twice to cancel.
@@ -196,7 +200,7 @@ For other agents, run `/Applications/Hexpert.app/Contents/MacOS/Hexpert` with th
 | --- | --- |
 | `plan_setup` | Suggests checks for a `goals` array containing `dictation`, `software`, `creative`, `office`, `research` or `meetings`. Also available through `Hexpert actions`. Returns only relevant settings and makes no changes. |
 | `get_settings` | Reads `agents` (provider IDs, names and enabled states), the assistant, speech, `privateMode`, Mac integrations, `computerUse`, profile, knowledge, meeting, preset and overlay settings |
-| `update_settings` | Changes only the supplied settings, including `assistant` (a provider ID or `null` for Automatic), `privateMode`, `localRouting`, `decisionModelPath`, `llamaServerPath`, `talkKey`, `dictationKey`, `overlayKey`, `suggestKey`, `recordKey`, `talkMode`, `speechModel`, `speechLanguage`, `computerUse`, `meetingsEnabled`, `meetingReminders`, `autoSuggest`, `searchMeetings` and `followHexMeetings`. For example, `{"macIntegrations":{"messages":false}}` disables Messages and preserves the other switches |
+| `update_settings` | Changes only the supplied settings, including `assistant` (a provider ID or `null` for Automatic), `privateMode`, `localRouting`, `routingLog`, `decisionModelPath`, `llamaServerPath`, `talkKey`, `dictationKey`, `overlayKey`, `suggestKey`, `recordKey`, `talkMode`, `speechModel`, `speechLanguage`, `computerUse`, `meetingsEnabled`, `meetingReminders`, `autoSuggest`, `searchMeetings` and `followHexMeetings`. For example, `{"macIntegrations":{"messages":false}}` disables Messages and preserves the other switches |
 | `add_knowledge` | Adds files or folders to the knowledge base |
 | `remove_knowledge` | Removes files or folders from the knowledge base |
 | `write_note` | Saves a Markdown note, such as research about the company, to `~/.config/hexpert/notes/` and adds that folder to the knowledge base |
@@ -214,6 +218,8 @@ The settings server edits `~/.config/hexpert/config.json`. A running Hexpert pic
 For language detection, pass a compatible model and language together, for example `{"speechModel":"parakeet_v3","speechLanguage":"auto"}`. Hexpert downloads the specified model if needed.
 
 Use distinct shortcuts for `talkKey`, `dictationKey`, `overlayKey`, `suggestKey` and `recordKey`, for example `{"dictationKey":{"key":"V","modifiers":["control","option"]},"talkMode":"hold"}`. For a modifier-only shortcut use `{"dictationKey":{"key":"Modifiers","modifiers":["control","command"]}}`. The mode can be `hold` or `toggle`. If your existing assistant shortcut is ⌃⌥V, dictation defaults to ⌃⌥D.
+
+`{"routingLog":true}` records every local routing decision to `~/Library/Application Support/Hexpert/routing/` on this Mac. It defaults to `false` and writes nothing while `privateMode` is on.
 
 The `macIntegrations` keys are `finder`, `spotlight`, `contacts`, `mail`, `messages` and `shortcuts`. Each takes `true` or `false`. Keys missing from `config.json` default to `true`.
 
@@ -257,6 +263,7 @@ hexpert=/Applications/Hexpert.app/Contents/MacOS/Hexpert
 | `~/.config/hexpert/config.json` | Settings |
 | `~/.config/hexpert/notes/` | Markdown notes saved with `write_note` |
 | `~/Library/Application Support/Hexpert/history/` | One JSON Lines file per meeting and one per day of assistant requests, including prompts, replies, outcomes, model options, time to first activity and first words, and speech timings when available |
+| `~/Library/Application Support/Hexpert/routing/` | Only with **Log Routing Decisions** on: one JSON Lines file per day with each request sent to the local router, its decision and the local action's outcome |
 | `~/Library/Application Support/Hexpert/meetings/<UUID>/` | `meeting.json`, `transcript.rolling.ndjson` and separate 16 kHz mono audio tracks in `microphone.wav` and `system.wav` |
 | `~/Library/Application Support/Hexpert/engine/` | Downloaded speech models (Parakeet Unified English is 731 MB) and the engine's own logs |
 | `~/Library/Application Support/Hexpert/decision/` | Optional local `llama-server` and `d1-2B` decision model (1.1 GB) downloaded from Settings for semantic local routing |
@@ -284,6 +291,16 @@ Quit any installed copy before opening a local build. They share settings, histo
 swift build --build-tests -Xswiftc -warnings-as-errors
 swift test -Xswiftc -warnings-as-errors
 swift scripts/make-icon.swift   # regenerates Support/AppIcon.icns and assets/hexpert-1024.png
+```
+
+To benchmark a router change against your own routing logs, build the helper and replay them. The script runs the helper with its home in `build/replay-home`:
+
+```sh
+cargo build --release -p hexpert-decide
+decision=~/Library/Application\ Support/Hexpert/decision
+scripts/replay-routing --decide target/release/hexpert-decide \
+  --llama-server "$decision/llama/llama-server" --model "$decision/models/d1-2B-Q4_K_M.gguf" \
+  ~/Library/Application\ Support/Hexpert/routing/*.jsonl
 ```
 
 ## Releases

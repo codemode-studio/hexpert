@@ -32,6 +32,7 @@ final class ConfigStoreTests {
         #expect(legacy.meetingsEnabled && !legacy.meetingReminders && !legacy.followHexMeetings)
         #expect(!legacy.computerUse.enabled && legacy.computerUse.allowedApps.isEmpty)
         #expect(legacy.talkKey == .standard && legacy.dictationKey == .dictation)
+        #expect(!legacy.routingLog)
         try Data(#"{"computerUse":{"enabled":true,"allowedApps":["*","com.apple.passwords","com.apple.mail","dev.donnes.hexpert","com.apple.TextEdit"]}}"#.utf8)
             .write(to: store.url)
         let access = try store.load().computerUse

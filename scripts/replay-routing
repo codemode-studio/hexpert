@@ -1,0 +1,92 @@
+#!/usr/bin/env python3
+# Replays Hexpert routing logs through a hexpert-decide build and lists the
+# requests whose action changed, then counts actions before and after.
+#
+#   scripts/replay-routing --decide <path> --llama-server <path> --model <path>
+#                          [--extractor <path>] <routing log>...
+#
+# The helper runs with HOME and CFFIXED_USER_HOME in build/replay-home, so it
+# never touches your real Hexpert state.
+import argparse
+import collections
+import json
+import os
+import pathlib
+import subprocess
+import sys
+
+root = pathlib.Path(__file__).resolve().parent.parent
+parser = argparse.ArgumentParser(description="Replay routing logs through hexpert-decide.")
+parser.add_argument("--decide", required=True)
+parser.add_argument("--llama-server", required=True)
+parser.add_argument("--model", required=True)
+parser.add_argument("--extractor")
+parser.add_argument("logs", nargs="+")
+args = parser.parse_args()
+
+home = root / "build" / "replay-home"
+home.mkdir(parents=True, exist_ok=True)
+env = dict(os.environ, HOME=str(home), CFFIXED_USER_HOME=str(home), TMPDIR=str(home))
+helper = subprocess.Popen(
+    [os.path.abspath(args.decide)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+    stderr=subprocess.DEVNULL, env=env, text=True, cwd=home)
+next_id = 0
+
+
+def call(method, params):
+    global next_id
+    next_id += 1
+    helper.stdin.write(json.dumps({"id": next_id, "method": method, "params": params}) + "\n")
+    helper.stdin.flush()
+    while True:
+        line = helper.stdout.readline()
+        if not line:
+            sys.exit("hexpert-decide exited before answering.")
+        message = json.loads(line)
+        if message.get("id") == next_id:
+            if "error" in message:
+                raise RuntimeError(message["error"].get("message", "unknown error"))
+            return message.get("result")
+
+
+try:
+    try:
+        ready = call("configure", {
+            "llamaServerPath": os.path.abspath(args.llama_server),
+            "modelPath": os.path.abspath(args.model),
+            "extractorModelPath": os.path.abspath(args.extractor) if args.extractor else None,
+        })
+    except RuntimeError as error:
+        sys.exit(f"Couldn't start the decision model: {error}")
+    if not ready.get("modelReady"):
+        sys.exit("The decision model isn't ready.")
+
+    logged_counts = collections.Counter()
+    replayed_counts = collections.Counter()
+    total = changed = 0
+    for path in args.logs:
+        with open(path, encoding="utf-8") as lines:
+            for number, line in enumerate(lines, 1):
+                entry = json.loads(line)
+                if "request" not in entry:
+                    continue
+                before = (entry.get("decision") or {}).get("action", "delegate")
+                try:
+                    after = call("decide", entry["request"]).get("action", "delegate")
+                except RuntimeError as error:
+                    after = f"error: {error}"
+                total += 1
+                logged_counts[before] += 1
+                replayed_counts[after] += 1
+                if before != after:
+                    changed += 1
+                    mode = entry.get("mode", "?")
+                    print(f"{path}:{number} [{mode}] {before} -> {after}: {entry['request'].get('text', '')}")
+finally:
+    helper.stdin.close()
+    helper.wait()
+
+print(f"\n{changed} of {total} requests changed action")
+print(f"{'action':<20}{'logged':>8}{'replayed':>10}")
+for action in sorted(set(logged_counts) | set(replayed_counts)):
+    print(f"{action:<20}{logged_counts[action]:>8}{replayed_counts[action]:>10}")

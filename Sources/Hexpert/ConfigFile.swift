@@ -10,6 +10,7 @@ enum ConfigFile {
     static let providers = home.appending(path: "Library/Application Support/Hexpert/providers")
     static let workspace = home.appending(path: "Library/Application Support/Hexpert/workspace")
     static let history = home.appending(path: "Library/Application Support/Hexpert/history")
+    static let routing = home.appending(path: "Library/Application Support/Hexpert/routing")
     /// Hex's engine keeps its speech models and logs here.
     static let engineFolder = home.appending(path: "Library/Application Support/Hexpert/engine")
     static let engineExecutable = Bundle.main.bundleURL.appending(path: "Contents/Helpers/hex")

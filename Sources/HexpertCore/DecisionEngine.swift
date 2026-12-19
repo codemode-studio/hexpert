@@ -161,19 +161,28 @@ public struct DecisionResult: Sendable, Equatable {
     /// The request drops the running task ("wait, never mind, open Safari") instead of adding to it.
     public let interrupts: Bool
     package let connector: Bool
+    /// The `decide` params sent to the helper, so the request can be replayed.
+    public let request: JSONValue
+    /// The helper's result as it arrived, or a fallback object with an `error` when the helper didn't answer.
+    public let raw: JSONValue
 
     public static let delegateFallback = DecisionResult(decision: .delegate, source: "fallback", confidence: 0, latencyMs: 0)
 
-    public init(decision: LocalDecision, source: String, confidence: Double, latencyMs: Double, interrupts: Bool = false, connector: Bool = false) {
+    public init(
+        decision: LocalDecision, source: String, confidence: Double, latencyMs: Double, interrupts: Bool = false, connector: Bool = false,
+        request: JSONValue = .null, raw: JSONValue = .null
+    ) {
         self.decision = decision
         self.source = source
         self.confidence = confidence
         self.latencyMs = latencyMs
         self.interrupts = interrupts
         self.connector = connector
+        self.request = request
+        self.raw = raw
     }
 
-    static func parse(_ result: JSONValue) -> DecisionResult {
+    static func parse(_ result: JSONValue, request: JSONValue = .null) -> DecisionResult {
         let source = result["source"]?.stringValue ?? "fallback"
         let confidence: Double = if case .number(let n) = result["confidence"] { n } else { 0 }
         let latencyMs: Double = if case .number(let n) = result["latencyMs"] { n } else { 0 }
@@ -238,7 +247,8 @@ public struct DecisionResult: Sendable, Equatable {
             }
         return DecisionResult(
             decision: decision, source: source, confidence: confidence, latencyMs: latencyMs,
-            interrupts: result["interrupts"] == .bool(true), connector: decision == .delegate && result["connector"] == true)
+            interrupts: result["interrupts"] == .bool(true), connector: decision == .delegate && result["connector"] == true,
+            request: request, raw: result)
     }
 }
 
@@ -292,24 +302,27 @@ public actor DecisionEngine {
         timeout: Duration = .seconds(3)
     ) async -> DecisionResult {
         guard !stopped else { return .delegateFallback }
+        let params: JSONValue = [
+            "text": .string(text),
+            "apps": .array(apps.map(\.json)),
+            "focusedApp": focusedApp.map(JSONValue.string) ?? .null,
+            "computerUseAllowed": .bool(computerUseAllowed),
+            "batchApps": allowLocalBatch && computerUseAllowed ? DesktopPlan.capabilities(in: apps) : [],
+            "recordingActive": .bool(recordingActive),
+            "meetingsEnabled": .bool(meetingsEnabled),
+            "continuousMode": .bool(continuousMode),
+            "assistantBusy": .bool(assistantBusy),
+            "recentAssistantReply": .bool(recentAssistantReply),
+            "awaitingAnswer": .bool(awaitingAnswer),
+            "macIntegrations": .array(MacIntegration.allCases.filter { macIntegrations[$0] == true }.map { .string($0.rawValue) }),
+        ]
         do {
-            let result = try await request("decide", [
-                "text": .string(text),
-                "apps": .array(apps.map(\.json)),
-                "focusedApp": focusedApp.map(JSONValue.string) ?? .null,
-                "computerUseAllowed": .bool(computerUseAllowed),
-                "batchApps": allowLocalBatch && computerUseAllowed ? DesktopPlan.capabilities(in: apps) : [],
-                "recordingActive": .bool(recordingActive),
-                "meetingsEnabled": .bool(meetingsEnabled),
-                "continuousMode": .bool(continuousMode),
-                "assistantBusy": .bool(assistantBusy),
-                "recentAssistantReply": .bool(recentAssistantReply),
-                "awaitingAnswer": .bool(awaitingAnswer),
-                "macIntegrations": .array(MacIntegration.allCases.filter { macIntegrations[$0] == true }.map { .string($0.rawValue) }),
-            ], timeout: timeout)
-            return DecisionResult.parse(result)
+            return DecisionResult.parse(try await request("decide", params, timeout: timeout), request: params)
         } catch {
-            return .delegateFallback
+            let reason = error is CancellationError ? "The helper didn’t answer." : error.localizedDescription
+            return DecisionResult(
+                decision: .delegate, source: "fallback", confidence: 0, latencyMs: 0, request: params,
+                raw: ["action": "delegate", "source": "fallback", "confidence": 0, "latencyMs": 0, "error": .string(reason)])
         }
     }
 
