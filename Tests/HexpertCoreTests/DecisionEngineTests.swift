@@ -26,6 +26,12 @@ struct DecisionEngineTests {
         #expect(DecisionResult.parse(["action": "quit_app"]).decision == .delegate)
         #expect(DecisionResult.parse(["action": "delegate"]).decision == .delegate)
 
+        let search = DecisionResult.parse([
+            "action": "open_url", "url": "https://www.amazon.com/s?k=USB-C%20hub", "site": "Amazon", "query": "USB-C hub",
+        ])
+        #expect(search.decision == .openURL(URL(string: "https://www.amazon.com/s?k=USB-C%20hub")!, site: "Amazon", query: "USB-C hub"))
+        #expect(DecisionResult.parse(["action": "open_url", "url": "file:///etc/hosts", "site": "Amazon", "query": "x"]).decision == .delegate)
+
         let openInApp = DecisionResult.parse([
             "action": "open_in_app", "appId": "com.t3tools.t3code", "appName": "T3 Code (Nightly)", "target": "unblock",
             "source": "rules", "confidence": .number(1.0), "latencyMs": .number(0.1),

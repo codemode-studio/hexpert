@@ -212,6 +212,11 @@ pub enum Action {
         app_name: String,
         force: bool,
     },
+    OpenUrl {
+        url: String,
+        site: String,
+        query: String,
+    },
     StartRecording,
     StopRecording,
     StopAction,
@@ -403,6 +408,12 @@ impl Decision {
                 map.insert("appId".into(), Value::String(app_id.clone()));
                 map.insert("appName".into(), Value::String(app_name.clone()));
                 map.insert("force".into(), Value::Bool(*force));
+            }
+            Action::OpenUrl { url, site, query } => {
+                map.insert("action".into(), Value::String("open_url".into()));
+                map.insert("url".into(), Value::String(url.clone()));
+                map.insert("site".into(), Value::String(site.clone()));
+                map.insert("query".into(), Value::String(query.clone()));
             }
             Action::StartRecording => {
                 map.insert("action".into(), Value::String("start_recording".into()));

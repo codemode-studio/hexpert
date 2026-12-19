@@ -99,6 +99,7 @@ public enum LocalDecision: Sendable, Equatable {
     case scrollWindow(appID: String?, appName: String?, direction: String)
     case typeInApp(appID: String?, appName: String?, target: String?, text: String, submit: Bool)
     case quitApp(id: String, name: String, force: Bool)
+    case openURL(URL, site: String, query: String)
     case startRecording
     case stopRecording
     case stopAction
@@ -215,6 +216,12 @@ public struct DecisionResult: Sendable, Equatable {
                 if let id = result["appId"]?.stringValue, let name = result["appName"]?.stringValue {
                     .quitApp(id: id, name: name, force: result["force"]?.boolValue == true)
                 } else { .delegate }
+            case "open_url":
+                if let raw = result["url"]?.stringValue, let url = URL(string: raw), url.scheme == "https",
+                    let site = result["site"]?.stringValue, let query = result["query"]?.stringValue
+                {
+                    .openURL(url, site: site, query: query)
+                } else { .delegate }
             case "start_recording": .startRecording
             case "stop_recording": .stopRecording
             case "stop_action": .stopAction
@@ -274,7 +281,7 @@ public actor DecisionEngine {
         recentAssistantReply: Bool = false,
         awaitingAnswer: Bool = false,
         macIntegrations: [MacIntegration: Bool] = [:],
-        timeout: Duration = .milliseconds(1500)
+        timeout: Duration = .seconds(3)
     ) async -> DecisionResult {
         guard !stopped else { return .delegateFallback }
         do {

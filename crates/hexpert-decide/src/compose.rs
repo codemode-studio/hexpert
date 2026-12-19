@@ -22,29 +22,55 @@ const EXAMPLES: &[(&str, &str)] = &[
 
 /// Asks the extractor whether the request dictates text to send or draft, and turns it into a local plan.
 pub fn extract(server: &Server, req: &DecideRequest) -> Option<Action> {
-    let response = server.post("/v1/chat/completions", &request(req).encode()).ok()?;
-    let content = parse(&response).ok()?;
-    let content = content.get("choices")?.as_array()?.first()?.get("message")?.get("content")?.as_str()?.to_owned();
-    plan(&parse(&content).ok()?, req)
+    plan(&complete(server, &request(req))?, req)
+}
+
+/// Sends a chat request and returns the JSON object the extractor answered with.
+pub(crate) fn complete(server: &Server, body: &Value) -> Option<Value> {
+    let response = parse(&server.post("/v1/chat/completions", &body.encode()).ok()?).ok()?;
+    let content = response.get("choices")?.as_array()?.first()?.get("message")?.get("content")?.as_str()?.to_owned();
+    parse(&content).ok()
+}
+
+/// A few-shot chat request whose answer must match `schema`.
+pub(crate) fn chat_request(system: &str, examples: &[(&str, &str)], user: String, schema: Value) -> Value {
+    let message = |role: &str, content: &str| obj([("role", Value::String(role.into())), ("content", Value::String(content.into()))]);
+    let mut messages = vec![message("system", system)];
+    for (question, answer) in examples {
+        messages.push(message("user", question));
+        messages.push(message("assistant", answer));
+    }
+    messages.push(message("user", &user));
+    obj([
+        ("messages", Value::Array(messages)),
+        ("temperature", Value::Number(0.0)),
+        ("seed", Value::Number(42.0)),
+        ("max_tokens", Value::Number(128.0)),
+        ("cache_prompt", Value::Bool(true)),
+        (
+            "response_format",
+            obj([
+                ("type", Value::String("json_schema".into())),
+                (
+                    "json_schema",
+                    obj([("name", Value::String("command".into())), ("strict", Value::Bool(true)), ("schema", schema)]),
+                ),
+            ]),
+        ),
+    ])
+}
+
+pub(crate) fn nullable(description: &str) -> Value {
+    obj([
+        ("type", Value::Array(vec![Value::String("string".into()), Value::String("null".into())])),
+        ("description", Value::String(description.into())),
+    ])
 }
 
 fn request(req: &DecideRequest) -> Value {
     let mut selected = select_candidate_apps(req, 20);
     selected.sort_unstable();
     let names = selected.iter().map(|&i| req.apps[i].name.as_str()).collect::<Vec<_>>();
-    let message = |role: &str, content: &str| obj([("role", Value::String(role.into())), ("content", Value::String(content.into()))]);
-    let mut messages = vec![message("system", SYSTEM)];
-    for (user, answer) in EXAMPLES {
-        messages.push(message("user", user));
-        messages.push(message("assistant", answer));
-    }
-    messages.push(message("user", &format!("Apps: {}\n{}", names.join(", "), req.text)));
-    let nullable = |description: &str| {
-        obj([
-            ("type", Value::Array(vec![Value::String("string".into()), Value::String("null".into())])),
-            ("description", Value::String(description.into())),
-        ])
-    };
     let schema = obj([
         ("type", Value::String("object".into())),
         (
@@ -68,23 +94,7 @@ fn request(req: &DecideRequest) -> Value {
         ("required", Value::Array(["intent", "app", "target", "message"].map(|s| Value::String(s.into())).into())),
         ("additionalProperties", Value::Bool(false)),
     ]);
-    obj([
-        ("messages", Value::Array(messages)),
-        ("temperature", Value::Number(0.0)),
-        ("seed", Value::Number(42.0)),
-        ("max_tokens", Value::Number(128.0)),
-        ("cache_prompt", Value::Bool(true)),
-        (
-            "response_format",
-            obj([
-                ("type", Value::String("json_schema".into())),
-                (
-                    "json_schema",
-                    obj([("name", Value::String("command".into())), ("strict", Value::Bool(true)), ("schema", schema)]),
-                ),
-            ]),
-        ),
-    ])
+    chat_request(SYSTEM, EXAMPLES, format!("Apps: {}\n{}", names.join(", "), req.text), schema)
 }
 
 /// Accepts only text the user actually said, sent to an app and recipient they named, or the focused app.

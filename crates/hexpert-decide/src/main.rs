@@ -2,6 +2,7 @@ mod compose;
 mod integrations;
 mod json;
 mod rules;
+mod search;
 mod planner;
 mod systemone;
 mod types;
@@ -200,6 +201,17 @@ fn run_decide(req: &DecideRequest, engine: &mut SystemOneEngine) -> Decision {
             confidence,
             latency_ms: started.elapsed().as_secs_f64() * 1000.0,
         };
+    }
+    let other_action = matches!(routed, Some((ref action, _)) if *action != Action::Delegate);
+    if composed.is_none() && !other_action && search::names_site(&req.text) {
+        if let Some(action) = engine.extractor().and_then(|e| search::extract(e, req)) {
+            return Decision {
+                action,
+                source: "extractor",
+                confidence: 1.0,
+                latency_ms: started.elapsed().as_secs_f64() * 1000.0,
+            };
+        }
     }
     if let Some(action) = composed {
         return Decision {

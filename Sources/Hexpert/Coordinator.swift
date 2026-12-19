@@ -1244,6 +1244,12 @@ enum ProbeResult: Equatable {
                 logger.error("Local type/send failed: \(error.localizedDescription, privacy: .public)")
                 return false
             }
+        case .openURL(let url, let site, let query):
+            guard makeRoom() else { return true }
+            guard NSWorkspace.shared.open(url) else { return false }
+            let reply = "Searched \(site) for “\(query)”."
+            showLocal(.done(reply), reply: reply)
+            return true
         case .quitApp(let id, let name, let force):
             guard makeRoom(usesScreen: false) else { return false }
             let request = ApprovalRequest(
