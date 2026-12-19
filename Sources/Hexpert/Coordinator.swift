@@ -190,7 +190,10 @@ enum ProbeResult: Equatable {
     @ObservationIgnored private var localComputer: ComputerUse?
     @ObservationIgnored private let localBuffer = LiveWindowBuffer()
     @ObservationIgnored private let liveWindowBuffer = LiveWindowBuffer()
-    @ObservationIgnored private lazy var control = AssistantControl { [weak self] in self?.interrupt() }
+    @ObservationIgnored private var localStop: (() -> Void)?
+    @ObservationIgnored private(set) lazy var control = AssistantControl { [weak self] owner in
+        if let owner { self?.stopAssistantRequest(owner) } else { self?.interrupt() }
+    }
     @ObservationIgnored private let microphone = Microphone()
     @ObservationIgnored private let micOn = NSSound(named: "minimal-on")
     @ObservationIgnored private let micOff = NSSound(named: "minimal-off")
@@ -365,7 +368,10 @@ enum ProbeResult: Equatable {
             cancelLocalTurn()
             liveWindowBuffer.stop()
         }
-        if changed.hideFromSharing != old.hideFromSharing { dismissHighlight() }
+        if changed.hideFromSharing != old.hideFromSharing {
+            if let owner = control.owner { stopAssistantRequest(owner) }
+            dismissHighlight()
+        }
         if changed.talkKey != old.talkKey || changed.dictationKey != old.dictationKey || changed.talkMode != old.talkMode
             || changed.speechModel != old.speechModel || changed.speechLanguage != old.speechLanguage || changed.microphone != old.microphone {
             cancelSpeech()
@@ -711,7 +717,7 @@ enum ProbeResult: Equatable {
     private func connectAssistant() {
         startupFailure = nil
         conversation.resetBudget()
-        control.clear()
+        dismissHighlight()
         assistantStartup?.cancel()
         computer?.stop()
         computer = nil
@@ -731,14 +737,22 @@ enum ProbeResult: Equatable {
                 computer = try ComputerUse(
                     config: config, limitedProviders: activeLimitedProviders, executable: ComputerAccess.helper,
                     windows: { try await ComputerAccess.windows(for: computerSettings, screenshot: $0) },
-                    openApp: { [weak self] name in try await MacApps.open(named: name, decider: self?.decider, allows: { computerSettings.allows($0) }) },
+                    openApp: { [weak self] name in
+                        guard let self, let owner = self.assistantRequest?.id else { throw CancellationError() }
+                        let app = try await MacApps.resolve(named: name, decider: self.decider, allows: computerSettings.allows)
+                        _ = try await self.resolveWindow(for: app.id, preferred: nil, owner: owner, activate: true)
+                        return app.id
+                    },
                     approve: { [weak self] request in try await self?.requestApproval(request, fromAssistant: true) ?? false })
-                computer?.inputActive = { [weak self] active in self?.control.watchPointer(active) }
-                computer?.canDrive = { window in
-                    guard let current = await ComputerAccess.focused(in: [window.bundleID])?.value,
-                        current == window, !(await ComputerAccess.hasSecureFocus(window.pid)) else { return false }
-                    return NSWorkspace.shared.frontmostApplication?.processIdentifier == window.pid
+                computer?.prepareInput = { [weak self] window, requirement in
+                    guard let self, let id = self.assistantRequest?.id else { throw CancellationError() }
+                    return try await self.prepareInput(window, requirement: requirement, owner: id)
                 }
+                computer?.finishInput = { [weak self] in
+                    guard let self, let id = self.assistantRequest?.id else { return }
+                    self.control.finish(id)
+                }
+                computer?.canDrive = { [weak self] window in try await self?.clickWindows(window).first != nil }
                 computer?.emptyEditor = { await ComputerAccess.emptyEditor(in: $0, frame: $1) }
                 computer?.dismissDialogs = { ComputerAccess.dismissBlockingDialogs(pid: $0) }
                 computer?.onTrackWindow = { [weak self] win in
@@ -793,29 +807,75 @@ enum ProbeResult: Equatable {
         return ComputerAccess.focused(for: config.computerUse)
     }
 
-    private func resolveWindow(for bundleID: String, preferred: Task<ComputerWindow?, Never>?, retries: Int = 16) async throws -> ComputerWindow? {
+    private func ownsDesktop(_ id: UUID) -> Bool {
+        if localActionID == id { return true }
+        guard let request = assistantRequest, request.id == id else { return false }
+        return conversation.allowsTools(request.toolID)
+    }
+
+    private func prepareInput(_ window: ComputerWindow, requirement: InputDelivery.Requirement, owner: UUID) async throws -> InputDelivery {
+        guard ownsDesktop(owner), config.computerUse.allows(window.bundleID), config.computerUse.allowInteraction else {
+            throw CancellationError()
+        }
+        if let block = await ComputerAccess.focusBlock(window.pid) { throw block }
+        guard ownsDesktop(owner) else { throw CancellationError() }
+        showOverlay()
+        let delivery = try await control.prepare(owner: owner, bundleID: window.bundleID, app: window.app,
+            window: window, requirement: requirement, hideFromSharing: config.hideFromSharing)
+        guard ownsDesktop(owner) else { throw CancellationError() }
+        if requirement == .activate, let block = await ComputerAccess.focusBlock(window.pid) { throw block }
+        return delivery
+    }
+
+    private func openApp(_ bundleID: String, name: String, owner: UUID, window: ComputerWindow? = nil) async throws {
+        guard ComputerUseSettings.canAdd(bundleID) else { throw DesktopBlock.protectedApp }
+        guard ownsDesktop(owner) else { throw CancellationError() }
+        if let window, let block = await ComputerAccess.focusBlock(window.pid) { throw block }
+        guard ownsDesktop(owner) else { throw CancellationError() }
+        showOverlay()
+        _ = try await control.prepare(owner: owner, bundleID: bundleID, app: name, window: window,
+            requirement: .activate, hideFromSharing: config.hideFromSharing)
+        guard ownsDesktop(owner) else { throw CancellationError() }
+        if let window { guard try await clickWindows(window).first != nil else { throw DesktopBlock.changed } }
+        try await MacApps.open(bundleID: bundleID)
+    }
+
+    private func visibleWindow(for bundleID: String, preferred: Task<ComputerWindow?, Never>?) async throws -> ComputerWindow? {
         let captured = await preferred?.value
         try Task.checkCancellation()
-        try await MacApps.open(bundleID: bundleID)
-        for attempt in 0..<retries {
-            let list = try await ComputerAccess.windows(in: [bundleID], screenshot: false)
-            let frontmost = NSWorkspace.shared.frontmostApplication?.bundleIdentifier == bundleID
-            if !list.isEmpty, frontmost || attempt + 1 == retries {
-                if let captured, captured.bundleID == bundleID,
-                    let matched = list.first(where: { $0.id == captured.id && $0.pid == captured.pid })
-                {
-                    return matched
-                }
-                return list.first
-            }
-            if attempt + 1 < retries { try await Task.sleep(for: .milliseconds(150)) }
+        let windows = try await ComputerAccess.windows(in: [bundleID], screenshot: false)
+        guard let captured, captured.bundleID == bundleID else { return windows.first }
+        if windows.contains(captured) { return captured }
+        try Task.checkCancellation()
+        guard try await ComputerAccess.windows(in: [bundleID], screenshot: false).contains(captured) else {
+            throw DesktopBlock.changed
+        }
+        return captured
+    }
+
+    private func resolveWindow(
+        for bundleID: String, preferred: Task<ComputerWindow?, Never>?, owner: UUID, activate: Bool = false
+    ) async throws -> ComputerWindow? {
+        guard config.computerUse.allows(bundleID) else { throw DesktopBlock.protectedApp }
+        let existing = try await visibleWindow(for: bundleID, preferred: preferred)
+        if !activate, let existing { return existing }
+        let name = existing?.app ?? MacApps.list().first { $0.id == bundleID }?.name ?? "the app"
+        try await openApp(bundleID, name: name, owner: owner, window: existing)
+        for _ in 0..<24 {
+            guard ownsDesktop(owner) else { throw CancellationError() }
+            if let window = try await ComputerAccess.windows(in: [bundleID], screenshot: false).first { return window }
+            try await Task.sleep(for: .milliseconds(150))
         }
         return nil
     }
 
-    private func cancelLocalTurn() {
+    private func cancelLocalTurn(stopped: Bool = false) {
+        if let id = localActionID {
+            control.finish(id)
+            if stopped { localStop?() }
+        }
+        localStop = nil
         localID = UUID()
-        if localActionID != nil { control.watchPointer(false) }
         localActionID = nil
         localActivity = nil
         localTurn?.cancel()
@@ -843,7 +903,7 @@ enum ProbeResult: Equatable {
             preparation = nil
             return
         }
-        let safe = !(await ComputerAccess.hasSecureFocus(window.pid))
+        let safe = await ComputerAccess.focusBlock(window.pid) == nil
         guard !Task.isCancelled, localID == id, localTurn == nil,
             speech == .listening(.assistant) || assistantListening else { return }
         if safe, preparation?.window == window { return }
@@ -852,16 +912,22 @@ enum ProbeResult: Equatable {
         guard safe else { return }
         preparation = ClickPreparation(window: window, settings: config.computerUse,
             hideFromSharing: config.hideFromSharing, executable: ComputerAccess.helper,
-            authorized: { [weak self] in await self?.clickWindows(window).first != nil })
+            authorized: { [weak self] in
+                guard NSWorkspace.shared.frontmostApplication?.processIdentifier == window.pid else { return false }
+                return (try? await self?.clickWindows(window).first) != nil
+            })
     }
 
-    private func clickWindows(_ window: ComputerWindow) async -> [ComputerWindow] {
-        guard !Task.isCancelled, config.computerUse.allows(window.bundleID), config.computerUse.allowInteraction,
-            let focused = await ComputerAccess.focused(for: config.computerUse)?.value, focused == window,
-            !(await ComputerAccess.hasSecureFocus(window.pid)), !Task.isCancelled,
-            NSWorkspace.shared.frontmostApplication?.processIdentifier == window.pid
-        else { return [] }
-        return [focused]
+    private func clickWindows(_ window: ComputerWindow) async throws -> [ComputerWindow] {
+        try Task.checkCancellation()
+        guard config.computerUse.allows(window.bundleID), config.computerUse.allowInteraction else {
+            throw DesktopBlock.protectedApp
+        }
+        let windows = try await ComputerAccess.windows(in: [window.bundleID], screenshot: false)
+        guard windows.first(where: { $0.pid == window.pid }) == window else { return [] }
+        if let block = await ComputerAccess.focusBlock(window.pid) { throw block }
+        try Task.checkCancellation()
+        return [window]
     }
 
     func askAssistant(_ text: String) {
@@ -904,6 +970,8 @@ enum ProbeResult: Equatable {
                 defer {
                     prepared?.cancel()
                     if localID == id {
+                        control.finish(id)
+                        localStop = nil
                         localActionID = nil
                         localActivity = nil
                         localTurn = nil
@@ -942,7 +1010,7 @@ enum ProbeResult: Equatable {
                         let hint = await decider.speculate(text: text, apps: apps, computerUseAllowed: true)
                         guard !Task.isCancelled else { return }
                         if let appID = hint.appID, self.config.computerUse.allows(appID) {
-                            let resolved = try? await resolveWindow(for: appID, preferred: focused, retries: 24)
+                            let resolved = try? await visibleWindow(for: appID, preferred: focused)
                             guard !Task.isCancelled else { return }
                             targetFocused = Task { resolved }
                         }
@@ -992,7 +1060,11 @@ enum ProbeResult: Equatable {
             cards.append(card)
             showOverlay()
             record(.request(.init(id: card.id, request: card.request, reasons: [], agents: ["local"])), meeting: card.meeting)
-            let outcomeKind: HistoryEvent.Attempt.Outcome = if case .failed = answer { .failed } else { .answered }
+            let outcomeKind: HistoryEvent.Attempt.Outcome = switch answer {
+            case .failed: .failed
+            case .stopped: .stopped
+            default: .answered
+            }
             let errText: String? = if case .failed(let msg) = answer { msg } else { nil }
             record(.attempt(.init(
                 request: card.id, agent: "local", options: ["source": source], prompt: text,
@@ -1001,8 +1073,11 @@ enum ProbeResult: Equatable {
         }
 
         let turnID = localID
-        func watchLocalInput(_ active: Bool) {
-            if !Task.isCancelled, localID == turnID { control.watchPointer(active) }
+        var targetApp: String?
+        localStop = { showLocal(.stopped(""), reply: "") }
+        func prepare(_ window: ComputerWindow, _ requirement: InputDelivery.Requirement) async throws -> InputDelivery {
+            targetApp = window.app
+            return try await prepareInput(window, requirement: requirement, owner: turnID)
         }
 
         func working(_ label: String) {
@@ -1011,7 +1086,7 @@ enum ProbeResult: Equatable {
 
         func stopAgent() {
             if let active = assistantRequest { stopAssistantRequest(active.id) }
-            control.clear()
+            dismissHighlight()
         }
 
         /// A local action runs beside the agent's task unless it drops that task, or both would drive the screen,
@@ -1027,12 +1102,16 @@ enum ProbeResult: Equatable {
         }
 
         func stopLocal(_ error: any Error) -> Bool {
+            guard !Task.isCancelled, localID == turnID else { return true }
+            logger.error("Desktop action failed: \(error.localizedDescription, privacy: .private)")
+            let message: String
             if let permission = error as? ComputerAccess {
                 permission.request()
-                showLocal(.failed("Hexpert needs \(permission.rawValue) permission for that. Allow it in System Settings, then try again."), reply: "")
-                return true
+                message = "Allow \(permission.rawValue) in System Settings."
+            } else {
+                message = LocalComputerAction.failureMessage(error, app: targetApp)
             }
-            showLocal(.failed(error.localizedDescription), reply: "")
+            showLocal(.failed(message), reply: "")
             return true
         }
 
@@ -1053,6 +1132,7 @@ enum ProbeResult: Equatable {
                 config.computerUse.hasAccess, config.computerUse.allowInteraction else { return false }
             guard makeRoom() else { return true }
             localActionID = turnID
+            targetApp = MacApps.list().first { $0.id == plan.app }?.name
             working("Working…")
             let settings = config.computerUse
             do {
@@ -1061,7 +1141,7 @@ enum ProbeResult: Equatable {
                     windows: { try await ComputerAccess.windows(for: settings, screenshot: $0) },
                     openApp: { id in
                         guard self.localID == turnID, self.config.computerUse.allows(id) else { throw CancellationError() }
-                        _ = try await self.resolveWindow(for: id, preferred: nil)
+                        _ = try await self.resolveWindow(for: id, preferred: nil, owner: turnID)
                         return id
                     },
                     approve: { _ in false })
@@ -1070,17 +1150,17 @@ enum ProbeResult: Equatable {
                     host.stop()
                     if localComputer === host { localComputer = nil }
                 }
-                host.canDrive = { await self.clickWindows($0).first != nil }
+                host.canDrive = { try await self.clickWindows($0).first != nil }
                 host.emptyEditor = { await ComputerAccess.emptyEditor(in: $0, frame: $1) }
                 host.onTrackWindow = { window in
                     guard self.localID == turnID else { return nil }
                     return self.localBuffer.track(window, settings: self.config.computerUse)
                 }
-                host.inputActive = watchLocalInput
+                host.prepareInput = prepare
                 let summary = try await host.runLocalPlan(engine: decider)
                 showLocal(.done(summary), reply: summary)
             } catch is CancellationError {
-                logRouting(.stopped(""), id: routingID)
+                if localID == turnID { showLocal(.stopped(""), reply: "") }
             } catch {
                 return stopLocal(error)
             }
@@ -1103,16 +1183,19 @@ enum ProbeResult: Equatable {
             let hideFromSharing = config.hideFromSharing
             do {
                 let initial = await focused?.value
+                targetApp = initial?.app
                 let taskOutcome = try await LocalComputerAction.runTask(
                     engine: decider, steps: localTask, handoff: cloudTask != nil,
                     initialWindow: initial, settings: settings, hideFromSharing: hideFromSharing,
                     executable: ComputerAccess.helper,
                     observe: { self.localBuffer.track($0, settings: self.config.computerUse) },
                     quickPick: { await decider.pickControl(query: $0, controls: $1, rulesOnly: true) },
-                    focusedWindows: { await self.clickWindows($0) },
+                    focusedWindows: { try await self.clickWindows($0) },
                     openApp: { id in
                         guard self.localID == turnID, self.config.computerUse.allows(id) else { throw CancellationError() }
-                        return try await self.resolveWindow(for: id, preferred: focused, retries: 24)
+                        let window = try await self.resolveWindow(for: id, preferred: focused, owner: turnID)
+                        targetApp = window?.app
+                        return window
                     },
                     pick: { q, controls in await decider.pickControl(query: q, controls: controls) },
                     windows: { id in
@@ -1124,7 +1207,7 @@ enum ProbeResult: Equatable {
                     },
                     approve: { [weak self] req in (try? await self?.requestApproval(req, fromAssistant: false)) ?? false },
                     dismissDialogs: { ComputerAccess.dismissBlockingDialogs(pid: $0) },
-                    inputActive: watchLocalInput)
+                    prepareInput: prepare)
                 try Task.checkCancellation()
                 switch taskOutcome {
                 case .completed(let summary, _, _):
@@ -1138,20 +1221,22 @@ enum ProbeResult: Equatable {
                     showLocal(.failed("Computer Use isn’t allowed for this request."), reply: "")
                 case .partial(let window, let completed):
                     let stuck = localTask.indices.contains(completed.count) ? localTask[completed.count] : nil
-                    showLocal(.failed(Self.stuckMessage(stuck, app: window?.displayName ?? "that app")), reply: "")
+                    showLocal(.failed(Self.stuckMessage(stuck, app: window?.app ?? "that app")), reply: "")
                 }
                 return true
             } catch is CancellationError {
-                logRouting(.stopped(""), id: routingID)
+                if localID == turnID { showLocal(.stopped(""), reply: "") }
                 return true
             } catch {
                 return stopLocal(error)
             }
         case .openApp(let id, let name):
             guard makeRoom() else { return true }
+            localActionID = turnID
+            targetApp = name
             working("Opening \(name)…")
             do {
-                try await MacApps.open(bundleID: id)
+                try await openApp(id, name: name, owner: turnID)
                 showLocal(.done("Opened \(name)."), reply: "Opened \(name).")
             } catch {
                 return stopLocal(error)
@@ -1165,13 +1250,14 @@ enum ProbeResult: Equatable {
             do {
                 let window: ComputerWindow?
                 if case .openInApp(let id, _, _) = outcome.decision {
-                    guard config.computerUse.allows(id) else { return false }
-                    window = try await resolveWindow(for: id, preferred: focused)
+                    guard config.computerUse.allows(id) else { throw DesktopBlock.protectedApp }
+                    window = try await resolveWindow(for: id, preferred: focused, owner: turnID)
                 } else {
                     window = await focused?.value
                 }
                 try Task.checkCancellation()
                 guard let window, config.computerUse.allows(window.bundleID) else { return false }
+                targetApp = window.app
                 let clickOutcome = try await LocalComputerAction.click(
                     engine: decider, window: window, query: target, settings: config.computerUse, hideFromSharing: config.hideFromSharing,
                     executable: ComputerAccess.helper, preparation: prepared,
@@ -1179,9 +1265,9 @@ enum ProbeResult: Equatable {
                     focus: ComputerAccess.focusedFrame(pid: window.pid),
                     quickPick: { await decider.pickControl(query: $0, controls: $1, rulesOnly: true) },
                     pick: { q, controls in await decider.pickControl(query: q, controls: controls) },
-                    windows: { await self.clickWindows(window) },
+                    windows: { try await self.clickWindows(window) },
                     approve: { [weak self] request in (try? await self?.requestApproval(request, fromAssistant: false)) ?? false },
-                    inputActive: watchLocalInput)
+                    prepareInput: prepare)
                 switch clickOutcome {
                 case .clicked(let label, let appName, let source):
                     let reply = "Clicked “\(label)” in \(appName)."
@@ -1191,7 +1277,7 @@ enum ProbeResult: Equatable {
                 case .noMatch: return false
                 }
             } catch is CancellationError {
-                logRouting(.stopped(""), id: routingID)
+                if localID == turnID { showLocal(.stopped(""), reply: "") }
                 return true
             } catch {
                 return stopLocal(error)
@@ -1469,11 +1555,16 @@ enum ProbeResult: Equatable {
     }
 
     func stopAssistantRequest(_ id: UUID) {
-        if id == localActionID { return cancelLocalTurn() }
+        if id == localActionID { return cancelLocalTurn(stopped: true) }
         guard let request = assistantRequest, request.id == id else { return }
-        control.clear()
-        if let index = cards.firstIndex(where: { $0.id == id }), cards[index].answers[request.agent] == .waiting {
-            cards[index].answers[request.agent] = .stopped("")
+        control.finish(id)
+        dismissHighlight()
+        if let index = cards.firstIndex(where: { $0.id == id }) {
+            switch cards[index].answers[request.agent] {
+            case .waiting: cards[index].answers[request.agent] = .stopped("")
+            case .streaming(let text): cards[index].answers[request.agent] = .stopped(text)
+            default: break
+            }
         }
         if integrationTurn != nil {
             endAssistantRequest(id)
@@ -1502,7 +1593,7 @@ enum ProbeResult: Equatable {
         pendingQuestion = nil
         afterAgentTurn = []
         for approval in approvals where approval.deferred { answer(approval.id, approved: false) }
-        cancelLocalTurn()
+        cancelLocalTurn(stopped: true)
         stopContinuousAssistant()
         control.clear()
         if let request = assistantRequest { stopAssistantRequest(request.id) }
@@ -1533,6 +1624,7 @@ enum ProbeResult: Equatable {
         guard let id = assistantRequest?.id else { return }
         integrationTurn?.cancel()
         conversation.suspend()
+        control.finish(id)
         computer?.endTurn()
         for approval in approvals where approval.assistantRequest == id && !approval.deferred { answer(approval.id, approved: false) }
     }
@@ -1600,6 +1692,7 @@ enum ProbeResult: Equatable {
             preApproved.remove(at: index)
             return true
         }
+        if let owner = fromAssistant ? assistantRequest?.id : localActionID { control.finish(owner) }
         let approval = Approval(request: request, assistantRequest: fromAssistant ? assistantRequest?.id : nil)
         approvals.append(approval)
         showOverlay()

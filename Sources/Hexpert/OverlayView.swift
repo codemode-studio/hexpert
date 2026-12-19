@@ -92,7 +92,10 @@ private struct Island: View {
     }
 
     private var expiringResult: UUID? {
-        if case .result(let card, "local", .done(_)) = glance { card.id } else { nil }
+        guard case .result(let card, let agent, let answer) = glance else { return nil }
+        if answer.isStopped { return card.id }
+        if case .done = answer, agent == "local" { return card.id }
+        return nil
     }
 
     var body: some View {
@@ -105,7 +108,10 @@ private struct Island: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: position.alignment)
             .overlay(alignment: position.alignment) {
                 Group {
-                    if let glance {
+                    if let status = coordinator.control.status {
+                        controlCapsule(status)
+                            .frame(maxWidth: 340, alignment: position.alignment)
+                    } else if let glance {
                         glanceCapsule(glance)
                             .frame(maxWidth: 340, alignment: position.alignment)
                     } else if !sections.isEmpty {
@@ -160,6 +166,53 @@ private struct Island: View {
                 outsideClicks.map(NSEvent.removeMonitor)
                 outsideClicks = nil
             }
+    }
+
+    private func controlCapsule(_ status: AssistantControl.Status) -> some View {
+        let active = status.phase == .controlling
+        let tint = active ? recording : gold
+        let app = coordinator.config.display(status.app)
+        let label = switch status.phase {
+        case .asking: "Control \(app)?"
+        case .paused: "Paused · \(app)"
+        case .controlling: "Controlling \(app)"
+        }
+        return capsule {
+            Image(systemName: status.phase == .paused ? "pause.fill" : "cursorarrow")
+                .foregroundStyle(tint)
+                .accessibilityHidden(true)
+            Text(label)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .foregroundStyle(.white)
+            if status.phase == .asking {
+                IslandAction(title: "Later") { coordinator.control.later(status.id) }
+                    .fixedSize()
+            }
+            if !active {
+                IslandAction(title: "Allow", primary: true) { coordinator.control.allow(status.id) }
+                    .fixedSize()
+                    .accessibilityLabel("Allow control of \(app)")
+            }
+            if status.phase != .asking {
+                Button { coordinator.stopAssistantRequest(status.owner) } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "stop.fill").font(.system(size: 9))
+                        Text("Stop")
+                    }
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 11)
+                    .frame(height: 28)
+                    .background(Color(red: 0.76, green: 0.18, blue: 0.16), in: .capsule)
+                    .contentShape(.capsule)
+                }
+                .fixedSize()
+                .buttonStyle(.pressable)
+                .accessibilityLabel("Stop request")
+            }
+        }
+        .overlay(Capsule().strokeBorder(tint.opacity(0.38), lineWidth: 1).allowsHitTesting(false))
     }
 
     private func glanceCapsule(_ glance: Glance) -> some View {
@@ -736,6 +789,10 @@ private struct ResultLine: View {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .font(.system(size: 11))
                     .foregroundStyle(warningTint)
+            } else if answer.isStopped {
+                Image(systemName: "stop.fill")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.white.opacity(0.6))
             } else {
                 ProviderIcon(id: agent, size: 14)
             }

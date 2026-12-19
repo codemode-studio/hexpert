@@ -51,6 +51,7 @@ enum MacApps {
     }
 
     static func open(bundleID: String) async throws {
+        try Task.checkCancellation()
         let candidates = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
             .filter { !$0.isTerminated && $0.activationPolicy == .regular }
         if let running = candidates.first(where: \.isActive)
@@ -65,7 +66,7 @@ enum MacApps {
                 activatePreservingFrontWindow(running)
                 for _ in 0..<6 {
                     if running.isActive { return }
-                    try? await Task.sleep(for: .milliseconds(25))
+                    try await Task.sleep(for: .milliseconds(25))
                 }
                 if running.isActive { return }
             } else if running.isHidden {
@@ -73,7 +74,7 @@ enum MacApps {
                 activatePreservingFrontWindow(running)
                 for _ in 0..<6 {
                     if running.isActive && ComputerAccess.hasOnScreenWindow(pid: pid) { return }
-                    try? await Task.sleep(for: .milliseconds(25))
+                    try await Task.sleep(for: .milliseconds(25))
                 }
             }
         }
@@ -87,6 +88,7 @@ enum MacApps {
             env.removeValue(forKey: "ELECTRON_RUN_AS_NODE")
             configuration.environment = env
         }
+        try Task.checkCancellation()
         _ = try await NSWorkspace.shared.openApplication(at: url, configuration: configuration)
     }
 
@@ -99,8 +101,7 @@ enum MacApps {
         }
     }
 
-    /// Opens the app a name means and returns its bundle ID, matching partial names and speech-recognition spellings.
-    static func open(named query: String, decider: DecisionEngine?, allows: (String) -> Bool) async throws -> String {
+    static func resolve(named query: String, decider: DecisionEngine?, allows: (String) -> Bool) async throws -> DecisionApp {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { throw HexEngineError(message: "Pass an app name to focus or open.") }
         let apps = list()
@@ -124,14 +125,7 @@ enum MacApps {
         guard allows(match.id) else {
             throw HexEngineError(message: "\(match.name) isn’t allowed for Computer Use.")
         }
-        try await open(bundleID: match.id)
-        for _ in 0..<24 {
-            if let list = try? await ComputerAccess.windows(in: [match.id], screenshot: false), !list.isEmpty {
-                return match.id
-            }
-            try? await Task.sleep(for: .milliseconds(150))
-        }
-        return match.id
+        return match
     }
 
     /// The one app whose name starts with what was asked, like “T3 Code (Nightly)” for “T3 Code”, preferring a running copy.

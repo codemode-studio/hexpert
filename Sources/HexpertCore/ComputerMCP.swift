@@ -89,7 +89,7 @@ public struct ComputerMCP: MCPStdioServer {
                 description = "List currently open windows Hexpert can access. If the app you need isn't open yet, call computer_focus(app: \"<App>\") or computer_batch(app: \"<App>\", steps: [...]) to launch it."
                 fields = [:]
             case .focus:
-                description = "Bring a window to the front or launch/focus an allowed app by name, and return an initial snapshot of its controls in the same call."
+                description = "Bring a window to the front or launch an allowed app. To inspect a window without activating it, use computer_windows and computer_read."
                 fields = [
                     "window_id": window,
                     "app": ["type": "string", "description": "Optional app name to launch or bring to the front when no window_id is given."],
@@ -122,9 +122,9 @@ public struct ComputerMCP: MCPStdioServer {
                 ]
                 requiredOverride = ["window_id", "x", "y"]
             case .type:
-                description = "Insert literal text into a text field (or the focused editor in autonomous mode). Pass submit:true to press Return right after typing. Never enter passwords."
+                description = "Insert literal text into a text field (or the focused editor in autonomous mode). Only in Autonomous mode, submit:true presses Return after verifying the exact text in the same focused field. Never enter passwords."
                 fields["text"] = ["type": "string", "minLength": 1, "maxLength": 1000]
-                fields["submit"] = ["type": "boolean", "description": "Optional. When true, presses Return immediately after typing."]
+                fields["submit"] = ["type": "boolean", "description": "Autonomous only. Verify the draft before pressing Return."]
                 fields["window_id"] = window
                 requiredOverride = ["text"]
             case .key:
@@ -151,7 +151,7 @@ public struct ComputerMCP: MCPStdioServer {
             case .batch:
                 description = "Preferred autonomous action. Plan all known steps in one call, including across apps. Use keys for sequential key presses, type ONLY for editable fields. Verify the whole output with verify(text), or verify without text immediately after type. Continue with focus(app) immediately after verify, then type and verify in this SAME call. After switching, type requires an empty field. A failed check stops the plan. Never repeat completed steps."
                 fields = [
-                    "app": ["type": "string", "description": "Optional app name to launch or focus first (skip a separate computer_focus call!)."],
+                    "app": ["type": "string", "description": "Use an existing window in the background when available, otherwise open this app."],
                     "window_id": window,
                     "snapshot": ["type": "string", "description": "Optional snapshot ID from computer_focus or computer_read when referencing element indices."],
                     "steps": [
@@ -166,7 +166,7 @@ public struct ComputerMCP: MCPStdioServer {
                                 "element": ["type": "integer", "minimum": 0],
                                 "query": ["type": "string", "description": "Case-insensitive control label/placeholder to match without a separate read."],
                                 "text": ["type": "string", "minLength": 1, "maxLength": 1000, "description": "Literal text for type, or exact expected output for verify (query optionally names the field)."],
-                                "submit": ["type": "boolean", "description": "Press Return immediately after typing."],
+                                "submit": ["type": "boolean", "description": "Press Return only after the same focused field contains exactly this text."],
                                 "keys": ["type": "array", "items": ["type": "string"], "minItems": 1, "maxItems": 10,
                                     "description": "Unmodified keys in order. Each counts as one step toward the ten-step limit."],
                                 "key": ["type": "string"],

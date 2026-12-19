@@ -15,7 +15,7 @@ public struct DesktopPlan: Equatable, Sendable {
         })
     }
 
-    let app: String
+    package let app: String
     let destination: String?
     let steps: [JSONValue]
     let summary: String

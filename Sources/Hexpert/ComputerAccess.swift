@@ -403,6 +403,35 @@ extension NSRunningApplication {
 }
 
 extension ComputerAccess {
+    @concurrent static func scrollPosition(in window: ComputerWindow, frame: CGRect, vertical: Bool) async -> Double? {
+        func attribute(_ element: AXUIElement, _ key: String) -> CFTypeRef? {
+            var value: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(element, key as CFString, &value) == .success else { return nil }
+            return value
+        }
+        func related(_ element: AXUIElement, _ key: String) -> AXUIElement? {
+            guard let value = attribute(element, key), CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+            return unsafeDowncast(value, to: AXUIElement.self)
+        }
+        let app = AXUIElementCreateApplication(window.pid)
+        AXUIElementSetMessagingTimeout(app, 0.12)
+        var hit: AXUIElement?
+        var id: CGWindowID = 0
+        guard !Task.isCancelled, !frame.isEmpty,
+            AXUIElementCopyElementAtPosition(app, Float(frame.midX), Float(frame.midY), &hit) == .success,
+            var item = hit, let parent = related(item, kAXWindowAttribute),
+            _AXUIElementGetWindow(parent, &id) == .success, id == window.id else { return nil }
+        let key = vertical ? kAXVerticalScrollBarAttribute : kAXHorizontalScrollBarAttribute
+        for _ in 0..<10 {
+            guard !Task.isCancelled, !CFEqual(item, parent) else { break }
+            AXUIElementSetMessagingTimeout(item, 0.12)
+            if let bar = related(item, key) { return attribute(bar, kAXValueAttribute) as? Double }
+            guard let next = related(item, kAXParentAttribute) else { break }
+            item = next
+        }
+        return nil
+    }
+
     @concurrent static func emptyEditor(in window: ComputerWindow, frame: CGRect) async -> Bool {
         let app = AXUIElementCreateApplication(window.pid)
         AXUIElementSetMessagingTimeout(app, 0.12)
@@ -420,22 +449,21 @@ extension ComputerAccess {
         return count as? Int == 0
     }
 
-    @concurrent static func hasSecureFocus(_ pid: Int32) async -> Bool { secureFocus(pid) }
-
-    nonisolated static func secureFocus(_ pid: Int32) -> Bool {
+    @concurrent static func focusBlock(_ pid: Int32) async -> DesktopBlock? {
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.12)
         var value: CFTypeRef?
         let status = AXUIElementCopyAttributeValue(app, kAXFocusedUIElementAttribute as CFString, &value)
-        if status == .noValue || status == .attributeUnsupported { return false }
-        guard status == .success, let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return true }
+        if status == .noValue || status == .attributeUnsupported { return nil }
+        guard status == .success, let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return .changed }
         let element = unsafeDowncast(value, to: AXUIElement.self)
         for key in [kAXRoleAttribute, kAXSubroleAttribute] {
             var role: CFTypeRef?
             let result = AXUIElementCopyAttributeValue(element, key as CFString, &role)
-            if result == .cannotComplete || role as? String == kAXSecureTextFieldSubrole { return true }
+            if role as? String == kAXSecureTextFieldSubrole { return .password }
+            if result == .cannotComplete { return .changed }
         }
-        return false
+        return nil
     }
 }
 

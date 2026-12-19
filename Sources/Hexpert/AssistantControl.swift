@@ -1,16 +1,149 @@
 import AppKit
 import Carbon.HIToolbox
 import HexpertCore
+import Observation
 
-final class AssistantControl {
-    private let stop: () -> Void
+@Observable final class AssistantControl {
+    struct Status: Identifiable, Equatable {
+        enum Phase { case asking, paused, controlling }
+        let id = UUID()
+        let owner: UUID
+        let app: String
+        var phase: Phase
+    }
+
+    private(set) var status: Status?
+    private(set) var owner: UUID?
+    private var bundleID: String?
+    private var permission: CheckedContinuation<Bool, Never>?
+    private let stop: (UUID?) -> Void
     private var keys: [Any] = []
     private var mouse: [Any] = []
+    private var activation: NSObjectProtocol?
     private var lastEscape: TimeInterval?
     private var guide: ControlHighlight?
+    private var corners: [ControlCorner] = []
 
-    init(stop: @escaping () -> Void) {
+    init(stop: @escaping (UUID?) -> Void) {
         self.stop = stop
+    }
+
+    private static var userIsBusy: Bool {
+        let recent: [CGEventType] = [.keyDown, .mouseMoved, .leftMouseDown, .rightMouseDown, .scrollWheel, .leftMouseDragged]
+        return NSEvent.pressedMouseButtons != 0 || recent.contains {
+            CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: $0) < 1.5
+        }
+    }
+
+    func prepare(
+        owner: UUID, bundleID: String, app: String, window: ComputerWindow? = nil, requirement: InputDelivery.Requirement,
+        hideFromSharing: Bool
+    ) async throws -> InputDelivery {
+        try Task.checkCancellation()
+        guard self.owner == nil || self.owner == owner, permission == nil else { throw CancellationError() }
+        let foreground = requirement != .window || NSWorkspace.shared.frontmostApplication?.bundleIdentifier == bundleID
+        if self.owner == owner, self.bundleID == bundleID, foreground == (status?.phase == .controlling) {
+            if foreground { showCorners(for: window, hideFromSharing: hideFromSharing) }
+            return foreground ? .foreground : .background
+        }
+        finish(owner)
+        self.owner = owner
+        self.bundleID = bundleID
+        if !foreground {
+            watchActivation()
+            return .background
+        }
+        if requirement == .ask || Self.userIsBusy { try await ask(owner: owner, app: app) }
+        status = Status(owner: owner, app: app, phase: .controlling)
+        let previous = NSWorkspace.shared.frontmostApplication
+        let temporary = requirement != .activate && previous?.bundleIdentifier != bundleID
+        watchActivation(restoring: temporary ? previous?.processIdentifier : nil)
+        watchPointer()
+        showCorners(for: window, hideFromSharing: hideFromSharing)
+        await Task.yield()
+        guard self.owner == owner, !Task.isCancelled else { throw CancellationError() }
+        return .foreground
+    }
+
+    private func ask(owner: UUID, app: String) async throws {
+        let question = Status(owner: owner, app: app, phase: .asking)
+        status = question
+        let expiration = Task {
+            do { try await Task.sleep(for: .seconds(50)) } catch { return }
+            if status?.id == question.id { stop(owner) }
+        }
+        defer { expiration.cancel() }
+        let allowed = await withTaskCancellationHandler {
+            await withCheckedContinuation { permission = $0 }
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                if self?.status?.id == question.id { self?.finish(owner) }
+            }
+        }
+        guard allowed, self.owner == owner, !Task.isCancelled else { throw CancellationError() }
+    }
+
+    func later(_ id: UUID) {
+        guard status?.id == id, status?.phase == .asking, permission != nil else { return }
+        status?.phase = .paused
+    }
+
+    func allow(_ id: UUID) {
+        guard status?.id == id, let permission else { return }
+        self.permission = nil
+        permission.resume(returning: true)
+    }
+
+    func finish(_ id: UUID) {
+        guard owner == id else { return }
+        owner = nil
+        bundleID = nil
+        let pending = permission
+        permission = nil
+        pending?.resume(returning: false)
+        if let activation { NSWorkspace.shared.notificationCenter.removeObserver(activation) }
+        activation = nil
+        endForeground()
+    }
+
+    private func endForeground() {
+        status = nil
+        mouse.forEach(NSEvent.removeMonitor)
+        mouse.removeAll()
+        for panel in corners { panel.orderOut(nil) }
+    }
+
+    private func watchActivation(restoring previous: pid_t? = nil) {
+        activation = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, let owner = self.owner, let current = NSWorkspace.shared.frontmostApplication else { return }
+                let targetIsActive = current.bundleIdentifier == self.bundleID
+                guard targetIsActive != (self.status?.phase == .controlling) else { return }
+                // Cua restores the previous app after a temporary foreground input.
+                if current.processIdentifier == previous { self.endForeground() }
+                else { self.stop(owner) }
+            }
+        }
+    }
+
+    private func showCorners(for window: ComputerWindow?, hideFromSharing: Bool) {
+        let target = window.flatMap { ControlHighlight.visibleBounds(of: $0) }
+        let screen = target.flatMap { bounds -> NSScreen? in
+            guard let primary = NSScreen.screens.first else { return nil }
+            let rect = CGRect(x: bounds.minX, y: primary.frame.maxY - bounds.maxY, width: bounds.width, height: bounds.height)
+            func area(_ screen: NSScreen) -> CGFloat {
+                let intersection = screen.frame.intersection(rect)
+                return intersection.width * intersection.height
+            }
+            return NSScreen.screens.filter { $0.frame.intersects(rect) }.max { area($0) < area($1) }
+        } ?? NSScreen.main
+        guard let screen else { return }
+        if corners.isEmpty {
+            corners = [false, true].flatMap { right in [false, true].map { ControlCorner(right: right, top: $0) } }
+        }
+        for panel in corners { panel.show(on: screen, hideFromSharing: hideFromSharing) }
     }
 
     func listen(_ active: Bool) {
@@ -28,26 +161,24 @@ final class AssistantControl {
         guard !event.isARepeat, !Self.posted(event) else { return }
         guard event.keyCode == kVK_Escape, event.modifierFlags.intersection([.shift, .command, .option, .control]).isEmpty else {
             lastEscape = nil
+            if status?.phase == .controlling { stop(owner) }
             return
         }
         if let lastEscape, event.timestamp - lastEscape < NSEvent.doubleClickInterval {
             self.lastEscape = nil
-            stop()
+            stop(nil)
         } else {
             lastEscape = event.timestamp
         }
     }
 
-    func watchPointer(_ active: Bool) {
-        mouse.forEach(NSEvent.removeMonitor)
-        mouse.removeAll()
-        guard active else { return }
+    private func watchPointer() {
         let origin = NSEvent.mouseLocation
-        mouse = monitors([.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged, .leftMouseDown, .rightMouseDown, .scrollWheel]) {
+        mouse = monitors([.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged, .leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel]) {
             [weak self] event in
-            if Self.posted(event) { return }
+            guard let self, let owner, !Self.posted(event) else { return }
             let current = NSEvent.mouseLocation
-            if event.type != .mouseMoved || hypot(current.x - origin.x, current.y - origin.y) >= 24 { self?.stop() }
+            if event.type != .mouseMoved || hypot(current.x - origin.x, current.y - origin.y) >= 6 { stop(owner) }
         }
     }
 
@@ -75,7 +206,7 @@ final class AssistantControl {
 
     func clear() {
         dismissHighlight()
-        watchPointer(false)
+        if let owner { finish(owner) }
     }
 }
 
@@ -132,11 +263,74 @@ private final class ControlHighlight: NSPanel {
         if isVisible { orderOut(nil) }
     }
 
-    private static func visibleBounds(of window: ComputerWindow) -> CGRect? {
+    fileprivate static func visibleBounds(of window: ComputerWindow) -> CGRect? {
         guard let info = CGWindowListCopyWindowInfo(.optionIncludingWindow, window.id) as? [[String: Any]],
             let item = info.first, item[kCGWindowIsOnscreen as String] as? Bool == true,
             item[kCGWindowOwnerPID as String] as? pid_t == window.pid,
             let bounds = item[kCGWindowBounds as String] as? NSDictionary else { return nil }
         return CGRect(dictionaryRepresentation: bounds)
+    }
+}
+
+private final class ControlCorner: NSPanel {
+    private let right: Bool
+    private let top: Bool
+
+    init(right: Bool, top: Bool) {
+        self.right = right
+        self.top = top
+        super.init(contentRect: CGRect(x: 0, y: 0, width: 112, height: 112),
+            styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
+        isOpaque = false
+        backgroundColor = .clear
+        hasShadow = false
+        ignoresMouseEvents = true
+        hidesOnDeactivate = false
+        level = .init(rawValue: NSWindow.Level.statusBar.rawValue + 1)
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle, .transient]
+        sharingType = .none
+        let glow = CornerGlow(frame: contentRect(forFrameRect: frame))
+        glow.right = right
+        glow.top = top
+        contentView = glow
+    }
+
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
+
+    func show(on screen: NSScreen, hideFromSharing: Bool) {
+        sharingType = hideFromSharing ? .none : .readOnly
+        let origin = CGPoint(x: right ? screen.frame.maxX - frame.width : screen.frame.minX,
+            y: top ? screen.frame.maxY - frame.height : screen.frame.minY)
+        if frame.origin != origin { setFrameOrigin(origin) }
+        if !isVisible { orderFrontRegardless() }
+    }
+}
+
+private final class CornerGlow: NSView {
+    var right = false
+    var top = false
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let context = NSGraphicsContext.current?.cgContext else { return }
+        context.translateBy(x: right ? bounds.width : 0, y: top ? bounds.height : 0)
+        context.scaleBy(x: right ? -1 : 1, y: top ? -1 : 1)
+        let tint = NSColor(srgbRed: 1, green: 0.31, blue: 0.27, alpha: 1)
+        func fade(_ alpha: CGFloat) {
+            let colors = [alpha, alpha * 0.35, 0].map { tint.withAlphaComponent($0).cgColor }
+            guard let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors as CFArray,
+                locations: [0, 0.45, 1]) else { return }
+            context.drawRadialGradient(gradient, startCenter: .zero, startRadius: 0, endCenter: .zero,
+                endRadius: bounds.width, options: [])
+        }
+        fade(0.23)
+        context.move(to: CGPoint(x: 1.25, y: bounds.height))
+        context.addArc(tangent1End: CGPoint(x: 1.25, y: 1.25), tangent2End: CGPoint(x: bounds.width, y: 1.25), radius: 16)
+        context.addLine(to: CGPoint(x: bounds.width, y: 1.25))
+        context.setLineWidth(2.5)
+        context.replacePathWithStrokedPath()
+        context.clip()
+        fade(0.48)
     }
 }

@@ -13,6 +13,7 @@ import Testing
 
     private func session(
         interactive: Bool = true, autonomy: ComputerUseSettings.Autonomy = .supervised,
+        listing: (() -> [ComputerWindow])? = nil,
         openApp: ((String) async throws -> String?)? = nil,
         approve: @escaping (ApprovalRequest) -> Bool
     ) throws -> (ComputerUse, ComputerMCP) {
@@ -27,7 +28,7 @@ import Testing
         let passwords = ComputerWindow(id: 33, pid: 105, bundleID: "com.apple.Passwords", app: "Passwords", title: "Vault")
         let host = try ComputerUse(
             store: store, config: config, driver: driver,
-            windows: { [window] _ in [other, window, passwords] },
+            windows: { [window] _ in listing?() ?? [other, window, passwords] },
             openApp: openApp,
             approve: approve)
         let server = ComputerMCP(version: "test", store: store, environment: host.environment)
@@ -286,7 +287,7 @@ import Testing
         #expect(driver.inputs[1]["key"] == "return")
         #expect(driver.inputs[2]["keys"] == ["cmd", "enter"])
         #expect(driver.inputs[3]["to_x"] == 100)
-        #expect(driver.inputs[4]["delivery_mode"] == "foreground")
+        #expect(driver.inputs.allSatisfy { $0["delivery_mode"] == "background" })
 
         // Password fields are STILL strictly blocked even in autonomous mode.
         let secureRead = try await server.call("computer_read", arguments: ["window_id": 16])
@@ -511,7 +512,7 @@ import Testing
         opened.removeAll()
         driver.draft = "17"
         await #expect(throws: ToolError.self) { try await host.runLocalPlan(engine: engine) }
-        #expect(opened == [plan.app])
+        #expect(opened.isEmpty)
         #expect(driver.inputs.compactMap { $0["key"]?.stringValue } == ["escape", "escape", "3", "+", "4", "="])
         #expect(!driver.isRunning)
         driver.inputs.removeAll()
@@ -524,7 +525,7 @@ import Testing
         }
         opened.removeAll()
         _ = try await host.runLocalPlan(engine: engine)
-        #expect(opened == [plan.app, plan.destination])
+        #expect(opened == [plan.destination])
         #expect(driver.inputs.last?["window_id"] == 18)
         #expect(driver.inputs.last?["text"] == "7")
         opened.removeAll()
@@ -536,13 +537,12 @@ import Testing
 
     @Test func `a batch verifies the current output before switching apps and never replays an input`() async throws {
         var opened: [String] = []
-        var destination = "Existing draft"
-        let (host, server) = try session(autonomy: .autonomous, openApp: { [driver] app in
+        let (host, server) = try session(autonomy: .autonomous, openApp: { app in
             opened.append(app)
-            driver.draft = destination
             return nil
         }) { _ in false }
         defer { host.stop() }
+        driver.drafts[27] = "Existing draft"
         driver.expectedWindowID = nil
         driver.draft = "124"
         let plan: JSONValue = ["steps": [
@@ -569,11 +569,126 @@ import Testing
         driver.inputs.removeAll()
         opened.removeAll()
         driver.draft = "24"
-        destination = ""
+        driver.drafts[27] = ""
         let success = try await server.call("computer_batch", arguments: plan)
         #expect(success?["completed"] == 4)
-        #expect(opened == ["Private"])
+        #expect(opened.isEmpty)
         #expect(driver.inputs.map { $0["window_id"] } == [16, 27])
+    }
+
+    @Test func `a transiently missing target gets one more look without replaying input or following another window`() async throws {
+        let other = ComputerWindow(id: 17, pid: window.pid, bundleID: window.bundleID, app: window.app, title: "Other")
+        var missing = 1
+        let (host, server) = try session(autonomy: .autonomous, listing: { [window] in
+            guard missing > 0 else { return [window] }
+            missing -= 1
+            return [other]
+        }) { _ in false }
+        defer { host.stop() }
+        host.beginTurn(focused: Task { window })
+        _ = try await server.call("computer_key", arguments: ["key": "down"])
+        #expect(driver.inputs.map { $0["window_id"] } == [16])
+        missing = 2
+        await #expect(throws: ToolError.self) {
+            try await server.call("computer_key", arguments: ["key": "return"])
+        }
+        #expect(missing == 0)
+        #expect(driver.inputs.count == 1)
+    }
+
+    @Test func `submit stops on takeover or a different draft between typing and Return`() async throws {
+        let (host, server) = try session(autonomy: .autonomous) { _ in false }
+        defer { host.stop() }
+        host.beginTurn(focused: Task { window })
+        host.canDrive = { [driver] _ in driver.inputs.isEmpty }
+        let state = try await server.call("computer_read", arguments: [:])
+        let snapshot = try #require(state?["snapshot"])
+        await #expect(throws: ToolError.self) {
+            try await server.call("computer_type", arguments: [
+                "snapshot": snapshot, "element": 8, "text": "Draft", "submit": true,
+            ])
+        }
+        #expect(driver.inputs.count == 1)
+        #expect(driver.inputs.first?["text"] == "Draft")
+
+        host.beginTurn(focused: Task { window })
+        host.canDrive = { _ in true }
+        driver.inputs.removeAll()
+        driver.draft = "A different draft"
+        await #expect(throws: ToolError.self) {
+            try await server.call("computer_batch", arguments: ["steps": [
+                ["action": "type", "text": "Draft", "submit": true],
+            ]])
+        }
+        #expect(driver.inputs.count == 1)
+        #expect(driver.inputs.first?["text"] == "Draft")
+    }
+
+    @Test func `only a refused background route can ask for a foreground action`() async throws {
+        let native = ComputerWindow(id: 16, pid: 72, bundleID: "example.Editor", app: "Editor", title: "Outline")
+        let (host, server) = try session(autonomy: .autonomous, listing: { [native] }) { _ in false }
+        defer { host.stop() }
+        host.beginTurn(focused: Task { native })
+        var requirements: [InputDelivery.Requirement] = []
+        host.prepareInput = { _, requirement in
+            requirements.append(requirement)
+            return requirement == .ask ? .foreground : .background
+        }
+        let plan: JSONValue = ["steps": [["action": "type", "text": "Draft"]]]
+        for isError in [true, false] {
+            driver.typeReply = ["isError": .bool(isError), "structuredContent": ["code": "background_unavailable", "effect": "partial"]]
+            await #expect(throws: ToolError.self) { try await server.call("computer_batch", arguments: plan) }
+            #expect(requirements == [.window])
+            #expect(driver.inputs.isEmpty)
+            requirements.removeAll()
+        }
+        driver.typeReply = ["isError": true, "structuredContent": ["code": "background_unavailable", "effect": "refused"]]
+        _ = try await server.call("computer_batch", arguments: plan)
+        #expect(requirements == [.window, .ask])
+        #expect(driver.inputs.map { $0["delivery_mode"] } == ["foreground"])
+    }
+
+    @Test func `a control changed while waiting for the foreground cannot reuse the old click`() async throws {
+        let (host, server) = try session(autonomy: .autonomous) { _ in false }
+        defer { host.stop() }
+        host.beginTurn(focused: Task { window })
+        let state = try await server.call("computer_read", arguments: [:])
+        let snapshot = try #require(state?["snapshot"])
+        host.prepareInput = { [driver] _, _ in
+            driver.label = "Delete"
+            return .foreground
+        }
+        await #expect(throws: ToolError.self) {
+            try await server.call("computer_click", arguments: ["snapshot": snapshot, "element": 4])
+        }
+        #expect(driver.inputs.isEmpty)
+    }
+
+    @Test func `an ambiguous driver failure can never authorize a second typing attempt`() async throws {
+        let (host, server) = try session(autonomy: .autonomous) { _ in false }
+        defer { host.stop() }
+        host.beginTurn(focused: Task { window })
+        driver.typeError = ToolError("Previous attempt did not acquire keyboard focus; no key was dispatched. Current attempt timed out.")
+        await #expect(throws: ToolError.self) {
+            try await server.call("computer_batch", arguments: ["steps": [["action": "type", "text": "Only once"]]])
+        }
+        #expect(driver.inputs.isEmpty)
+    }
+
+    @Test func `typing after a focus click stops if the draft changes during foreground approval`() async throws {
+        let (host, server) = try session(autonomy: .autonomous) { _ in false }
+        defer { host.stop() }
+        host.beginTurn(focused: Task { window })
+        driver.failNextTypeFocus = true
+        host.prepareInput = { [driver] _, _ in
+            if driver.lastTool == "click" { driver.draft = "My own draft" }
+            return .foreground
+        }
+        await #expect(throws: ToolError.self) {
+            try await server.call("computer_batch", arguments: ["steps": [["action": "type", "text": "Only once"]]])
+        }
+        #expect(driver.inputs.count == 1)
+        #expect(driver.lastTool == "click")
     }
 
     @Test func `batched keys stop on focus loss and verifying typed text checks the whole value`() async throws {
@@ -605,6 +720,23 @@ import Testing
         ]])
         #expect(result?["status"] == "needs_recovery")
         #expect(driver.inputs.count == 1)
+    }
+
+    @Test func `a shortcut cannot redirect the remaining steps to an unrelated document`() async throws {
+        let replacement = ComputerWindow(id: 17, pid: window.pid, bundleID: window.bundleID, app: window.app, title: "Other")
+        var visible = [window]
+        let (host, server) = try session(autonomy: .autonomous, listing: { visible }) { _ in false }
+        defer { host.stop() }
+        driver.expectedWindowID = nil
+        driver.onHotkey = { visible = [replacement] }
+        host.beginTurn(focused: Task { window })
+        await #expect(throws: ToolError.self) {
+            try await server.call("computer_batch", arguments: ["steps": [
+                ["action": "key", "modifiers": ["cmd"], "key": "="],
+                ["action": "key", "key": "return"],
+            ]])
+        }
+        #expect(driver.inputs.map { $0["window_id"] } == [16])
     }
 
     @Test func `computer_batch follows newly opened window after Cmd+N and Messages is allowed in Computer Use`() async throws {
@@ -651,8 +783,6 @@ import Testing
         #expect(driver.inputs[0]["window_id"] == 401)
         #expect(driver.inputs[1]["window_id"] == 402)
 
-        // When a Catalyst/AppKit field (like Messages) refuses AX keyboard focus on direct type_text,
-        // Autonomous Computer Use clicks the element first and retries foreground typing into it.
         driver.inputs.removeAll()
         driver.failNextTypeFocus = true
         _ = try await server.call("computer_batch", arguments: [
@@ -729,6 +859,8 @@ import Testing
     var beforeRead: (() async -> Void)?
     var onHotkey: (() -> Void)?
     var failNextTypeFocus = false
+    var typeError: ToolError?
+    var typeReply: JSONValue?
     var isRunning = false
     var starts = 0
     var expectedWindowID: UInt32? = 16
@@ -736,6 +868,7 @@ import Testing
     private var activeWindow = ComputerWindow(id: 16, pid: 72, bundleID: "example.Editor", app: "Editor", title: "Outline")
     var label = "Save"
     var destination = "https://example.org/doc"
+    var drafts: [UInt32: String] = [:]
     var draft: String?
     var lastTool: String?
     var cursor: Bool?
@@ -764,9 +897,21 @@ import Testing
         }
         if tool != "get_window_state" {
             #expect(allowedInputs.contains(tool))
+            if tool == "type_text", let typeError {
+                self.typeError = nil
+                throw typeError
+            }
+            if tool == "type_text", let typeReply {
+                self.typeReply = nil
+                return try CuaDriver.checkedResult(typeReply, tool: tool)
+            }
             if tool == "type_text", failNextTypeFocus {
                 failNextTypeFocus = false
-                throw ToolError("the addressed element did not acquire keyboard focus; no key was dispatched")
+                return try CuaDriver.checkedResult([
+                    "isError": true, "structuredContent": [
+                        "effect": "refused", "message": "the addressed element did not acquire keyboard focus; no key was dispatched",
+                    ],
+                ], tool: tool)
             }
             lastTool = tool
             inputs.append(.object(arguments))
@@ -801,7 +946,9 @@ import Testing
             "element_index": 8, "role": "AXTextArea", "in_web_content": true, "description": "Message",
             "placeholder": "Write a message", "element_token": allowedInputs.isEmpty ? "old:8" : "fresh:8",
         ]
-        editor["value"] = draft.map(JSONValue.string)
+        editor["value"] = (drafts[activeWindow.id] ?? draft).map(JSONValue.string)
+        if lastTool == "type_text", editor["value"] == nil { editor["value"] = inputs.last?["text"] }
+        if lastTool == "click" || lastTool == "type_text" { editor["focused"] = true }
         return [
             "structuredContent": [
                 "pid": .number(Double(activeWindow.pid)), "window_id": .number(Double(activeWindow.id)), "tree_markdown": "- [4] Save",

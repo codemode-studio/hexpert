@@ -44,7 +44,7 @@ struct SetupView: View {
             } header: {
                 Text("Permissions for Full Mac Control")
             } footer: {
-                Text("Permissions stay on your Mac. Choose Supervised (confirm each action) or Autonomous (hands-free; move your mouse or press Esc twice to stop). Password fields and security apps are always excluded.")
+                Text("Supervised asks before each action. Autonomous works across apps without asking every time. Both exclude password fields and security apps.")
             }
             Section("Providers & Profile") {
                 providersRow
@@ -209,7 +209,7 @@ struct SetupView: View {
             if !settings.enabled {
                 "Opt in to let Hexpert navigate, click, scroll, and drive apps across your Mac."
             } else if settings.autonomy == .autonomous {
-                "Autonomous mode: hands-free control across all non-protected apps. Move your mouse or press Esc twice to stop."
+                ComputerUsePage.stopHint
             } else if settings.allowedApps.isEmpty {
                 "Supervised mode: choose apps Hexpert can control (or switch to Autonomous for full desktop control)."
             } else {

@@ -19,7 +19,7 @@ Hold **⌃⌥D** and speak naturally: **“Open T3 Code in the Unblock thread”
 - **100% on-device speech & dictation:** Parakeet and Whisper run locally through the bundled [Hex](https://anoma.ly/hex/) speech engine. Your voice audio never leaves your Mac, and local dictation (**⌃⌥V**) never touches History or any cloud provider.
 - **100% offline fast local actions (`d1-2B`):** Opening/stopping apps, switching threads, clicking buttons, scrolling windows, and controlling recordings run locally on Apple silicon through Hexpert's bundled Rust router (`hexpert-decide`) and Liquid AI's local `d1-2B` decision model—zero cloud tokens, zero telemetry, zero extra accounts.
 - **Your accounts stay yours:** Cloud providers use your own local sign-ins, API keys are filtered out of agent environments, and all settings, notes, transcripts, and history stay on your Mac.
-- **Explicit guardrails:** New setups select **Autonomous** Computer Use. Switch it off or choose **Supervised** to allow individual apps and confirm each action. Move your mouse or press **Esc twice** to stop immediately. Password fields and security apps (Passwords, Keychain, Terminal, System Settings) are always excluded, and Hide from screen sharing is on by default (using macOS's `sharingType = .none` where honored).
+- **Explicit guardrails:** New setups select **Autonomous** Computer Use. Switch it off or choose **Supervised** to allow individual apps and confirm each action. Move your mouse during foreground control or press **Esc twice** to stop any request. Password fields and security apps (Passwords, Keychain, Terminal, System Settings) are always excluded, and Hide from screen sharing is on by default (using macOS's `sharingType = .none` where honored).
 
 [Get started](#get-started) · [Shortcuts](#shortcuts) · [Providers](#providers) · [Mac integrations](#mac-integrations) · [Computer Use](#computer-use) · [MCP and CLI](#mcp-and-cli)
 
@@ -61,7 +61,7 @@ Click the round waveform to start continuous listening and click again to stop. 
 
 **To correct a request**, hold **⌃⌥D** again and say “Use the version from Tuesday instead.” Hexpert pauses pending actions when you start speaking and sends your words when you finish. If the provider supports live corrections, the same reply continues. Otherwise Hexpert stops that reply and sends a new prompt. After a disconnect, it retries only a correction it knows never reached the provider, quoting the interrupted request for context.
 
-**To stop a request**, click the round waveform, choose **Stop Request** in the menu bar or press **Esc** twice quickly. Taking over the pointer during an interaction also stops the request. Your partial reply stays visible. Stop declines pending approvals. It can't undo completed actions.
+**To stop a request**, click the round waveform, choose **Stop Request** in the menu bar or press **Esc** twice quickly. Moving the pointer while the corners glow also stops the request. Your partial reply stays visible. Stop declines pending approvals. It can't undo completed actions.
 
 - **Decline** refuses a single action. Unanswered approvals expire after two minutes.
 - **×** on an answer hides it while work continues.
@@ -149,7 +149,11 @@ The optional d1-2B model can recognize indirect lookups such as “Look for Ana 
 On a fresh install, setup preselects **Computer Use** and **Autonomous**. Desktop control starts only after you finish setup and grant Accessibility. Screenshots also require Screen Recording. Turn Computer Use off or change the mode in setup or **Settings → Computer Use**. Existing settings are preserved.
 
 - **Supervised** lets you choose apps with **Add Apps…**. The assistant can read accessible text in allowed apps, and the island asks before each click, text entry, key press, drag, scroll or screenshot.
-- **Autonomous (Hands-Free)** lets your local decision model and assistant drive any open non-protected app end-to-end (switching apps, clicking by accessibility control or screenshot coordinates, typing, pressing hotkeys, dragging, and verifying results) without asking before every step. Local workflows that type and submit a message still ask you to review it. **Move your mouse** or press **Esc twice** at any moment to stop immediately. Password fields and security apps (Passwords, Keychain, Terminal, System Settings) remain strictly off-limits in both modes.
+- **Autonomous (Hands-Free)** lets your local decision model and assistant control non-protected apps without asking before every step. Local workflows that type and submit a message still ask you to review it. Password fields and security apps (Passwords, Keychain, Terminal, System Settings) remain off-limits in both modes.
+
+Keep working in another app while Hexpert reads or operates a background window. If it needs the foreground while you’re active, the island asks **Control Preview?** (with the target app’s name). Choose **Allow** to continue or **Later** to pause. A paused request needs an explicit **Allow** and expires after 50 seconds.
+
+During foreground control, the island names the app and a soft red glow marks the display corners. Move the pointer, click, scroll, type, switch apps or choose **Stop** to take over. **Esc twice** stops the request even in the background. The island shows **Stopped** when you take over. If a window disappears briefly, Hexpert checks again before reporting a problem.
 
 When you start a request, Hexpert remembers which allowed window was frontmost. Ask “Where do I click?” to have it briefly outline a control. Turn off **Allow Interaction** to keep only reading and screenshots. **Show Assistant Cursor** displays the animated cursor overlay when **Hide from screen sharing** is off.
 
@@ -236,7 +240,7 @@ Only the active assistant gets the `hexpert-computer` server. Assistant tools re
 | `computer_read` | Reads a window by ID or uses the window that was active when you asked |
 | `computer_highlight` | Outlines a control from the latest read |
 | `computer_screenshot` | Captures an image of the window |
-| `computer_click`, `computer_type`, `computer_scroll` | Interact with a control from the latest read when interaction is enabled |
+| `computer_click`, `computer_type`, `computer_scroll` | Interact with a control from the latest read. In Autonomous mode, `computer_type` with `submit: true` checks the exact draft and focused field before pressing Return. Supervised mode requires a separate key approval. |
 | `computer_click_point`, `computer_key`, `computer_drag` | Click screenshot coordinates, press keys/hotkeys, or drag inside a window when interaction is enabled |
 | `computer_batch` | Runs up to 10 steps in Autonomous mode. Each key in a sequence counts separately. Verify an exact output before switching apps with focus. After switching, typing requires an empty field. A failed check stops the remaining steps. |
 
@@ -293,7 +297,23 @@ swift test -Xswiftc -warnings-as-errors
 swift scripts/make-icon.swift   # regenerates Support/AppIcon.icns and assets/hexpert-1024.png
 ```
 
-To benchmark a router change against your own routing logs, build the helper and replay them. The script runs the helper with its home in `build/replay-home`:
+### Computer Use benchmarks
+
+Use the full [OSWorld 2.1 release](https://github.com/xlang-ai/OSWorld-V2/blob/osworld-v2.1/benchmark_releases/osworld-v2.1.json) for comparable desktop results. Follow the [upstream evaluation guide](https://github.com/xlang-ai/OSWorld-V2/blob/osworld-v2.1/docs/PUBLIC_EVALUATION_GUIDELINE_v2.1.md) for access to tasks and assets, the pinned Ubuntu guest, websites and scoring. Keep the checkout and run data outside this repository.
+
+```sh
+scripts/check-osworld "$OSWORLD_DIR" --manifest-only
+scripts/check-osworld "$OSWORLD_DIR"
+scripts/check-osworld "$OSWORLD_DIR" --results "$RUN_DIR/tasks"
+```
+
+The first check needs only the public checkout. The second checks all 108 task implementations against the release hashes. The last also checks final result files for one run. Record the release, agent, environment, step budget, completion, partial credit and any setup failures with the upstream report. Keep incomplete and subset runs separate.
+
+Hexpert’s native driver targets macOS. A full run requires an agent adapter for the OSWorld guest. Report Mac voice, focus, permission and takeover checks separately.
+
+### Router diagnostics
+
+To investigate a router change, build the helper and replay your own routing logs. The script runs the helper with its home in `build/replay-home`.
 
 ```sh
 cargo build --release -p hexpert-decide

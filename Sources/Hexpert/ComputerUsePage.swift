@@ -4,6 +4,8 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct ComputerUsePage: View {
+    static let stopHint = "When the corners glow, move the pointer to take over. Press Esc twice to stop at any time."
+
     let coordinator: Coordinator
     @State private var issue: String?
     @State private var recordingGranted = ComputerAccess.recording.granted
@@ -80,7 +82,7 @@ struct ComputerUsePage: View {
                 }
             } footer: {
                 if settings.autonomy == .autonomous {
-                    Text("Hands-free control across non-protected apps without per-action popups. Move your mouse or press Esc twice to stop immediately. Password fields and security apps stay off-limits.")
+                    Text("Hexpert works in the background when possible. \(Self.stopHint) Password fields and security apps stay off-limits.")
                 } else if settings.allowInteraction {
                     Text("Your assistant provider can read text in allowed apps. Hexpert asks before each click, text entry, scroll or screenshot.")
                 } else {

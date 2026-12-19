@@ -5,6 +5,7 @@ import Foundation
     private(set) var revision: UInt64 = 0
 
     package var onWait: (() -> Void)?
+    package var scrollPosition: ((CGRect, _ vertical: Bool) async -> Double?)?
 
     package init() {}
 

@@ -1,5 +1,19 @@
 import Foundation
 
+package enum DesktopBlock: LocalizedError {
+    case password, protectedApp, changed, missingHelper, needsForeground
+
+    package var errorDescription: String? {
+        switch self {
+        case .password: "Hexpert can’t use password fields."
+        case .protectedApp: "Hexpert can’t control this app."
+        case .changed: "The window is no longer available."
+        case .needsForeground: "Bring the app forward and try again."
+        case .missingHelper: "Reinstall Hexpert to use Computer Use."
+        }
+    }
+}
+
 package enum LocalClickOutcome: Sendable, Equatable {
     case clicked(label: String, appName: String, source: String)
     case declined
@@ -22,6 +36,15 @@ package enum LocalTaskOutcome: Sendable, Equatable {
         package let errorDescription: String?
     }
 
+    package static func failureMessage(_ error: any Error, app: String?) -> String {
+        if let block = error as? DesktopBlock, block != .changed { return block.localizedDescription }
+        if error.localizedDescription == LocalWorkflow.unverified.localizedDescription {
+            return "Couldn’t confirm the result. Check the window."
+        }
+        guard let app, !app.isEmpty else { return "Couldn’t finish that." }
+        return "Couldn’t finish that in \(app)."
+    }
+
     package static func click(
         engine: DecisionEngine,
         window: ComputerWindow,
@@ -36,12 +59,12 @@ package enum LocalTaskOutcome: Sendable, Equatable {
         pick: (String, [DecisionControl]) async -> ControlPickResult,
         windows: () async throws -> [ComputerWindow],
         approve: (ApprovalRequest) async -> Bool,
-        inputActive: (Bool) -> Void = { _ in }
+        prepareInput: InputDelivery.Prepare = InputDelivery.windowScoped
     ) async throws -> LocalClickOutcome {
         try await click(
             engine: engine, window: window, query: query, settings: settings, hideFromSharing: hideFromSharing,
             driver: CuaDriver(executable: executable), preparation: preparation, changes: changes, focus: focus,
-            quickPick: quickPick, pick: pick, windows: windows, approve: approve, inputActive: inputActive)
+            quickPick: quickPick, pick: pick, windows: windows, approve: approve, prepareInput: prepareInput)
     }
 
     static func click(
@@ -58,7 +81,7 @@ package enum LocalTaskOutcome: Sendable, Equatable {
         pick: (String, [DecisionControl]) async -> ControlPickResult,
         windows: () async throws -> [ComputerWindow],
         approve: (ApprovalRequest) async -> Bool,
-        inputActive: (Bool) -> Void = { _ in }
+        prepareInput: InputDelivery.Prepare = InputDelivery.windowScoped
     ) async throws -> LocalClickOutcome {
         guard settings.allows(window.bundleID), settings.allowInteraction else { return .notAllowed }
         let workflow = LocalWorkflow(engine: engine, settings: settings)
@@ -66,8 +89,6 @@ package enum LocalTaskOutcome: Sendable, Equatable {
         try await workflow.start([LocalStep.clickControl(target: query).operation])
         let autonomous = settings.autonomy == .autonomous
         let showCursor = settings.showCursor && !hideFromSharing
-        if autonomous { inputActive(true) }
-        defer { inputActive(false) }
         let warm = await preparation?.take(for: window, settings: settings, hideFromSharing: hideFromSharing)
         let driver = warm ?? cold
         defer { driver.stop() }
@@ -77,23 +98,29 @@ package enum LocalTaskOutcome: Sendable, Equatable {
         }
         let result = try await performClick(
             workflow: workflow, window: window, query: query, driver: driver, autonomous: autonomous, showCursor: showCursor,
-            changes: changes, focus: focus, quickPick: quickPick, pick: pick, windows: windows, approve: approve, inputActive: inputActive)
+            changes: changes, focus: focus, quickPick: quickPick, pick: pick, windows: windows, approve: approve, prepareInput: prepareInput)
         if case .clicked = result { try await workflow.confirm(window) }
         if case .noMatch = result { try await workflow.unavailable() }
         return result
     }
 
+    private static func current(_ window: ComputerWindow, windows: () async throws -> [ComputerWindow]) async throws -> Bool {
+        try Task.checkCancellation()
+        if try await windows().first == window { return true }
+        try Task.checkCancellation()
+        return try await windows().first == window
+    }
+
     private static func performClick(
         workflow: LocalWorkflow, window: ComputerWindow, query: String, driver: any WindowDriver, autonomous: Bool, showCursor: Bool,
-        changes: WindowChanges?, focus: CGRect? = nil, coldLaunch: Bool = false, foreground: Bool = false,
+        changes: WindowChanges?, focus: CGRect? = nil, coldLaunch: Bool = false,
         quickPick: Picker?, pick: (String, [DecisionControl]) async -> ControlPickResult,
         windows: () async throws -> [ComputerWindow],
         approve: (ApprovalRequest) async -> Bool,
-        inputActive: (Bool) -> Void
+        prepareInput: InputDelivery.Prepare
     ) async throws -> LocalClickOutcome {
         func validate() async throws {
-            try Task.checkCancellation()
-            guard try await windows().first == window else {
+            guard try await current(window, windows: windows) else {
                 throw ClickFailure(errorDescription: "The active window changed. Nothing was clicked.")
             }
             try Task.checkCancellation()
@@ -109,11 +136,11 @@ package enum LocalTaskOutcome: Sendable, Equatable {
         var attempt = 0
         while true {
             let revision = changes?.revision
-            snapshot = try await read(driver: driver, window: window, query: filter)
+            snapshot = try await driver.read(window, query: filter)
             var controls = snapshot.clickableControls(near: focus)
             if controls.isEmpty, filter != nil {
                 filter = nil
-                snapshot = try await read(driver: driver, window: window, query: nil)
+                snapshot = try await driver.read(window, query: nil)
                 controls = snapshot.clickableControls(near: focus)
             }
             try Task.checkCancellation()
@@ -140,7 +167,7 @@ package enum LocalTaskOutcome: Sendable, Equatable {
             try await validate()
         }
         guard let index = chosen.index else { return .noMatch }
-        let action = try snapshot.action(.click, arguments: ["element": .number(Double(index))], autonomous: foreground && autonomous)
+        let action = try snapshot.action(.click, arguments: ["element": .number(Double(index))], autonomous: autonomous)
         let label = WindowSnapshot.displayLabel(of: action.element) ?? chosen.label ?? query
         let authorized = try await workflow.authorize(
             window: window, target: action.workflowTarget,
@@ -153,13 +180,12 @@ package enum LocalTaskOutcome: Sendable, Equatable {
                 guard await approve(action.approval) else { return false }
                 try await validate()
                 try await driver.start(window: window, input: action.tool, showCursor: showCursor)
-                inputActive(true)
                 return true
             })
         guard authorized else { return .declined }
-        var fresh = try await read(driver: driver, window: window, query: nil)
+        var fresh = try await driver.read(window, query: nil)
         if let filter, fresh.truncated, !fresh.containsElement(at: index) {
-            fresh = try await read(driver: driver, window: window, query: filter)
+            fresh = try await driver.read(window, query: filter)
         }
         guard let input = try? action.input(in: fresh) else {
             throw ClickFailure(errorDescription: "The control changed. Nothing was clicked.")
@@ -167,7 +193,7 @@ package enum LocalTaskOutcome: Sendable, Equatable {
         try await validate()
         do {
             var revision = changes?.revision
-            let result = try await driver.call(action.tool, arguments: input)
+            let result = try await driver.send(action.tool, arguments: input, to: window, matching: action, prepare: prepareInput, validate: validate)
             for delay in [0, 60, 120, 180] {
                 try Task.checkCancellation()
                 if delay > 0 {
@@ -175,7 +201,7 @@ package enum LocalTaskOutcome: Sendable, Equatable {
                     try await changes.wait(after: revision, timeout: .milliseconds(delay))
                 }
                 revision = changes?.revision
-                let after = try await read(driver: driver, window: window, query: nil)
+                let after = try await driver.read(window, query: nil)
                 try Task.checkCancellation()
                 if after.changedControl(action.element, since: fresh) || result["structuredContent"]?["effect"] == "confirmed" {
                     return .clicked(label: label, appName: window.app, source: chosen.source)
@@ -183,6 +209,8 @@ package enum LocalTaskOutcome: Sendable, Equatable {
             }
         } catch is CancellationError {
             throw CancellationError()
+        } catch let block as DesktopBlock {
+            throw block
         } catch {
             throw ClickFailure(errorDescription: "Couldn’t confirm the click. \(error.localizedDescription)")
         }
@@ -197,18 +225,18 @@ package enum LocalTaskOutcome: Sendable, Equatable {
         executable: URL,
         observe: (ComputerWindow) -> WindowChanges? = { _ in nil },
         quickPick: Picker? = nil,
-        focusedWindows: (@MainActor (ComputerWindow) async -> [ComputerWindow])? = nil,
+        focusedWindows: (@MainActor (ComputerWindow) async throws -> [ComputerWindow])? = nil,
         openApp: (String) async throws -> ComputerWindow?,
         pick: (String, [DecisionControl]) async -> ControlPickResult,
         windows: (String) async throws -> [ComputerWindow],
         approve: (ApprovalRequest) async -> Bool,
         dismissDialogs: (Int32) -> Bool = { _ in false },
-        inputActive: (Bool) -> Void = { _ in }
+        prepareInput: InputDelivery.Prepare = InputDelivery.windowScoped
     ) async throws -> LocalTaskOutcome {
         try await runTask(
             engine: engine, steps: steps, handoff: handoff, initialWindow: initialWindow, settings: settings, hideFromSharing: hideFromSharing,
             driver: CuaDriver(executable: executable), observe: observe, quickPick: quickPick, focusedWindows: focusedWindows, openApp: openApp, pick: pick, windows: windows,
-            approve: approve, dismissDialogs: dismissDialogs, inputActive: inputActive)
+            approve: approve, dismissDialogs: dismissDialogs, prepareInput: prepareInput)
     }
 
     static func runTask(
@@ -219,13 +247,13 @@ package enum LocalTaskOutcome: Sendable, Equatable {
         driver: any WindowDriver,
         observe: (ComputerWindow) -> WindowChanges? = { _ in nil },
         quickPick: Picker? = nil,
-        focusedWindows: (@MainActor (ComputerWindow) async -> [ComputerWindow])? = nil,
+        focusedWindows: (@MainActor (ComputerWindow) async throws -> [ComputerWindow])? = nil,
         openApp: (String) async throws -> ComputerWindow?,
         pick: (String, [DecisionControl]) async -> ControlPickResult,
         windows: (String) async throws -> [ComputerWindow],
         approve: (ApprovalRequest) async -> Bool,
         dismissDialogs: (Int32) -> Bool = { _ in false },
-        inputActive: (Bool) -> Void = { _ in }
+        prepareInput: InputDelivery.Prepare = InputDelivery.windowScoped
     ) async throws -> LocalTaskOutcome {
         guard !steps.isEmpty else { return .partial(window: initialWindow, completedSteps: []) }
         guard settings.hasAccess, settings.allowInteraction else { return .notAllowed }
@@ -237,15 +265,17 @@ package enum LocalTaskOutcome: Sendable, Equatable {
         var destination: String?
         defer {
             workflow.end()
-            inputActive(false)
             driver.stop()
         }
 
+        func candidates(_ window: ComputerWindow) async throws -> [ComputerWindow] {
+            guard settings.allows(window.bundleID) else { return [] }
+            if let focusedWindows { return try await focusedWindows(window) }
+            return try await windows(window.bundleID)
+        }
+
         func current(_ window: ComputerWindow) async throws -> Bool {
-            try Task.checkCancellation()
-            guard settings.allows(window.bundleID) else { return false }
-            if let focusedWindows { return await focusedWindows(window).first == window }
-            return try await windows(window.bundleID).first == window
+            try await Self.current(window) { try await candidates(window) }
         }
 
         func validate(_ window: ComputerWindow) async throws {
@@ -266,7 +296,7 @@ package enum LocalTaskOutcome: Sendable, Equatable {
 
         func perform(
             _ action: WindowSnapshot.Action, in window: ComputerWindow, approval: ApprovalRequest,
-            submit: Bool = false
+            submit: Bool = false, beforeInput: () async -> Void = {}
         ) async throws -> (before: WindowSnapshot, result: JSONValue)? {
             let tools = submit ? [action.tool, "press_key"] : [action.tool]
             let approved = try await workflow.authorize(
@@ -279,13 +309,14 @@ package enum LocalTaskOutcome: Sendable, Equatable {
                     return true
                 })
             guard approved else { return nil }
-            let before = try await read(driver: driver, window: window, query: nil)
+            let before = try await driver.read(window, query: nil)
             let input = try action.input(in: before)
             if submit, !before.showsDestination(destination, editor: action.element) { throw LocalWorkflow.stopped }
-            try await validate(window)
-            inputActive(true)
-            defer { inputActive(false) }
-            return (before, try await driver.call(action.tool, arguments: input))
+            let result = try await driver.send(action.tool, arguments: input, to: window, matching: action, prepare: prepareInput) {
+                await beforeInput()
+                try await validate(window)
+            }
+            return (before, result)
         }
 
         try await workflow.start(steps.map(\.operation), handoff: handoff)
@@ -311,9 +342,6 @@ package enum LocalTaskOutcome: Sendable, Equatable {
             switch step {
             case .openApp: throw LocalWorkflow.stopped
             case .hotkey(let key, let modifiers, let label):
-                if autonomous, dismissDialogs(window.pid) {
-                    try await validate(window)
-                }
                 let chord = (modifiers + [key]).joined(separator: "+")
                 let question = label.isEmpty ? "Press \(chord) in \(window.displayName)?" : "\(label) (\(chord)) in \(window.displayName)?"
                 let permitted = try await workflow.authorize(
@@ -325,14 +353,13 @@ package enum LocalTaskOutcome: Sendable, Equatable {
                 try await bind(window, tools: [tool])
                 let previous = newDocument ? Set(try await windows(window.bundleID).map(\.id)) : []
                 var input = window.target
-                input["delivery_mode"] = "foreground"
                 input["post_action_wait"] = "none"
                 if modifiers.isEmpty { input["key"] = .string(key) }
                 else { input["keys"] = .array((modifiers + [key]).map(JSONValue.string)) }
-                try await validate(window)
-                inputActive(true)
-                let result = try await driver.call(tool, arguments: input)
-                inputActive(false)
+                let result = try await driver.send(tool, arguments: input, to: window, prepare: prepareInput) {
+                    try await validate(window)
+                    if autonomous, newDocument, dismissDialogs(window.pid) { try await validate(window) }
+                }
                 if newDocument {
                     let changes = observe(window)
                     for delay in [60, 120, 240, 400, 0] {
@@ -353,16 +380,13 @@ package enum LocalTaskOutcome: Sendable, Equatable {
 
             case .clickControl(let target):
                 try await bind(window, tools: autonomous ? ["click"] : [])
-                if autonomous { inputActive(true) }
-                defer { inputActive(false) }
                 let cold = index > 0 && steps[index - 1].operation["action"] == "open"
                 let outcome = try await performClick(
                     workflow: workflow, window: window, query: target, driver: driver,
                     autonomous: autonomous, showCursor: showCursor,
-                    changes: observe(window), coldLaunch: cold && window.isElectron, foreground: true,
-                    quickPick: quickPick, pick: pick, windows: {
-                        try await current(window) ? [window] : []
-                    }, approve: approve, inputActive: inputActive)
+                    changes: observe(window), coldLaunch: cold && window.isElectron,
+                    quickPick: quickPick, pick: pick, windows: { try await candidates(window) },
+                    approve: approve, prepareInput: prepareInput)
                 switch outcome {
                 case .declined: return .declined
                 case .notAllowed: return .notAllowed
@@ -377,7 +401,7 @@ package enum LocalTaskOutcome: Sendable, Equatable {
 
             case .typeText(let target, let text, let submit):
                 try await bind(window, tools: autonomous && !submit ? ["type_text"] : [])
-                let snapshot = try await read(driver: driver, window: window, query: nil)
+                let snapshot = try await driver.read(window, query: nil)
                 guard let field = snapshot.findElementIndex(matching: target, textInputOnly: true) else {
                     return try await partial()
                 }
@@ -399,30 +423,30 @@ package enum LocalTaskOutcome: Sendable, Equatable {
                     return updated["value"] == .string(text) && updated["focused"] == true
                 }
                 if submit {
-                    let updated = draft.editor(matching: editor)
-                    let visible = updated.map { draft.showsDestination(destination, editor: $0) } ?? false
-                    try await workflow.readback(value: updated?["value"]?.stringValue, focused: updated?["focused"] == true,
-                        allowed: try await current(window) && visible)
                     var key = window.target
-                    key["delivery_mode"] = autonomous ? "foreground" : "background"
                     key["post_action_wait"] = "none"
                     key["key"] = "return"
-                    try await validate(window)
-                    inputActive(true)
+                    var beforeReturn: WindowSnapshot?
                     do {
-                        _ = try await driver.call("press_key", arguments: key)
-                    } catch is CancellationError {
-                        throw CancellationError()
-                    } catch {
+                        _ = try await driver.send("press_key", arguments: key, to: window, prepare: prepareInput) {
+                            try await validate(window)
+                            let state = try await driver.read(window, query: nil)
+                            let updated = state.editor(matching: editor)
+                            let visible = updated.map { state.showsDestination(destination, editor: $0) } ?? false
+                            try await workflow.readback(value: updated?["value"]?.stringValue, focused: updated?["focused"] == true,
+                                allowed: try await current(window) && visible)
+                            beforeReturn = state
+                        }
+                    } catch where beforeReturn != nil && !(error is CancellationError) {
                         try await bind(window, tools: [])
                     }
-                    inputActive(false)
+                    guard let beforeReturn else { throw LocalWorkflow.stopped }
                     try await validate(window)
                     let after = try await observeChange(driver: driver, window: window, changes: changes) {
-                        $0.showsSubmission(text, in: editor, since: draft)
+                        $0.showsSubmission(text, in: editor, since: beforeReturn)
                     }
                     guard let cleared = after.editor(matching: editor), after.showsDestination(destination, editor: cleared),
-                        after.showsSubmission(text, in: editor, since: draft) else { throw LocalWorkflow.unverified }
+                        after.showsSubmission(text, in: editor, since: beforeReturn) else { throw LocalWorkflow.unverified }
                     receipt = true
                 } else if !draft.showsInsertion(text, in: editor) {
                     throw LocalWorkflow.unverified
@@ -430,13 +454,34 @@ package enum LocalTaskOutcome: Sendable, Equatable {
 
             case .scroll(let direction):
                 try await bind(window, tools: autonomous ? ["scroll"] : [])
-                let snapshot = try await read(driver: driver, window: window, query: nil)
+                let snapshot = try await driver.read(window, query: nil)
                 guard let field = snapshot.scrollableElementIndex() else { return try await partial() }
                 let action = try snapshot.action(.scroll, arguments: ["element": .number(Double(field)), "direction": .string(direction)])
-                guard let scrolled = try await perform(action, in: window, approval: action.approval) else { return .declined }
+                let changes = observe(window)
+                func position() async -> Double? {
+                    guard let frame = WindowSnapshot.frame(of: action.element) else { return nil }
+                    return await changes?.scrollPosition?(frame, direction == "down" || direction == "up")
+                }
+                var start: Double?
+                var revision: UInt64?
+                guard let scrolled = try await perform(action, in: window, approval: action.approval, beforeInput: {
+                    revision = changes?.revision
+                    start = await position()
+                }) else { return .declined }
                 if scrolled.result["structuredContent"]?["effect"] != "confirmed" {
-                    let after = try await read(driver: driver, window: window, query: nil)
-                    guard scrolled.before.diffTree != after.diffTree else { throw LocalWorkflow.unverified }
+                    func moved() async throws -> Bool {
+                        if let start, let end = await position(), end != start {
+                            return direction == "down" || direction == "right" ? end > start : end < start
+                        }
+                        let after = try await driver.read(window, query: nil)
+                        return after.showsScroll(direction, in: action.element, since: scrolled.before)
+                    }
+                    if try await !moved() {
+                        guard let changes, let revision else { throw LocalWorkflow.unverified }
+                        try await changes.wait(after: revision, timeout: .milliseconds(180))
+                        try await validate(window)
+                        guard try await moved() else { throw LocalWorkflow.unverified }
+                    }
                 }
             }
             try await validate(window)
@@ -456,20 +501,10 @@ package enum LocalTaskOutcome: Sendable, Equatable {
         for delay in [60, 120, 240, 0] {
             try Task.checkCancellation()
             let revision = changes?.revision
-            let snapshot = try await read(driver: driver, window: window, query: nil)
+            let snapshot = try await driver.read(window, query: nil)
             guard !matches(snapshot), delay > 0, let changes, let revision else { return snapshot }
             try await changes.wait(after: revision, timeout: .milliseconds(delay))
         }
         throw LocalWorkflow.unverified
-    }
-
-    private static func read(driver: any WindowDriver, window: ComputerWindow, query: String?) async throws -> WindowSnapshot {
-        var arguments = window.target
-        arguments["include_screenshot"] = false
-        arguments["tree_format"] = "both"
-        arguments["max_elements"] = 400
-        if let query, !query.isEmpty { arguments["query"] = .string(query) }
-        let result = try await driver.call("get_window_state", arguments: arguments)
-        return try WindowSnapshot(window: window, query: query, state: result["structuredContent"])
     }
 }

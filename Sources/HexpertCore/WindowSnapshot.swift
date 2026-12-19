@@ -247,7 +247,7 @@ struct WindowSnapshot {
             .map(\.element.control)
     }
 
-    private static func frame(of element: JSONValue) -> CGRect? {
+    static func frame(of element: JSONValue) -> CGRect? {
         guard case .number(let x) = element["frame"]?["x"], case .number(let y) = element["frame"]?["y"],
             case .number(let w) = element["frame"]?["w"], case .number(let h) = element["frame"]?["h"]
         else { return nil }
@@ -324,6 +324,31 @@ struct WindowSnapshot {
         }
     }
 
+    func showsScroll(_ direction: String, in area: JSONValue, since before: WindowSnapshot) -> Bool {
+        guard window == before.window, let index = area["element_index"],
+            let current = elements.first(where: { $0["element_index"] == index }),
+            current["role"] == area["role"], current["frame"] == area["frame"] else { return false }
+        let vertical = direction == "down" || direction == "up"
+        let forward = direction == "down" || direction == "right"
+        let content = ["AXTextArea", "AXImage", "AXStaticText", "AXWebArea", "AXRow", "AXCell"]
+        for item in elements where item["parent_index"] == index {
+            guard let role = item["role"]?.stringValue, content.contains(role) || role == "AXScrollBar",
+                let frame = Self.frame(of: item), let original = before.elements.first(where: {
+                    $0["element_index"] == item["element_index"] && $0["role"] == item["role"]
+                        && $0["parent_index"] == index && $0["automation_id"] == item["automation_id"]
+                }), let prior = Self.frame(of: original) else { continue }
+            if role == "AXScrollBar" {
+                guard vertical == (frame.height > frame.width), let start = original["value"]?.stringValue.flatMap(Double.init),
+                    let end = item["value"]?.stringValue.flatMap(Double.init) else { continue }
+                if forward ? end > start : end < start { return true }
+            } else if frame.size == prior.size, item["value"] == original["value"], item["label"] == original["label"] {
+                let delta = vertical ? frame.minY - prior.minY : frame.minX - prior.minX
+                if forward ? delta < -1 : delta > 1 { return true }
+            }
+        }
+        return false
+    }
+
     func scrollableElementIndex() -> Int? {
         let preferredRoles = ["AXScrollArea", "AXWebArea", "AXOutline", "AXTable", "AXList", "AXGroup", "AXWindow"]
         func inToolbar(_ element: JSONValue) -> Bool {
@@ -352,7 +377,7 @@ struct WindowSnapshot {
             element["enabled"] != false, let role = element["role"]?.stringValue
         else { throw Self.stale }
         guard element["subrole"] != "AXSecureTextField", element["secure"] != true, role != "AXSecureTextField" else {
-            throw ToolError("Hexpert can't interact with password fields.")
+            throw DesktopBlock.password
         }
         return element
     }
@@ -397,9 +422,8 @@ struct WindowSnapshot {
                 throw ToolError("Choose a named control that Hexpert can show for approval.")
             }
             return Action(
-                tool: "click", element: element,
-                approval: ApprovalRequest(summary: "Click “\(display)” in \(target)?", verb: "Click"),
-                deliveryMode: autonomous ? "foreground" : "background")
+                tool: "click", element: element, query: query,
+                approval: ApprovalRequest(summary: "Click “\(display)” in \(target)?", verb: "Click"))
         case .type:
             let maxChars = autonomous ? 1000 : 240
             let maxBytes = autonomous ? 4000 : 960
@@ -423,18 +447,17 @@ struct WindowSnapshot {
                 guard role != "AXComboBox", element["value"] == "" || placeholderOnly else {
                     throw ToolError("Choose an empty text field. Hexpert won’t replace a draft.")
                 }
-                return Action(tool: "set_value", element: element, approval: approval, parameters: ["value": .string(text)])
+                return Action(tool: "set_value", element: element, query: query, approval: approval, parameters: ["value": .string(text)])
             }
             return Action(
-                tool: "type_text", element: element, approval: approval,
-                parameters: ["text": .string(text), "literal": true],
-                deliveryMode: autonomous ? "foreground" : "background")
+                tool: "type_text", element: element, query: query, approval: approval,
+                parameters: ["text": .string(text), "literal": true])
         case .scroll:
             guard let direction = arguments["direction"]?.stringValue, ["up", "down", "left", "right"].contains(direction) else {
                 throw ToolError("Choose up, down, left or right.")
             }
             return Action(
-                tool: "scroll", element: element, approval: ApprovalRequest(summary: "Scroll \(direction) in \(target)?", verb: "Scroll"),
+                tool: "scroll", element: element, query: query, approval: ApprovalRequest(summary: "Scroll \(direction) in \(target)?", verb: "Scroll"),
                 parameters: ["direction": .string(direction), "amount": 5])
         default: throw Self.stale
         }
@@ -443,9 +466,9 @@ struct WindowSnapshot {
     struct Action {
         let tool: String
         let element: JSONValue
+        let query: String?
         let approval: ApprovalRequest
         var parameters: [String: JSONValue] = [:]
-        var deliveryMode: String = "background"
 
         var workflowTarget: JSONValue {
             ["role": element["role"] ?? .null, "index": element["element_index"] ?? .null,
@@ -455,7 +478,6 @@ struct WindowSnapshot {
         func input(in fresh: WindowSnapshot) throws -> [String: JSONValue] {
             let token = try fresh.token(for: element)
             var input = fresh.window.target
-            if tool != "set_value" { input["delivery_mode"] = .string(deliveryMode) }
             input["element_token"] = .string(token)
             input["ui_tree_revision"] = fresh.revision
             input["post_action_wait"] = "none"

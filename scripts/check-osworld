@@ -1,0 +1,64 @@
+#!/usr/bin/env python3
+"""Check the official OSWorld release, full task set, and optional result coverage."""
+
+import argparse
+import hashlib
+import json
+from pathlib import Path
+
+
+RELEASE = "osworld-v2.1"
+RELEASE_SHA256 = "978686683bdf9f946703c1d316cbbd29c0e3ea97396e48d940ee92c597806ecf"
+
+
+def manifest(path, expected):
+    data = path.read_bytes()
+    if hashlib.sha256(data).hexdigest() != expected:
+        raise SystemExit(f"{path} differs from the official {RELEASE} release.")
+    return json.loads(data)
+
+
+def check(root, manifest_only, results):
+    release = manifest(root / "benchmark_releases" / f"{RELEASE}.json", RELEASE_SHA256)
+    hashes = release["task_hash_manifest"]
+    files = manifest(root / hashes["path"], hashes["sha256"].split(":")[1])["files"]
+    examples = root / "evaluation_examples"
+    tasks = json.loads((examples / "test_v2.json").read_bytes())
+    ids = [name[5:-3] for name in sorted(files)]
+    if tasks != {"tasks": ids}:
+        raise SystemExit(f"Expected the original {len(ids)} tasks in evaluation_examples/test_v2.json.")
+    print(f"{RELEASE} · {len(ids)} official tasks · release and task manifests verified")
+    if manifest_only:
+        print("Task implementations, environment and results unchecked.")
+        return
+
+    invalid = []
+    for name, spec in files.items():
+        task = examples / "task_class" / name
+        if not task.is_file() or hashlib.sha256(task.read_bytes()).hexdigest() != spec["sha256"]:
+            invalid.append(name)
+    if invalid:
+        raise SystemExit(f"{len(invalid)} missing or modified task files, starting with {invalid[0]}. "
+                         f"Use the upstream task downloader with --benchmark-release {RELEASE}.")
+    print(f"All {len(ids)} task implementations match {release['tasks']['commit']}.")
+    if results:
+        for task in ids:
+            path = results / task / "result.txt"
+            value = float(path.read_text())
+            if not 0 <= value <= 1:
+                raise SystemExit(f"Invalid evaluator result in {path}.")
+        print(f"Found final evaluator output for all {len(ids)} tasks.")
+    print("Use the upstream evaluator for scoring. VM, assets and run provenance require separate checks.")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("checkout", type=Path, help="OSWorld-V2 checkout at " + RELEASE)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--manifest-only", action="store_true", help="Check public release metadata only")
+    mode.add_argument("--results", type=Path, help="One run's tasks directory containing 001/result.txt, etc.")
+    args = parser.parse_args()
+    try:
+        check(args.checkout, args.manifest_only, args.results)
+    except (OSError, ValueError) as error:
+        parser.exit(1, f"{error}\n")

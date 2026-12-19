@@ -1,5 +1,42 @@
 import Foundation
 
+package enum InputDelivery: String {
+    case background, foreground
+
+    package enum Requirement { case window, foreground, activate, ask }
+    package typealias Prepare = @MainActor (ComputerWindow, Requirement) async throws -> InputDelivery
+
+    package static let windowScoped: Prepare = { _, requirement in
+        switch requirement {
+        case .window: .background
+        case .foreground, .activate: .foreground
+        case .ask: throw DesktopBlock.needsForeground
+        }
+    }
+
+    static func requirement(_ tool: String, _ input: [String: JSONValue], in window: ComputerWindow) -> Requirement {
+        switch tool {
+        case "bring_to_front": return .activate
+        case "type_text": return window.isElectron ? .foreground : .window
+        case "hotkey":
+            let keys = input["keys"]?.arrayValue?.compactMap { $0.stringValue?.lowercased() } ?? []
+            return keys.contains("cmd") && ["n", "o", "c", "x", "v"].contains(keys.last ?? "") ? .foreground : .window
+        default: return .window
+        }
+    }
+}
+
+enum InputRefusal: LocalizedError {
+    case backgroundUnavailable(String)
+    case keyboardFocus(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .backgroundUnavailable(let message), .keyboardFocus(let message): message
+        }
+    }
+}
+
 @MainActor protocol WindowDriver {
     var isRunning: Bool { get }
     func start(window: ComputerWindow, inputs: [String], showCursor: Bool) async throws
@@ -8,6 +45,51 @@ import Foundation
 }
 
 extension WindowDriver {
+    func read(
+        _ window: ComputerWindow, query: String?, maxElements: Int = 400, since: String? = nil, previous: WindowSnapshot? = nil
+    ) async throws -> WindowSnapshot {
+        var arguments = window.target
+        arguments["include_screenshot"] = false
+        arguments["tree_format"] = "both"
+        arguments["max_elements"] = .number(Double(maxElements))
+        if let query, !query.isEmpty { arguments["query"] = .string(query) }
+        if let since, previous != nil { arguments["since"] = .string(since) }
+        let result = try await call("get_window_state", arguments: arguments)
+        return try WindowSnapshot(window: window, query: query, state: result["structuredContent"], previous: previous)
+    }
+
+    func send(
+        _ tool: String, arguments: [String: JSONValue], to window: ComputerWindow, matching action: WindowSnapshot.Action? = nil,
+        prepare: InputDelivery.Prepare, validate: () async throws -> Void
+    ) async throws -> JSONValue {
+        func dispatch(_ delivery: InputDelivery) async throws -> JSONValue {
+            try await validate()
+            var input = arguments
+            if let action, delivery == .foreground {
+                let fresh = try await read(window, query: action.query)
+                let checked = try action.input(in: fresh)
+                input["element_token"] = checked["element_token"]
+                input["ui_tree_revision"] = checked["ui_tree_revision"]
+                try await validate()
+            }
+            if tool != "set_value", tool != "bring_to_front" { input["delivery_mode"] = .string(delivery.rawValue) }
+            try Task.checkCancellation()
+            return try await call(tool, arguments: input)
+        }
+        try Task.checkCancellation()
+        let delivery = try await prepare(window, InputDelivery.requirement(tool, arguments, in: window))
+        do {
+            return try await dispatch(delivery)
+        } catch InputRefusal.backgroundUnavailable where delivery == .background {
+            guard tool != "set_value", action != nil || tool == "hotkey" || tool == "scroll" else {
+                throw DesktopBlock.needsForeground
+            }
+            try await validate()
+            guard try await prepare(window, .ask) == .foreground else { throw DesktopBlock.needsForeground }
+            return try await dispatch(.foreground)
+        }
+    }
+
     func start(window: ComputerWindow, input: String?, showCursor: Bool) async throws {
         try await start(window: window, inputs: [input].compactMap { $0 }, showCursor: showCursor)
     }
@@ -28,7 +110,7 @@ extension WindowDriver {
         try Task.checkCancellation()
         let files = FileManager.default
         guard files.isExecutableFile(atPath: executable.path) else {
-            throw ToolError("The Computer Use helper is missing. Reinstall Hexpert.")
+            throw DesktopBlock.missingHelper
         }
         let folder = files.temporaryDirectory.appending(path: "cua-\(UUID().uuidString.prefix(12))")
         let path = folder.appending(path: "driver.sock").path
@@ -105,12 +187,28 @@ extension WindowDriver {
         guard process === child, reply["ok"] == true, let result = reply["result"] else {
             throw ToolError("Computer Use couldn't reach that window.")
         }
-        if result["isError"] == true {
-            let structured = result["structuredContent"]
-            let reason = structured?["refusal"]?["message"]?.stringValue
+        return try Self.checkedResult(result, tool: tool)
+    }
+
+    static func checkedResult(_ result: JSONValue, tool: String) throws -> JSONValue {
+        let structured = result["structuredContent"]
+        let effect = structured?["effect"]
+        if result["isError"] == true || effect == "refused" || effect == "partial" {
+            let refusal = structured?["refusal"]
+            let reason = refusal?["message"]?.stringValue
                 ?? structured?["message"]?.stringValue
                 ?? result["content"]?.arrayValue?.first?["text"]?.stringValue
-            throw ToolError(reason ?? "That control is unavailable. Read the window again.")
+                ?? "That control is unavailable. Read the window again."
+            if effect == nil || effect == "refused" {
+                if (refusal?["code"] ?? structured?["code"]) == "background_unavailable" {
+                    throw InputRefusal.backgroundUnavailable(reason)
+                }
+                if tool == "type_text", refusal != nil || effect == "refused",
+                    reason.contains("did not acquire keyboard focus"), reason.hasSuffix("no key was dispatched") {
+                    throw InputRefusal.keyboardFocus(reason)
+                }
+            }
+            throw ToolError(reason)
         }
         return result
     }

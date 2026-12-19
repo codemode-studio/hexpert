@@ -5,7 +5,7 @@ package struct ComputerWindow: Equatable, Sendable {
     package let id: UInt32
     package let pid: Int32
     package let bundleID: String
-    let app: String
+    package let app: String
     package let title: String
     let isElectron: Bool
 
@@ -69,9 +69,10 @@ package struct ComputerWindow: Equatable, Sendable {
     private let approve: (ApprovalRequest) async throws -> Bool
     private let openApp: ((String) async throws -> String?)?
     package var highlight: ((ComputerWindow, CGRect) throws -> Void)?
-    package var inputActive: (Bool) -> Void = { _ in }
+    package var prepareInput: InputDelivery.Prepare = InputDelivery.windowScoped
+    package var finishInput: () -> Void = {}
     package var emptyEditor: (ComputerWindow, CGRect) async -> Bool = { _, _ in false }
-    package var canDrive: (ComputerWindow) async -> Bool = { _ in true }
+    package var canDrive: (ComputerWindow) async throws -> Bool = { _ in true }
     package var dismissDialogs: (Int32) -> Bool = { _ in false }
     package var onTrackWindow: (ComputerWindow?) -> WindowChanges? = { _ in nil }
     package var captureFrame: ((ComputerWindow) async -> Data?)?
@@ -134,7 +135,7 @@ package struct ComputerWindow: Equatable, Sendable {
                 return try await self.call(request.tool, arguments: request.arguments)
             } catch {
                 Logger(subsystem: "dev.donnes.hexpert", category: "computer")
-                    .error("Tool \(request.tool.rawValue, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
+                    .error("Tool \(request.tool.rawValue, privacy: .public) failed: \(error.localizedDescription, privacy: .private)")
                 throw error
             }
         }
@@ -144,7 +145,6 @@ package struct ComputerWindow: Equatable, Sendable {
         guard let localPlan else { throw ToolError("No local desktop action is available.") }
         try Task.checkCancellation()
         beginTurn()
-        inputActive(true)
         let workflow = LocalWorkflow(engine: engine, settings: settings)
         defer {
             workflow.end()
@@ -172,7 +172,7 @@ package struct ComputerWindow: Equatable, Sendable {
         requestID = nil
         focused?.cancel()
         focused = nil
-        inputActive(false)
+        if busy { finishInput() }
         busy = false
         listed = []
         snapshot = nil
@@ -213,7 +213,10 @@ package struct ComputerWindow: Equatable, Sendable {
     }
 
     @discardableResult private func validate(_ window: ComputerWindow, turn: UUID, screenshot: Bool = false) async throws -> OverlayConfig {
-        let allowed = try await allowedWindows(turn: turn, screenshot: screenshot)
+        var allowed = try await allowedWindows(turn: turn, screenshot: screenshot)
+        if !allowed.windows.contains(window) {
+            allowed = try await allowedWindows(turn: turn, screenshot: screenshot)
+        }
         guard allowed.windows.contains(window) else {
             throw ToolError("The window changed. List the allowed windows again.")
         }
@@ -226,12 +229,10 @@ package struct ComputerWindow: Equatable, Sendable {
             return window
         }
         guard case .number(let number) = id, let id = UInt32(exactly: number),
-            let original = listed.first(where: { $0.id == id }),
-            let window = try await allowedWindows(turn: turn, screenshot: screenshot).windows.first(where: {
-                $0.id == id && $0.pid == original.pid && $0.bundleID == original.bundleID
-            })
+            let original = listed.first(where: { $0.id == id })
         else { throw ToolError("Choose an open window from computer_windows.") }
-        return window
+        try await validate(original, turn: turn, screenshot: screenshot)
+        return original
     }
 
     private func matchWindow(for appName: String, in windows: [ComputerWindow]) async -> ComputerWindow? {
@@ -303,6 +304,7 @@ package struct ComputerWindow: Equatable, Sendable {
         defer {
             if self.turn == turn {
                 if !keepReader { stopDriver() }
+                finishInput()
                 busy = false
             }
         }
@@ -326,8 +328,10 @@ package struct ComputerWindow: Equatable, Sendable {
                 let matched = await matchWindow(for: bundleID ?? appName, in: listed)
                 if let matched { focused = Task { matched } }
                 if isAutonomous, let matched {
+                    try await validateInput(matched, turn: turn)
                     if dismissDialogs(matched.pid) {
-                        try? await Task.sleep(for: .milliseconds(160))
+                        try await Task.sleep(for: .milliseconds(160))
+                        try await validateInput(matched, turn: turn)
                     }
                     _ = onTrackWindow(matched)
                     try await startReader(matched, turn: turn)
@@ -355,9 +359,10 @@ package struct ComputerWindow: Equatable, Sendable {
             guard try await confirm(request) else { throw ToolError("Action declined. Stop here.") }
             let config = try await validate(window, turn: turn)
             try await startInputDriver(window, tool: "bring_to_front", config: config, turn: turn)
-            inputActive(true)
-            defer { if self.turn == turn { inputActive(false) } }
-            _ = try await driver.call("bring_to_front", arguments: window.target)
+            _ = try await driver.send("bring_to_front", arguments: window.target, to: window, prepare: prepareInput) {
+                try await validate(window, turn: turn)
+            }
+            try await check(turn)
             focused = Task { window }
             keepReader = isAutonomous
             if isAutonomous {
@@ -408,6 +413,9 @@ package struct ComputerWindow: Equatable, Sendable {
             keepReader = true
             return "Highlighted."
         case .click, .type, .scroll:
+            if tool == .type, arguments["submit"] == true, !isAutonomous {
+                throw ToolError("In Supervised mode, omit submit. Request approval for Return separately with computer_key.")
+            }
             if !isAutonomous { stopDriver() }
             let activeSnapshot: WindowSnapshot
             var effectiveArguments = arguments
@@ -441,20 +449,13 @@ package struct ComputerWindow: Equatable, Sendable {
             let fresh = reuseSnapshot ? activeSnapshot : try await read(activeSnapshot.window, query: activeSnapshot.query)
             let input = try action.input(in: fresh)
             try await validate(activeSnapshot.window, turn: turn)
-            // Watch for manual takeover only while input is being delivered, not during post-approval setup.
-            inputActive(true)
-            defer { if self.turn == turn { inputActive(false) } }
             let result: JSONValue = if action.tool == "type_text" {
-                try await deliverTypeText(window: activeSnapshot.window, input: input, turn: turn)
+                try await deliverTypeText(action, window: activeSnapshot.window, input: input, turn: turn)
             } else {
-                try await driver.call(action.tool, arguments: input)
+                try await send(action.tool, input, matching: action, to: activeSnapshot.window, turn: turn)
             }
             if tool == .type, arguments["submit"] == true {
-                var keyInput = activeSnapshot.window.target
-                keyInput["delivery_mode"] = isAutonomous ? "foreground" : "background"
-                keyInput["post_action_wait"] = "none"
-                keyInput["key"] = "return"
-                _ = try await driver.call("press_key", arguments: keyInput)
+                try await submit(action, in: activeSnapshot.window, turn: turn)
             }
             try await check(turn)
             keepReader = isAutonomous
@@ -494,9 +495,7 @@ package struct ComputerWindow: Equatable, Sendable {
             input["count"] = .number(Double(count))
             input["post_action_wait"] = "none"
             if let captureID = lastCaptureID[window.id] { input["capture_id"] = .string(captureID) }
-            inputActive(true)
-            defer { if self.turn == turn { inputActive(false) } }
-            let result = try await driver.call("click", arguments: input)
+            let result = try await send("click", input, to: window, turn: turn)
             try await check(turn)
             keepReader = isAutonomous
             return ["effect": result["structuredContent"]?["effect"] ?? "unverifiable"]
@@ -513,22 +512,20 @@ package struct ComputerWindow: Equatable, Sendable {
             let driverTool = modifiers.isEmpty ? "press_key" : "hotkey"
             try await startInputDriver(window, tool: driverTool, config: config, turn: turn)
             var input = window.target
-            input["delivery_mode"] = isAutonomous ? "foreground" : "background"
             input["post_action_wait"] = "none"
             if modifiers.isEmpty {
                 input["key"] = .string(key)
             } else {
                 input["keys"] = .array((modifiers + [key]).map(JSONValue.string))
             }
-            inputActive(true)
-            defer { if self.turn == turn { inputActive(false) } }
-            let result = try await driver.call(driverTool, arguments: input)
+            let result = try await send(driverTool, input, to: window, turn: turn)
             try await check(turn)
             var out: [String: JSONValue] = ["effect": result["structuredContent"]?["effect"] ?? "unverifiable"]
             if !modifiers.isEmpty {
                 let refreshed = try await allowedWindows(turn: turn).windows
                 listed = refreshed
-                if let latest = refreshed.first(where: { $0.bundleID == window.bundleID }), latest != window {
+                if let latest = refreshed.first(where: { $0.id == window.id && $0.pid == window.pid && $0.bundleID == window.bundleID }),
+                    latest != window {
                     focused = Task { latest }
                     out["focused"] = latest.summary
                 }
@@ -549,10 +546,7 @@ package struct ComputerWindow: Equatable, Sendable {
             input["from_y"] = .number(fy)
             input["to_x"] = .number(tx)
             input["to_y"] = .number(ty)
-            input["delivery_mode"] = isAutonomous ? "foreground" : "background"
-            inputActive(true)
-            defer { if self.turn == turn { inputActive(false) } }
-            let result = try await driver.call("drag", arguments: input)
+            let result = try await send("drag", input, to: window, turn: turn)
             try await check(turn)
             keepReader = isAutonomous
             return ["effect": result["structuredContent"]?["effect"] ?? "unverifiable"]
@@ -562,18 +556,26 @@ package struct ComputerWindow: Equatable, Sendable {
             }
             let steps = try Self.batchSteps(plan, limit: localPlan == nil ? 10 : DesktopPlan.stepLimit)
             func openWindow(_ appName: String) async throws -> ComputerWindow {
-                guard let openApp else { throw ToolError("App launching isn't available here.") }
                 if let pending = focused { _ = await pending.value }
-                try await check(turn)
+                listed = try await allowedWindows(turn: turn).windows
+                let matches = listed.filter {
+                    $0.bundleID == appName || (localPlan == nil && $0.app.caseInsensitiveCompare(appName) == .orderedSame)
+                }
+                if let current = await matchWindow(for: appName, in: matches), matches.allSatisfy({ $0.bundleID == current.bundleID }) {
+                    try await validate(current, turn: turn)
+                    focused = Task { current }
+                    return current
+                }
+                guard let openApp else { throw ToolError("App launching isn't available here.") }
                 let bundleID = try await openApp(appName)
                 listed = try await allowedWindows(turn: turn).windows
                 let target = localPlan == nil ? await matchWindow(for: bundleID ?? appName, in: listed) : listed.first { $0.bundleID == appName }
                 guard let matched = target else {
                     throw ToolError("Couldn't find an open window for \(appName).")
                 }
-                try await check(turn)
+                try await validateInput(matched, turn: turn)
                 if dismissDialogs(matched.pid) {
-                    try? await Task.sleep(for: .milliseconds(160))
+                    try await Task.sleep(for: .milliseconds(160))
                 }
                 try await validate(matched, turn: turn)
                 focused = Task { matched }
@@ -597,15 +599,12 @@ package struct ComputerWindow: Equatable, Sendable {
                     arguments["snapshot"] == nil || arguments["snapshot"]?.stringValue == snap.id
                 { snap } else { nil }
             snapshot = nil
-            if localPlan == nil { inputActive(true) }
-            defer { if self.turn == turn { inputActive(false) } }
             var completed = 0
             var verified: [JSONValue] = []
             var switchedApp = false
             var typedField: JSONValue?
             var windowMayHaveChanged = false
             var newWindowExpected = false
-            var newWindowObserved = false
             var preNewWindowIDs: Set<UInt32> = []
             func checkInput() async throws {
                 try await validateInput(window, turn: turn)
@@ -614,6 +613,9 @@ package struct ComputerWindow: Equatable, Sendable {
                 guard windowMayHaveChanged else { return }
                 windowMayHaveChanged = false
                 var refreshed = try await allowedWindows(turn: turn).windows
+                if !newWindowExpected, refreshed.first(where: { $0.pid == window.pid })?.id != window.id {
+                    refreshed = try await allowedWindows(turn: turn).windows
+                }
                 for delay in newWindowExpected ? [60, 120, 240, 400] : [] {
                     guard !refreshed.contains(where: { $0.pid == window.pid && !preNewWindowIDs.contains($0.id) }) else { break }
                     try await Task.sleep(for: .milliseconds(delay))
@@ -624,11 +626,11 @@ package struct ComputerWindow: Equatable, Sendable {
                 let nextWindow = newWindowExpected
                     ? sameApp.first(where: { !preNewWindowIDs.contains($0.id) })
                     : sameApp.first
-                if localPlan != nil, !newWindowExpected, let nextWindow, nextWindow.id != window.id {
+                if !newWindowExpected, nextWindow?.id != window.id {
                     throw ToolError("The active window changed. No further keys were pressed.")
                 }
                 if let latest = nextWindow, latest != window {
-                    if newWindowExpected, !preNewWindowIDs.contains(latest.id) { newWindowObserved = true }
+                    newWindowExpected = false
                     window = latest
                     focused = Task { latest }
                     changes = onTrackWindow(latest)
@@ -682,7 +684,7 @@ package struct ComputerWindow: Equatable, Sendable {
                 guard let kind = step["action"]?.stringValue else { throw ToolError("Each batch step requires an action.") }
                 if kind != "verify" { typedField = nil }
                 if kind != "wait" { try await syncFrontWindowIfNeeded() }
-                if newWindowExpected && !newWindowObserved && kind != "wait" {
+                if newWindowExpected && kind != "wait" {
                     return try await recoveryPayload(failedStep: stepIndex, message: "No new window appeared. Stopped before continuing in the previous window.")
                 }
                 if let workflow {
@@ -752,7 +754,7 @@ package struct ComputerWindow: Equatable, Sendable {
                         let fresh = try await read(window, query: snap.query)
                         let input = try action.input(in: fresh)
                         try await checkInput()
-                        _ = try await driver.call(action.tool, arguments: input)
+                        _ = try await send(action.tool, input, matching: action, to: window, turn: turn)
                         currentSnapshot = nil
                         windowMayHaveChanged = true
                     case "click_point":
@@ -765,7 +767,7 @@ package struct ComputerWindow: Equatable, Sendable {
                         input["post_action_wait"] = "none"
                         if let cid = lastCaptureID[window.id] { input["capture_id"] = .string(cid) }
                         try await checkInput()
-                        _ = try await driver.call("click", arguments: input)
+                        _ = try await send("click", input, to: window, turn: turn)
                         currentSnapshot = nil
                         windowMayHaveChanged = true
                     case "type":
@@ -818,18 +820,13 @@ package struct ComputerWindow: Equatable, Sendable {
                             }
                         }
                         if action.tool == "type_text" {
-                            _ = try await deliverTypeText(window: window, input: input, turn: turn)
+                            _ = try await deliverTypeText(action, window: window, input: input, turn: turn)
                         } else {
-                            _ = try await driver.call(action.tool, arguments: input)
+                            _ = try await send(action.tool, input, matching: action, to: window, turn: turn)
                         }
                         typedField = step["submit"] == true ? nil : action.element
                         if step["submit"] == true {
-                            var keyInput = window.target
-                            keyInput["delivery_mode"] = "foreground"
-                            keyInput["post_action_wait"] = "none"
-                            keyInput["key"] = "return"
-                            try await checkInput()
-                            _ = try await driver.call("press_key", arguments: keyInput)
+                            try await submit(action, in: window, turn: turn)
                         }
                         currentSnapshot = nil
                     case "key":
@@ -839,26 +836,24 @@ package struct ComputerWindow: Equatable, Sendable {
                         let modifiers = (step["modifiers"]?.arrayValue ?? []).compactMap(\.stringValue)
                         if modifiers == ["cmd"], key == "n" {
                             newWindowExpected = true
-                            newWindowObserved = false
                             let currentSameApp = try await allowedWindows(turn: turn).windows.filter { $0.pid == window.pid }
                             preNewWindowIDs = Set(currentSameApp.map(\.id))
                         }
                         let driverTool = modifiers.isEmpty ? "press_key" : "hotkey"
                         var input = window.target
-                        input["delivery_mode"] = "foreground"
                         input["post_action_wait"] = "none"
                         if modifiers.isEmpty { input["key"] = .string(key) }
                         else { input["keys"] = .array((modifiers + [key]).map(JSONValue.string)) }
                         try await checkInput()
                         do {
-                            _ = try await driver.call(driverTool, arguments: input)
+                            _ = try await send(driverTool, input, to: window, turn: turn)
                         } catch let error as ToolError where modifiers.isEmpty && key.count == 1 &&
-                            error.localizedDescription.contains("Unknown key name:") {
+                            error.localizedDescription.hasPrefix("Unknown key name:") {
                             try await checkInput()
                             input["key"] = nil
                             input["text"] = .string(key)
                             input["literal"] = true
-                            _ = try await driver.call("type_text", arguments: input)
+                            _ = try await send("type_text", input, to: window, turn: turn)
                         }
                         currentSnapshot = nil
                         if !modifiers.isEmpty {
@@ -875,10 +870,9 @@ package struct ComputerWindow: Equatable, Sendable {
                         var input = window.target
                         input["direction"] = .string(direction)
                         input["amount"] = 5
-                        input["delivery_mode"] = "foreground"
                         input["post_action_wait"] = "none"
                         try await checkInput()
-                        _ = try await driver.call("scroll", arguments: input)
+                        _ = try await send("scroll", input, to: window, turn: turn)
                         currentSnapshot = nil
                     default:
                         throw ToolError("Unsupported batch action \(kind).")
@@ -899,7 +893,7 @@ package struct ComputerWindow: Equatable, Sendable {
             try await syncFrontWindowIfNeeded()
             try await check(turn)
             keepReader = true
-            let missedNewWindow = newWindowExpected && !newWindowObserved
+            let missedNewWindow = newWindowExpected
             let diffState: WindowSnapshot? = if steps.last?["action"] == "verify" {
                 currentSnapshot
             } else {
@@ -979,51 +973,70 @@ package struct ComputerWindow: Equatable, Sendable {
 
     private func validateInput(_ window: ComputerWindow, turn: UUID) async throws {
         try await validate(window, turn: turn)
-        guard await canDrive(window) else { throw ToolError("Focus changed or the field is protected. Stop here.") }
+        guard try await canDrive(window) else { throw ToolError("Focus changed or the field is protected. Stop here.") }
         try await check(turn)
     }
 
-    private func deliverTypeText(window: ComputerWindow, input: [String: JSONValue], turn: UUID) async throws -> JSONValue {
+    private func send(
+        _ tool: String, _ arguments: [String: JSONValue], matching action: WindowSnapshot.Action? = nil, to window: ComputerWindow, turn: UUID
+    ) async throws -> JSONValue {
+        try await check(turn)
+        return try await driver.send(tool, arguments: arguments, to: window, matching: action, prepare: prepareInput) {
+            try await validateInput(window, turn: turn)
+        }
+    }
+
+    private func validateDraft(
+        _ action: WindowSnapshot.Action, expected: JSONValue?, in window: ComputerWindow, turn: UUID
+    ) async throws {
+        try await validateInput(window, turn: turn)
+        let state = try await read(window, query: action.query)
+        guard let draft = state.editor(matching: action.element), draft["focused"] == true, draft["value"] == expected else {
+            throw ToolError("Couldn’t verify the draft in the same focused field. No further input was sent.")
+        }
+        try await validateInput(window, turn: turn)
+    }
+
+    private func submit(_ action: WindowSnapshot.Action, in window: ComputerWindow, turn: UUID) async throws {
+        try await check(turn)
+        guard let text = action.parameters["text"] else { throw WindowSnapshot.stale }
+        var key = window.target
+        key["key"] = "return"
+        key["post_action_wait"] = "none"
+        _ = try await driver.send("press_key", arguments: key, to: window, prepare: prepareInput) {
+            try await validateDraft(action, expected: text, in: window, turn: turn)
+        }
+    }
+
+    private func deliverTypeText(
+        _ action: WindowSnapshot.Action, window: ComputerWindow, input: [String: JSONValue], turn: UUID
+    ) async throws -> JSONValue {
         do {
-            return try await driver.call("type_text", arguments: input)
-        } catch {
-            // Catalyst / AppKit fields (e.g. Messages To:/Message) often move focus to an inner text view
-            // only on a real mouse click, so cua-driver's AX-focus check rejects direct element type_text.
-            guard isAutonomous,
-                error.localizedDescription.localizedCaseInsensitiveContains("did not acquire keyboard focus"),
-                let token = input["element_token"],
-                let text = input["text"]
-            else { throw error }
-            var clickInput = window.target
-            clickInput["element_token"] = token
-            if let rev = input["ui_tree_revision"] { clickInput["ui_tree_revision"] = rev }
-            clickInput["delivery_mode"] = "foreground"
-            clickInput["post_action_wait"] = "none"
-            try await validateInput(window, turn: turn)
-            _ = try await driver.call("click", arguments: clickInput)
+            return try await send("type_text", input, matching: action, to: window, turn: turn)
+        } catch let error as InputRefusal {
+            guard isAutonomous, case .keyboardFocus = error, let text = input["text"] else { throw error }
+            let state = try await read(window, query: nil)
+            var click = try action.input(in: state)
+            click["text"] = nil
+            click["literal"] = nil
+            _ = try await send("click", click, matching: action, to: window, turn: turn)
             try await Task.sleep(for: .milliseconds(90))
-            try await validateInput(window, turn: turn)
+            try await check(turn)
             var fallback = window.target
             fallback["text"] = text
             fallback["literal"] = true
-            fallback["delivery_mode"] = "foreground"
             fallback["post_action_wait"] = "none"
-            return try await driver.call("type_text", arguments: fallback)
+            return try await driver.send("type_text", arguments: fallback, to: window, prepare: prepareInput) {
+                try await validateDraft(action, expected: action.element["value"], in: window, turn: turn)
+            }
         }
     }
 
     private func read(
         _ window: ComputerWindow, query: String?, since: String? = nil, previous: WindowSnapshot? = nil
     ) async throws -> WindowSnapshot {
-        var arguments = window.target
-        arguments["include_screenshot"] = false
-        arguments["tree_format"] = "both"
-        arguments["max_elements"] = 150
-        if let query { arguments["query"] = .string(query) }
         let prior = (previous ?? snapshot).flatMap { $0.window == window ? $0 : nil }
-        if let since, prior != nil { arguments["since"] = .string(since) }
-        let result = try await driver.call("get_window_state", arguments: arguments)
-        return try WindowSnapshot(window: window, query: query, state: result["structuredContent"], previous: prior)
+        return try await driver.read(window, query: query, maxElements: 150, since: since, previous: prior)
     }
 
     private func screenshot(of window: ComputerWindow) async throws -> JSONValue {

@@ -24,6 +24,9 @@ import Synchronization
         target = window
         let signal = WindowChanges()
         changes = signal
+        signal.scrollPosition = { frame, vertical in
+            await ComputerAccess.scrollPosition(in: window, frame: frame, vertical: vertical)
+        }
         signal.onWait = { [weak self, weak signal] in
             guard let self, let signal, self.changes === signal else { return }
             if self.startup == nil {
@@ -51,7 +54,7 @@ import Synchronization
             defer {
                 if let self, self.captureID == id, self.stream == nil { self.captureTask = nil }
             }
-            guard !Task.isCancelled, CGPreflightScreenCaptureAccess(), !(await ComputerAccess.hasSecureFocus(window.pid)),
+            guard !Task.isCancelled, CGPreflightScreenCaptureAccess(), await ComputerAccess.focusBlock(window.pid) == nil,
                 let self,
                 let candidate = await Self.find(window), !Task.isCancelled, self.changes === signal
             else { return }
@@ -118,11 +121,11 @@ import Synchronization
     }
 
     @concurrent private static func capture(_ window: ComputerWindow) async -> Data? {
-        guard let candidate = await find(window), !Task.isCancelled, !ComputerAccess.secureFocus(window.pid),
+        guard let candidate = await find(window), !Task.isCancelled, await ComputerAccess.focusBlock(window.pid) == nil,
             let image = try? await SCScreenshotManager.captureImage(
                 contentFilter: SCContentFilter(desktopIndependentWindow: candidate),
                 configuration: config(candidate.frame.size, maxDimension: 1024)),
-            !ComputerAccess.secureFocus(window.pid)
+            await ComputerAccess.focusBlock(window.pid) == nil
         else { return nil }
         return NSBitmapImageRep(cgImage: image).representation(using: .jpeg, properties: [.compressionFactor: 0.72])
     }

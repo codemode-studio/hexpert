@@ -355,10 +355,14 @@ struct DecisionEngineTests {
         autonomous.allowInteraction = true
         let autoDriver = FakeLocalDriver(window: window)
         autoDriver.truncated = true
+        var missing = true
         let autoClick = try await LocalComputerAction.click(
             engine: engine, window: window, query: "unblock", settings: autonomous, hideFromSharing: true, driver: autoDriver,
             pick: { _, _ in ControlPickResult(index: 21, label: "Unblock, Working, ade", source: "systemone", confidence: 0.96, latencyMs: 0.1) },
-            windows: { [window] },
+            windows: {
+                defer { missing = false }
+                return missing ? [] : [window]
+            },
             approve: { _ in
                 Issue.record("Autonomous local click must not prompt")
                 return false
@@ -412,6 +416,38 @@ struct DecisionEngineTests {
         #expect(cold.calls.isEmpty)
         #expect(preparing.calls.filter { $0.tool == "click" }.count == 1)
         #expect(delayed == .clicked(label: "Bravo", appName: window.app, source: "rules"))
+    }
+
+    @MainActor @Test func `unconfirmed scrolling needs movement of the content in the requested direction`() async throws {
+        let engine = try makeDecisionEngine()
+        defer { Task { await engine.stop() } }
+        let window = ComputerWindow(id: 16, pid: 72, bundleID: "example.Editor", app: "Editor", title: "Document")
+        var settings = ComputerUseSettings()
+        settings.enabled = true
+        settings.autonomy = .autonomous
+        func scroll(by offset: Double) async throws -> LocalTaskOutcome {
+            let driver = FakeLocalDriver(window: window)
+            driver.confirmScroll = false
+            driver.elements = { [weak driver] revision in
+                let sent = driver?.calls.contains { $0.tool == "scroll" } == true
+                return [
+                    ["element_index": 0, "role": "AXWindow", "element_token": .string("window-\(revision)"),
+                     "frame": ["x": 20, "y": 90, "w": 600, "h": 400]],
+                    ["element_index": 1, "role": "AXTextArea", "parent_index": 0, "value": "Same document",
+                     "frame": ["x": 20, "y": .number(122 + (sent ? offset : 0)), "w": 590, "h": 2048]],
+                    ["element_index": 2, "role": "AXButton", "parent_index": 0,
+                     "frame": ["x": 20, "y": sent ? 90 : 110, "w": 16, "h": 16]],
+                ]
+            }
+            defer { #expect(driver.calls.count { $0.tool == "scroll" } == 1) }
+            return try await LocalComputerAction.runTask(
+                engine: engine, steps: [.scroll(direction: "down")], initialWindow: window,
+                settings: settings, hideFromSharing: true, driver: driver, openApp: { _ in nil },
+                pick: { _, _ in .none }, windows: { _ in [window] }, approve: { _ in false })
+        }
+        _ = try await scroll(by: -100)
+        await #expect(throws: ToolError.self) { try await scroll(by: 0) }
+        await #expect(throws: ToolError.self) { try await scroll(by: 100) }
     }
 
     @MainActor @Test func `a click can change a separate output without changing the button`() async throws {
@@ -624,16 +660,19 @@ struct DecisionEngineTests {
                     approvals.append(approval)
                     if driver.delivery == .changedWindow { active = false }
                     return driver.delivery != .declined
+                }, prepareInput: { _, _ in
+                    if driver.delivery == .editedDraft, driver.typed != nil { driver.typed = "A newer draft" }
+                    return .background
                 })
         }
-        for delivery in [FakePlanDriver.Delivery.declined, .noReceipt, .visible, .lostReply, .changedWindow] {
+        for delivery in [FakePlanDriver.Delivery.declined, .noReceipt, .visible, .lostReply, .editedDraft, .changedWindow] {
             let driver = FakePlanDriver(currentWindow: { window }, onHotkey: {})
             driver.delivery = delivery
             approvals.removeAll()
             switch delivery {
             case .declined:
                 #expect(try await send(driver) == .declined)
-            case .noReceipt, .changedWindow:
+            case .noReceipt, .changedWindow, .editedDraft:
                 await #expect(throws: ToolError.self) { try await send(driver) }
             case .visible, .lostReply:
                 guard case .handoff(let target, _) = try await send(driver) else {
@@ -645,7 +684,12 @@ struct DecisionEngineTests {
             #expect(approvals.count == 1)
             #expect(approvals.first?.summary.contains(text) == true && approvals.first?.summary.contains("Design team") == true)
             let actions = driver.calls.map(\.tool).filter { $0 != "get_window_state" }
-            #expect(actions == (delivery == .declined || delivery == .changedWindow ? [] : ["type_text", "press_key"]))
+            let expected = switch delivery {
+            case .declined, .changedWindow: [String]()
+            case .editedDraft: ["type_text"]
+            default: ["type_text", "press_key"]
+            }
+            #expect(actions == expected)
         }
     }
 
@@ -762,6 +806,7 @@ private final class LocalHTTPFixture: @unchecked Sendable {
     var replaced = false
     var truncated = false
     var reflectsClick = true
+    var confirmScroll = true
     var output: (Bool) -> [JSONValue] = { _ in [] }
     var elements: ((Int) -> [JSONValue])?
     private var revision = 0
@@ -814,7 +859,7 @@ private final class LocalHTTPFixture: @unchecked Sendable {
                 ]
             ]
         }
-        return ["structuredContent": ["effect": tool == "scroll" ? "confirmed" : "ok"]]
+        return ["structuredContent": ["effect": tool == "scroll" && confirmScroll ? "confirmed" : "unverifiable"]]
     }
 
     func stop() { isRunning = false }
@@ -828,11 +873,11 @@ private final class LocalHTTPFixture: @unchecked Sendable {
     private(set) var isRunning = false
     private(set) var calls: [Call] = []
     private var revision = 0
-    enum Delivery { case declined, visible, lostReply, noReceipt, changedWindow }
+    enum Delivery { case declined, visible, lostReply, noReceipt, editedDraft, changedWindow }
     var delivery = Delivery.noReceipt
     private var message: String?
     var acceptsTyping = true
-    private var typed: String?
+    var typed: String?
 
     init(
         currentWindow: @escaping () -> ComputerWindow,
