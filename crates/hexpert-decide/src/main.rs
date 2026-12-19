@@ -169,6 +169,15 @@ fn run_decide(req: &DecideRequest, engine: &mut SystemOneEngine) -> Decision {
             latency_ms: started.elapsed().as_secs_f64() * 1000.0,
         };
     }
+    if req.continuous_mode && !engine.is_ready() && !rules::names_hexpert(&req.text) {
+        // Without d1 nothing can tell a request from talk in the room, so only speech addressed to Hexpert counts.
+        return Decision {
+            action: Action::Ignore,
+            source: "rules",
+            confidence: 1.0,
+            latency_ms: started.elapsed().as_secs_f64() * 1000.0,
+        };
+    }
     if let Some(plan) = planner::Plan::candidate(req) {
         let score = engine.confirm_plan(&plan, &req.text, false);
         return Decision {

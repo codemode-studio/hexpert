@@ -80,10 +80,10 @@ import Testing
             var recentReply: Bool = false
         }
 
-        // Simulate one uninterrupted continuous listening session: mic stays open across all turns!
+        // One continuous session without d1 installed: only speech that names Hexpert reaches the assistant.
         let script: [Turn] = [
             // Scenario A: Kick off coding task -> talk to wife while Codex runs -> mumbled fragment -> interrupt + close app!
-            Turn(spoken: "Open Visual Studio Code and work on the auth refactor", expected: .delegate, startsCloudWork: true),
+            Turn(spoken: "Hey Hexpert, open Visual Studio Code and work on the auth refactor", expected: .delegate, startsCloudWork: true),
             Turn(spoken: "Hey babe, what's for dinner tonight?", expected: .ignore),
             Turn(spoken: "Um yeah, I'll be the record and", expected: .ignore),
             Turn(spoken: "Oh stop, close VS Code", expected: .localQuit("com.microsoft.VSCode")),
@@ -91,7 +91,7 @@ import Testing
             Turn(spoken: "Open Safari", expected: .localOpen("com.apple.Safari")),
 
             // Scenario B: Cloud compose -> voice interrupt "stop doing that" -> idle "hold on" -> local instant type
-            Turn(spoken: "Open T3 Code and write a polite reply asking for status", expected: .delegate, startsCloudWork: true),
+            Turn(spoken: "Hexpert, open T3 Code and write a polite reply asking for status", expected: .delegate, startsCloudWork: true),
             Turn(spoken: "Stop doing that", expected: .stopAction),
             Turn(spoken: "Hold on", expected: .ignore),
             Turn(spoken: "Open TextEdit and type Hello from continuous Hexpert in the document", expected: .localType("com.apple.TextEdit", "Hello from continuous Hexpert")),
@@ -105,12 +105,13 @@ import Testing
             Turn(spoken: "Hey Hexpert, what's on my calendar today?", expected: .delegate, startsCloudWork: true),
 
             // Scenario D: Short follow-up right after an assistant reply vs bystander speech
-            Turn(spoken: "Make it shorter", expected: .delegate, recentReply: true),
+            Turn(spoken: "Hexpert, make it shorter", expected: .delegate, recentReply: true),
             Turn(spoken: "Hey babe be right there", expected: .ignore, recentReply: true),
 
             // Scenario E: Portuguese + English code-switching mid-session
             Turn(spoken: "Amor o que tem pra jantar", expected: .ignore),
-            Turn(spoken: "Can you summarize this document?", expected: .delegate, startsCloudWork: true),
+            Turn(spoken: "Can you summarize this document?", expected: .ignore),
+            Turn(spoken: "Hexpert, can you summarize this document?", expected: .delegate, startsCloudWork: true),
             Turn(spoken: "Para com isso", expected: .stopAction),
             Turn(spoken: "Fecha o open code", expected: .localQuit("ai.opencode.desktop")),
             Turn(spoken: "Abre o Spotify", expected: .localOpen("com.spotify.client")),
@@ -178,7 +179,7 @@ import Testing
         // Only user stop button / shortcut ends listening.
         #expect(listening)
         #expect(cloudDelegations == 5)
-        #expect(ignoredCount == 11)
+        #expect(ignoredCount == 12)
         listening = false
         #expect(!listening)
     }
