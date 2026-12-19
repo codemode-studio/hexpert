@@ -78,7 +78,7 @@ impl Plan {
                     };
                     let expression = arithmetic(expression)?;
                     let extra_steps = if destination.is_some() { 4 } else { 0 };
-                    if expression.len() + 3 + extra_steps > 10 {
+                    if expression.len() + 4 + extra_steps > 11 {
                         return None;
                     }
                     (if destination.is_some() { "transfer" } else { "calculate" }, expression)

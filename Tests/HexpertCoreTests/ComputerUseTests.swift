@@ -457,9 +457,30 @@ import Testing
         config.computerUse.enabled = true
         var opened: [String] = []
         var visible = [ComputerWindow(id: 16, pid: 72, bundleID: "example.Other", app: plan.app, title: "Calculator")]
+        var leftoverExpression: String?
+        func calculatorDisplay(after keys: [String], from leftover: String) -> String {
+            var expression = leftover, entry = "", cleared = false
+            for key in keys {
+                if key == "escape" {
+                    if cleared { expression = "" } else { entry = "" }
+                    cleared = true
+                    continue
+                }
+                cleared = false
+                switch key {
+                case "+": expression += entry + "+"; entry = ""
+                case "=": entry = String((expression + entry).split(separator: "+").compactMap { Int($0) }.reduce(0, +)); expression = ""
+                default: entry += key
+                }
+            }
+            return expression + entry
+        }
         func makeHost() throws -> ComputerUse {
             try ComputerUse(store: store, config: config, driver: driver, localPlan: plan,
                 windows: { [driver] _ in
+                    if let leftoverExpression, visible.first?.bundleID == plan.app {
+                        driver.draft = calculatorDisplay(after: driver.inputs.compactMap { $0["key"]?.stringValue }, from: leftoverExpression)
+                    }
                     if driver.inputs.last?["text"] == "7" { driver.draft = "7" }
                     return visible
                 }, openApp: { [driver] app in
@@ -484,11 +505,11 @@ import Testing
         driver.draft = "17"
         await #expect(throws: ToolError.self) { try await host.runLocalPlan(engine: engine) }
         #expect(opened == [plan.app])
-        #expect(driver.inputs.compactMap { $0["key"]?.stringValue } == ["escape", "3", "+", "4", "="])
+        #expect(driver.inputs.compactMap { $0["key"]?.stringValue } == ["escape", "escape", "3", "+", "4", "="])
         #expect(!driver.isRunning)
         driver.inputs.removeAll()
         driver.expectedWindowID = nil
-        driver.draft = "7"
+        leftoverExpression = "1+"
         driver.onHotkey = {
             visible = [ComputerWindow(id: 18, pid: 73, bundleID: "com.apple.TextEdit", app: "TextEdit", title: "Untitled")]
         }

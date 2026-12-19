@@ -25,7 +25,7 @@ final class AssistantControl {
     }
 
     private func keyDown(_ event: NSEvent) {
-        guard !event.isARepeat else { return }
+        guard !event.isARepeat, !Self.posted(event) else { return }
         guard event.keyCode == kVK_Escape, event.modifierFlags.intersection([.shift, .command, .option, .control]).isEmpty else {
             lastEscape = nil
             return
@@ -45,11 +45,15 @@ final class AssistantControl {
         let origin = NSEvent.mouseLocation
         mouse = monitors([.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged, .leftMouseDown, .rightMouseDown, .scrollWheel]) {
             [weak self] event in
-            // Ignore synthetic CGEvents posted by our own cua-driver; only physical HID input takes over.
-            if let cg = event.cgEvent, cg.getIntegerValueField(.eventSourceUnixProcessID) != 0 { return }
+            if Self.posted(event) { return }
             let current = NSEvent.mouseLocation
             if event.type != .mouseMoved || hypot(current.x - origin.x, current.y - origin.y) >= 24 { self?.stop() }
         }
+    }
+
+    /// Synthetic CGEvents posted by our own cua-driver; only physical HID input takes over.
+    private static func posted(_ event: NSEvent) -> Bool {
+        event.cgEvent.map { $0.getIntegerValueField(.eventSourceUnixProcessID) != 0 } ?? false
     }
 
     private func monitors(_ mask: NSEvent.EventTypeMask, handle: @escaping (NSEvent) -> Void) -> [Any] {

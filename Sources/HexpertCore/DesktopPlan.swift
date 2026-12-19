@@ -6,6 +6,8 @@ public struct DesktopPlan: Equatable, Sendable {
         "com.apple.Preview": "viewer", "com.apple.Safari": "zoom",
     ]
 
+    static let stepLimit = 11
+
     static func capabilities(in apps: [DecisionApp]) -> JSONValue {
         .array(apps.compactMap { app in
             guard let role = roles[app.id] else { return nil }
@@ -47,7 +49,8 @@ public struct DesktopPlan: Equatable, Sendable {
             case "/" where b != 0 && a % b == 0: result = a / b
             default: return nil
             }
-            let keys = ["escape"] + argument.map(String.init) + ["="]
+            let allClear = ["escape", "escape"]
+            let keys = allClear + argument.map(String.init) + ["="]
             var plan: [JSONValue] = [
                 ["action": "keys", "keys": .array(keys.map(JSONValue.string))],
                 ["action": "verify", "text": .string(String(result))],

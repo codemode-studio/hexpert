@@ -96,7 +96,7 @@ struct DecisionEngineTests {
             return
         }
         #expect(plan.steps == [
-            ["action": "keys", "keys": ["escape", "8", "/", "2", "="]],
+            ["action": "keys", "keys": ["escape", "escape", "8", "/", "2", "="]],
             ["action": "verify", "text": "4"],
             ["action": "focus", "app": "com.apple.TextEdit"],
             ["action": "key", "key": "n", "modifiers": ["cmd"]],

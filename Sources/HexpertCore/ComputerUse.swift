@@ -560,7 +560,7 @@ package struct ComputerWindow: Equatable, Sendable {
             guard isAutonomous, let plan = arguments["steps"]?.arrayValue else {
                 throw ToolError("Pass the steps in Autonomous mode.")
             }
-            let steps = try Self.batchSteps(plan)
+            let steps = try Self.batchSteps(plan, limit: localPlan == nil ? 10 : DesktopPlan.stepLimit)
             func openWindow(_ appName: String) async throws -> ComputerWindow {
                 guard let openApp else { throw ToolError("App launching isn't available here.") }
                 if let pending = focused { _ = await pending.value }
@@ -933,14 +933,14 @@ package struct ComputerWindow: Equatable, Sendable {
         return ["type": "image", "data": .string(encoded), "mimeType": "image/jpeg"]
     }
 
-    private static func batchSteps(_ plan: [JSONValue]) throws -> [JSONValue] {
-        let limit = ToolError("Pass 1 to 10 steps, counting each key separately.")
-        guard (1...10).contains(plan.count) else { throw limit }
+    private static func batchSteps(_ plan: [JSONValue], limit count: Int) throws -> [JSONValue] {
+        let limit = ToolError("Pass 1 to \(count) steps, counting each key separately.")
+        guard (1...count).contains(plan.count) else { throw limit }
         var steps: [JSONValue] = []
         for step in plan {
             switch step["action"]?.stringValue {
             case "keys":
-                guard let keys = step["keys"]?.arrayValue, !keys.isEmpty, keys.count <= 10 - steps.count,
+                guard let keys = step["keys"]?.arrayValue, !keys.isEmpty, keys.count <= count - steps.count,
                     step["modifiers"] == nil else { throw limit }
                 for key in keys {
                     guard let name = key.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -968,7 +968,7 @@ package struct ComputerWindow: Equatable, Sendable {
             }
             steps.append(step)
         }
-        guard steps.count <= 10 else { throw limit }
+        guard steps.count <= count else { throw limit }
         return steps
     }
 
