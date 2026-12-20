@@ -23,7 +23,9 @@ public enum PermissionPolicy {
         else { return nil }
         return tools.first { tool in
             let server = server(for: tool)
-            return name == "mcp__\(server)__\(tool)" || name == "mcp.\(server).\(tool)" || name == "\(server): \(tool)"
+            return [
+                "mcp__\(server)__\(tool)", "\(server)__\(tool)", "mcp.\(server).\(tool)", "\(server): \(tool)",
+            ].contains(name)
         }
     }
 

@@ -162,6 +162,8 @@ struct PermissionPolicyTests {
         config.computerUse.allowedApps = ["com.apple.TextEdit"]
         let tools = ComputerMCP.toolNames(for: config.computerUse)
         #expect(choice(click, allowing: tools) == "allow")
+        #expect(choice(["title": "hexpert-computer__computer_click", "kind": "other"], allowing: tools) == "allow")
+        #expect(choice(["title": "hexpert-computer__computer_click", "kind": "execute"], allowing: tools) == "reject")
         #expect(choice(["name": "mcp__hexpert-actions__computer_click", "kind": "other"], allowing: tools) == "reject")
         #expect(choice(["name": "mcp__hexpert-computer__run_script", "kind": "other"], allowing: tools) == "reject")
         config.computerUse.allowInteraction = false
