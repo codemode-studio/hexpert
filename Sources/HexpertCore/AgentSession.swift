@@ -154,7 +154,13 @@ public actor AgentSession {
         var options = SessionOption.list(from: session)
         optionValues = SessionOption.values(options)
         for index in options.indices {
-            guard let wanted = spec.options[options[index].id], wanted != options[index].currentValue,
+            let wanted: String? =
+                if options[index].category == "model" {
+                    spec.defaultModelValue(in: options[index])
+                } else {
+                    spec.options[options[index].id]
+                }
+            guard let wanted, wanted != options[index].currentValue,
                 options[index].choices.contains(where: { $0.value == wanted })
             else { continue }
             try await setOption(options[index].id, to: wanted)

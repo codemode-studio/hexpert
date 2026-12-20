@@ -69,6 +69,7 @@ final class SettingsMCPTests {
             "update_settings",
             [
                 "privateMode": true, "facts": "Notice period: 30 days", "preset": "engineering-interview", "autoSuggest": false, "assistant": "codex",
+                "preferredAssistant": "claude",
                 "macIntegrations": ["mail": false],
                 "computerUse": ["enabled": true, "allowedApps": ["com.apple.TextEdit"], "allowInteraction": false],
                 "meetingsEnabled": false, "meetingReminders": true, "followHexMeetings": true,
@@ -83,6 +84,7 @@ final class SettingsMCPTests {
         expected.preset = "engineering-interview"
         expected.autoSuggest = false
         expected.assistant = "codex"
+        expected.preferredAssistant = "claude"
         expected.talkKey = try #require(TalkKey(key: "F5", modifiers: []))
         expected.dictationKey = .standard
         expected.talkMode = .toggle
@@ -101,6 +103,7 @@ final class SettingsMCPTests {
         #expect(saved["agents"]?.arrayValue?.last?["enabled"] == false)
         #expect(saved["agents"]?.arrayValue?.first?["command"] == nil)
         #expect(saved["privateMode"] == true)
+        #expect(saved["preferredAssistant"] == "claude")
         #expect(saved["macIntegrations"]?["mail"] == false)
         #expect(saved["macIntegrations"]?["contacts"] == false)
         #expect(saved["macIntegrations"]?["messages"] == true)
@@ -116,11 +119,16 @@ final class SettingsMCPTests {
         #expect(try store.load() == expected)
 
         let autoResult = try await call("update_settings", [
+            "assistant": .null,
+            "preferredAssistant": "codex",
             "computerUse": ["autonomy": "autonomous", "model": "gpt-6-luna", "effort": "low", "fastMode": true],
             "turnOffMicWhenIdle": true,
         ])
         #expect(autoResult["isError"] == nil)
-        let savedCU = try store.load().computerUse
+        let autoConfig = try store.load()
+        #expect(autoConfig.assistant == nil)
+        #expect(autoConfig.preferredAssistant == "codex")
+        let savedCU = autoConfig.computerUse
         #expect(savedCU.autonomy == .autonomous)
         #expect(savedCU.model == "gpt-6-luna")
         #expect(savedCU.effort == "low")

@@ -94,8 +94,13 @@ struct ComputerUsePage: View {
                     LabeledContent {
                         HStack(spacing: 6) {
                             if let modelOption {
-                                let choices = agent.visibleModelChoices(in: modelOption, preserving: settings.model)
-                                Picker("Model", selection: coordinator.binding(\.computerUse.model)) {
+                                let selectable = agent.selectableModelChoices(in: modelOption)
+                                let current = settings.model.flatMap { id in selectable.contains(where: { $0.value == id }) ? id : nil }
+                                let choices = agent.visibleModelChoices(in: modelOption, preserving: current)
+                                Picker("Model", selection: Binding(
+                                    get: { current },
+                                    set: { new in coordinator.update { $0.computerUse.model = new } }
+                                )) {
                                     Text("Same as Assistant").tag(String?.none)
                                     ForEach(choices, id: \.value) { choice in
                                         Text(choice.name).tag(String?.some(choice.value))

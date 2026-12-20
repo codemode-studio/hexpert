@@ -48,7 +48,15 @@ struct SetupView: View {
             }
             Section("Providers & Profile") {
                 providersRow
-                Toggle("Private Mode", isOn: coordinator.binding(\.privateMode))
+                Toggle(isOn: coordinator.binding(\.privateMode)) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Private Mode")
+                        Text(SettingsRow.privateModeHint)
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
                 StepRow(status: coordinator.config.name.isEmpty ? .todo : .done, title: "Your Name") {
                     TextField("Your Name", text: coordinator.binding(\.name)).labelsHidden().textFieldStyle(.roundedBorder).frame(width: 180)
                 }

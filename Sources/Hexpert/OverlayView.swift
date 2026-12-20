@@ -501,12 +501,18 @@ private struct StatusRow: View {
     private var provider: some View {
         let agents = coordinator.config.agents.filter(\.enabled)
         let selected = agents.first { $0.id == coordinator.config.assistant }
+        let autoTitle =
+            if agents.count > 1, let preferred = coordinator.config.preferredAssistantAgent {
+                "Auto (\(preferred.name))"
+            } else {
+                "Auto"
+            }
         return Menu {
             Picker("Assistant Provider", selection: Binding(
                 get: { selected?.id },
                 set: { id in coordinator.update { $0.assistant = id } }
             )) {
-                Text("Auto").tag(String?.none)
+                Text(autoTitle).tag(String?.none)
                 ForEach(agents) { Text($0.name).tag(String?.some($0.id)) }
             }
         } label: {

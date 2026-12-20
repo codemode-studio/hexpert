@@ -539,6 +539,35 @@ struct SessionOptionTests {
         #expect(options[0].choices.map(\.value) == ["default", "haiku"])
         #expect(options[1].choices.map(\.name) == ["Low", "High"])
     }
+
+    @Test func `Claude omits its default model placeholder and resolves to an enabled concrete model`() {
+        let modelOption = SessionOption(
+            id: "model",
+            name: "Model",
+            category: "model",
+            currentValue: "default",
+            choices: [
+                .init(value: "default", name: "Default (recommended)"),
+                .init(value: "opus", name: "Opus 5.5"),
+                .init(value: "sonnet", name: "Sonnet 5.5"),
+                .init(value: "haiku", name: "Haiku 5.5"),
+            ]
+        )
+        var claude = AgentSpec.claude
+        claude.disabledModels = ["opus"]
+        #expect(claude.selectableModelChoices(in: modelOption).map(\.value) == ["opus", "sonnet", "haiku"])
+        #expect(claude.visibleModelChoices(in: modelOption, preserving: "default").map(\.value) == ["sonnet", "haiku"])
+        #expect(claude.defaultModelValue(in: modelOption) == "sonnet")
+
+        claude.options["model"] = "default"
+        #expect(claude.defaultModelValue(in: modelOption) == "sonnet")
+
+        claude.options["model"] = "haiku"
+        #expect(claude.defaultModelValue(in: modelOption) == "haiku")
+
+        let codex = AgentSpec.codex
+        #expect(codex.selectableModelChoices(in: modelOption).map(\.value) == ["default", "opus", "sonnet", "haiku"])
+    }
 }
 
 struct OverlayConfigTests {
@@ -549,6 +578,7 @@ struct OverlayConfigTests {
         #expect(config.position == .topCenter)
         #expect(config.autoSuggest)
         #expect(config.assistant == nil)
+        #expect(config.preferredAssistant == nil)
         #expect(config.assistantAgent?.id == "agy")
         #expect(config.speechModel == "parakeet_unified_en" && config.talkKey == .standard && config.talkMode == .hold)
     }
@@ -560,14 +590,28 @@ struct OverlayConfigTests {
         #expect(config.talkMode == .toggle)
     }
 
-    @Test func `spoken requests go to the chosen provider while it's on, else the first one that is`() {
+    @Test func `spoken requests go to the chosen provider while it's on, else the preferred or first enabled one`() {
         var config = OverlayConfig.defaults(name: "Donald")
+        #expect(config.assistantAgent?.id == "claude")
         #expect(config.assistantAgent(skipping: ["claude"])?.id == "codex")
         #expect(config.assistantAgent(skipping: ["claude", "codex"]) == nil)
+
+        config.preferredAssistant = "codex"
+        #expect(config.preferredAssistantAgent?.id == "codex")
+        #expect(config.orderedEnabledAgents.map(\.id) == ["codex", "claude"])
+        #expect(config.assistantAgent?.id == "codex")
+        #expect(config.assistantAgent(skipping: ["codex"])?.id == "claude")
+        #expect(config.assistantAgent(skipping: ["codex", "claude"]) == nil)
+
+        config.assistant = "claude"
+        #expect(config.assistantAgent(skipping: ["claude"])?.id == "claude")
+        #expect(config.assistantAgent?.id == "claude")
+
         config.assistant = "codex"
         #expect(config.assistantAgent(skipping: ["codex"])?.id == "codex")
         #expect(config.assistantAgent?.id == "codex")
         config.agents[1].enabled = false
+        #expect(config.preferredAssistantAgent?.id == "claude")
         #expect(config.assistantAgent?.id == "claude")
         config.agents[0].enabled = false
         #expect(config.assistantAgent == nil)

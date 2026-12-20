@@ -40,10 +40,33 @@ public struct AgentSpec: Codable, Sendable, Hashable, Identifiable {
         !disabledModels.contains(value)
     }
 
+    /// Model choices offered for this provider (omits Claude's ambiguous `"default"` placeholder when concrete models exist).
+    public func selectableModelChoices(in option: SessionOption) -> [SessionOption.Choice] {
+        guard id == "claude", option.category == "model" else { return option.choices }
+        let concrete = option.choices.filter { $0.value.lowercased() != "default" }
+        return concrete.isEmpty ? option.choices : concrete
+    }
+
     /// Choices visible in model pickers: hides `disabledModels` while preserving `current` so an active selection stays valid.
     public func visibleModelChoices(in option: SessionOption, preserving current: String? = nil) -> [SessionOption.Choice] {
-        let filtered = option.choices.filter { isModelEnabled($0.value) || $0.value == current }
-        return filtered.isEmpty ? option.choices : filtered
+        let selectable = selectableModelChoices(in: option)
+        let filtered = selectable.filter { isModelEnabled($0.value) || $0.value == current }
+        return filtered.isEmpty ? selectable : filtered
+    }
+
+    /// The resolved default model value for this provider, falling back to the first enabled selectable model when unset or hidden.
+    public func defaultModelValue(in option: SessionOption) -> String {
+        let selectable = selectableModelChoices(in: option)
+        if let saved = options[option.id], selectable.contains(where: { $0.value == saved }) {
+            return saved
+        }
+        if selectable.contains(where: { $0.value == option.currentValue && isModelEnabled($0.value) }) {
+            return option.currentValue
+        }
+        if let firstEnabled = selectable.first(where: { isModelEnabled($0.value) }) {
+            return firstEnabled.value
+        }
+        return selectable.first?.value ?? option.currentValue
     }
 
     public var commandLine: String { ([command] + args).joined(separator: " ") }
@@ -124,8 +147,10 @@ public struct OverlayConfig: Codable, Sendable, Equatable {
     public var position: OverlayPosition
     public var hexPath: String
     public var agents: [AgentSpec]
-    /// The id of the provider that carries out spoken requests, or nil for the first enabled one.
+    /// The id of the provider that carries out spoken requests, or nil for Automatic.
     public var assistant: String?
+    /// The provider Automatic tries first before falling back to another enabled provider, or nil for the first enabled one.
+    public var preferredAssistant: String?
     /// Handle clear local actions (open/quit apps, start/stop recording) in Rust before calling an ACP provider.
     public var localRouting: Bool
     /// Append every local routing decision to a daily JSON Lines file on this Mac, for benchmarking the router.
@@ -173,6 +198,7 @@ public struct OverlayConfig: Codable, Sendable, Equatable {
             hexPath: "/Applications/Hex.app/Contents/MacOS/hex",
             agents: [.claude, .codex],
             assistant: nil,
+            preferredAssistant: nil,
             localRouting: true,
             routingLog: false,
             decisionModelPath: nil,
@@ -201,13 +227,29 @@ public struct OverlayConfig: Codable, Sendable, Equatable {
             .joined(separator: "\n\n")
     }
 
-    /// The provider that carries out spoken requests: the chosen one while it's enabled, else the first enabled one.
+    /// The provider Automatic tries first: `preferredAssistant` while enabled, else the first enabled one.
+    public var preferredAssistantAgent: AgentSpec? {
+        if let preferred = agents.first(where: { $0.id == preferredAssistant && $0.enabled }) { return preferred }
+        return agents.first(where: \.enabled)
+    }
+
+    /// Enabled providers ordered with `preferredAssistantAgent` first, matching Automatic failover priority.
+    public var orderedEnabledAgents: [AgentSpec] {
+        let enabled = agents.filter(\.enabled)
+        guard let preferred = preferredAssistantAgent else { return enabled }
+        return [preferred] + enabled.filter { $0.id != preferred.id }
+    }
+
+    /// The provider that carries out spoken requests: the chosen one while it's enabled, else the preferred or first enabled one.
     public var assistantAgent: AgentSpec? {
         assistantAgent(skipping: [])
     }
 
     package func assistantAgent(skipping limited: Set<String>) -> AgentSpec? {
         if let chosen = agents.first(where: { $0.id == assistant && $0.enabled }) { return chosen }
+        if let preferred = agents.first(where: { $0.id == preferredAssistant && $0.enabled && !limited.contains($0.id) }) {
+            return preferred
+        }
         return agents.first { $0.enabled && !limited.contains($0.id) }
     }
 
@@ -243,6 +285,7 @@ extension OverlayConfig {
         hexPath = try value(.hexPath, defaults.hexPath)
         agents = try value(.agents, defaults.agents)
         assistant = try container.decodeIfPresent(String.self, forKey: .assistant)
+        preferredAssistant = try container.decodeIfPresent(String.self, forKey: .preferredAssistant)
         localRouting = try value(.localRouting, defaults.localRouting)
         routingLog = try value(.routingLog, defaults.routingLog)
         decisionModelPath = try container.decodeIfPresent(String.self, forKey: .decisionModelPath)

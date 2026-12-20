@@ -84,7 +84,11 @@ public struct SettingsMCP: MCPStdioServer {
                         ],
                         "assistant": [
                             "type": ["string", "null"],
-                            "description": "The provider ID from get_settings for spoken and typed assistant requests, or null for Automatic. Automatic starts with the first enabled provider and can switch to another enabled provider on a failure before output.",
+                            "description": "The provider ID from get_settings for spoken and typed assistant requests, or null for Automatic. Automatic starts with preferredAssistant (or the first enabled provider) and can switch to another enabled provider on a failure before output.",
+                        ],
+                        "preferredAssistant": [
+                            "type": ["string", "null"],
+                            "description": "The provider ID from get_settings that Automatic mode tries first before falling back to another enabled provider, or null for the first enabled provider.",
                         ],
                         "localRouting": flag("Route clear local commands (open/quit apps, start/stop recording) through the local Rust router before calling an ACP provider."),
                         "routingLog": flag("Record every local routing decision, including speech Hexpert ignores, to daily files on this Mac for benchmarking. Not written in private mode."),
@@ -287,6 +291,14 @@ public struct SettingsMCP: MCPStdioServer {
             } else {
                 throw ToolError("No provider \(value.stringValue ?? "that"). Providers: \(config.agents.map(\.id).joined(separator: ", ")).")
             }
+        case "preferredAssistant":
+            if value == .null || value == "" {
+                config.preferredAssistant = nil
+            } else if let id = value.stringValue, config.agents.contains(where: { $0.id == id }) {
+                config.preferredAssistant = id
+            } else {
+                throw ToolError("No provider \(value.stringValue ?? "that"). Providers: \(config.agents.map(\.id).joined(separator: ", ")).")
+            }
         case "localRouting": config.localRouting = try flag()
         case "routingLog": config.routingLog = try flag()
         case "decisionModelPath":
@@ -384,6 +396,7 @@ public struct SettingsMCP: MCPStdioServer {
                 ]
             }),
             "assistant": config.assistant.map(JSONValue.string) ?? .null,
+            "preferredAssistant": config.preferredAssistant.map(JSONValue.string) ?? .null,
             "localRouting": .bool(config.localRouting),
             "routingLog": .bool(config.routingLog),
             "decisionModelPath": config.decisionModelPath.map(JSONValue.string) ?? .null,

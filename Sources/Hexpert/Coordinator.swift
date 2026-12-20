@@ -247,6 +247,14 @@ enum ProbeResult: Equatable {
         }
     }
 
+    func ensureOptionsLoaded() {
+        for agent in config.agents where config.setupComplete && agent.enabled {
+            if agentOptions[agent.id] == nil, optionErrors[agent.id] == nil {
+                loadOptions(agent)
+            }
+        }
+    }
+
     /// Starts a throwaway session in the background to read the provider's options.
     private func loadOptions(_ spec: AgentSpec) {
         let id = spec.id
@@ -378,7 +386,9 @@ enum ProbeResult: Equatable {
             stopContinuousAssistant()
         }
         let oldAgent = assistantAgent
-        let selectionChanged = changed.assistant != old.assistant || changed.agents.filter(\.enabled).map(\.id) != old.agents.filter(\.enabled).map(\.id)
+        let selectionChanged = changed.assistant != old.assistant
+            || changed.preferredAssistant != old.preferredAssistant
+            || changed.agents.filter(\.enabled).map(\.id) != old.agents.filter(\.enabled).map(\.id)
         if selectionChanged { limitedProviders.removeAll() }
         config = changed
         if !config.meetingsEnabled || !config.setupComplete {
@@ -1519,7 +1529,7 @@ enum ProbeResult: Equatable {
         var desired: [(String, String)] = []
 
         if let modelOpt = options.first(where: { $0.category == "model" }) {
-            let fallback = spec.options[modelOpt.id] ?? modelOpt.currentValue
+            let fallback = spec.defaultModelValue(in: modelOpt)
             let target =
                 if forDesktop, let custom = config.computerUse.model, modelOpt.choices.contains(where: { $0.value == custom }) {
                     custom
