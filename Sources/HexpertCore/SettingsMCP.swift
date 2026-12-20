@@ -150,6 +150,13 @@ public struct SettingsMCP: MCPStdioServer {
                             "description": "The Core Audio unique id of the microphone to listen with, or null for the system's default input.",
                         ],
                         "turnOffMicWhenIdle": flag("Close the microphone whenever not dictating or listening. Default false keeps a short standby buffer so the first syllable isn't clipped."),
+                        "autoSleepListening": flag("Automatically stop continuous assistant listening after a period of silence. Off by default."),
+                        "autoSleepSeconds": [
+                            "type": "integer",
+                            "minimum": .number(Double(OverlayConfig.autoSleepRange.lowerBound)),
+                            "maximum": .number(Double(OverlayConfig.autoSleepRange.upperBound)),
+                            "description": "Seconds of silence before continuous listening stops automatically when autoSleepListening is on (10 to 3600, default 60).",
+                        ],
                         "meetingsEnabled": flag("Enable meeting recording, suggestions and reminders. Turning this off stops an active recording."),
                         "meetingReminders": flag("Show upcoming video calls in the overlay one minute before they start. Requires Calendar access."),
                         "followHexMeetings": flag("Follow meetings started in the separate Hex app when available."),
@@ -335,6 +342,14 @@ public struct SettingsMCP: MCPStdioServer {
         case "microphone":
             config.microphone = value == .null || value == "" ? nil : try text()
         case "turnOffMicWhenIdle": config.turnOffMicWhenIdle = try flag()
+        case "autoSleepListening": config.autoSleepListening = try flag()
+        case "autoSleepSeconds":
+            guard case .number(let raw) = value, raw.isFinite, raw.rounded() == raw,
+                let seconds = Int(exactly: raw), OverlayConfig.autoSleepRange.contains(seconds)
+            else {
+                throw ToolError("autoSleepSeconds takes a whole number of seconds between \(OverlayConfig.autoSleepRange.lowerBound) and \(OverlayConfig.autoSleepRange.upperBound).")
+            }
+            config.autoSleepSeconds = seconds
         case "meetingsEnabled": config.meetingsEnabled = try flag()
         case "meetingReminders": config.meetingReminders = try flag()
         case "followHexMeetings": config.followHexMeetings = try flag()
@@ -422,6 +437,8 @@ public struct SettingsMCP: MCPStdioServer {
             "talkMode": .string(config.talkMode.rawValue),
             "microphone": config.microphone.map(JSONValue.string) ?? .null,
             "turnOffMicWhenIdle": .bool(config.turnOffMicWhenIdle),
+            "autoSleepListening": .bool(config.autoSleepListening),
+            "autoSleepSeconds": .number(Double(config.autoSleepSeconds)),
             "meetingsEnabled": .bool(config.meetingsEnabled),
             "meetingReminders": .bool(config.meetingReminders),
             "followHexMeetings": .bool(config.followHexMeetings),

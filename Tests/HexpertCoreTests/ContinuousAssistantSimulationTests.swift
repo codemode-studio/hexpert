@@ -56,6 +56,42 @@ import Testing
         #expect(!immediate.isSpeaking)
     }
 
+    @Test func `speech classifier gating rejects loud background noise, endpoints over noise, and tracks idle time`() {
+        let sr = WAV.sampleRate
+        let chunk = { (level: Float, seconds: Double) in [Float](repeating: level, count: Int(Double(sr) * seconds)) }
+
+        var segmenter = ContinuousVoiceSegmenter(configuration: .init(usesSpeechClassifier: true))
+        // 1. Loud non-speech noise (typing / music) must never trigger isSpeaking, emit, or reset idle time.
+        var emitted = segmenter.ingest(chunk(0.004, 0.5), speechConfidence: 0.15)
+        #expect(emitted.isEmpty && !segmenter.isSpeaking)
+        emitted = segmenter.ingest(chunk(0.18, 1.5), speechConfidence: 0.18)
+        #expect(emitted.isEmpty && !segmenter.isSpeaking)
+        emitted = segmenter.ingest(chunk(0.004, 1.0), speechConfidence: 0.12)
+        #expect(emitted.isEmpty && !segmenter.isSpeaking)
+        #expect(segmenter.idleSeconds >= 2.9)
+
+        // 2. Real speech with brief classifier lag at onset confirms speech, resets idle, and endpoints even if noise stays loud.
+        emitted = segmenter.ingest(chunk(0.14, 0.25), speechConfidence: 0.25)
+        #expect(emitted.isEmpty && !segmenter.isSpeaking)
+        emitted = segmenter.ingest(chunk(0.14, 0.6), speechConfidence: 0.88)
+        #expect(emitted.isEmpty && segmenter.isSpeaking && segmenter.idleSeconds == 0)
+        // User stops speaking while room stays loud (RMS still 0.12) -> classifier drops to 0.15 -> finishes cleanly at 0.75s, leaving 0.15s idle.
+        emitted = segmenter.ingest(chunk(0.12, 0.9), speechConfidence: 0.15)
+        #expect(emitted.count == 1 && !segmenter.isSpeaking)
+        #expect(abs(segmenter.idleSeconds - 0.15) < 0.001)
+
+        // 3. Pure silence accumulates idleSeconds and resetIdle() clears it.
+        _ = segmenter.ingest(chunk(0.004, 2.0), speechConfidence: 0.12)
+        #expect(segmenter.idleSeconds >= 1.95)
+        segmenter.resetIdle()
+        #expect(segmenter.idleSeconds == 0)
+
+        // 4. Graceful fallback when classifier never delivers a score (speechConfidence == nil).
+        var fallback = ContinuousVoiceSegmenter(configuration: .init(usesSpeechClassifier: true))
+        let fallbackEmitted = fallback.ingest(chunk(0.14, 0.7) + chunk(0.003, 0.9), speechConfidence: nil)
+        #expect(fallbackEmitted.count == 1)
+    }
+
     @Test func `continuous assistant multi-turn simulation handles work, mid-action interrupts, bystander chatter, and code-switching`() async throws {
         let binary = try builtDecisionHelper()
         let engine = try DecisionEngine(executable: binary)

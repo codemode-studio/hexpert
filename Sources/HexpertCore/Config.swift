@@ -175,8 +175,19 @@ public struct OverlayConfig: Codable, Sendable, Equatable {
     public var microphone: String?
     /// When true, close the microphone completely whenever not dictating or listening (may clip the opening moment).
     public var turnOffMicWhenIdle: Bool
+    /// When true, continuous assistant listening stops automatically after `autoSleepSeconds` of silence.
+    public var autoSleepListening: Bool
+    /// Seconds of silence before continuous listening stops automatically when `autoSleepListening` is on.
+    public var autoSleepSeconds: Int
     /// Whether the user finished Set Up Hexpert.
     public var setupComplete: Bool
+
+    public static let autoSleepRange = 10...3600
+    public static let defaultAutoSleepSeconds = 60
+
+    public static func clampedAutoSleepSeconds(_ seconds: Int) -> Int {
+        min(autoSleepRange.upperBound, max(autoSleepRange.lowerBound, seconds))
+    }
 
     public static func defaults(name: String) -> OverlayConfig {
         OverlayConfig(
@@ -215,6 +226,8 @@ public struct OverlayConfig: Codable, Sendable, Equatable {
             talkMode: .hold,
             microphone: nil,
             turnOffMicWhenIdle: false,
+            autoSleepListening: false,
+            autoSleepSeconds: Self.defaultAutoSleepSeconds,
             setupComplete: false
         )
     }
@@ -345,6 +358,8 @@ extension OverlayConfig {
         talkMode = (try? container.decodeIfPresent(TalkMode.self, forKey: .talkMode)) ?? defaults.talkMode
         microphone = try container.decodeIfPresent(String.self, forKey: .microphone)
         turnOffMicWhenIdle = try value(.turnOffMicWhenIdle, defaults.turnOffMicWhenIdle)
+        autoSleepListening = try value(.autoSleepListening, defaults.autoSleepListening)
+        autoSleepSeconds = Self.clampedAutoSleepSeconds(try value(.autoSleepSeconds, defaults.autoSleepSeconds))
         setupComplete = try value(.setupComplete, true)
     }
 }

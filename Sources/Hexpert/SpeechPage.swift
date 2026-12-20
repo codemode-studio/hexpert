@@ -37,11 +37,25 @@ enum ShortcutSlot: CaseIterable, Hashable {
 }
 
 struct SpeechPage: View {
+    private enum SleepUnit: Hashable {
+        case seconds, minutes
+
+        var range: ClosedRange<Int> {
+            switch self {
+            case .seconds: OverlayConfig.autoSleepRange
+            case .minutes: 1...(OverlayConfig.autoSleepRange.upperBound / 60)
+            }
+        }
+
+        var step: Int { self == .seconds ? 5 : 1 }
+    }
+
     let coordinator: Coordinator
     @State private var download: HexEngine.Model?
     @State private var requestedLanguage = ""
     @State private var inputs = AudioInput.all()
     @State private var deviceObserver: AudioDeviceObserver?
+    @State private var sleepUnit: SleepUnit = .minutes
 
     var body: some View {
         let recording = coordinator.recordingPhase != .idle || coordinator.speech != .idle
@@ -96,6 +110,35 @@ struct SpeechPage: View {
                         ? nil : coordinator.engineState.detail(model: coordinator.speechModelName))
                 }
             }
+            Section("Continuous Listening") {
+                Toggle(isOn: coordinator.binding(\.autoSleepListening)) {
+                    RowLabel(
+                        "Stop listening when idle",
+                        symbol: "moon.zzz",
+                        detail: "Automatically turn off continuous listening after a period of silence.")
+                }
+                if coordinator.config.autoSleepListening {
+                    LabeledContent {
+                        HStack(spacing: 6) {
+                            TextField("", value: sleepAmount, format: .number)
+                                .labelsHidden()
+                                .multilineTextAlignment(.trailing)
+                                .textFieldStyle(.roundedBorder)
+                                .frame(width: 52)
+                            Stepper("", value: sleepAmount, in: sleepUnit.range, step: sleepUnit.step)
+                                .labelsHidden()
+                            Picker("", selection: sleepUnitBinding) {
+                                Text("seconds").tag(SleepUnit.seconds)
+                                Text("minutes").tag(SleepUnit.minutes)
+                            }
+                            .labelsHidden()
+                            .frame(width: 96)
+                        }
+                    } label: {
+                        RowLabel("Sleep after", symbol: "timer")
+                    }
+                }
+            }
             Section("Shortcuts") {
                 ShortcutRecorderRow(coordinator: coordinator, slot: .talk)
                 ShortcutRecorderRow(coordinator: coordinator, slot: .dictation)
@@ -118,6 +161,7 @@ struct SpeechPage: View {
             }
         }
         .onAppear {
+            sleepUnit = coordinator.config.autoSleepSeconds.isMultiple(of: 60) ? .minutes : .seconds
             inputs = AudioInput.all()
             deviceObserver = AudioInput.observeChanges {
                 Task { @MainActor in inputs = AudioInput.all() }
@@ -144,6 +188,32 @@ struct SpeechPage: View {
         Binding(
             get: { inputs.first { $0.id == coordinator.config.microphone }?.id },
             set: { id in coordinator.update { $0.microphone = id } })
+    }
+
+    private var sleepAmount: Binding<Int> {
+        Binding(
+            get: {
+                let seconds = coordinator.config.autoSleepSeconds
+                return sleepUnit == .minutes ? max(1, (seconds + 30) / 60) : seconds
+            },
+            set: { value in
+                let rawSeconds = sleepUnit == .minutes ? value * 60 : value
+                let clamped = OverlayConfig.clampedAutoSleepSeconds(rawSeconds)
+                coordinator.update { $0.autoSleepSeconds = clamped }
+            })
+    }
+
+    private var sleepUnitBinding: Binding<SleepUnit> {
+        Binding(
+            get: { sleepUnit },
+            set: { newUnit in
+                guard newUnit != sleepUnit else { return }
+                sleepUnit = newUnit
+                if newUnit == .minutes {
+                    let rounded = OverlayConfig.clampedAutoSleepSeconds(max(1, (coordinator.config.autoSleepSeconds + 30) / 60) * 60)
+                    coordinator.update { $0.autoSleepSeconds = rounded }
+                }
+            })
     }
 
     private var models: [HexEngine.Model] { coordinator.speechModels }

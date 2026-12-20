@@ -8,17 +8,29 @@ public struct ContinuousVoiceSegmenter: Sendable {
         public var silenceSeconds: Double
         public var maxUtteranceSeconds: Double
         public var preRollSeconds: Double
+        /// When true, require classifier confirmation before surfacing `isSpeaking` or emitting an utterance (falls back to RMS if no score arrives).
+        public var usesSpeechClassifier: Bool
+        /// Minimum speech confidence (0...1) to confirm a sound burst as real human speech.
+        public var speechConfirmThreshold: Float
+        /// Confidence below which ongoing audio counts as non-speech noise rather than continued talking.
+        public var speechContinueThreshold: Float
 
         public init(
             sampleRate: Int = WAV.sampleRate,
             silenceSeconds: Double = 0.75,
             maxUtteranceSeconds: Double = 14.0,
-            preRollSeconds: Double = 0.25
+            preRollSeconds: Double = 0.30,
+            usesSpeechClassifier: Bool = false,
+            speechConfirmThreshold: Float = 0.45,
+            speechContinueThreshold: Float = 0.30
         ) {
             self.sampleRate = sampleRate
             self.silenceSeconds = silenceSeconds
             self.maxUtteranceSeconds = maxUtteranceSeconds
             self.preRollSeconds = preRollSeconds
+            self.usesSpeechClassifier = usesSpeechClassifier
+            self.speechConfirmThreshold = speechConfirmThreshold
+            self.speechContinueThreshold = speechContinueThreshold
         }
     }
 
@@ -36,10 +48,13 @@ public struct ContinuousVoiceSegmenter: Sendable {
     private var ambientFloor: Float = 0.004
     private var utterancePeak: Float = 0
     private var inSpeech = false
+    private var speechConfirmed = false
+    private var classifierSeen = false
     private var consecutiveSpeech = 0
     private var trailingQuiet = 0
     private var consecutiveResume = 0
     private var seenFrames = 0
+    private var idleFrames = 0
 
     public init(configuration: Configuration = .init()) {
         self.config = configuration
@@ -49,14 +64,23 @@ public struct ContinuousVoiceSegmenter: Sendable {
         self.neededQuietFrames = max(1, Int((configuration.silenceSeconds * 20.0).rounded()))
     }
 
-    public var isSpeaking: Bool { inSpeech }
+    public var isSpeaking: Bool { inSpeech && speechConfirmed }
+
+    /// Duration in seconds since the last confirmed speech activity.
+    public var idleSeconds: Double { Double(idleFrames) * Double(frameSize) / Double(config.sampleRate) }
+
+    /// Resets the idle timer (for example while an assistant request or approval is active).
+    public mutating func resetIdle() {
+        idleFrames = 0
+    }
 
     /// Snapshot of the in-progress utterance (for speculative pre-warming while the user is still talking).
-    public var currentUtterance: [Float] { inSpeech ? utterance : [] }
+    public var currentUtterance: [Float] { isSpeaking ? utterance : [] }
 
-    /// Feeds newly drained 16 kHz samples and returns zero or more completed utterances.
-    public mutating func ingest(_ samples: [Float]) -> [[Float]] {
+    /// Feeds newly drained 16 kHz samples and an optional speech probability (0...1), returning zero or more completed utterances.
+    public mutating func ingest(_ samples: [Float], speechConfidence: Float? = nil) -> [[Float]] {
         guard !samples.isEmpty else { return [] }
+        if speechConfidence != nil { classifierSeen = true }
         pending.append(contentsOf: samples)
         var emitted: [[Float]] = []
 
@@ -64,7 +88,7 @@ public struct ContinuousVoiceSegmenter: Sendable {
         while offset + frameSize <= pending.count {
             let frame = Array(pending[offset..<(offset + frameSize)])
             offset += frameSize
-            if let completed = process(frame: frame) {
+            if let completed = process(frame: frame, speechConfidence: speechConfidence) {
                 emitted.append(completed)
             }
         }
@@ -76,7 +100,8 @@ public struct ContinuousVoiceSegmenter: Sendable {
 
     /// Flushes any active utterance when the user manually stops listening.
     public mutating func flush() -> [Float]? {
-        guard inSpeech else {
+        let confirmed = speechConfirmed || !config.usesSpeechClassifier || !classifierSeen
+        guard inSpeech, confirmed else {
             resetUtterance()
             return nil
         }
@@ -89,7 +114,7 @@ public struct ContinuousVoiceSegmenter: Sendable {
         return result.count >= config.sampleRate / 4 ? result : nil
     }
 
-    private mutating func process(frame: [Float]) -> [Float]? {
+    private mutating func process(frame: [Float], speechConfidence: Float?) -> [Float]? {
         var sum: Float = 0
         for s in frame { sum += s * s }
         let rms = (sum / Float(frame.count)).squareRoot()
@@ -101,6 +126,7 @@ public struct ContinuousVoiceSegmenter: Sendable {
         if seenFrames <= 4, rms < 0.05 {
             updateAmbientFloor()
             appendPreRoll(frame)
+            idleFrames += 1
             return nil
         }
         updateAmbientFloor()
@@ -108,31 +134,44 @@ public struct ContinuousVoiceSegmenter: Sendable {
         let speechThreshold = max(0.012, max(ambientFloor * 2.2, ambientFloor + 0.008))
         let adaptiveQuiet = ambientFloor + max(0, utterancePeak - ambientFloor) * 0.22
         let quietThreshold = max(ambientFloor * 1.45, max(ambientFloor + 0.004, min(speechThreshold * 0.85, adaptiveQuiet)))
+        let classifierSaysSpeech = speechConfidence.map { $0 >= config.speechConfirmThreshold } ?? false
+        let classifierSaysNonSpeech = speechConfidence.map { $0 < config.speechContinueThreshold } ?? false
+        let quietSpeechOnset = classifierSaysSpeech && rms >= max(0.005, ambientFloor * 1.4)
 
         if !inSpeech {
             appendPreRoll(frame)
-            if rms < speechThreshold {
+            if rms < speechThreshold && !quietSpeechOnset {
                 consecutiveSpeech = 0
             } else {
                 consecutiveSpeech += 1
-                if consecutiveSpeech >= 3 { // >= 150 ms of real speech onset
+                if consecutiveSpeech >= 3 { // >= 150 ms of speech onset
                     inSpeech = true
                     utterance = preRoll
                     utterancePeak = max(rms, speechThreshold)
                     trailingQuiet = 0
                     consecutiveResume = 0
+                    speechConfirmed = !config.usesSpeechClassifier || classifierSaysSpeech
+                    if speechConfirmed { idleFrames = 0 } else { idleFrames += 1 }
+                    return nil
                 }
             }
+            idleFrames += 1
             return nil
         }
 
         utterance.append(contentsOf: frame)
         if rms > utterancePeak { utterancePeak = rms }
+        if !speechConfirmed, classifierSaysSpeech {
+            speechConfirmed = true
+            trailingQuiet = 0
+            consecutiveResume = 0
+        }
+        if speechConfirmed { idleFrames = 0 } else { idleFrames += 1 }
 
-        if rms < quietThreshold {
+        if rms < quietThreshold || classifierSaysNonSpeech {
             trailingQuiet += 1
             consecutiveResume = 0
-        } else if rms >= speechThreshold * 1.3 {
+        } else if rms >= speechThreshold * 1.3 || classifierSaysSpeech {
             trailingQuiet = 0
             consecutiveResume = 0
         } else {
@@ -147,9 +186,10 @@ public struct ContinuousVoiceSegmenter: Sendable {
         }
 
         if trailingQuiet >= neededQuietFrames || utterance.count >= maxUtteranceSamples {
+            let confirmed = speechConfirmed || !config.usesSpeechClassifier || !classifierSeen
             let completed = utterance
             resetUtterance()
-            return completed.count >= config.sampleRate / 4 ? completed : nil
+            return (confirmed && completed.count >= config.sampleRate / 4) ? completed : nil
         }
         return nil
     }
@@ -176,6 +216,7 @@ public struct ContinuousVoiceSegmenter: Sendable {
         preRoll.removeAll(keepingCapacity: true)
         utterancePeak = 0
         inSpeech = false
+        speechConfirmed = false
         consecutiveSpeech = 0
         trailingQuiet = 0
         consecutiveResume = 0

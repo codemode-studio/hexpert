@@ -123,6 +123,8 @@ final class SettingsMCPTests {
             "preferredAssistant": "codex",
             "computerUse": ["autonomy": "autonomous", "model": "gpt-6-luna", "effort": "low", "fastMode": true],
             "turnOffMicWhenIdle": true,
+            "autoSleepListening": true,
+            "autoSleepSeconds": 120,
         ])
         #expect(autoResult["isError"] == nil)
         let autoConfig = try store.load()
@@ -133,7 +135,9 @@ final class SettingsMCPTests {
         #expect(savedCU.model == "gpt-6-luna")
         #expect(savedCU.effort == "low")
         #expect(savedCU.fastMode == true)
-        #expect(try store.load().turnOffMicWhenIdle == true)
+        #expect(autoConfig.turnOffMicWhenIdle == true)
+        #expect(autoConfig.autoSleepListening == true)
+        #expect(autoConfig.autoSleepSeconds == 120)
 
         let functionKey = try await call("update_settings", ["talkKey": ["key": "F6"]])
         #expect(functionKey["isError"] == nil)
@@ -178,6 +182,10 @@ final class SettingsMCPTests {
             ["computerUse": ["autonomy": "yolo"]],
             ["computerUse": ["unrestricted": true]],
             ["facts": "Rate: $120/h", "meetingReminders": "yes"],
+            ["facts": "Rate: $120/h", "autoSleepListening": "yes"],
+            ["facts": "Rate: $120/h", "autoSleepSeconds": 5],
+            ["facts": "Rate: $120/h", "autoSleepSeconds": 7200],
+            ["facts": "Rate: $120/h", "autoSleepSeconds": .number(30.5)],
         ]
         for bad in bad {
             let result = try await call("update_settings", bad)

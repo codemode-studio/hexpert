@@ -71,6 +71,10 @@ enum SpeechState: Equatable {
     case idle, listening(SpeechAction), transcribing(SpeechAction)
 }
 
+enum ContinuousVoiceState: Equatable {
+    case off, idle, speaking, transcribing
+}
+
 struct SpeechIssue {
     let message: String
     var text: String?
@@ -142,9 +146,12 @@ enum ProbeResult: Equatable {
         didSet { updateStopGesture() }
     }
     /// Continuous live listening session for the assistant; stays active across actions until explicitly stopped.
-    private(set) var assistantListening = false {
-        didSet { updateStopGesture() }
+    private(set) var continuousVoice = ContinuousVoiceState.off {
+        didSet {
+            if (oldValue != .off) != (continuousVoice != .off) { updateStopGesture() }
+        }
     }
+    var assistantListening: Bool { continuousVoice != .off }
     var speechIssue: SpeechIssue?
     private(set) var approvals: [Approval] = []
     /// This meeting's requests, oldest first.
@@ -1829,7 +1836,7 @@ enum ProbeResult: Equatable {
         speechIssue = nil
         dismissHighlight()
         showOverlay()
-        assistantListening = true
+        continuousVoice = .idle
         let startedAt = ContinuousClock.now
         assistantListeningTask = Task {
             do {
@@ -1850,13 +1857,25 @@ enum ProbeResult: Equatable {
                 return
             }
 
-            var segmenter = ContinuousVoiceSegmenter()
+            let classifier: SpeechActivityClassifier?
+            do {
+                classifier = try SpeechActivityClassifier()
+            } catch {
+                classifier = nil
+                logger.error("Speech classifier unavailable, using energy gating: \(error.localizedDescription, privacy: .public)")
+            }
+            var segmenter = ContinuousVoiceSegmenter(configuration: .init(usesSpeechClassifier: classifier != nil))
             var lastSpeculation = ContinuousClock.now - .milliseconds(500)
             var speculationTask: Task<Void, Never>?
+            var activeTranscription: UUID?
+            var autoSleepWasEnabled = config.autoSleepListening
             var preSwitchedDesktop = false
             var cachedApps: [DecisionApp]?
             defer {
                 speculationTask?.cancel()
+                if let classifier {
+                    Task { await classifier.finish() }
+                }
             }
 
             while assistantListening && !Task.isCancelled {
@@ -1870,9 +1889,28 @@ enum ProbeResult: Equatable {
                     stopContinuousAssistant()
                     break
                 }
+                let confidence: Float? = if let classifier, !chunk.isEmpty { await classifier.ingest(chunk) } else { nil }
+                guard assistantListening, !Task.isCancelled else { break }
                 let speaking = segmenter.isSpeaking
-                let completed = segmenter.ingest(chunk)
+                let completed = segmenter.ingest(chunk, speechConfidence: confidence)
                 if !speaking, segmenter.isSpeaking { cancelLocalTurn() }
+
+                if segmenter.isSpeaking {
+                    continuousVoice = .speaking
+                } else if activeTranscription != nil {
+                    continuousVoice = .transcribing
+                } else {
+                    continuousVoice = .idle
+                }
+
+                if !autoSleepWasEnabled, config.autoSleepListening {
+                    segmenter.resetIdle()
+                }
+                autoSleepWasEnabled = config.autoSleepListening
+
+                if activeTranscription != nil || assistantRequest != nil || localTurn != nil || !approvals.isEmpty || pendingQuestion != nil {
+                    segmenter.resetIdle()
+                }
 
                 // Speculative pre-warming while speaking (optional low-priority transcription never queues behind final utterances).
                 if segmenter.isSpeaking, config.localRouting, recordingPhase == .idle, meeting == nil,
@@ -1923,9 +1961,19 @@ enum ProbeResult: Equatable {
                     let language = config.speechLanguage
                     let capturedAt = ContinuousClock.now
                     let micStart = microphoneStart
+                    let transcriptionID = UUID()
+                    activeTranscription = transcriptionID
+                    continuousVoice = .transcribing
+                    segmenter.resetIdle()
                     utterance?.cancel()
                     utterance = Task {
                         defer {
+                            if activeTranscription == transcriptionID {
+                                activeTranscription = nil
+                                if self.continuousVoice == .transcribing {
+                                    self.continuousVoice = .idle
+                                }
+                            }
                             if !Task.isCancelled {
                                 self.preparation?.cancel()
                                 self.preparation = nil
@@ -1949,6 +1997,16 @@ enum ProbeResult: Equatable {
                         }
                     }
                 }
+
+                if config.autoSleepListening,
+                    completed.isEmpty,
+                    continuousVoice == .idle,
+                    segmenter.idleSeconds >= Double(config.autoSleepSeconds)
+                {
+                    logger.info("Continuous listening auto-slept after \(self.config.autoSleepSeconds)s of silence")
+                    stopContinuousAssistant()
+                    break
+                }
             }
         }
     }
@@ -1956,9 +2014,11 @@ enum ProbeResult: Equatable {
     func stopContinuousAssistant() {
         guard assistantListening || assistantListeningTask != nil else { return }
         cancelLocalTurn()
+        utterance?.cancel()
+        utterance = nil
         assistantListeningTask?.cancel()
         assistantListeningTask = nil
-        assistantListening = false
+        continuousVoice = .off
         if let active = assistantRequest {
             stopAssistantRequest(active.id)
         }

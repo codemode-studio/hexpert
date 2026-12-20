@@ -60,7 +60,9 @@ private struct Island: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var speaking: Bool { coordinator.speech != .idle || coordinator.assistantListening }
+    private var speaking: Bool {
+        coordinator.speech != .idle || coordinator.continuousVoice == .speaking || coordinator.continuousVoice == .transcribing
+    }
     private var meeting: Bool { coordinator.meeting != nil || coordinator.recordingPhase != .idle }
 
     private var engaged: Bool { hovering || typing || !question.isEmpty || viewing != nil }
@@ -441,7 +443,9 @@ private struct SpeechStatus: View {
         let label = switch coordinator.speech {
         case .transcribing: "Transcribing…"
         case .listening(.dictation): "Dictating…"
-        default: "Listening…"
+        case .listening(.assistant): "Listening…"
+        case .idle:
+            coordinator.continuousVoice == .transcribing ? "Transcribing…" : "Listening…"
         }
         Text(label)
             .lineLimit(1)
@@ -457,7 +461,9 @@ private struct StatusRow: View {
     let card: Card?
     let tray: Bool
 
-    private var speaking: Bool { coordinator.speech != .idle || coordinator.assistantListening }
+    private var speaking: Bool {
+        coordinator.speech != .idle || coordinator.continuousVoice == .speaking || coordinator.continuousVoice == .transcribing
+    }
     private var meeting: Bool { coordinator.meeting != nil || coordinator.recordingPhase != .idle }
 
     var body: some View {
@@ -542,9 +548,17 @@ private struct Halo: View {
         coordinator.isListening(.assistant) || coordinator.isListening(.dictation)
     }
 
+    private var activelySpeaking: Bool {
+        switch coordinator.speech {
+        case .listening: true
+        case .transcribing: false
+        case .idle: coordinator.continuousVoice == .speaking
+        }
+    }
+
     private var transcribing: Bool {
         if case .transcribing = coordinator.speech { return true }
-        return false
+        return coordinator.continuousVoice == .transcribing
     }
 
     private var actionName: String {
@@ -572,15 +586,24 @@ private struct Halo: View {
 
     var body: some View {
         HaloWave(
-            level: listening ? 1 : 0, shimmer: transcribing ? 1 : 0,
-            meter: coordinator.audioMeter, reduceMotion: reduceMotion
+            level: activelySpeaking ? 1 : listening ? 0.45 : 0,
+            active: activelySpeaking ? 1 : 0,
+            shimmer: transcribing ? 1 : 0,
+            meter: activelySpeaking ? coordinator.audioMeter : { .silent },
+            reduceMotion: reduceMotion
         )
         .frame(width: 38, height: 38)
         .background { Color.clear.glass(Circle()) }
-        .background { VoiceGlow(listening: listening, meter: coordinator.audioMeter) }
+        .background {
+            VoiceGlow(
+                listening: listening,
+                active: activelySpeaking,
+                meter: activelySpeaking ? coordinator.audioMeter : { .silent })
+        }
         .scaleEffect(inside && !reduceMotion ? 1.04 : 1)
         .animation(.easeOut(duration: 0.14), value: inside)
         .animation(.smooth(duration: reduceMotion ? 0 : 0.22), value: listening)
+        .animation(.smooth(duration: reduceMotion ? 0 : 0.22), value: activelySpeaking)
         .animation(.smooth(duration: reduceMotion ? 0 : 0.2), value: transcribing)
         .overlay {
             IslandMouseArea(
@@ -602,18 +625,19 @@ private struct Halo: View {
 
 private struct HaloWave: View, Animatable {
     var level: Double
+    var active: Double
     var shimmer: Double
     let meter: () -> AudioMeter
     let reduceMotion: Bool
 
-    var animatableData: AnimatablePair<Double, Double> {
-        get { .init(level, shimmer) }
-        set { level = newValue.first; shimmer = newValue.second }
+    var animatableData: AnimatablePair<Double, AnimatablePair<Double, Double>> {
+        get { .init(level, .init(active, shimmer)) }
+        set { level = newValue.first; active = newValue.second.first; shimmer = newValue.second.second }
     }
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: level == 0 && (shimmer == 0 || reduceMotion))) { context in
-            let volume = level > 0 ? Double(meter().level) : 0
+        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: active == 0 && (shimmer == 0 || reduceMotion))) { context in
+            let volume = active > 0 ? Double(meter().level) : 0
             let time = context.date.timeIntervalSinceReferenceDate
             Canvas { graphics, size in
                 let heights = [4.0, 9, 15, 7.5, 12, 4.5]
@@ -623,7 +647,7 @@ private struct HaloWave: View, Animatable {
                     let phase = time * 10 - Double(index)
                     func bar(_ angle: Double) -> Path {
                         let wave = sin(angle) * (0.11 + 0.4 * volume)
-                        let h = height + (reduceMotion ? 0 : level * (height * wave + volume * 1.9))
+                        let h = height + (reduceMotion ? 0 : active * (height * wave + volume * 1.9))
                         let rect = CGRect(x: x - 0.71, y: (size.height - h) / 2, width: 1.42, height: h)
                         return Path(roundedRect: rect, cornerRadius: 0.71)
                     }
@@ -633,8 +657,8 @@ private struct HaloWave: View, Animatable {
                         red: gray + (1 - gray) * level,
                         green: gray + (0.39 - gray) * level,
                         blue: gray + (0.35 - gray) * level)
-                    if level > 0 && !reduceMotion {
-                        graphics.fill(bar(phase - 1.35), with: .color(recording.opacity(0.35 * level)))
+                    if active > 0 && !reduceMotion {
+                        graphics.fill(bar(phase - 1.35), with: .color(recording.opacity(0.35 * active)))
                     }
                     graphics.fill(bar(phase), with: .color(color))
                 }
@@ -1341,18 +1365,21 @@ private struct Glass<S: InsettableShape>: ViewModifier {
 
 private struct VoiceGlow: View {
     let listening: Bool
+    let active: Bool
     let meter: () -> AudioMeter
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !listening || reduceMotion)) { _ in
-            let voice = listening && !reduceMotion ? Double(meter().level) : 0
+        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !active || reduceMotion)) { _ in
+            let voice = active && !reduceMotion ? Double(meter().level) : 0
+            let baseOpacity = active ? 0.32 + voice * 0.5 : listening ? 0.16 : 0
             Circle().fill(recording)
                 .blur(radius: 7 + voice * 6)
                 .scaleEffect(1 + voice * 0.18)
-                .opacity(listening ? 0.32 + voice * 0.5 : 0)
+                .opacity(baseOpacity)
         }
         .animation(.easeOut(duration: 0.3), value: listening)
+        .animation(.easeOut(duration: 0.3), value: active)
     }
 }
 

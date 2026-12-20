@@ -33,6 +33,12 @@ final class ConfigStoreTests {
         #expect(!legacy.computerUse.enabled && legacy.computerUse.allowedApps.isEmpty)
         #expect(legacy.talkKey == .standard && legacy.dictationKey == .dictation)
         #expect(!legacy.routingLog)
+        #expect(!legacy.autoSleepListening && legacy.autoSleepSeconds == OverlayConfig.defaultAutoSleepSeconds)
+        try Data(#"{"autoSleepListening":true,"autoSleepSeconds":3}"#.utf8).write(to: store.url)
+        let clampedLow = try store.load()
+        #expect(clampedLow.autoSleepListening && clampedLow.autoSleepSeconds == OverlayConfig.autoSleepRange.lowerBound)
+        try Data(#"{"autoSleepSeconds":99999}"#.utf8).write(to: store.url)
+        #expect(try store.load().autoSleepSeconds == OverlayConfig.autoSleepRange.upperBound)
         try Data(#"{"computerUse":{"enabled":true,"allowedApps":["*","com.apple.passwords","com.apple.mail","dev.donnes.hexpert","com.apple.TextEdit"]}}"#.utf8)
             .write(to: store.url)
         let access = try store.load().computerUse

@@ -62,7 +62,7 @@ enum SettingsPage: Identifiable {
         case .integrations: "actions permissions finder files spotlight search contacts mail messages imessage shortcuts automation"
         case .computer: "cua accessibility screen recording screenshots cursor allowed apps click type scroll permissions controls"
         case .meetings: "hex recording microphone system audio calendar reminders video join earlier search suggest automatically keyboard shortcuts hotkey"
-        case .speech: "dictation dictate text talk voice microphone model parakeet whisper language auto keyboard shortcuts hotkey push to talk hold accessibility"
+        case .speech: "dictation dictate text talk voice microphone model parakeet whisper language auto keyboard shortcuts hotkey push to talk hold accessibility idle sleep silence continuous noise"
         case .providers: "claude codex grok gemini antigravity copilot cursor acp registry harness model effort test agent"
         case .presets: (["instructions"] + InstructionPreset.all.map(\.name)).joined(separator: " ")
         case .knowledge: "memories files folders facts context resume notes"
