@@ -748,14 +748,14 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            systemone::interpret_control_response(&pick_resp, &pick_req, &[0, 1]).map(|x| x.0),
+            systemone::pick_control_with(&pick_req, |_| Some(pick_resp.clone())).map(|x| x.0),
             Some(5)
         );
         let uncertain = parse(r#"{"answers":{"control":{"choice":"ctrl_1","probabilities":{"ctrl_1":0.57,"ctrl_0":0.39,"none":0.04}}}}"#).unwrap();
-        assert_eq!(systemone::interpret_control_response(&uncertain, &pick_req, &[0, 1]), None);
+        assert_eq!(systemone::pick_control_with(&pick_req, |_| Some(uncertain.clone())), None);
         let mut duplicate = pick_req.clone();
         duplicate.controls.push(crate::types::ControlInfo { index: 7, label: "Send message".into(), role: "AXButton".into() });
-        assert_eq!(systemone::interpret_control_response(&pick_resp, &duplicate, &[0, 1]), None);
+        assert_eq!(systemone::pick_control_with(&duplicate, |_| Some(pick_resp.clone())), None);
 
         let scroll_resp = parse(
             r#"{"answers":{"route":{"type":"choice","choice":"scroll_down","probabilities":{"scroll_down":0.94},"confidence":0.94},"app":{"type":"choice","choice":"none","probabilities":{"none":0.91},"confidence":0.91}}}"#,
@@ -855,6 +855,67 @@ mod tests {
         assert_eq!(interrupts("Stop"), Some(true));
         assert_eq!(interrupts("Open Slack"), Some(false));
         assert_eq!(interrupts("Stop OpenCode"), Some(false));
+    }
+
+    #[test]
+    fn numbered_controls_need_the_matching_number_in_both_pickers() {
+        use crate::types::ControlInfo;
+        let response = parse(r#"{"answers":{"control":{"choice":"ctrl_0","confidence":0.99}}}"#).unwrap();
+        for (query, button, text, expected) in [
+            ("Project", "Project (12)", "Project (3)", None),
+            ("Project 3", "Project (12)", "Project (3)", None),
+            ("Project 12", "Project (12)", "Project (3)", Some(8)),
+            ("Inbox", "Inbox (5)", "Inbox (5)", Some(8)),
+            ("Project 12", "Project (12)", "Project (12)", Some(8)),
+            ("Step 2", "Step 2 of 5", "Step 1 of 5", Some(8)),
+            ("Q1", "Q1 2025", "Q2 2025", Some(8)),
+            ("T3 Code", "T3 Code (3)", "T3 Code (12)", None),
+            ("Project 1", "Project 1 (12)", "Project 1 (3)", None),
+            ("Project 3", "Project 1 (3)", "Project 2 (12)", None),
+            ("Hit Project 12 in T3 Code", "Project (3)", "Project (12)", None),
+        ] {
+            let req = PickControlRequest {
+                query: query.into(),
+                controls: vec![
+                    ControlInfo { index: 8, label: button.into(), role: "AXButton".into() },
+                    ControlInfo { index: 9, label: text.into(), role: "AXStaticText".into() },
+                ],
+            };
+            assert_eq!(rules::pick_control(&req).map(|p| p.0), expected, "{query}");
+            assert_eq!(systemone::pick_control_with(&req, |_| Some(response.clone())).map(|p| p.0), expected, "{query}");
+        }
+    }
+
+    #[test]
+    fn uncertain_picks_need_a_confident_second_vote_for_the_same_control() {
+        use crate::types::ControlInfo;
+        let req = PickControlRequest {
+            query: "Keep a copy of the report".into(),
+            controls: vec![
+                ControlInfo { index: 4, label: "Cancel".into(), role: "AXButton".into() },
+                ControlInfo { index: 7, label: "View report".into(), role: "AXButton".into() },
+                ControlInfo { index: 9, label: "Save report".into(), role: "AXButton".into() },
+            ],
+        };
+        let vote = |choice: &str, confidence| obj([("answers", obj([("control", obj([
+            ("choice", Value::String(choice.into())), ("confidence", Value::Number(confidence)),
+        ]))]))]);
+        let pick = |votes: Vec<Value>| {
+            let mut replies = votes.into_iter();
+            let result = systemone::pick_control_with(&req, |payload| {
+                let criteria = payload.get("questions")?.get("control")?.get("criteria")?;
+                assert_eq!(criteria.get("ctrl_2")?.as_str(), Some("Cancel"));
+                Some(replies.next().expect("unexpected model call"))
+            });
+            assert_eq!(replies.len(), 0);
+            result
+        };
+        assert_eq!(pick(vec![vote("ctrl_1", 0.57), vote("ctrl_0", 0.90)]), Some((9, "Save report".into(), 0.90)));
+        assert_eq!(pick(vec![vote("ctrl_1", 0.57), vote("ctrl_1", 0.99)]), None);
+        assert_eq!(pick(vec![vote("ctrl_1", 0.57), vote("ctrl_0", 0.89)]), None);
+        assert_eq!(pick(vec![vote("ctrl_1", 0.49)]), None);
+        assert_eq!(pick(vec![vote("none", 0.73)]), None);
+        assert_eq!(pick(vec![vote("ctrl_1", 0.93)]).map(|p| p.0), Some(9));
     }
 
     #[test]

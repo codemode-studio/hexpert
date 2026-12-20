@@ -1790,6 +1790,46 @@ pub fn is_interactive_role(role: &str) -> bool {
     )
 }
 
+pub fn is_control_candidate(control: &ControlInfo) -> bool {
+    !matches!(control.role.as_str(), "AXWindow" | "AXMenuBar") && !control.label.trim().is_empty()
+}
+
+pub fn ambiguous_number(req: &PickControlRequest, chosen: &ControlInfo) -> bool {
+    fn numbers(text: &str) -> Vec<&str> {
+        text.split(|ch: char| !ch.is_numeric()).filter(|s| !s.is_empty()).collect()
+    }
+
+    fn pattern(label: &str) -> String {
+        let mut key = String::new();
+        for ch in normalize(label).chars() {
+            if !ch.is_numeric() {
+                key.push(ch);
+            } else if !key.ends_with('#') {
+                key.push('#');
+            }
+        }
+        key
+    }
+
+    let digits = numbers(&chosen.label);
+    let requested = numbers(&req.query);
+    if digits.is_empty() || requested == digits {
+        return false;
+    }
+    let key = pattern(&chosen.label);
+    req.controls.iter().filter(|c| is_control_candidate(c)).any(|other| {
+        if pattern(&other.label) != key {
+            return false;
+        }
+        let sibling = numbers(&other.label);
+        if sibling == digits {
+            return false;
+        }
+        let distinguishing = digits.iter().zip(&sibling).filter_map(|(a, b)| (a != b).then_some(a));
+        !distinguishing.eq(&requested) || requested.iter().any(|n| sibling.contains(n))
+    })
+}
+
 /// Deterministic Tier 0 matcher for clickable Accessibility controls inside a window.
 /// Strongly prefers interactive roles (e.g. `AXButton`) over passive text (`AXStaticText`)
 /// and tolerates ASR spacing/typos (e.g. "on block" -> "Unblock").
@@ -1804,7 +1844,7 @@ pub fn pick_control(req: &PickControlRequest) -> Option<(i64, String, f64)> {
     let mut scored: Vec<(u32, bool, &ControlInfo)> = req
         .controls
         .iter()
-        .filter(|c| c.role != "AXWindow" && c.role != "AXMenuBar" && !c.label.trim().is_empty())
+        .filter(|c| is_control_candidate(c))
         .filter_map(|c| {
             let base = score_control_label(&query, &query_compact, &query_tokens, &c.label);
             if base == 0 {
@@ -1837,6 +1877,9 @@ pub fn pick_control(req: &PickControlRequest) -> Option<(i64, String, f64)> {
         if top_interactive == second_interactive && top_score < second_score + 6 {
             return None;
         }
+    }
+    if ambiguous_number(req, top) {
+        return None;
     }
     let confidence = ((top_score.min(124) as f64) / 124.0).clamp(0.8, 1.0);
     Some((top.index, top.label.clone(), confidence))

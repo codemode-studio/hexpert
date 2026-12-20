@@ -1,5 +1,5 @@
 use crate::json::{Value, obj, parse};
-use crate::rules::{AppMention, is_interactive_role, mentioned_app, normalize};
+use crate::rules::{AppMention, ambiguous_number, is_control_candidate, is_interactive_role, mentioned_app, normalize};
 use crate::types::{Action, ControlInfo, DecideRequest, PickControlRequest};
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
@@ -176,15 +176,10 @@ impl SystemOneEngine {
         if !self.is_ready() || req.controls.is_empty() {
             return None;
         }
-        let selected = select_candidate_controls(req, 32);
-        if selected.is_empty() {
-            return None;
-        }
-        let payload = build_control_payload(req, &selected);
-        let body = payload.encode();
-        let response_text = self.server.as_ref()?.post("/v1/systemone", &body).ok()?;
-        let parsed = parse(&response_text).ok()?;
-        interpret_control_response(&parsed, req, &selected)
+        let server = self.server.as_ref()?;
+        pick_control_with(req, |payload| {
+            parse(&server.post("/v1/systemone", &payload.encode()).ok()?).ok()
+        })
     }
 }
 
@@ -485,7 +480,9 @@ fn interpret_action(
     }
 }
 
-pub fn select_candidate_controls(req: &PickControlRequest, limit: usize) -> Vec<usize> {
+const MAX_CONTROLS: usize = 32;
+
+fn ranked_controls(req: &PickControlRequest) -> Vec<(u8, usize)> {
     const STOP: &[&str] = &[
         "the", "to", "in", "on", "at", "for", "of", "and", "or", "a", "an", "this", "that", "open",
         "hit", "click", "press", "tap", "push", "select", "go", "switch", "jump", "thread", "button",
@@ -502,7 +499,7 @@ pub fn select_candidate_controls(req: &PickControlRequest, limit: usize) -> Vec<
         .controls
         .iter()
         .enumerate()
-        .filter(|(_, c)| c.role != "AXWindow" && c.role != "AXMenuBar" && !c.label.trim().is_empty())
+        .filter(|(_, c)| is_control_candidate(c))
         .map(|(idx, c)| {
             let label_norm = normalize(&c.label);
             let word_match = query_words.iter().any(|qw| label_norm.contains(qw));
@@ -516,13 +513,14 @@ pub fn select_candidate_controls(req: &PickControlRequest, limit: usize) -> Vec<
             (tier, idx)
         })
         .collect();
-    ranked.sort_by_key(|&(tier, idx)| (tier, idx));
-    ranked.into_iter().take(limit).map(|(_, idx)| idx).collect()
+    ranked.sort_unstable();
+    ranked.truncate(MAX_CONTROLS);
+    ranked
 }
 
-pub fn build_control_payload(req: &PickControlRequest, selected: &[usize]) -> Value {
+fn build_control_payload(req: &PickControlRequest, selected: &[(u8, usize)]) -> Value {
     let mut criteria = BTreeMap::new();
-    for (slot, &ctrl_idx) in selected.iter().enumerate() {
+    for (slot, &(_, ctrl_idx)) in selected.iter().enumerate() {
         let ctrl: &ControlInfo = &req.controls[ctrl_idx];
         criteria.insert(format!("ctrl_{slot}"), Value::String(ctrl.label.clone()));
     }
@@ -547,28 +545,53 @@ pub fn build_control_payload(req: &PickControlRequest, selected: &[usize]) -> Va
     ])
 }
 
-pub fn interpret_control_response(
-    resp: &Value,
+pub fn pick_control_with(
     req: &PickControlRequest,
-    selected: &[usize],
+    mut ask: impl FnMut(Value) -> Option<Value>,
 ) -> Option<(i64, String, f64)> {
-    let answers = resp.get("answers")?;
-    let control = answers.get("control")?;
-    let (key, prob) = top_choice(control)?;
     const MIN_CONTROL: f64 = 0.90;
-    if !(MIN_CONTROL..=1.0).contains(&prob) {
+    let mut selected = ranked_controls(req);
+    if selected.is_empty() {
         return None;
     }
-    let slot: usize = key.strip_prefix("ctrl_")?.parse().ok()?;
-    let &ctrl_idx = selected.get(slot)?;
-    let ctrl = req.controls.get(ctrl_idx)?;
+    let mut predict = |order: &[(u8, usize)]| {
+        let response = ask(build_control_payload(req, order))?;
+        let (key, prob) = top_choice(response.get("answers")?.get("control")?)?;
+        let slot: usize = key.strip_prefix("ctrl_")?.parse().ok()?;
+        let &(_, index) = order.get(slot)?;
+        Some((index, prob))
+    };
+    let (ctrl_idx, prob) = predict(&selected)?;
+    if !(0.50..=1.0).contains(&prob) {
+        return None;
+    }
+    let ctrl = &req.controls[ctrl_idx];
     let label = normalize(&ctrl.label);
-    if label.is_empty() || req.controls.iter().enumerate().any(|(i, other)| {
+    if label.is_empty() || ambiguous_number(req, ctrl) {
+        return None;
+    }
+    if req.controls.iter().enumerate().any(|(i, other)| {
         i != ctrl_idx && (other.index == ctrl.index || (other.role == ctrl.role && normalize(&other.label) == label))
     }) {
         return None;
     }
-    Some((ctrl.index, ctrl.label.clone(), prob))
+    if prob >= MIN_CONTROL {
+        return Some((ctrl.index, ctrl.label.clone(), prob));
+    }
+    if req.controls.len() > MAX_CONTROLS {
+        return None;
+    }
+    let mut reordered = false;
+    for tier in selected.chunk_by_mut(|a, b| a.0 == b.0) {
+        reordered |= tier.len() > 1;
+        tier.reverse();
+    }
+    if !reordered {
+        return None;
+    }
+    let (confirmed, confidence) = predict(&selected)?;
+    (confirmed == ctrl_idx && (MIN_CONTROL..=1.0).contains(&confidence))
+        .then(|| (ctrl.index, ctrl.label.clone(), confidence))
 }
 
 fn probability(answer: &Value, label: &str) -> Option<f64> {
