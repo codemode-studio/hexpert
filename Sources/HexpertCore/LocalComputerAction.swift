@@ -228,8 +228,8 @@ package enum LocalTaskOutcome: Sendable, Equatable {
         focusedWindows: (@MainActor (ComputerWindow) async throws -> [ComputerWindow])? = nil,
         openApp: (String) async throws -> ComputerWindow?,
         pick: (String, [DecisionControl]) async -> ControlPickResult,
-        windows: (String) async throws -> [ComputerWindow],
-        approve: (ApprovalRequest) async -> Bool,
+        windows: @MainActor (String) async throws -> [ComputerWindow],
+        approve: @MainActor (ApprovalRequest) async -> Bool,
         dismissDialogs: (Int32) -> Bool = { _ in false },
         prepareInput: InputDelivery.Prepare = InputDelivery.windowScoped
     ) async throws -> LocalTaskOutcome {
@@ -250,8 +250,8 @@ package enum LocalTaskOutcome: Sendable, Equatable {
         focusedWindows: (@MainActor (ComputerWindow) async throws -> [ComputerWindow])? = nil,
         openApp: (String) async throws -> ComputerWindow?,
         pick: (String, [DecisionControl]) async -> ControlPickResult,
-        windows: (String) async throws -> [ComputerWindow],
-        approve: (ApprovalRequest) async -> Bool,
+        windows: @MainActor (String) async throws -> [ComputerWindow],
+        approve: @MainActor (ApprovalRequest) async -> Bool,
         dismissDialogs: (Int32) -> Bool = { _ in false },
         prepareInput: InputDelivery.Prepare = InputDelivery.windowScoped
     ) async throws -> LocalTaskOutcome {
@@ -296,7 +296,7 @@ package enum LocalTaskOutcome: Sendable, Equatable {
 
         func perform(
             _ action: WindowSnapshot.Action, in window: ComputerWindow, approval: ApprovalRequest,
-            submit: Bool = false, beforeInput: () async -> Void = {}
+            submit: Bool = false, beforeInput: @MainActor () async -> Void = {}
         ) async throws -> (before: WindowSnapshot, result: JSONValue)? {
             let tools = submit ? [action.tool, "press_key"] : [action.tool]
             let approved = try await workflow.authorize(
