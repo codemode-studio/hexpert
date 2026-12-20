@@ -296,7 +296,7 @@ package enum LocalTaskOutcome: Sendable, Equatable {
 
         func perform(
             _ action: WindowSnapshot.Action, in window: ComputerWindow, approval: ApprovalRequest,
-            submit: Bool = false, beforeInput: () async -> Void = {}
+            submit: Bool = false, beforeInput: @MainActor () async -> Void = {}
         ) async throws -> (before: WindowSnapshot, result: JSONValue)? {
             let tools = submit ? [action.tool, "press_key"] : [action.tool]
             let approved = try await workflow.authorize(
