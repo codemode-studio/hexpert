@@ -64,6 +64,7 @@ enum OptionsCache {
         var commandLine: String
         var fetched: Date
         var options: [SessionOption]
+        var optionsByModel: [String: [SessionOption]]?
     }
 
     private static let url = FileManager.default.homeDirectoryForCurrentUser

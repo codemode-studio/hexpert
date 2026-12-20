@@ -568,6 +568,57 @@ struct SessionOptionTests {
         let codex = AgentSpec.codex
         #expect(codex.selectableModelChoices(in: modelOption).map(\.value) == ["default", "opus", "sonnet", "haiku"])
     }
+
+    @Test func `switching to a model without speed skips saved fast option and records per-model options`() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "model-opts-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let provider = #"""
+            import json, sys
+            state = {"model": "default", "effort": "default", "fast": "off"}
+            def opts():
+                items = [
+                    {"id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": state["model"],
+                     "options": [{"value": "default", "name": "Default"}, {"value": "opus", "name": "Opus"}, {"value": "sonnet", "name": "Sonnet"}]},
+                    {"id": "effort", "name": "Effort", "category": "thought_level", "type": "select", "currentValue": state["effort"],
+                     "options": [{"value": "default", "name": "Default"}, {"value": "low", "name": "Low"}]},
+                ]
+                if state["model"] != "sonnet":
+                    items.append({"id": "fast", "name": "Fast", "category": "speed", "type": "select", "currentValue": state["fast"],
+                                  "options": [{"value": "off", "name": "Normal"}, {"value": "on", "name": "Fast"}]})
+                return items
+            for line in sys.stdin:
+                msg = json.loads(line)
+                mid, method = msg.get("id"), msg.get("method")
+                if method == "initialize":
+                    out = {"id": mid, "result": {}}
+                elif method == "session/new":
+                    out = {"id": mid, "result": {"sessionId": "s", "configOptions": opts()}}
+                elif method == "session/set_config_option":
+                    cid = msg["params"]["configId"]
+                    val = msg["params"]["value"]
+                    if cid == "fast" and state["model"] == "sonnet":
+                        out = {"id": mid, "error": {"code": -32602, "message": "Invalid params: Unknown config option: fast"}}
+                    else:
+                        state[cid] = val
+                        out = {"id": mid, "result": {"configOptions": opts()}}
+                else:
+                    continue
+                print(json.dumps(out), flush=True)
+            """#
+        let spec = AgentSpec(
+            id: "claude", name: "Claude", command: "/usr/bin/python3", args: ["-u", "-c", provider], enabled: true,
+            options: ["model": "default", "effort": "low", "fast": "on"], disabledModels: ["opus", "default"]
+        )
+        let session = try AgentSession(spec: spec, environment: [:], logURL: folder.appending(path: "log"))
+        let options = try await session.start(cwd: folder, mcpServers: [], probeModels: true)
+        let byModel = await session.modelOptions
+        await session.stop()
+        #expect(options.first(where: { $0.category == "model" })?.currentValue == "sonnet")
+        #expect(options.first(where: { $0.category == "thought_level" })?.currentValue == "low")
+        #expect(options.first(where: { $0.category == "speed" }) == nil)
+        #expect(byModel["opus"]?.first(where: { $0.category == "speed" }) != nil)
+        #expect(byModel["sonnet"]?.first(where: { $0.category == "speed" }) == nil)
+    }
 }
 
 struct OverlayConfigTests {

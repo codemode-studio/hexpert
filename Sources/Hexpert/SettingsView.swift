@@ -457,16 +457,24 @@ private struct ProviderOptionPickers: View {
     let agent: AgentSpec
     var inForm = false
 
-    private var options: [SessionOption] { coordinator.agentOptions[agent.id] ?? [] }
-    private var modelOption: SessionOption? { options.first { $0.category == "model" } }
+    private var baseOptions: [SessionOption] { coordinator.agentOptions[agent.id] ?? [] }
+    private var modelOption: SessionOption? { baseOptions.first { $0.category == "model" } }
+    private var currentModel: String? { modelOption.map { agent.defaultModelValue(in: $0) } }
+    private var options: [SessionOption] { coordinator.options(for: agent.id, model: currentModel) }
     private var effortOption: SessionOption? { options.first { $0.category == "thought_level" } }
     private var speedOption: SessionOption? { options.first { $0.category == "speed" } }
     private var pickerLeadingInset: CGFloat { inForm ? -8 : 0 }
 
+    private func selectedValue(in option: SessionOption) -> String {
+        if let saved = agent.options[option.id], option.choices.contains(where: { $0.value == saved }) {
+            return saved
+        }
+        return option.currentValue
+    }
+
     var body: some View {
         HStack(alignment: .top, spacing: 14) {
-            if let modelOption {
-                let currentModel = agent.defaultModelValue(in: modelOption)
+            if let modelOption, let currentModel {
                 let choices = agent.visibleModelChoices(in: modelOption, preserving: currentModel)
                 VStack(alignment: .leading, spacing: 3) {
                     Text("Model")
@@ -490,7 +498,7 @@ private struct ProviderOptionPickers: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     Picker("Reasoning Effort", selection: Binding(
-                        get: { agent.options[effortOption.id] ?? effortOption.currentValue },
+                        get: { selectedValue(in: effortOption) },
                         set: { new in coordinator.updateAgent(agent.id) { $0.options[effortOption.id] = new } }
                     )) {
                         ForEach(effortOption.choices, id: \.value) { Text($0.name).tag($0.value) }
@@ -507,7 +515,7 @@ private struct ProviderOptionPickers: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     Picker("Speed", selection: Binding(
-                        get: { agent.options[speedOption.id] ?? speedOption.currentValue },
+                        get: { selectedValue(in: speedOption) },
                         set: { new in coordinator.updateAgent(agent.id) { $0.options[speedOption.id] = new } }
                     )) {
                         ForEach(speedOption.choices, id: \.value) { choice in

@@ -151,6 +151,8 @@ enum ProbeResult: Equatable {
     private(set) var cards: [Card] = []
     /// Each provider's session options (model, effort), as it last reported them.
     private(set) var agentOptions: [String: [SessionOption]] = [:]
+    /// Per-model session options (`[agentID: [modelValue: options]]`) when a provider varies options by model.
+    private(set) var agentModelOptions: [String: [String: [SessionOption]]] = [:]
     private(set) var probes: [String: ProbeResult] = [:]
     private(set) var loadingOptions: Set<String> = []
     private(set) var optionErrors: [String: String] = [:]
@@ -227,7 +229,10 @@ enum ProbeResult: Equatable {
         self.config = config
         self.trigger = QuestionTrigger(myNames: config.myNames)
         for agent in config.agents {
-            if let cached = optionsCache[agent.id], cached.commandLine == agent.commandLine { agentOptions[agent.id] = cached.options }
+            if let cached = optionsCache[agent.id], cached.commandLine == agent.commandLine {
+                agentOptions[agent.id] = cached.options
+                if let byModel = cached.optionsByModel { agentModelOptions[agent.id] = byModel }
+            }
         }
         refreshKnowledge()
         refreshStaleOptions()
@@ -241,7 +246,10 @@ enum ProbeResult: Equatable {
     private func refreshStaleOptions() {
         for agent in config.agents where config.setupComplete && agent.enabled {
             let cached = optionsCache[agent.id]
-            if cached?.commandLine != agent.commandLine || cached.map({ Date.now.timeIntervalSince($0.fetched) > 86_400 }) == true {
+            if cached?.commandLine != agent.commandLine
+                || cached?.optionsByModel == nil
+                || cached.map({ Date.now.timeIntervalSince($0.fetched) > 86_400 }) == true
+            {
                 loadOptions(agent)
             }
         }
@@ -249,10 +257,18 @@ enum ProbeResult: Equatable {
 
     func ensureOptionsLoaded() {
         for agent in config.agents where config.setupComplete && agent.enabled {
-            if agentOptions[agent.id] == nil, optionErrors[agent.id] == nil {
+            if (agentOptions[agent.id] == nil || agentModelOptions[agent.id] == nil), optionErrors[agent.id] == nil {
                 loadOptions(agent)
             }
         }
+    }
+
+    /// Options valid for a specific model on this provider, falling back to the provider's base options.
+    func options(for agentID: String, model: String?) -> [SessionOption] {
+        if let model, let specific = agentModelOptions[agentID]?[model] {
+            return specific
+        }
+        return agentOptions[agentID] ?? []
     }
 
     /// Starts a throwaway session in the background to read the provider's options.
@@ -264,7 +280,8 @@ enum ProbeResult: Equatable {
             do {
                 let session = try await makeSession(spec, log: "\(id)-options")
                 defer { Task { await session.stop() } }
-                remember(try await session.start(cwd: ConfigFile.workspace, mcpServers: []), for: spec)
+                let options = try await session.start(cwd: ConfigFile.workspace, mcpServers: [], probeModels: true)
+                remember(options, byModel: await session.modelOptions, replaceAllModels: true, for: spec)
             } catch {
                 guard config.agents.first(where: { $0.id == id })?.commandLine == spec.commandLine else { return }
                 optionErrors[id] = error.localizedDescription
@@ -273,11 +290,21 @@ enum ProbeResult: Equatable {
         }
     }
 
-    private func remember(_ options: [SessionOption], for spec: AgentSpec) {
+    private func remember(
+        _ options: [SessionOption], byModel: [String: [SessionOption]] = [:], replaceAllModels: Bool = false, for spec: AgentSpec
+    ) {
         guard config.agents.first(where: { $0.id == spec.id })?.commandLine == spec.commandLine else { return }
         agentOptions[spec.id] = options
+        if replaceAllModels {
+            agentModelOptions[spec.id] = byModel
+        } else if !byModel.isEmpty {
+            for (model, modelOpts) in byModel {
+                agentModelOptions[spec.id, default: [:]][model] = modelOpts
+            }
+        }
         optionErrors[spec.id] = nil
-        optionsCache[spec.id] = OptionsCache.Entry(commandLine: spec.commandLine, fetched: .now, options: options)
+        optionsCache[spec.id] = OptionsCache.Entry(
+            commandLine: spec.commandLine, fetched: .now, options: options, optionsByModel: agentModelOptions[spec.id])
         OptionsCache.save(optionsCache)
     }
 
@@ -331,13 +358,14 @@ enum ProbeResult: Equatable {
         defer { loadingOptions.remove(spec.id) }
         let session = try await makeSession(spec, log: "\(spec.id)-options")
         defer { Task { await session.stop() } }
-        let options = try await session.start(cwd: ConfigFile.workspace, mcpServers: [])
+        let options = try await session.start(cwd: ConfigFile.workspace, mcpServers: [], probeModels: true)
+        let byModel = await session.modelOptions
         try Task.checkCancellation()
         guard !config.agents.contains(where: { $0.id == spec.id }) else {
             throw AgentError.rpc("\(agent.name) is already in Providers.")
         }
         update { $0.agents.append(spec) }
-        remember(options, for: spec)
+        remember(options, byModel: byModel, replaceAllModels: true, for: spec)
         return spec
     }
 
@@ -440,12 +468,16 @@ enum ProbeResult: Equatable {
         for previous in old where !config.agents.contains(where: { $0.id == previous.id }) {
             stopAgent(previous.id)
             agentOptions[previous.id] = nil
+            agentModelOptions[previous.id] = nil
             probes[previous.id] = nil
         }
         for spec in config.agents {
             let previous = old.first { $0.id == spec.id }
             if previous != spec { probes[spec.id] = nil }
-            if previous?.commandLine != spec.commandLine { agentOptions[spec.id] = nil }
+            if previous?.commandLine != spec.commandLine {
+                agentOptions[spec.id] = nil
+                agentModelOptions[spec.id] = nil
+            }
             if spec.enabled, config.setupComplete,
                 !previousConfig.setupComplete || previous?.enabled != true || previous?.commandLine != spec.commandLine {
                 loadOptions(spec)
@@ -786,7 +818,9 @@ enum ProbeResult: Equatable {
                 let session = try await makeSession(spec, log: "\(spec.id)-assistant", tools: tools)
                 guard !Task.isCancelled else { return await session.stop() }
                 assistant = session
-                remember(try await session.start(cwd: ConfigFile.workspace, mcpServers: tools.isEmpty ? [] : actionServers), for: spec)
+                let options = try await session.start(
+                    cwd: ConfigFile.workspace, mcpServers: tools.isEmpty ? [] : actionServers, probeModels: true)
+                remember(options, byModel: await session.modelOptions, replaceAllModels: true, for: spec)
                 await knowledgeLoad?.value
                 guard !Task.isCancelled, assistant === session else { return }
                 let knowledge = config.knowledge.filter(\.enabled).flatMap { knowledgeDocuments[$0.id] ?? [] }
@@ -799,6 +833,7 @@ enum ProbeResult: Equatable {
                 logger.info("Assistant \(spec.id, privacy: .public) ready after \(ContinuousClock.now - started, privacy: .public)")
             } catch {
                 guard !Task.isCancelled else { return }
+                logger.error("Assistant \(spec.id, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
                 if !Self.isCancellation(error) {
                     startupFailure = error
                     if assistantRequest == nil, selectBackup(after: spec) {
@@ -807,7 +842,6 @@ enum ProbeResult: Equatable {
                     }
                 }
                 assistantState = .failed(error.localizedDescription)
-                logger.error("Assistant \(spec.id, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
             }
         }
     }
@@ -1524,11 +1558,11 @@ enum ProbeResult: Equatable {
     }
 
     private func applyAssistantOptions(to session: AgentSession, spec: AgentSpec, forDesktop: Bool) async {
-        guard let options = agentOptions[spec.id], !options.isEmpty else { return }
+        guard let baseOptions = agentOptions[spec.id], !baseOptions.isEmpty else { return }
         let current = await session.optionValues
         var desired: [(String, String)] = []
 
-        let modelOpt = options.first(where: { $0.category == "model" })
+        let modelOpt = baseOptions.first(where: { $0.category == "model" })
         let customModel: String? =
             if forDesktop, let modelOpt, let custom = config.computerUse.model,
                 spec.selectableModelChoices(in: modelOpt).contains(where: { $0.value == custom }) {
@@ -1536,19 +1570,22 @@ enum ProbeResult: Equatable {
             } else { nil }
         let applyDesktopOverrides = forDesktop && (modelOpt == nil || customModel != nil)
 
-        if let modelOpt {
-            let fallback = spec.defaultModelValue(in: modelOpt)
-            desired.append((modelOpt.id, customModel ?? fallback))
+        let targetModel = modelOpt.map { customModel ?? spec.defaultModelValue(in: $0) }
+        if let modelOpt, let targetModel {
+            desired.append((modelOpt.id, targetModel))
         }
-        if let effortOpt = options.first(where: { $0.category == "thought_level" }) {
+        let targetOptions = options(for: spec.id, model: targetModel)
+        if let effortOpt = targetOptions.first(where: { $0.category == "thought_level" }) {
             let fallback = spec.options[effortOpt.id] ?? effortOpt.currentValue
             let target =
                 if applyDesktopOverrides, let custom = config.computerUse.effort, effortOpt.choices.contains(where: { $0.value == custom }) {
                     custom
                 } else { fallback }
-            desired.append((effortOpt.id, target))
+            if effortOpt.choices.contains(where: { $0.value == target }) {
+                desired.append((effortOpt.id, target))
+            }
         }
-        if let speedOpt = options.first(where: { $0.category == "speed" }) {
+        if let speedOpt = targetOptions.first(where: { $0.category == "speed" }) {
             let fallback = spec.options[speedOpt.id] ?? speedOpt.currentValue
             let target =
                 if applyDesktopOverrides, config.computerUse.fastMode, speedOpt.choices.contains(where: { $0.value == "on" }) {
@@ -1556,7 +1593,9 @@ enum ProbeResult: Equatable {
                 } else if applyDesktopOverrides, !config.computerUse.fastMode, speedOpt.choices.contains(where: { $0.value == "off" }) {
                     "off"
                 } else { fallback }
-            desired.append((speedOpt.id, target))
+            if speedOpt.choices.contains(where: { $0.value == target }) {
+                desired.append((speedOpt.id, target))
+            }
         }
 
         for (id, value) in desired where current[id] != value {
@@ -2386,7 +2425,8 @@ enum ProbeResult: Equatable {
                 let session = try await makeSession(spec, log: spec.id, tools: mcpServers.isEmpty ? [] : PermissionPolicy.hexTools)
                 guard !Task.isCancelled else { return await session.stop() }
                 sessions[spec.id] = session
-                remember(try await session.start(cwd: ConfigFile.workspace, mcpServers: mcpServers), for: spec)
+                let options = try await session.start(cwd: ConfigFile.workspace, mcpServers: mcpServers)
+                remember(options, byModel: await session.modelOptions, for: spec)
                 await knowledge?.value
                 guard sessions[spec.id] === session else { return }
                 sentInstructions[spec.id] = config.allInstructions
@@ -2417,8 +2457,8 @@ enum ProbeResult: Equatable {
         guard let spec = config.agents.first(where: { $0.id == id }) else { return }
         optionErrors[id] = nil
         probes[id] = nil
+        limitedProviders.removeValue(forKey: id)
         if assistantAgent?.id == id, meeting == nil, spec.enabled {
-            limitedProviders.removeValue(forKey: id)
             connectAssistant()
             return
         }
@@ -2433,7 +2473,8 @@ enum ProbeResult: Equatable {
             do {
                 let session = try await makeSession(spec, log: "\(id)-test")
                 defer { Task { await session.stop() } }
-                remember(try await session.start(cwd: ConfigFile.workspace, mcpServers: []), for: spec)
+                let options = try await session.start(cwd: ConfigFile.workspace, mcpServers: [], probeModels: true)
+                remember(options, byModel: await session.modelOptions, replaceAllModels: true, for: spec)
                 let latency = try await session.testConnection()
                 guard config.agents.contains(spec) else { return }
                 probes[id] = .answered(latency)

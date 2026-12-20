@@ -19,18 +19,34 @@ struct ComputerUsePage: View {
     }
 
     private var modelOption: SessionOption? { assistantOptions.first { $0.category == "model" } }
-    private var effortOption: SessionOption? { assistantOptions.first { $0.category == "thought_level" } }
-    private var speedOption: SessionOption? { assistantOptions.first { $0.category == "speed" } }
 
     private var selectedModel: String? {
         guard let agent = coordinator.assistantAgent, let modelOption, let model = settings.model else { return nil }
         return agent.selectableModelChoices(in: modelOption).contains(where: { $0.value == model }) ? model : nil
     }
 
+    private var effectiveModel: String? {
+        guard let agent = coordinator.assistantAgent else { return nil }
+        return selectedModel ?? modelOption.map { agent.defaultModelValue(in: $0) }
+    }
+
+    private var effectiveOptions: [SessionOption] {
+        guard let id = coordinator.assistantAgent?.id else { return [] }
+        return coordinator.options(for: id, model: effectiveModel)
+    }
+
+    private var effortOption: SessionOption? { effectiveOptions.first { $0.category == "thought_level" } }
+    private var speedOption: SessionOption? { effectiveOptions.first { $0.category == "speed" } }
+
+    private var selectedEffort: String? {
+        guard let effortOption, let effort = settings.effort else { return nil }
+        return effortOption.choices.contains(where: { $0.value == effort }) ? effort : nil
+    }
+
     private var usesCustomModel: Bool { modelOption == nil || selectedModel != nil }
 
     private var effectiveEffort: String? {
-        if usesCustomModel, let custom = settings.effort { return custom }
+        if usesCustomModel, let custom = selectedEffort { return custom }
         guard let agent = coordinator.assistantAgent, let opt = effortOption else { return nil }
         return agent.options[opt.id] ?? opt.currentValue
     }
@@ -123,7 +139,10 @@ struct ComputerUsePage: View {
                                 .help("Model for Computer Use")
                             }
                             if usesCustomModel, let effortOption {
-                                Picker("Reasoning Effort", selection: coordinator.binding(\.computerUse.effort)) {
+                                Picker("Reasoning Effort", selection: Binding(
+                                    get: { selectedEffort },
+                                    set: { new in coordinator.update { $0.computerUse.effort = new } }
+                                )) {
                                     Text("Default").tag(String?.none)
                                     ForEach(effortOption.choices, id: \.value) { choice in
                                         Text(choice.name).tag(String?.some(choice.value))

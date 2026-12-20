@@ -110,6 +110,8 @@ public actor AgentSession {
     private var exitError: AgentError?
     /// The session's option values, as the agent last accepted them.
     public private(set) var optionValues: [String: String] = [:]
+    /// Options reported by the agent for each probed or selected model value.
+    public private(set) var modelOptions: [String: [SessionOption]] = [:]
     public var hasStopped: Bool { exitError != nil }
 
     /// The agent may use the listed Hexpert tools without an ACP permission prompt.
@@ -135,7 +137,7 @@ public actor AgentSession {
     }
 
     /// Opens the session and applies the spec's option values the agent offers. Returns the session's options.
-    public func start(cwd: URL, mcpServers: [MCPServer]) async throws -> [SessionOption] {
+    public func start(cwd: URL, mcpServers: [MCPServer], probeModels: Bool = false) async throws -> [SessionOption] {
         Task { await self.readLoop() }
         let initialized = try await request(
             "initialize",
@@ -153,28 +155,70 @@ public actor AgentSession {
         sessionID = id
         var options = SessionOption.list(from: session)
         optionValues = SessionOption.values(options)
-        for index in options.indices {
-            let wanted: String? =
-                if options[index].category == "model" {
-                    spec.defaultModelValue(in: options[index])
-                } else {
-                    spec.options[options[index].id]
+        modelOptions = [:]
+
+        if let modelOption = options.first(where: { $0.category == "model" }) {
+            var currentModel = modelOption.currentValue
+            modelOptions[currentModel] = options
+            let targetModel = spec.defaultModelValue(in: modelOption)
+            if probeModels {
+                for choice in spec.selectableModelChoices(in: modelOption)
+                where choice.value != currentModel && choice.value != targetModel {
+                    do {
+                        let reported = try await setOption(modelOption.id, to: choice.value)
+                        currentModel = choice.value
+                        guard !reported.isEmpty else { break }
+                        modelOptions[choice.value] = reported
+                        options = reported
+                    } catch AgentError.rpc {
+                        continue
+                    }
                 }
-            guard let wanted, wanted != options[index].currentValue,
-                options[index].choices.contains(where: { $0.value == wanted })
+            }
+            if targetModel != currentModel, modelOption.choices.contains(where: { $0.value == targetModel }) {
+                let reported = try await setOption(modelOption.id, to: targetModel)
+                currentModel = targetModel
+                if !reported.isEmpty {
+                    options = reported
+                } else if let idx = options.firstIndex(where: { $0.id == modelOption.id }) {
+                    options[idx].currentValue = targetModel
+                }
+            }
+            modelOptions[currentModel] = options
+        }
+
+        let remainingIDs = options.filter { $0.category != "model" }.map(\.id)
+        for optionID in remainingIDs {
+            guard let idx = options.firstIndex(where: { $0.id == optionID }),
+                let wanted = spec.options[optionID],
+                wanted != options[idx].currentValue,
+                options[idx].choices.contains(where: { $0.value == wanted })
             else { continue }
-            try await setOption(options[index].id, to: wanted)
-            options[index].currentValue = wanted
+            do {
+                let reported = try await setOption(optionID, to: wanted)
+                if !reported.isEmpty {
+                    options = reported
+                } else {
+                    options[idx].currentValue = wanted
+                }
+            } catch AgentError.rpc {
+                continue
+            }
+        }
+        if let activeModel = options.first(where: { $0.category == "model" })?.currentValue {
+            modelOptions[activeModel] = options
         }
         return options
     }
 
-    public func setOption(_ id: String, to value: String) async throws {
+    @discardableResult
+    public func setOption(_ id: String, to value: String) async throws -> [SessionOption] {
         guard let sessionID else { throw AgentError.notStarted }
         let result = try await request(
             "session/set_config_option", ["sessionId": .string(sessionID), "configId": .string(id), "value": .string(value)])
         let reported = SessionOption.list(from: result)
         if reported.isEmpty { optionValues[id] = value } else { optionValues = SessionOption.values(reported) }
+        return reported
     }
 
     package func testConnection() async throws -> Duration {
