@@ -194,8 +194,16 @@ enum ProbeResult: Equatable {
     private(set) var localActionID: UUID?
     private(set) var localActivity: String?
     var stoppableRequestID: UUID? { assistantRequest?.id ?? localActionID }
+    private struct CapturedFocus {
+        let window: Task<ComputerWindow?, Never>?
+    }
     @ObservationIgnored private var preparation: ClickPreparation?
-    @ObservationIgnored private var utterance: Task<Void, Never>?
+    @ObservationIgnored private var continuousMerger = ContinuousUtteranceMerger()
+    @ObservationIgnored private var bufferedContinuousFocus: CapturedFocus?
+    @ObservationIgnored private var inFlightContinuousDecision: (
+        text: String, startedAt: ContinuousClock.Instant, endedAt: ContinuousClock.Instant, focused: Task<ComputerWindow?, Never>?
+    )?
+    @ObservationIgnored private var continuousSpeaking = false
     @ObservationIgnored private var localComputer: ComputerUse?
     @ObservationIgnored private let localBuffer = LiveWindowBuffer()
     @ObservationIgnored private let liveWindowBuffer = LiveWindowBuffer()
@@ -409,6 +417,9 @@ enum ProbeResult: Equatable {
         if changed.computerUse != old.computerUse || changed.hideFromSharing != old.hideFromSharing
             || changed.localRouting != old.localRouting || changed.setupComplete != old.setupComplete {
             cancelLocalTurn()
+            liveWindowBuffer.stop()
+        }
+        if changed.privateMode != old.privateMode {
             liveWindowBuffer.stop()
         }
         if changed.hideFromSharing != old.hideFromSharing {
@@ -806,9 +817,14 @@ enum ProbeResult: Equatable {
                 computer?.dismissDialogs = { ComputerAccess.dismissBlockingDialogs(pid: $0) }
                 computer?.onTrackWindow = { [weak self] win in
                     guard let self else { return nil }
-                    return liveWindowBuffer.track(win, settings: config.computerUse)
+                    if win == nil, self.assistantListening, !self.config.privateMode { return nil }
+                    let allowContinuous = !self.config.privateMode && (self.assistantListening || self.assistantRequest != nil)
+                    return self.liveWindowBuffer.track(win, settings: self.config.computerUse, continuous: allowContinuous)
                 }
-                computer?.captureFrame = { [weak self] win in await self?.liveWindowBuffer.captureJPEG(for: win) }
+                computer?.captureFrame = { [weak self] win in
+                    guard let self, !self.config.privateMode else { return nil }
+                    return await self.liveWindowBuffer.captureJPEG(for: win)
+                }
                 computer?.highlight = { [weak self] window, frame in
                     guard let self else { throw CancellationError() }
                     try control.highlight(window, frame: frame, hideFromSharing: config.hideFromSharing)
@@ -929,6 +945,7 @@ enum ProbeResult: Equatable {
         localID = UUID()
         localActionID = nil
         localActivity = nil
+        inFlightContinuousDecision = nil
         localTurn?.cancel()
         localComputer?.stop()
         localComputer = nil
@@ -936,8 +953,6 @@ enum ProbeResult: Equatable {
         localBuffer.stop()
         preparation?.cancel()
         preparation = nil
-        utterance?.cancel()
-        utterance = nil
         for approval in approvals where approval.assistantRequest == nil { answer(approval.id, approved: false) }
         updateStopGesture()
     }
@@ -992,12 +1007,12 @@ enum ProbeResult: Equatable {
         voice: HistoryEvent.Attempt.Speech? = nil,
         retrying: Card? = nil,
         continuousMode: Bool = false,
-        preparedApps: [DecisionApp]? = nil
+        preparedApps: [DecisionApp]? = nil,
+        speechSpan: (startedAt: ContinuousClock.Instant, endedAt: ContinuousClock.Instant)? = nil
     ) {
         let busy = assistantRequest != nil || localTurn != nil
         let prepared = voice == nil ? nil : preparation
         if prepared != nil { preparation = nil }
-        if voice != nil { utterance = nil }
         cancelLocalTurn()
         let id = localID
         let routesLocally = retrying == nil && config.localRouting && decider != nil
@@ -1017,6 +1032,13 @@ enum ProbeResult: Equatable {
             let meetingsEnabled = config.meetingsEnabled
             let recentReply = lastAssistantReplyAt.map { ContinuousClock.now - $0 < .seconds(20) } ?? false
             if !continuousMode { localActivity = "Thinking…" }
+            if continuousMode, !ContinuousUtteranceMerger.isUrgentStop(text) {
+                let now = ContinuousClock.now
+                let span = speechSpan ?? (now, now)
+                inFlightContinuousDecision = (text, span.startedAt, span.endedAt, focused)
+            } else {
+                inFlightContinuousDecision = nil
+            }
             localTurn = Task {
                 defer {
                     prepared?.cancel()
@@ -1025,18 +1047,38 @@ enum ProbeResult: Equatable {
                         localStop = nil
                         localActionID = nil
                         localActivity = nil
+                        inFlightContinuousDecision = nil
                         localTurn = nil
                         localBuffer.stop()
                         updateStopGesture()
                     }
                 }
                 guard !Task.isCancelled else { return }
+                let focusedWin = await focused?.value
+                guard !Task.isCancelled else { return }
+                let screenCtx: LiveWindowBuffer.ScreenContext?
+                if !self.config.privateMode, computerUseAllowed, let focusedWin,
+                    self.config.computerUse.allows(focusedWin.bundleID)
+                {
+                    if self.assistantRequest == nil {
+                        _ = self.liveWindowBuffer.track(
+                            focusedWin, settings: self.config.computerUse,
+                            continuous: self.assistantListening)
+                    }
+                    screenCtx = await self.liveWindowBuffer.screenContext(for: focusedWin)
+                } else {
+                    screenCtx = nil
+                }
+                guard !Task.isCancelled else { return }
                 let outcome = await decider.decide(
-                    text: text, apps: apps, focusedApp: focusedApp, computerUseAllowed: computerUseAllowed,
+                    text: text, apps: apps, focusedApp: focusedApp,
+                    windowTitle: focusedWin?.title, screenText: screenCtx?.visibleText,
+                    computerUseAllowed: computerUseAllowed,
                     allowLocalBatch: config.computerUse.autonomy == .autonomous,
                     recordingActive: recordingActive, meetingsEnabled: meetingsEnabled,
                     continuousMode: continuousMode, assistantBusy: busy, recentAssistantReply: recentReply,
                     awaitingAnswer: question != nil, macIntegrations: config.macIntegrations)
+                if localID == id { inFlightContinuousDecision = nil }
                 let routingID = UUID()
                 let mode: RoutingLog.Mode = continuousMode ? .continuous : voice == nil ? .typed : .held
                 logRouting { try $0.decision(outcome, id: routingID, mode: mode, config: self.config) }
@@ -1486,6 +1528,37 @@ enum ProbeResult: Equatable {
             return assistant
         }
         assistantTurn = Task {
+            @MainActor func canUseVisualGrounding() -> Bool {
+                !Task.isCancelled && self.assistantRequest?.id == card.id && self.assistantRequest?.suspended == false
+                    && !connector && !self.config.privateMode && !card.privateMode
+                    && self.config.computerUse.hasAccess && self.config.computerUse.autonomy == .autonomous
+            }
+            @MainActor func gatherVisuals(for session: AgentSession, desktop: Bool) async -> (screenContext: String?, image: AgentSession.PromptImage?) {
+                guard canUseVisualGrounding(), let focusedTask = focused, let window = await focusedTask.value,
+                    canUseVisualGrounding(), config.computerUse.allows(window.bundleID)
+                else { return (nil, nil) }
+                // Track after bindSession()'s computer.beginTurn() reset so typed, held, and continuous turns share one fresh state.
+                _ = liveWindowBuffer.track(window, settings: config.computerUse, continuous: true)
+                var contextText: String?
+                if let ctx = await liveWindowBuffer.screenContext(for: window), canUseVisualGrounding() {
+                    if let visible = ctx.visibleText, !visible.isEmpty {
+                        contextText = "\(window.displayName): \(visible)"
+                    } else {
+                        contextText = window.displayName
+                    }
+                } else if canUseVisualGrounding() {
+                    contextText = window.displayName
+                }
+                var image: AgentSession.PromptImage?
+                if canUseVisualGrounding(), await session.supportsImage, canUseVisualGrounding(),
+                    desktop || window.isElectron || contextText != nil,
+                    let jpeg = await liveWindowBuffer.captureJPEG(for: window), canUseVisualGrounding()
+                {
+                    image = AgentSession.PromptImage(data: jpeg)
+                }
+                guard canUseVisualGrounding() else { return (nil, nil) }
+                return (contextText, image)
+            }
             var prompt = Prompts.task(
                 text, at: date, requestID: requestID, interrupted: recovering ? request.lastSubmitted : nil,
                 localPrep: retrying == nil ? localPrep : nil, answering: answering, localSince: since,
@@ -1499,20 +1572,44 @@ enum ProbeResult: Equatable {
                 var session = try bindSession()
                 let desktop = !connector && isDesktopTask(text, apps: apps)
                 await applyAssistantOptions(to: session, spec: spec, forDesktop: desktop)
+                guard !Task.isCancelled, assistantRequest?.id == card.id else { throw AgentError.cancelled }
                 let updates: AsyncThrowingStream<AgentSession.Update, any Error>
                 do {
-                    updates = try await session.redirect(prompt, review: review)
+                    // Finish cancelling any unsteerable active turn BEFORE gathering visuals & privacy state.
+                    if await session.needsCancelBeforeRedirect(hasReview: review != nil) {
+                        guard await session.cancelTurn() else { throw AgentSession.UnsentCorrection() }
+                        guard !Task.isCancelled, assistantRequest?.id == card.id else { throw AgentError.cancelled }
+                    }
+                    let visuals = await gatherVisuals(for: session, desktop: desktop)
+                    guard !Task.isCancelled, assistantRequest?.id == card.id else { throw AgentError.cancelled }
+                    let isPrivateNow = config.privateMode || card.privateMode
+                    let allowVisualsNow = canUseVisualGrounding()
+                    prompt = Prompts.task(
+                        text, at: date, requestID: requestID, interrupted: recovering ? request.lastSubmitted : nil,
+                        localPrep: retrying == nil ? localPrep : nil, answering: answering,
+                        localSince: isPrivateNow ? [] : since,
+                        screenContext: allowVisualsNow ? visuals.screenContext : nil,
+                        privateMode: isPrivateNow, connector: connector)
+                    updates = try await session.redirect(prompt, image: allowVisualsNow ? visuals.image : nil, review: review)
                 } catch is AgentSession.UnsentCorrection {
                     guard !Task.isCancelled, assistant === session else { throw AgentError.cancelled }
                     connectAssistant()
                     await assistantStartup?.value
                     session = try bindSession()
                     await applyAssistantOptions(to: session, spec: spec, forDesktop: desktop)
+                    guard !Task.isCancelled, assistantRequest?.id == card.id else { throw AgentError.cancelled }
+                    let retryVisuals = await gatherVisuals(for: session, desktop: desktop)
+                    guard !Task.isCancelled, assistantRequest?.id == card.id else { throw AgentError.cancelled }
+                    let retryPrivate = config.privateMode || card.privateMode
+                    let retryAllowVisuals = canUseVisualGrounding()
                     prompt = Prompts.task(
                         text, at: date, requestID: requestID, interrupted: request.lastSubmitted,
-                        localPrep: retrying == nil ? localPrep : nil, privateMode: config.privateMode || card.privateMode,
+                        localPrep: retrying == nil ? localPrep : nil,
+                        localSince: retryPrivate ? [] : since,
+                        screenContext: retryAllowVisuals ? retryVisuals.screenContext : nil,
+                        privateMode: retryPrivate,
                         connector: connector)
-                    updates = try await session.prompt(prompt, review: review)
+                    updates = try await session.prompt(prompt, image: retryAllowVisuals ? retryVisuals.image : nil, review: review)
                 }
                 conversation.submitted(text, for: card.id)
                 let outcome = await stream(prompt, to: session, card: card, agent: id, asked: asked, assistantUpdates: updates)
@@ -1686,6 +1783,7 @@ enum ProbeResult: Equatable {
         conversation.suspend()
         control.finish(id)
         computer?.endTurn()
+        if !assistantListening || config.privateMode { liveWindowBuffer.stop() }
         for approval in approvals where approval.assistantRequest == id && !approval.deferred { answer(approval.id, approved: false) }
     }
 
@@ -1864,15 +1962,74 @@ enum ProbeResult: Equatable {
                 classifier = nil
                 logger.error("Speech classifier unavailable, using energy gating: \(error.localizedDescription, privacy: .public)")
             }
+            struct QueuedAudio {
+                let samples: [Float]
+                let focused: Task<ComputerWindow?, Never>?
+                let apps: [DecisionApp]?
+                let startedAt: ContinuousClock.Instant
+                let capturedAt: ContinuousClock.Instant
+                let micStart: Duration
+            }
+            struct PendingDispatch {
+                let text: String
+                let focused: Task<ComputerWindow?, Never>?
+                let voice: HistoryEvent.Attempt.Speech?
+                let apps: [DecisionApp]?
+                let speechSpan: (startedAt: ContinuousClock.Instant, endedAt: ContinuousClock.Instant)?
+            }
             var segmenter = ContinuousVoiceSegmenter(configuration: .init(usesSpeechClassifier: classifier != nil))
             var lastSpeculation = ContinuousClock.now - .milliseconds(500)
+            var lastScreenSync = ContinuousClock.now - .seconds(1)
+            var currentSpeechStart: ContinuousClock.Instant?
             var speculationTask: Task<Void, Never>?
+            var screenSyncTask: Task<Void, Never>?
+            var drainTask: Task<Void, Never>?
+            var dispatchTask: Task<Void, Never>?
+            var dispatchTaskID = UUID()
+            var pendingAudio: [QueuedAudio] = []
+            var pendingDispatches: [PendingDispatch] = []
             var activeTranscription: UUID?
             var autoSleepWasEnabled = config.autoSleepListening
             var preSwitchedDesktop = false
             var cachedApps: [DecisionApp]?
+            @MainActor func enqueueDispatches(_ items: [PendingDispatch], urgent: Bool = false) {
+                guard !items.isEmpty else { return }
+                if urgent, let first = items.first {
+                    pendingDispatches = [first]
+                    dispatchTask?.cancel()
+                    dispatchTask = nil
+                } else {
+                    pendingDispatches.append(contentsOf: items)
+                }
+                guard dispatchTask == nil else { return }
+                let id = UUID()
+                dispatchTaskID = id
+                dispatchTask = Task {
+                    defer {
+                        if dispatchTaskID == id { dispatchTask = nil }
+                    }
+                    while !pendingDispatches.isEmpty, !Task.isCancelled, self.assistantListening {
+                        let next = pendingDispatches.removeFirst()
+                        self.askAssistant(
+                            next.text, focused: next.focused, voice: next.voice,
+                            continuousMode: true, preparedApps: next.apps, speechSpan: next.speechSpan)
+                        await self.localTurn?.value
+                        if !pendingDispatches.isEmpty, self.assistantRequest != nil {
+                            await self.assistantTurn?.value
+                        }
+                    }
+                }
+            }
             defer {
                 speculationTask?.cancel()
+                screenSyncTask?.cancel()
+                drainTask?.cancel()
+                dispatchTask?.cancel()
+                self.continuousSpeaking = false
+                self.continuousMerger.clear()
+                self.bufferedContinuousFocus = nil
+                self.inFlightContinuousDecision = nil
+                if self.assistantRequest == nil { self.liveWindowBuffer.stop() }
                 if let classifier {
                     Task { await classifier.finish() }
                 }
@@ -1881,6 +2038,29 @@ enum ProbeResult: Equatable {
             while assistantListening && !Task.isCancelled {
                 do { try await Task.sleep(for: .milliseconds(60)) } catch { break }
                 guard assistantListening, !Task.isCancelled else { break }
+
+                // Keep a rolling ScreenCaptureKit + Vision OCR buffer on the focused allowed window in Autonomous mode
+                // whenever an assistant turn isn't actively targeting its own window.
+                if assistantRequest == nil, screenSyncTask == nil, ContinuousClock.now - lastScreenSync >= .milliseconds(650) {
+                    lastScreenSync = .now
+                    if config.computerUse.hasAccess, config.computerUse.autonomy == .autonomous,
+                        config.computerUse.allowInteraction, !config.privateMode
+                    {
+                        if let frontTask = focusedWindow() {
+                            screenSyncTask = Task {
+                                defer { screenSyncTask = nil }
+                                let win = await frontTask.value
+                                guard !Task.isCancelled, self.assistantListening, self.assistantRequest == nil, !self.config.privateMode else { return }
+                                _ = self.liveWindowBuffer.track(win, settings: self.config.computerUse, continuous: true)
+                            }
+                        } else {
+                            liveWindowBuffer.stop()
+                        }
+                    } else {
+                        liveWindowBuffer.stop()
+                    }
+                }
+
                 let chunk: [Float]
                 do {
                     chunk = try microphone.drain()
@@ -1893,11 +2073,127 @@ enum ProbeResult: Equatable {
                 guard assistantListening, !Task.isCancelled else { break }
                 let speaking = segmenter.isSpeaking
                 let completed = segmenter.ingest(chunk, speechConfidence: confidence)
-                if !speaking, segmenter.isSpeaking { cancelLocalTurn() }
+                continuousSpeaking = segmenter.isSpeaking
+                if !speaking, segmenter.isSpeaking {
+                    currentSpeechStart = .now
+                    // Never drop an in-flight local routing decision when the user pauses briefly and keeps speaking:
+                    // cancel the superseded decision first, then hold its text so it merges with the continuation clause.
+                    if localTurn != nil, localActionID == nil, let pendingDecision = inFlightContinuousDecision {
+                        inFlightContinuousDecision = nil
+                        localID = UUID()
+                        localTurn?.cancel()
+                        localTurn = nil
+                        localActivity = nil
+                        let priorFocus = bufferedContinuousFocus
+                        if let displaced = continuousMerger.hold(
+                            pendingDecision.text, startedAt: pendingDecision.startedAt, endedAt: pendingDecision.endedAt)
+                        {
+                            bufferedContinuousFocus = CapturedFocus(window: pendingDecision.focused)
+                            enqueueDispatches([PendingDispatch(text: displaced, focused: priorFocus?.window, voice: nil, apps: nil, speechSpan: nil)])
+                        } else if bufferedContinuousFocus == nil {
+                            bufferedContinuousFocus = CapturedFocus(window: pendingDecision.focused)
+                        }
+                    }
+                }
+
+                // Queue completed spoken phrases before checking settled flush so a newly emitted clause is never outpaced.
+                for utteranceSamples in completed {
+                    speculationTask?.cancel()
+                    speculationTask = nil
+                    let focused = focusedWindow()
+                    preSwitchedDesktop = false
+                    let preparedApps = cachedApps
+                    cachedApps = nil
+                    let capturedAt = ContinuousClock.now
+                    let startedAt = currentSpeechStart ?? (capturedAt - .seconds(Double(utteranceSamples.count) / Double(WAV.sampleRate)))
+                    currentSpeechStart = nil
+                    guard engine != nil, engineState == .ready else { continue }
+                    pendingAudio.append(QueuedAudio(
+                        samples: utteranceSamples, focused: focused, apps: preparedApps,
+                        startedAt: startedAt, capturedAt: capturedAt, micStart: microphoneStart))
+                    segmenter.resetIdle()
+                    if drainTask == nil {
+                        drainTask = Task {
+                            defer {
+                                drainTask = nil
+                                if activeTranscription != nil {
+                                    activeTranscription = nil
+                                    if self.continuousVoice == .transcribing {
+                                        self.continuousVoice = self.continuousSpeaking ? .speaking : .idle
+                                    }
+                                }
+                            }
+                            while !pendingAudio.isEmpty, !Task.isCancelled, self.assistantListening {
+                                let item = pendingAudio.removeFirst()
+                                guard let engine = self.engine, self.engineState == .ready else { continue }
+                                let model = self.config.speechModel
+                                let language = self.config.speechLanguage
+                                let transcriptionID = UUID()
+                                activeTranscription = transcriptionID
+                                self.continuousVoice = .transcribing
+                                do {
+                                    let text = try await engine.transcribe(samples: item.samples, model: model, language: language, optional: false)
+                                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                                    if activeTranscription == transcriptionID {
+                                        activeTranscription = nil
+                                        if self.continuousVoice == .transcribing {
+                                            self.continuousVoice = self.continuousSpeaking ? .speaking : .idle
+                                        }
+                                    }
+                                    guard !Task.isCancelled, !text.isEmpty, self.assistantListening else { continue }
+                                    let elapsed = ContinuousClock.now - item.capturedAt
+                                    self.logger.info("Continuous utterance (\(Double(item.samples.count) / Double(WAV.sampleRate), privacy: .public)s) transcribed in \(elapsed, privacy: .public)")
+                                    let voiceInfo = HistoryEvent.Attempt.Speech(
+                                        model: model, language: language, microphoneStart: item.micStart, releaseToText: elapsed, reusedPreview: false)
+                                    if (self.continuousSpeaking || !pendingAudio.isEmpty), !ContinuousUtteranceMerger.isUrgentStop(text) {
+                                        let priorFocus = self.bufferedContinuousFocus
+                                        if let displaced = self.continuousMerger.hold(text, startedAt: item.startedAt, endedAt: item.capturedAt) {
+                                            self.bufferedContinuousFocus = CapturedFocus(window: item.focused)
+                                            enqueueDispatches([PendingDispatch(
+                                                text: displaced, focused: priorFocus?.window, voice: nil, apps: item.apps, speechSpan: nil)])
+                                        } else if self.bufferedContinuousFocus == nil {
+                                            self.bufferedContinuousFocus = CapturedFocus(window: item.focused)
+                                        }
+                                        continue
+                                    }
+                                    let priorFocus = self.bufferedContinuousFocus
+                                    self.bufferedContinuousFocus = nil
+                                    let ready = self.continuousMerger.take(next: text, startedAt: item.startedAt)
+                                    let isUrgent = ready.count == 1 && ContinuousUtteranceMerger.isUrgentStop(ready[0])
+                                    let items = ready.enumerated().map { index, phrase in
+                                        let isLast = index == ready.count - 1
+                                        let clauseFocus: Task<ComputerWindow?, Never>? =
+                                            if isUrgent { item.focused }
+                                            else if ready.count == 1 { priorFocus != nil ? priorFocus?.window : item.focused }
+                                            else { isLast ? item.focused : priorFocus?.window }
+                                        return PendingDispatch(
+                                            text: phrase, focused: clauseFocus, voice: isLast ? voiceInfo : nil,
+                                            apps: item.apps, speechSpan: isLast ? (item.startedAt, item.capturedAt) : nil)
+                                    }
+                                    enqueueDispatches(items, urgent: isUrgent)
+                                } catch {
+                                    if activeTranscription == transcriptionID {
+                                        activeTranscription = nil
+                                        if self.continuousVoice == .transcribing {
+                                            self.continuousVoice = self.continuousSpeaking ? .speaking : .idle
+                                        }
+                                    }
+                                    if !Task.isCancelled, self.assistantListening {
+                                        self.logger.error("Continuous transcription failed: \(error.localizedDescription, privacy: .public)")
+                                    }
+                                }
+                            }
+                            if !Task.isCancelled {
+                                self.preparation?.cancel()
+                                self.preparation = nil
+                            }
+                        }
+                    }
+                }
 
                 if segmenter.isSpeaking {
                     continuousVoice = .speaking
-                } else if activeTranscription != nil {
+                } else if activeTranscription != nil || !pendingAudio.isEmpty {
                     continuousVoice = .transcribing
                 } else {
                     continuousVoice = .idle
@@ -1908,8 +2204,19 @@ enum ProbeResult: Equatable {
                 }
                 autoSleepWasEnabled = config.autoSleepListening
 
-                if activeTranscription != nil || assistantRequest != nil || localTurn != nil || !approvals.isEmpty || pendingQuestion != nil {
+                if activeTranscription != nil || !pendingAudio.isEmpty || !pendingDispatches.isEmpty || continuousMerger.hasBuffered
+                    || assistantRequest != nil || localTurn != nil || !approvals.isEmpty || pendingQuestion != nil
+                {
                     segmenter.resetIdle()
+                }
+
+                if let flushed = continuousMerger.flushIfSettled(
+                    speaking: segmenter.isSpeaking,
+                    pendingTranscriptions: pendingAudio.count + (activeTranscription == nil ? 0 : 1))
+                {
+                    let flushedFocus = bufferedContinuousFocus
+                    bufferedContinuousFocus = nil
+                    enqueueDispatches([PendingDispatch(text: flushed, focused: flushedFocus?.window, voice: nil, apps: nil, speechSpan: nil)])
                 }
 
                 // Speculative pre-warming while speaking (optional low-priority transcription never queues behind final utterances).
@@ -1948,56 +2255,6 @@ enum ProbeResult: Equatable {
                     }
                 }
 
-                // Dispatch every completed spoken phrase immediately while keeping the microphone open!
-                for utteranceSamples in completed {
-                    speculationTask?.cancel()
-                    speculationTask = nil
-                    let focused = focusedWindow()
-                    preSwitchedDesktop = false
-                    let preparedApps = cachedApps
-                    cachedApps = nil
-                    guard let engine, engineState == .ready else { continue }
-                    let model = config.speechModel
-                    let language = config.speechLanguage
-                    let capturedAt = ContinuousClock.now
-                    let micStart = microphoneStart
-                    let transcriptionID = UUID()
-                    activeTranscription = transcriptionID
-                    continuousVoice = .transcribing
-                    segmenter.resetIdle()
-                    utterance?.cancel()
-                    utterance = Task {
-                        defer {
-                            if activeTranscription == transcriptionID {
-                                activeTranscription = nil
-                                if self.continuousVoice == .transcribing {
-                                    self.continuousVoice = .idle
-                                }
-                            }
-                            if !Task.isCancelled {
-                                self.preparation?.cancel()
-                                self.preparation = nil
-                            }
-                        }
-                        do {
-                            let text = try await engine.transcribe(samples: utteranceSamples, model: model, language: language, optional: false)
-                                .trimmingCharacters(in: .whitespacesAndNewlines)
-                            guard !Task.isCancelled, !text.isEmpty, self.assistantListening else { return }
-                            let elapsed = ContinuousClock.now - capturedAt
-                            self.logger.info("Continuous utterance (\(Double(utteranceSamples.count) / Double(WAV.sampleRate), privacy: .public)s) transcribed in \(elapsed, privacy: .public)")
-                            self.askAssistant(
-                                text,
-                                focused: focused,
-                                voice: .init(model: model, language: language, microphoneStart: micStart, releaseToText: elapsed, reusedPreview: false),
-                                continuousMode: true, preparedApps: preparedApps)
-                        } catch {
-                            if !Task.isCancelled, self.assistantListening {
-                                self.logger.error("Continuous transcription failed: \(error.localizedDescription, privacy: .public)")
-                            }
-                        }
-                    }
-                }
-
                 if config.autoSleepListening,
                     completed.isEmpty,
                     continuousVoice == .idle,
@@ -2014,13 +2271,17 @@ enum ProbeResult: Equatable {
     func stopContinuousAssistant() {
         guard assistantListening || assistantListeningTask != nil else { return }
         cancelLocalTurn()
-        utterance?.cancel()
-        utterance = nil
+        continuousSpeaking = false
+        continuousMerger.clear()
+        bufferedContinuousFocus = nil
+        inFlightContinuousDecision = nil
         assistantListeningTask?.cancel()
         assistantListeningTask = nil
         continuousVoice = .off
         if let active = assistantRequest {
             stopAssistantRequest(active.id)
+        } else {
+            liveWindowBuffer.stop()
         }
         if speech == .idle { stopSpeechCapture() }
     }

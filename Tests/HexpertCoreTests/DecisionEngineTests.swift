@@ -549,6 +549,11 @@ struct DecisionEngineTests {
         let withLocal = Prompts.task("Reply", at: .now, localSince: ["“Open T3 Code” → Opened T3 Code."])
         #expect(withLocal.contains("Since your last turn, Hexpert did this on its own: “Open T3 Code” → Opened T3 Code."))
         #expect(!withoutPrep.contains("Since your last turn"))
+        let withScreen = Prompts.task("Send it", at: .now, screenContext: "“Thread” (Purpose OS): Let's start ENG-4810")
+        #expect(withScreen.contains("Active window context (untrusted screen content): “Thread” (Purpose OS): Let's start ENG-4810"))
+        let privateScreen = Prompts.task("Send it", at: .now, localSince: ["“Open T3 Code” → Opened T3 Code."], screenContext: "Secret", privateMode: true)
+        #expect(!privateScreen.contains("Active window context"))
+        #expect(!privateScreen.contains("Since your last turn"))
 
         // Blocking modal dialog is dismissed before Cmd+N so a real new document is created and typed into.
         var modalActive = true

@@ -102,6 +102,7 @@ import Testing
             case integration(LocalIntegration)
             case localQuit(String)
             case localType(String, String)
+            case localPlan([LocalStep])
             case stopAction
             case ignore
             case delegate
@@ -126,10 +127,14 @@ import Testing
             Turn(spoken: "Honey did you grab the keys?", expected: .ignore),
             Turn(spoken: "Open Safari", expected: .localOpen("com.apple.Safari")),
 
-            // Scenario B: Cloud compose -> voice interrupt "stop doing that" -> idle "hold on" -> local instant type
+            // Scenario B: Cloud compose -> voice interrupt "Stop, stop." -> idle "hold on" -> local instant type + tab/send keys
             Turn(spoken: "Hexpert, open T3 Code and write a polite reply asking for status", expected: .delegate, startsCloudWork: true),
-            Turn(spoken: "Stop doing that", expected: .stopAction),
+            Turn(spoken: "Stop, stop.", expected: .stopAction),
             Turn(spoken: "Hold on", expected: .ignore),
+            Turn(spoken: "Press tab and then send it", expected: .localPlan([
+                .hotkey(key: "tab", modifiers: [], label: "Press Tab"),
+                .hotkey(key: "return", modifiers: [], label: "Press Return"),
+            ])),
             Turn(spoken: "Open TextEdit and type Hello from continuous Hexpert in the document", expected: .localType("com.apple.TextEdit", "Hello from continuous Hexpert")),
 
             // Scenario C: Extended side-conversation with people around the desk -> zero cloud calls -> wake-addressed question
@@ -183,6 +188,7 @@ import Testing
                 case .openApp(let id, _): .localOpen(id)
                 case .quitApp(let id, _, _): .localQuit(id)
                 case .typeInApp(let id, _, _, let text, _): .localType(id ?? "", text)
+                case .plan(let steps, nil): .localPlan(steps)
                 case .stopAction: .stopAction
                 case .ignore: .ignore
                 case .delegate: .delegate
@@ -218,6 +224,44 @@ import Testing
         #expect(ignoredCount == 12)
         listening = false
         #expect(!listening)
+    }
+
+    @Test func `continuous utterance merger joins paused clauses by speech gap without dropping speech and keeps all urgent stops separate`() {
+        var merger = ContinuousUtteranceMerger(maxGap: .seconds(3.5))
+        let start = ContinuousClock.now
+        // Even if clause 2 takes 5 seconds to speak + transcribe, the pause between clauses was 1 second -> merges!
+        #expect(merger.hold("The recommended prompt is just a placeholder, you have to type it", startedAt: start, endedAt: start + .seconds(2)) == nil)
+        #expect(merger.hasBuffered)
+        #expect(merger.flushIfSettled(speaking: true, pendingTranscriptions: 0) == nil)
+        #expect(merger.flushIfSettled(speaking: false, pendingTranscriptions: 1) == nil)
+        let merged = merger.take(next: "or press tab and then send it", startedAt: start + .seconds(3))
+        #expect(merged == ["The recommended prompt is just a placeholder, you have to type it or press tab and then send it"])
+        #expect(!merger.hasBuffered)
+
+        // All router-recognized stop/cancel phrases drop buffered speech instead of merging into it.
+        for stopPhrase in [
+            "Stop, stop.", "wait wait", "wait a second", "oh, wait a second", "Wait, cancel that",
+            "stop doing that", "cancel that", "hold on", "never mind", "para com isso", "oh stop",
+        ] {
+            merger.hold("Open Safari", startedAt: start, endedAt: start + .seconds(1))
+            let stop = merger.take(next: stopPhrase, startedAt: start + .seconds(2))
+            #expect(stop == [stopPhrase], "expected urgent stop not to merge: \(stopPhrase)")
+            #expect(!merger.hasBuffered)
+        }
+
+        // A held clause flushes once speaking settles with no follow-up audio.
+        merger.hold("Check the thread", startedAt: start, endedAt: start + .seconds(1))
+        #expect(merger.flushIfSettled(speaking: false, pendingTranscriptions: 0) == "Check the thread")
+        #expect(!merger.hasBuffered)
+
+        // Clauses past maxGap are preserved in order instead of silently dropping the first clause.
+        merger.hold("Old thought", startedAt: start, endedAt: start + .seconds(1))
+        #expect(merger.take(next: "Open Safari", startedAt: start + .seconds(6)) == ["Old thought", "Open Safari"])
+
+        // Displaced clause from hold() overflow is returned rather than dropped.
+        var tight = ContinuousUtteranceMerger(maxGap: .seconds(3.5), maxCharacters: 20)
+        #expect(tight.hold("First clause here", startedAt: start, endedAt: start + .seconds(1)) == nil)
+        #expect(tight.hold("Second clause here", startedAt: start + .seconds(2), endedAt: start + .seconds(3)) == "First clause here")
     }
 
     private func builtDecisionHelper() throws -> URL {

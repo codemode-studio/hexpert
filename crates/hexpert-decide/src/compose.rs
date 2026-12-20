@@ -20,8 +20,33 @@ const EXAMPLES: &[(&str, &str)] = &[
     ("Envía feliz cumpleaños a Marta por Signal", r#"{"intent":"send","app":"Signal","target":"Marta","message":"feliz cumpleaños"}"#),
 ];
 
+/// Fast pre-filter so the local extractor LLM doesn't burn GPU time on non-compose turns.
+pub fn might_dictate(req: &DecideRequest) -> bool {
+    if !req.computer_use_allowed {
+        return false;
+    }
+    let norm = normalize(&req.text);
+    if crate::rules::blocks_compose_prefilter(&norm) {
+        return false;
+    }
+    let words: Vec<&str> = norm.split_whitespace().collect();
+    if words.len() < 3 && !req.text.contains(['"', '“', '”']) {
+        return false;
+    }
+    const CUES: &[&str] = &[
+        "send", "tell", "ask", "write", "type", "draft", "post", "reply", "message", "text", "say", "saying",
+        "comment", "note", "ping", "dm", "dictate", "manda", "mandar", "envia", "enviar", "escreve", "escreva",
+        "escrever", "digita", "digitar", "pergunta", "perguntar", "responde", "responder", "fala", "diz", "dizendo",
+        "dile", "escribe", "diciendo",
+    ];
+    req.text.contains(['"', '“', '”']) || words.iter().any(|w| CUES.contains(w))
+}
+
 /// Asks the extractor whether the request dictates text to send or draft, and turns it into a local plan.
 pub fn extract(server: &Server, req: &DecideRequest) -> Option<Action> {
+    if !might_dictate(req) {
+        return None;
+    }
     plan(&complete(server, &request(req))?, req)
 }
 
@@ -213,7 +238,11 @@ mod tests {
             assert_eq!(super::plan(&draft, &request(text)), None, "{text}");
         }
         let draft = answer("draft", Some("Slack"), Some("Ana"), Some("I don't need a ride"));
-        assert!(super::plan(&draft, &request("In Slack draft to Ana: I don't need a ride")).is_some());
+        let negation_body = request("In Slack draft to Ana: I don't need a ride");
+        assert!(super::might_dictate(&negation_body));
+        assert!(super::plan(&draft, &negation_body).is_some());
+        assert!(!super::might_dictate(&request("Show me how to draft Thanks to Ana in Slack")));
+        assert!(!super::might_dictate(&request("Don't open Slack")));
         let req = request("In Slack tell the team: Ana, please check the T3 Code budget of $15.00");
         let words = "Ana, please check the T3 Code budget of $15.00";
         for answer in [

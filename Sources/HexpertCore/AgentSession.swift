@@ -83,6 +83,16 @@ public actor AgentSession {
         case activity(String?)
     }
 
+    public struct PromptImage: Equatable, Sendable {
+        public let data: Data
+        public let mimeType: String
+
+        public init(data: Data, mimeType: String = "image/jpeg") {
+            self.data = data
+            self.mimeType = mimeType
+        }
+    }
+
     public nonisolated let spec: AgentSpec
     private let process: Process
     private let input: FileHandle
@@ -101,6 +111,10 @@ public actor AgentSession {
     private var pending: [Int: CheckedContinuation<JSONValue, any Error>] = [:]
     private var sessionID: String?
     private var canSteer = false
+    package func needsCancelBeforeRedirect(hasReview: Bool) -> Bool {
+        turnRequestID != nil && (!canSteer || turn == nil || hasReview || self.review != nil)
+    }
+    public private(set) var supportsImage = false
     private var steeringID: Int?
     private var turnRequestID: Int?
     private var producedOutput = false
@@ -148,6 +162,7 @@ public actor AgentSession {
             ]
         )
         canSteer = initialized["_meta"]?["steering"]?["supported"] == true
+        supportsImage = initialized["agentCapabilities"]?["promptCapabilities"]?["image"] == true
         let session = try await request(
             "session/new", ["cwd": .string(cwd.path), "mcpServers": .array(mcpServers.map(\.json))]
         )
@@ -248,11 +263,11 @@ public actor AgentSession {
 
     /// Streams reply text and changes to the current tool activity in order, throwing
     /// `AgentError.cancelled` when `cancelTurn()` cut it short.
-    public func prompt(_ text: String) throws -> AsyncThrowingStream<Update, any Error> {
-        try prompt(text, review: nil)
+    public func prompt(_ text: String, image: PromptImage? = nil) throws -> AsyncThrowingStream<Update, any Error> {
+        try prompt(text, image: image, review: nil)
     }
 
-    package func prompt(_ text: String, review: ConnectorReview?) throws -> AsyncThrowingStream<Update, any Error> {
+    package func prompt(_ text: String, image: PromptImage? = nil, review: ConnectorReview?) throws -> AsyncThrowingStream<Update, any Error> {
         try Task.checkCancellation()
         if let exitError { throw exitError }
         guard let sessionID else { throw AgentError.notStarted }
@@ -265,29 +280,43 @@ public actor AgentSession {
         producedOutput = false
         do {
             try send(["jsonrpc": "2.0", "id": .number(Double(id)), "method": "session/prompt",
-                      "params": ["sessionId": .string(sessionID), "prompt": [["type": "text", "text": .string(text)]]]])
+                      "params": ["sessionId": .string(sessionID), "prompt": .array(promptBlocks(text, image: image))]])
         } catch {
             endTurn(throwing: error)
         }
         return stream
     }
 
-    package struct UnsentCorrection: Error {}
+    private func promptBlocks(_ text: String, image: PromptImage?) -> [JSONValue] {
+        var blocks: [JSONValue] = [["type": "text", "text": .string(text)]]
+        if supportsImage, let image, !image.data.isEmpty, image.data.count <= 3_000_000 {
+            blocks.append([
+                "type": "image",
+                "data": .string(image.data.base64EncodedString()),
+                "mimeType": .string(image.mimeType),
+            ])
+        }
+        return blocks
+    }
+
+    package struct UnsentCorrection: Error {
+        package init() {}
+    }
 
     /// A correction owns the remaining output of the running prompt. Only a proven non-delivery
     /// may be retried as a new prompt, since retrying an accepted instruction could run it twice.
-    package func redirect(_ text: String, review: ConnectorReview? = nil) async throws -> AsyncThrowingStream<Update, any Error> {
+    package func redirect(_ text: String, image: PromptImage? = nil, review: ConnectorReview? = nil) async throws -> AsyncThrowingStream<Update, any Error> {
         try Task.checkCancellation()
         guard exitError == nil else { throw UnsentCorrection() }
-        guard turnRequestID != nil else { return try prompt(text, review: review) }
+        guard turnRequestID != nil else { return try prompt(text, image: image, review: review) }
         guard canSteer, turn != nil, let sessionID, review == nil, self.review == nil else {
-            return try await replaceTurn(with: text, review: review)
+            return try await replaceTurn(with: text, image: image, review: review)
         }
         guard steeringID == nil else { throw AgentError.busy }
         let (stream, continuation) = AsyncThrowingStream.makeStream(of: Update.self, throwing: (any Error).self)
         do {
             let result = try await request("_session/steering", [
-                "sessionId": .string(sessionID), "prompt": [["type": "text", "text": .string(text)]],
+                "sessionId": .string(sessionID), "prompt": .array(promptBlocks(text, image: image)),
                 "_meta": ["steering": ["idleBehavior": "promptRequired"]],
             ]) {
                 turn?.finish(throwing: AgentError.cancelled)
@@ -299,7 +328,7 @@ public actor AgentSession {
             switch result["outcome"] {
             case "injected": return stream
             case "promptRequired" where result["reason"] == "noRunningTurn":
-                return try await replaceTurn(with: text)
+                return try await replaceTurn(with: text, image: image)
             default:
                 throw AgentError.rpc(result["message"]?.stringValue ?? "The provider didn’t confirm the correction. Check the result before retrying.")
             }
@@ -311,9 +340,9 @@ public actor AgentSession {
         }
     }
 
-    private func replaceTurn(with text: String, review: ConnectorReview? = nil) async throws -> AsyncThrowingStream<Update, any Error> {
+    private func replaceTurn(with text: String, image: PromptImage? = nil, review: ConnectorReview? = nil) async throws -> AsyncThrowingStream<Update, any Error> {
         guard await cancelTurn() else { throw UnsentCorrection() }
-        return try prompt(text, review: review)
+        return try prompt(text, image: image, review: review)
     }
 
     /// Ends the reply immediately, then waits for the agent to be ready for another prompt.

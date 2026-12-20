@@ -81,7 +81,7 @@ extension WindowDriver {
         do {
             return try await dispatch(delivery)
         } catch InputRefusal.backgroundUnavailable where delivery == .background {
-            guard tool != "set_value", action != nil || tool == "hotkey" || tool == "scroll" else {
+            guard tool != "set_value", action != nil || tool == "hotkey" || tool == "press_key" || tool == "scroll" else {
                 throw DesktopBlock.needsForeground
             }
             try await validate()

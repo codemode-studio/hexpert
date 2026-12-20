@@ -1140,30 +1140,34 @@ mod tests {
         });
 
         let cont = |text: &str, busy: bool, recent: bool| DecideRequest {
-            batch_apps: vec![],
-            mac_integrations: vec![],
             text: text.into(),
             apps: apps.clone(),
             focused_app: Some("T3 Code (Nightly)".into()),
             computer_use_allowed: true,
-            recording_active: false,
             meetings_enabled: false,
             continuous_mode: true,
             assistant_busy: busy,
             recent_assistant_reply: recent,
-            awaiting_answer: false,
+            ..Default::default()
         };
 
         // 1. Mid-action stop interrupts Codex/Computer Use without ending listening.
         for stop_phrase in [
             "stop",
+            "stop, stop.",
+            "stop stop stop",
             "stop doing that",
             "oh stop",
             "cancel that",
+            "wait, cancel that",
             "hold on",
             "wait",
+            "wait wait",
+            "wait a second",
+            "oh, wait a second",
             "never mind",
             "para com isso",
+            "para, para",
             "cancela",
         ] {
             assert_eq!(
@@ -1337,5 +1341,127 @@ mod tests {
             background: false,
         });
         assert_eq!(rules::decide(&msg_req), None);
+
+        // 4. Local key presses, tab-then-send, phonetic app match, screen context payload, and extractor gating.
+        assert_eq!(
+            rules::decide(&req("Press tab")),
+            Some(Action::Plan {
+                local_task: vec![LocalStep::Hotkey {
+                    key: "tab".into(),
+                    modifiers: vec![],
+                    label: "Press Tab".into(),
+                }],
+                cloud_task: None,
+            })
+        );
+        assert_eq!(
+            rules::decide(&req("Press tab and then send it")),
+            Some(Action::Plan {
+                local_task: vec![
+                    LocalStep::Hotkey {
+                        key: "tab".into(),
+                        modifiers: vec![],
+                        label: "Press Tab".into(),
+                    },
+                    LocalStep::Hotkey {
+                        key: "return".into(),
+                        modifiers: vec![],
+                        label: "Press Return".into(),
+                    },
+                ],
+                cloud_task: None,
+            })
+        );
+        assert_eq!(
+            rules::decide(&req("Press command enter")),
+            Some(Action::Plan {
+                local_task: vec![LocalStep::Hotkey {
+                    key: "return".into(),
+                    modifiers: vec!["cmd".into()],
+                    label: "Press cmd+Return".into(),
+                }],
+                cloud_task: None,
+            })
+        );
+        assert_eq!(
+            rules::decide(&req("Click Save")),
+            Some(Action::ClickControl { target: "save".into() })
+        );
+        assert_eq!(rules::decide(&req("Press send")), None);
+        assert_eq!(rules::decide(&req("Don't press tab")), None);
+        assert_eq!(rules::decide(&req("Press tab, stop")), None);
+        assert_eq!(rules::decide(&req("Press tab and then send it, stop, stop.")), None);
+        assert_eq!(rules::decide(&req("Press tab and then send it, wait")), None);
+        assert_eq!(rules::decide(&req("Press tab, press return, stop, check first")), None);
+        assert_eq!(rules::decide(&req("Press tab, press return, stop. Check first.")), None);
+        assert_eq!(rules::decide(&req("Press tab, press return. Stop.")), None);
+        assert_eq!(rules::decide(&req("Press tab, press return, but stop.")), None);
+        assert_eq!(rules::decide(&req("Press tab, press return. Actually click Cancel instead.")), None);
+        assert_eq!(rules::decide(&req("Press tab, submit it, stop")), None);
+        assert_eq!(
+            rules::decide(&req("Press Tab. Then send it.")),
+            Some(Action::Plan {
+                local_task: vec![
+                    LocalStep::Hotkey {
+                        key: "tab".into(),
+                        modifiers: vec![],
+                        label: "Press Tab".into(),
+                    },
+                    LocalStep::Hotkey {
+                        key: "return".into(),
+                        modifiers: vec![],
+                        label: "Press Return".into(),
+                    },
+                ],
+                cloud_task: None,
+            })
+        );
+        assert_eq!(
+            rules::decide(&req("Press Tab. And press Return.")),
+            Some(Action::Plan {
+                local_task: vec![
+                    LocalStep::Hotkey {
+                        key: "tab".into(),
+                        modifiers: vec![],
+                        label: "Press Tab".into(),
+                    },
+                    LocalStep::Hotkey {
+                        key: "return".into(),
+                        modifiers: vec![],
+                        label: "Press Return".into(),
+                    },
+                ],
+                cloud_task: None,
+            })
+        );
+        assert_eq!(rules::decide(&req("Open TextEdit, create a new document, wait")), None);
+
+        let mut purple_req = req("Go to purple OS");
+        purple_req.apps.push(AppInfo {
+            id: "com.purpose.os".into(),
+            name: "Purpose OS (Nightly)".into(),
+            running: true,
+            background: false,
+        });
+        assert_eq!(
+            rules::decide(&purple_req),
+            Some(Action::OpenApp {
+                app_id: "com.purpose.os".into(),
+                app_name: "Purpose OS (Nightly)".into(),
+            })
+        );
+
+        let mut screen_req = req("Send the recommended prompt");
+        screen_req.window_title = Some("Resume Focus Steps".into());
+        screen_req.screen_text = Some("Let's start ENG-4810 with Neon delegates".into());
+        let selected = systemone::select_candidate_apps(&screen_req, 12);
+        let payload = systemone::build_payload(&screen_req, &selected);
+        let state = payload.get("state").and_then(Value::as_str).unwrap_or("");
+        assert!(state.contains("Focused window: Resume Focus Steps"));
+        assert!(state.contains("Visible screen text: Let's start ENG-4810 with Neon delegates"));
+
+        assert!(!compose::might_dictate(&req("See the screen.")));
+        assert!(!compose::might_dictate(&req("Uh are you done?")));
+        assert!(compose::might_dictate(&req("Tell Ana in Slack I am on my way")));
     }
 }

@@ -824,6 +824,26 @@ import Testing
         #expect(stalledNew?["verification_warning"]?.stringValue?.contains("No new window") == true)
         #expect(stalledNew?["_image"]?["type"] == "image")
 
+        // Autonomous mode: remembered window_id works in a fresh turn without re-listing, focused screenshot needs no window_id,
+        // and computer_read on Electron windows attaches the live frame.
+        let electronWin = ComputerWindow(id: 402, pid: 72, bundleID: "com.apple.TextEdit", app: "TextEdit", title: "Untitled 2", isElectron: true)
+        let passwordsWin = ComputerWindow(id: 33, pid: 105, bundleID: "com.apple.Passwords", app: "Passwords", title: "Vault")
+        currentWindows = [electronWin, passwordsWin]
+        host.beginTurn(focused: Task { electronWin })
+        let directShot = try await server.result(for: "tools/call", params: ["name": "computer_screenshot", "arguments": [:]])
+        #expect(directShot["content"]?.arrayValue?.first?["type"] == "image")
+        host.beginTurn()
+        let rememberedRead = try await server.call("computer_read", arguments: ["window_id": 402])
+        #expect(rememberedRead?["snapshot"]?.stringValue != nil)
+        #expect(rememberedRead?["_image"]?["type"] == "image")
+        let readContent = server.content(for: "computer_read", output: rememberedRead ?? .null)
+        #expect(readContent.arrayValue?.count == 2)
+        #expect(readContent.arrayValue?[1]["type"] == "image")
+        // Protected apps remain strictly blocked even with a direct window_id in autonomous mode.
+        await #expect(throws: ToolError.self) {
+            try await server.call("computer_read", arguments: ["window_id": 33])
+        }
+
         // Open File dialog: untargeted typing never falls back to AXSearchField, and "new document" prefers AXButton over AXImage.
         let openPanel = ComputerWindow(id: 403, pid: 72, bundleID: "com.apple.TextEdit", app: "TextEdit", title: "Open")
         let openSnap = try WindowSnapshot(

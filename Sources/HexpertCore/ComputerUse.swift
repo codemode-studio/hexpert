@@ -7,7 +7,7 @@ package struct ComputerWindow: Equatable, Sendable {
     package let bundleID: String
     package let app: String
     package let title: String
-    let isElectron: Bool
+    package let isElectron: Bool
 
     package init(id: UInt32, pid: Int32, bundleID: String, app: String, title: String, isElectron: Bool = false) {
         self.id = id
@@ -224,15 +224,29 @@ package struct ComputerWindow: Equatable, Sendable {
     }
 
     private func target(_ id: JSONValue?, turn: UUID, screenshot: Bool) async throws -> ComputerWindow {
-        if id == nil, !screenshot, let window = await focused?.value {
-            try await validate(window, turn: turn)
+        if id == nil, let window = await focused?.value {
+            try await validate(window, turn: turn, screenshot: screenshot)
             return window
         }
-        guard case .number(let number) = id, let id = UInt32(exactly: number),
-            let original = listed.first(where: { $0.id == id })
-        else { throw ToolError("Choose an open window from computer_windows.") }
-        try await validate(original, turn: turn, screenshot: screenshot)
-        return original
+        guard case .number(let number) = id, let id = UInt32(exactly: number) else {
+            throw ToolError("Choose an open window from computer_windows.")
+        }
+        if let original = listed.first(where: { $0.id == id }) {
+            try await validate(original, turn: turn, screenshot: screenshot)
+            return original
+        }
+        if let window = await focused?.value, window.id == id {
+            try await validate(window, turn: turn, screenshot: screenshot)
+            return window
+        }
+        if isAutonomous {
+            let allowed = try await allowedWindows(turn: turn, screenshot: screenshot).windows
+            if let matched = allowed.first(where: { $0.id == id }) {
+                listed = allowed
+                return matched
+            }
+        }
+        throw ToolError("Choose an open window from computer_windows.")
     }
 
     private func matchWindow(for appName: String, in windows: [ComputerWindow]) async -> ComputerWindow? {
@@ -393,13 +407,20 @@ package struct ComputerWindow: Equatable, Sendable {
             let query = arguments["query"]?.stringValue
             let since = arguments["since"]?.stringValue
             guard (query?.count ?? 0) <= 256 else { throw ToolError("Use a shorter search query.") }
+            _ = onTrackWindow(window)
             try await startReader(window, turn: turn)
             let state = try await read(window, query: query, since: since, previous: previous)
             try await validate(window, turn: turn)
             snapshot = state
             keepReader = true
-            let result = state.result
+            var result = state.result
             outputBytes += result["tree"]?.stringValue?.utf8.count ?? 0
+            if isAutonomous, since == nil, window.isElectron || state.diffTree.count < 240,
+                case .object(var dict) = result, let img = await visualAttachment(for: window)
+            {
+                dict["_image"] = img
+                result = .object(dict)
+            }
             return result
         case .highlight:
             guard let highlight, let snapshot, arguments["snapshot"]?.stringValue == snapshot.id else { throw WindowSnapshot.stale }

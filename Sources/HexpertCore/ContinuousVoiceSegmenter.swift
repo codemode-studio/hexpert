@@ -222,3 +222,97 @@ public struct ContinuousVoiceSegmenter: Sendable {
         consecutiveResume = 0
     }
 }
+
+/// Holds an unfinished continuous-voice phrase when the speaker resumes talking mid-thought,
+/// merging adjacent clauses by speech-segment pause without ever silently dropping a clause.
+public struct ContinuousUtteranceMerger: Sendable {
+    private var buffered: (text: String, endedAt: ContinuousClock.Instant)?
+    private let maxGap: Duration
+    private let maxCharacters: Int
+
+    public init(maxGap: Duration = .seconds(3.5), maxCharacters: Int = 600) {
+        self.maxGap = maxGap
+        self.maxCharacters = maxCharacters
+    }
+
+    public var hasBuffered: Bool { buffered != nil }
+
+    public mutating func clear() {
+        buffered = nil
+    }
+
+    /// Holds `text` (whose speech ended at `endedAt`), merging with an earlier held clause if `startedAt - existing.endedAt <= maxGap`.
+    /// Returns any displaced earlier clause that could not merge so the caller never drops speech.
+    @discardableResult
+    public mutating func hold(
+        _ text: String, startedAt: ContinuousClock.Instant? = nil, endedAt: ContinuousClock.Instant = .now
+    ) -> String? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let resume = startedAt ?? endedAt
+        if let existing = buffered {
+            if resume - existing.endedAt <= maxGap, existing.text.count + trimmed.count + 1 <= maxCharacters {
+                buffered = ("\(existing.text) \(trimmed)", max(existing.endedAt, endedAt))
+                return nil
+            }
+            buffered = (trimmed, endedAt)
+            return existing.text
+        }
+        buffered = (trimmed, endedAt)
+        return nil
+    }
+
+    /// Combines a newly completed clause with any held clause if the inter-speech pause (`startedAt - existing.endedAt`) is within `maxGap`.
+    /// Urgent stop phrases drop buffered speech; otherwise if gap or length prevents merging, both clauses are returned in order.
+    public mutating func take(next: String, startedAt: ContinuousClock.Instant = .now) -> [String] {
+        let trimmed = next.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let existing = buffered else { return trimmed.isEmpty ? [] : [trimmed] }
+        buffered = nil
+        guard !trimmed.isEmpty else { return [existing.text] }
+        if Self.isUrgentStop(trimmed) { return [trimmed] }
+        if startedAt - existing.endedAt <= maxGap, existing.text.count + trimmed.count + 1 <= maxCharacters {
+            return ["\(existing.text) \(trimmed)"]
+        }
+        return [existing.text, trimmed]
+    }
+
+    /// Flushes a held phrase once the user stops speaking without emitting a follow-up clause.
+    public mutating func flushIfSettled(speaking: Bool, pendingTranscriptions: Int) -> String? {
+        guard !speaking, pendingTranscriptions == 0, let existing = buffered else { return nil }
+        buffered = nil
+        return existing.text
+    }
+
+    /// Matches the same stop/cancel phrases recognized by Rust `rules::is_stop_action_command` so interruptions never merge into earlier speech.
+    public static func isUrgentStop(_ text: String) -> Bool {
+        var words = text.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
+            .components(separatedBy: CharacterSet.alphanumerics.inverted)
+            .filter { !$0.isEmpty }
+        guard !words.isEmpty else { return false }
+        let exact: Set<String> = [
+            "stop", "stop it", "stop that", "stop doing that", "stop doing this", "stop now", "stop please", "please stop",
+            "cancel", "cancel that", "cancel it", "abort", "never mind", "nevermind", "forget it", "forget that",
+            "leave it", "leave it alone", "hold on", "wait", "wait a second", "wait a sec", "hang on",
+            "don t do that", "dont do that", "do not do that",
+            "para", "para com isso", "pode parar", "cancela", "cancela isso", "espera", "espera ai", "deixa pra la",
+        ]
+        func matchesExact(_ tokens: [String]) -> Bool {
+            let phrase = tokens.joined(separator: " ")
+            if exact.contains(phrase) { return true }
+            var collapsed: [String] = []
+            for word in tokens where collapsed.last != word { collapsed.append(word) }
+            return collapsed.count < tokens.count && exact.contains(collapsed.joined(separator: " "))
+        }
+        let singleFillers: Set<String> = ["oh", "uh", "um", "hey", "hexpert", "actually", "wait", "no", "oi", "ei"]
+        while true {
+            if matchesExact(words) { return true }
+            if words.count > 2, words[0] == "hey", words[1] == "hexpert" {
+                words.removeFirst(2)
+            } else if words.count > 1, singleFillers.contains(words[0]) {
+                words.removeFirst()
+            } else {
+                return false
+            }
+        }
+    }
+}

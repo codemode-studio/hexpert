@@ -25,6 +25,8 @@ pub struct DecideRequest {
     pub mac_integrations: Vec<String>,
     pub apps: Vec<AppInfo>,
     pub focused_app: Option<String>,
+    pub window_title: Option<String>,
+    pub screen_text: Option<String>,
     pub computer_use_allowed: bool,
     pub batch_apps: Vec<(String, String)>,
     pub recording_active: bool,
@@ -52,6 +54,18 @@ impl DecideRequest {
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty())
             .map(str::to_string);
+        let window_title = v
+            .get("windowTitle")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.chars().take(160).collect());
+        let screen_text = v
+            .get("screenText")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.chars().take(600).collect());
         let computer_use_allowed = v
             .get("computerUseAllowed")
             .and_then(Value::as_bool)
@@ -83,6 +97,8 @@ impl DecideRequest {
                 .iter().filter_map(Value::as_str).map(str::to_string).collect(),
             apps,
             focused_app,
+            window_title,
+            screen_text,
             computer_use_allowed,
             batch_apps: v.get("batchApps").and_then(Value::as_array).unwrap_or_default().iter()
                 .filter_map(|a| Some((a.get("id")?.as_str()?.into(), a.get("role")?.as_str()?.into()))).collect(),

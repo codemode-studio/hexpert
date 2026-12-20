@@ -97,13 +97,21 @@ fn decide_command(req: &DecideRequest, raw: &str, norm: &str) -> Option<Action> 
         return None;
     }
 
-    // Explicit literal type / send-message desktop commands (handled locally in <1s without a cloud round-trip).
+    // Explicit literal type / send-message / key desktop commands (handled locally in <1s without a cloud round-trip).
     if req.computer_use_allowed {
         if let Some(action) = extract_type_in_app(raw, norm, &req.apps) {
             return Some(action);
         }
-        if let Some(plan) = extract_plan(raw, norm, &req.apps) {
-            return Some(plan);
+        match extract_plan(raw, norm, &req.apps) {
+            PlanMatch::Plan(plan) => return Some(plan),
+            PlanMatch::Rejected => return None,
+            PlanMatch::None => {}
+        }
+        if let Some(step) = extract_key_press_step(strip_leading_polite(norm)) {
+            return Some(Action::Plan {
+                local_task: vec![step],
+                cloud_task: None,
+            });
         }
     }
 
@@ -227,6 +235,14 @@ pub(crate) fn not_a_command(norm: &str) -> bool {
         || is_explicit_cancel_or_prohibition(norm)
         || is_informational_question(strip_leading_polite(norm))
         || is_general_negation(norm)
+}
+
+/// Pre-filter for message extraction: blocks prohibitions and questions without rejecting
+/// negations that may appear inside the dictated message body ("draft to Ana: I don't need a ride").
+pub(crate) fn blocks_compose_prefilter(norm: &str) -> bool {
+    norm.is_empty()
+        || is_explicit_cancel_or_prohibition(norm)
+        || is_informational_question(strip_leading_polite(norm))
 }
 
 pub(crate) fn is_compound_or_compose_request(norm: &str) -> bool {
@@ -447,7 +463,6 @@ fn match_recording(norm: &str, recording_active: bool) -> Option<Action> {
 }
 
 fn is_stop_action_command(norm: &str) -> bool {
-    let s = strip_leading_filler(norm);
     const EXACT: &[&str] = &[
         "stop",
         "stop it",
@@ -456,6 +471,7 @@ fn is_stop_action_command(norm: &str) -> bool {
         "stop doing this",
         "stop now",
         "stop please",
+        "please stop",
         "cancel",
         "cancel that",
         "cancel it",
@@ -483,14 +499,29 @@ fn is_stop_action_command(norm: &str) -> bool {
         "espera ai",
         "deixa pra la",
     ];
-    EXACT.contains(&s)
-}
-
-fn strip_leading_filler(mut s: &str) -> &str {
+    fn matches_exact(s: &str) -> bool {
+        if EXACT.contains(&s) {
+            return true;
+        }
+        // Handle urgent repeated stop words ("stop, stop", "wait wait", "para para").
+        let mut collapsed = Vec::new();
+        let mut count = 0usize;
+        for word in s.split_whitespace() {
+            count += 1;
+            if collapsed.last().copied() != Some(word) {
+                collapsed.push(word);
+            }
+        }
+        collapsed.len() < count && EXACT.contains(&collapsed.join(" ").as_str())
+    }
     const FILLERS: &[&str] = &[
         "oh ", "uh ", "um ", "hey ", "hey hexpert ", "hexpert ", "actually ", "wait ", "no ", "oi ", "ei ",
     ];
+    let mut s = norm;
     loop {
+        if matches_exact(s) {
+            return true;
+        }
         let mut changed = false;
         for f in FILLERS {
             if let Some(rest) = s.strip_prefix(f) {
@@ -498,14 +529,14 @@ fn strip_leading_filler(mut s: &str) -> &str {
                 if !trimmed.is_empty() {
                     s = trimmed;
                     changed = true;
+                    break;
                 }
             }
         }
         if !changed {
-            break;
+            return false;
         }
     }
-    s
 }
 
 /// Whether the request explicitly drops the running task ("wait, never mind, open Safari") rather than adding one.
@@ -628,42 +659,106 @@ pub(crate) fn strip_leading_polite(mut s: &str) -> &str {
 /// Extracts explicit literal type/write/send-message desktop commands so they run locally in <1s
 /// without waking a cloud reasoning model. Leaves open-ended compose tasks ("asking for...",
 /// "explaining why...") for the cloud assistant.
-fn extract_plan(raw: &str, norm: &str, apps: &[AppInfo]) -> Option<Action> {
+enum PlanMatch {
+    Plan(Action),
+    Rejected,
+    None,
+}
+
+fn extract_plan(raw: &str, norm: &str, apps: &[AppInfo]) -> PlanMatch {
     // Keep native Mail/Messages/Contacts drafting & sending routed to Mac Integrations (`ActionsMCP`).
     if is_native_integration_request(norm) {
-        return None;
+        return PlanMatch::None;
     }
 
     let clauses = split_plan_clauses(raw);
     if clauses.len() < 2 {
-        return None;
+        return PlanMatch::None;
     }
 
     let mut local_task: Vec<LocalStep> = Vec::new();
     let mut consumed = 0usize;
+    let mut submits_key = false;
 
     for (idx, clause_raw) in clauses.iter().enumerate() {
-        let clause_norm = normalize(clause_raw);
+        let mut clause_norm = normalize(clause_raw);
+        if idx > 0 {
+            for seq in ["and then ", "then ", "and ", "e depois ", "depois ", "e "] {
+                if let Some(rest) = clause_norm.strip_prefix(seq) {
+                    clause_norm = rest.trim_start().to_string();
+                    break;
+                }
+            }
+        }
         if clause_norm.is_empty() {
             consumed = idx + 1;
             continue;
         }
+        if submits_key {
+            // Never consume or execute any further clause (e.g. a correction) after a submitting Return step.
+            return PlanMatch::Rejected;
+        }
         if let Some(steps) = parse_plan_clause(clause_raw, &clause_norm, apps, idx == clauses.len() - 1) {
             let ended_with_type = matches!(steps.last(), Some(LocalStep::TypeText { .. }));
+            if steps.iter().any(|s| matches!(s, LocalStep::Hotkey { key, .. } if key == "return")) {
+                submits_key = true;
+            }
             local_task.extend(steps);
             consumed = idx + 1;
             if ended_with_type {
                 break;
             }
+        } else if matches!(
+            local_task.last(),
+            Some(LocalStep::Hotkey { key, modifiers, .. }) if key == "tab" && modifiers.is_empty()
+        ) && matches!(
+            strip_leading_polite(&clause_norm),
+            "send" | "send it" | "submit" | "submit it" | "confirm" | "envia" | "manda"
+        ) {
+            local_task.push(LocalStep::Hotkey {
+                key: "return".into(),
+                modifiers: vec![],
+                label: "Press Return".into(),
+            });
+            submits_key = true;
+            consumed = idx + 1;
         } else {
             break;
         }
     }
 
+    let has_trailing_cancel = consumed < clauses.len() && {
+        let remainder = clauses[consumed..].join(", ");
+        let rem_norm = normalize(&remainder);
+        let cancel_segment = |segment: &str| {
+            let mut s_norm = normalize(segment);
+            for conj in ["but ", "and ", "actually ", "mas ", "pero ", "no "] {
+                if let Some(rest) = s_norm.strip_prefix(conj) {
+                    s_norm = rest.trim_start().to_string();
+                }
+            }
+            !s_norm.is_empty()
+                && (is_stop_action_command(&s_norm)
+                    || is_explicit_cancel_or_prohibition(&s_norm)
+                    || is_general_negation(&s_norm))
+        };
+        cancel_segment(&rem_norm)
+            || clauses[consumed..].iter().any(|clause| {
+                cancel_segment(clause)
+                    || clause
+                        .split(['.', '!', '?', ';'])
+                        .any(cancel_segment)
+            })
+    };
+
+    if !local_task.is_empty() && has_trailing_cancel {
+        return PlanMatch::Rejected;
+    }
+
     // Require at least 2 local steps so single-app cloud delegations (e.g. "Open Slack and send Ana a message")
     // stay on the existing delegate + speculative pre-launch path.
     if local_task.len() < 2 {
-        return None;
+        return PlanMatch::None;
     }
 
     let cloud_task = if consumed < clauses.len() {
@@ -673,7 +768,12 @@ fn extract_plan(raw: &str, norm: &str, apps: &[AppInfo]) -> Option<Action> {
         None
     };
 
-    Some(Action::Plan {
+    if cloud_task.is_some() && submits_key {
+        // Never execute a local send plan when any trailing clause qualifies or modifies it.
+        return PlanMatch::Rejected;
+    }
+
+    PlanMatch::Plan(Action::Plan {
         local_task,
         cloud_task,
     })
@@ -711,6 +811,10 @@ fn split_plan_clauses(raw: &str) -> Vec<String> {
         ", and ",
         " and then ",
         " then ",
+        ". ",
+        "! ",
+        "? ",
+        "; ",
         ", ",
         " and ",
         ", e depois ",
@@ -805,8 +909,8 @@ fn parse_plan_clause(
         ]);
     }
 
-    // 3. Standard cross-app shortcut intents ("create a new document/note/file/window", "new tab", etc.).
-    if let Some(step) = extract_hotkey_step(s) {
+    // 3. Standard cross-app shortcut intents ("create a new document/note/file/window", "new tab", "press tab", etc.).
+    if let Some(step) = extract_hotkey_step(s).or_else(|| extract_key_press_step(s)) {
         return Some(vec![step]);
     }
 
@@ -907,6 +1011,60 @@ fn extract_hotkey_step(s: &str) -> Option<LocalStep> {
     }
 
     None
+}
+
+fn extract_key_press_step(s: &str) -> Option<LocalStep> {
+    const PREFIXES: &[&str] = &[
+        "press ", "hit ", "tap ", "aperta ", "apertar ", "pressiona ", "pressionar ",
+    ];
+    let rest = PREFIXES.iter().find_map(|p| s.strip_prefix(p))?.trim();
+    let rest = rest.strip_prefix("the ").or_else(|| rest.strip_prefix("a ")).unwrap_or(rest);
+    let rest = rest.strip_suffix(" key").unwrap_or(rest).trim();
+    let mut modifiers: Vec<String> = Vec::new();
+    let mut parts = rest.split_whitespace().peekable();
+    while let Some(&word) = parts.peek() {
+        let modifier = match word {
+            "cmd" | "command" => Some("cmd"),
+            "shift" => Some("shift"),
+            "option" | "alt" => Some("option"),
+            "ctrl" | "control" => Some("ctrl"),
+            _ => None,
+        };
+        if let Some(m) = modifier {
+            if !modifiers.iter().any(|existing| existing == m) {
+                modifiers.push(m.into());
+            }
+            parts.next();
+        } else {
+            break;
+        }
+    }
+    let key_word = parts.next()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    let (key, display) = match key_word {
+        "tab" => ("tab", "Tab"),
+        "enter" | "return" => ("return", "Return"),
+        "escape" | "esc" => ("escape", "Escape"),
+        "space" | "spacebar" => ("space", "Space"),
+        "delete" | "backspace" => ("delete", "Delete"),
+        "up" => ("up", "Up"),
+        "down" => ("down", "Down"),
+        "left" => ("left", "Left"),
+        "right" => ("right", "Right"),
+        _ => return None,
+    };
+    let label = if modifiers.is_empty() {
+        format!("Press {display}")
+    } else {
+        format!("Press {}+{display}", modifiers.join("+"))
+    };
+    Some(LocalStep::Hotkey {
+        key: key.into(),
+        modifiers,
+        label,
+    })
 }
 
 fn extract_new_thread_steps(s: &str) -> Option<Vec<LocalStep>> {
@@ -2230,7 +2388,13 @@ fn phonetic_app_match(query_compact: &str, target_compact: &str) -> bool {
         return false;
     }
     let q_cons = consonant_skeleton(query_compact);
-    q_cons.len() >= 4 && q_cons == consonant_skeleton(target_compact)
+    if q_cons.len() >= 4 && q_cons == consonant_skeleton(target_compact) {
+        return true;
+    }
+    // Handles close ASR drift on longer app names sharing a 4+ char prefix (e.g. "purple os" -> "Purpose OS").
+    query_compact.len() >= 7
+        && target_compact.len() >= 7
+        && query_compact.chars().take(4).eq(target_compact.chars().take(4))
 }
 
 fn consonant_skeleton(s: &str) -> String {

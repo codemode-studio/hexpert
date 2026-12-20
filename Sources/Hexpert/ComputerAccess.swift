@@ -449,7 +449,7 @@ extension ComputerAccess {
         return count as? Int == 0
     }
 
-    @concurrent static func focusBlock(_ pid: Int32) async -> DesktopBlock? {
+    nonisolated static func focusBlockSync(_ pid: Int32) -> DesktopBlock? {
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.12)
         var value: CFTypeRef?
@@ -464,6 +464,10 @@ extension ComputerAccess {
             if result == .cannotComplete { return .changed }
         }
         return nil
+    }
+
+    @concurrent static func focusBlock(_ pid: Int32) async -> DesktopBlock? {
+        focusBlockSync(pid)
     }
 }
 

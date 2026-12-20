@@ -290,6 +290,8 @@ public actor DecisionEngine {
         text: String,
         apps: [DecisionApp],
         focusedApp: String? = nil,
+        windowTitle: String? = nil,
+        screenText: String? = nil,
         computerUseAllowed: Bool = false,
         allowLocalBatch: Bool = false,
         recordingActive: Bool,
@@ -302,7 +304,7 @@ public actor DecisionEngine {
         timeout: Duration = .seconds(3)
     ) async -> DecisionResult {
         guard !stopped else { return .delegateFallback }
-        let params: JSONValue = [
+        var paramsDict: [String: JSONValue] = [
             "text": .string(text),
             "apps": .array(apps.map(\.json)),
             "focusedApp": focusedApp.map(JSONValue.string) ?? .null,
@@ -316,6 +318,13 @@ public actor DecisionEngine {
             "awaitingAnswer": .bool(awaitingAnswer),
             "macIntegrations": .array(MacIntegration.allCases.filter { macIntegrations[$0] == true }.map { .string($0.rawValue) }),
         ]
+        if let windowTitle, !windowTitle.isEmpty {
+            paramsDict["windowTitle"] = .string(String(windowTitle.prefix(160)))
+        }
+        if let screenText, !screenText.isEmpty {
+            paramsDict["screenText"] = .string(String(screenText.prefix(600)))
+        }
+        let params: JSONValue = .object(paramsDict)
         do {
             return DecisionResult.parse(try await request("decide", params, timeout: timeout), request: params)
         } catch {

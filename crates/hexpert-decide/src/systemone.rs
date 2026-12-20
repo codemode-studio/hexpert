@@ -154,11 +154,14 @@ impl SystemOneEngine {
         accepted.then_some(score)
     }
 
-    /// Routes with d1 (when `route`) while the extractor, if installed, reads a message to send or draft.
+    /// Routes with d1 (when `route`) while the extractor, if installed and relevant, reads a message to send or draft.
     pub fn route_and_compose(&mut self, req: &DecideRequest, route: bool) -> (Option<Action>, Option<(Action, f64)>) {
         self.is_ready();
-        self.extractor();
-        let (server, extractor) = (self.server.as_ref(), self.extractor.as_ref());
+        let run_extractor = crate::compose::might_dictate(req);
+        if run_extractor {
+            self.extractor();
+        }
+        let (server, extractor) = (self.server.as_ref(), run_extractor.then(|| self.extractor.as_ref()).flatten());
         std::thread::scope(|scope| {
             let composed = extractor.map(|e| scope.spawn(move || crate::compose::extract(e, req)));
             let routed = server.filter(|_| route).and_then(|s| route_with(s, req));
@@ -308,10 +311,21 @@ pub fn build_payload(req: &DecideRequest, selected: &[usize]) -> Value {
         Some(name) => format!("\nFocused app: {name}"),
         None => String::new(),
     };
+    let window_line = match &req.window_title {
+        Some(title) => format!("\nFocused window: {title}"),
+        None => String::new(),
+    };
+    let screen_line = match &req.screen_text {
+        Some(text) => {
+            let snippet: String = text.chars().take(400).collect();
+            format!("\nVisible screen text: {snippet}")
+        }
+        None => String::new(),
+    };
     let replied = if req.recent_assistant_reply { "\nThe assistant just replied to the speaker." } else { "" };
     let asked = if req.awaiting_answer { "\nThe assistant just asked the speaker a question." } else { "" };
     let state = format!(
-        "Voice transcript: {}{focused_line}\nMeetings enabled: {}\nRecording active: {}{replied}{asked}",
+        "Voice transcript: {}{focused_line}{window_line}{screen_line}\nMeetings enabled: {}\nRecording active: {}{replied}{asked}",
         req.text,
         if req.meetings_enabled { "yes" } else { "no" },
         if req.recording_active { "yes" } else { "no" }

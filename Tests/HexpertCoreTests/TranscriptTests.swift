@@ -235,6 +235,44 @@ struct PermissionPolicyTests {
         #expect(try JSONValue.decode(withdrawal)["result"]?["outcome"]?["outcome"] == "cancelled")
     }
 
+    @Test func `agent session attaches ACP image blocks only when the provider advertises image prompt support`() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "acp-img-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        func run(supportsImage: Bool) async throws -> JSONValue {
+            let cap = supportsImage ? #"{"agentCapabilities":{"promptCapabilities":{"image":true}}}"# : "{}"
+            let provider = """
+                read -r init
+                echo '{"id":1,"result":\(cap)}'
+                read -r new
+                echo '{"id":2,"result":{"sessionId":"s"}}'
+                read -r prompt
+                printf '%s\\n' "$prompt" > "$0"
+                echo '{"id":3,"result":{"stopReason":"end_turn"}}'
+                """
+            let captured = folder.appending(path: "prompt-\(supportsImage).json")
+            let spec = AgentSpec(id: "img", name: "Img", command: "/bin/sh", args: ["-c", provider, captured.path], enabled: true)
+            let session = try AgentSession(spec: spec, environment: [:], logURL: folder.appending(path: "log-\(supportsImage)"))
+            _ = try await session.start(cwd: folder, mcpServers: [])
+            #expect(await session.supportsImage == supportsImage)
+            let img = AgentSession.PromptImage(data: Data([0xFF, 0xD8, 0xFF, 0xD9]))
+            for try await _ in try await session.prompt("See the screen", image: img) {}
+            await session.stop()
+            return try JSONValue.decode(Data(contentsOf: captured))
+        }
+        let withImage = try await run(supportsImage: true)
+        let blocks = try #require(withImage["params"]?["prompt"]?.arrayValue)
+        #expect(blocks.count == 2)
+        #expect(blocks[0]["type"] == "text")
+        #expect(blocks[1]["type"] == "image")
+        #expect(blocks[1]["mimeType"] == "image/jpeg")
+        #expect(blocks[1]["data"] == .string(Data([0xFF, 0xD8, 0xFF, 0xD9]).base64EncodedString()))
+
+        let withoutImage = try await run(supportsImage: false)
+        let textOnly = try #require(withoutImage["params"]?["prompt"]?.arrayValue)
+        #expect(textOnly.count == 1)
+        #expect(textOnly[0]["type"] == "text")
+    }
+
     @Test func `overlapping Claude and Codex tool calls show safe activity and only enabled tools get permission`() async throws {
         let folder = FileManager.default.temporaryDirectory.appending(path: "acp-\(UUID())")
         defer { try? FileManager.default.removeItem(at: folder) }

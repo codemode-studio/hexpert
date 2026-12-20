@@ -107,8 +107,9 @@ public struct ComputerMCP: MCPStdioServer {
             case .highlight:
                 description = "Briefly outline a visible control from the latest read. Does not click or take focus."
             case .screenshot:
-                description = "Capture a JPEG image of this window (with pixel dimensions) when its accessibility tree isn't enough."
+                description = "Capture a JPEG image of the focused allowed window (or a listed window_id) whenever the accessibility tree isn't enough—such as ghost-text placeholders, canvas apps, or visually present controls."
                 fields = ["window_id": window]
+                requiredOverride = []
             case .click:
                 description = "Click a named control from the latest computer_read."
             case .clickPoint:
