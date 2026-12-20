@@ -37,7 +37,7 @@ enum InputRefusal: LocalizedError {
     }
 }
 
-@MainActor protocol WindowDriver {
+@MainActor protocol WindowDriver: Sendable {
     var isRunning: Bool { get }
     func start(window: ComputerWindow, inputs: [String], showCursor: Bool) async throws
     func call(_ tool: String, arguments: [String: JSONValue]) async throws -> JSONValue

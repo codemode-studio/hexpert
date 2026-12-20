@@ -228,8 +228,8 @@ package enum LocalTaskOutcome: Sendable, Equatable {
         focusedWindows: (@MainActor (ComputerWindow) async throws -> [ComputerWindow])? = nil,
         openApp: (String) async throws -> ComputerWindow?,
         pick: (String, [DecisionControl]) async -> ControlPickResult,
-        windows: (String) async throws -> [ComputerWindow],
-        approve: (ApprovalRequest) async -> Bool,
+        windows: @MainActor (String) async throws -> [ComputerWindow],
+        approve: @MainActor (ApprovalRequest) async -> Bool,
         dismissDialogs: (Int32) -> Bool = { _ in false },
         prepareInput: InputDelivery.Prepare = InputDelivery.windowScoped
     ) async throws -> LocalTaskOutcome {
@@ -250,8 +250,8 @@ package enum LocalTaskOutcome: Sendable, Equatable {
         focusedWindows: (@MainActor (ComputerWindow) async throws -> [ComputerWindow])? = nil,
         openApp: (String) async throws -> ComputerWindow?,
         pick: (String, [DecisionControl]) async -> ControlPickResult,
-        windows: (String) async throws -> [ComputerWindow],
-        approve: (ApprovalRequest) async -> Bool,
+        windows: @MainActor (String) async throws -> [ComputerWindow],
+        approve: @MainActor (ApprovalRequest) async -> Bool,
         dismissDialogs: (Int32) -> Bool = { _ in false },
         prepareInput: InputDelivery.Prepare = InputDelivery.windowScoped
     ) async throws -> LocalTaskOutcome {
@@ -268,7 +268,7 @@ package enum LocalTaskOutcome: Sendable, Equatable {
             driver.stop()
         }
 
-        @MainActor func candidates(_ window: ComputerWindow) async throws -> [ComputerWindow] {
+        func candidates(_ window: ComputerWindow) async throws -> [ComputerWindow] {
             guard settings.allows(window.bundleID) else { return [] }
             if let focusedWindows { return try await focusedWindows(window) }
             return try await windows(window.bundleID)
@@ -294,7 +294,7 @@ package enum LocalTaskOutcome: Sendable, Equatable {
             try await driver.start(window: window, inputs: tools, showCursor: !tools.isEmpty && showCursor)
         }
 
-        @MainActor func perform(
+        func perform(
             _ action: WindowSnapshot.Action, in window: ComputerWindow, approval: ApprovalRequest,
             submit: Bool = false, beforeInput: () async -> Void = {}
         ) async throws -> (before: WindowSnapshot, result: JSONValue)? {
