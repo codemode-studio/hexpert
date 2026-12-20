@@ -22,15 +22,28 @@ struct ComputerUsePage: View {
     private var effortOption: SessionOption? { assistantOptions.first { $0.category == "thought_level" } }
     private var speedOption: SessionOption? { assistantOptions.first { $0.category == "speed" } }
 
+    private var selectedModel: String? {
+        guard let agent = coordinator.assistantAgent, let modelOption, let model = settings.model else { return nil }
+        return agent.selectableModelChoices(in: modelOption).contains(where: { $0.value == model }) ? model : nil
+    }
+
+    private var usesCustomModel: Bool { modelOption == nil || selectedModel != nil }
+
     private var effectiveEffort: String? {
-        if let custom = settings.effort { return custom }
+        if usesCustomModel, let custom = settings.effort { return custom }
         guard let agent = coordinator.assistantAgent, let opt = effortOption else { return nil }
         return agent.options[opt.id] ?? opt.currentValue
     }
 
+    private var effectiveFastMode: Bool {
+        if usesCustomModel { return settings.fastMode }
+        guard let agent = coordinator.assistantAgent, let opt = speedOption else { return true }
+        return (agent.options[opt.id] ?? opt.currentValue).lowercased() == "on"
+    }
+
     private var showsSlowSpeedHint: Bool {
         let slowEffort = effectiveEffort.map { !["low", "minimal", "default", "none"].contains($0.lowercased()) } ?? false
-        let fastModeOff = speedOption != nil && !settings.fastMode
+        let fastModeOff = speedOption != nil && !effectiveFastMode
         return settings.enabled && (slowEffort || fastModeOff)
     }
 
@@ -94,8 +107,7 @@ struct ComputerUsePage: View {
                     LabeledContent {
                         HStack(spacing: 6) {
                             if let modelOption {
-                                let selectable = agent.selectableModelChoices(in: modelOption)
-                                let current = settings.model.flatMap { id in selectable.contains(where: { $0.value == id }) ? id : nil }
+                                let current = selectedModel
                                 let choices = agent.visibleModelChoices(in: modelOption, preserving: current)
                                 Picker("Model", selection: Binding(
                                     get: { current },
@@ -110,7 +122,7 @@ struct ComputerUsePage: View {
                                 .fixedSize()
                                 .help("Model for Computer Use")
                             }
-                            if let effortOption {
+                            if usesCustomModel, let effortOption {
                                 Picker("Reasoning Effort", selection: coordinator.binding(\.computerUse.effort)) {
                                     Text("Default").tag(String?.none)
                                     ForEach(effortOption.choices, id: \.value) { choice in
@@ -121,7 +133,7 @@ struct ComputerUsePage: View {
                                 .fixedSize()
                                 .help("Reasoning effort")
                             }
-                            if speedOption != nil {
+                            if usesCustomModel, speedOption != nil {
                                 Picker("Speed", selection: coordinator.binding(\.computerUse.fastMode)) {
                                     Text("Fast").tag(true)
                                     Text("Standard").tag(false)

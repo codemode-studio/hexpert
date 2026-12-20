@@ -1528,18 +1528,22 @@ enum ProbeResult: Equatable {
         let current = await session.optionValues
         var desired: [(String, String)] = []
 
-        if let modelOpt = options.first(where: { $0.category == "model" }) {
+        let modelOpt = options.first(where: { $0.category == "model" })
+        let customModel: String? =
+            if forDesktop, let modelOpt, let custom = config.computerUse.model,
+                spec.selectableModelChoices(in: modelOpt).contains(where: { $0.value == custom }) {
+                custom
+            } else { nil }
+        let applyDesktopOverrides = forDesktop && (modelOpt == nil || customModel != nil)
+
+        if let modelOpt {
             let fallback = spec.defaultModelValue(in: modelOpt)
-            let target =
-                if forDesktop, let custom = config.computerUse.model, modelOpt.choices.contains(where: { $0.value == custom }) {
-                    custom
-                } else { fallback }
-            desired.append((modelOpt.id, target))
+            desired.append((modelOpt.id, customModel ?? fallback))
         }
         if let effortOpt = options.first(where: { $0.category == "thought_level" }) {
             let fallback = spec.options[effortOpt.id] ?? effortOpt.currentValue
             let target =
-                if forDesktop, let custom = config.computerUse.effort, effortOpt.choices.contains(where: { $0.value == custom }) {
+                if applyDesktopOverrides, let custom = config.computerUse.effort, effortOpt.choices.contains(where: { $0.value == custom }) {
                     custom
                 } else { fallback }
             desired.append((effortOpt.id, target))
@@ -1547,9 +1551,9 @@ enum ProbeResult: Equatable {
         if let speedOpt = options.first(where: { $0.category == "speed" }) {
             let fallback = spec.options[speedOpt.id] ?? speedOpt.currentValue
             let target =
-                if forDesktop, config.computerUse.fastMode, speedOpt.choices.contains(where: { $0.value == "on" }) {
+                if applyDesktopOverrides, config.computerUse.fastMode, speedOpt.choices.contains(where: { $0.value == "on" }) {
                     "on"
-                } else if forDesktop, !config.computerUse.fastMode, speedOpt.choices.contains(where: { $0.value == "off" }) {
+                } else if applyDesktopOverrides, !config.computerUse.fastMode, speedOpt.choices.contains(where: { $0.value == "off" }) {
                     "off"
                 } else { fallback }
             desired.append((speedOpt.id, target))
