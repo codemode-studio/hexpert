@@ -16,6 +16,7 @@ import Observation
     private(set) var owner: UUID?
     private var bundleID: String?
     private var permission: CheckedContinuation<Bool, Never>?
+    private var allowed: [UUID: Set<String>] = [:]
     private let stop: (UUID?) -> Void
     private var keys: [Any] = []
     private var mouse: [Any] = []
@@ -53,7 +54,10 @@ import Observation
             watchActivation()
             return .background
         }
-        if requirement == .ask || Self.userIsBusy { try await ask(owner: owner, app: app) }
+        if Self.userIsBusy, allowed[owner]?.contains(bundleID) != true {
+            try await ask(owner: owner, app: app)
+            allowed = [owner: allowed[owner, default: []].union([bundleID])]
+        }
         status = Status(owner: owner, app: app, phase: .controlling)
         let previous = NSWorkspace.shared.frontmostApplication
         let temporary = requirement != .activate && previous?.bundleIdentifier != bundleID

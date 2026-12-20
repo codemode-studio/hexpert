@@ -151,7 +151,7 @@ On a fresh install, setup preselects **Computer Use** and **Autonomous**. Deskto
 - **Supervised** lets you choose apps with **Add Apps…**. The assistant can read accessible text in allowed apps, and the island asks before each click, text entry, key press, drag, scroll or screenshot.
 - **Autonomous (Hands-Free)** lets your local decision model and assistant control non-protected apps without asking before every step. Local workflows that type and submit a message still ask you to review it. Password fields and security apps (Passwords, Keychain, Terminal, System Settings) remain off-limits in both modes.
 
-Keep working in another app while Hexpert reads or operates a background window. If it needs the foreground while you’re active, the island asks **Control Preview?** (with the target app’s name). Choose **Allow** to continue or **Later** to pause. A paused request needs an explicit **Allow** and expires after 50 seconds.
+Keep working in another app while Hexpert reads or operates a background window. If it needs the foreground while you’re active, the island asks **Control Preview?** (with the target app’s name). Choose **Allow** to let it use that app for the rest of the request, or **Later** to pause. A paused request needs an explicit **Allow** and expires after 50 seconds.
 
 During foreground control, the island names the app and a soft red glow marks the display corners. Move the pointer, click, scroll, type, switch apps or choose **Stop** to take over. **Esc twice** stops the request even in the background. The island shows **Stopped** when you take over. If a window disappears briefly, Hexpert checks again before reporting a problem.
 
