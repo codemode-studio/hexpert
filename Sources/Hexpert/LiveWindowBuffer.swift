@@ -23,6 +23,7 @@ import Vision
     private var ocrDeferredTask: Task<Void, Never>?
     private var ocrPending = false
     private var lastOCRAt: ContinuousClock.Instant?
+    private var lastOCRGeneration: UInt64?
     private var latestOCR: (windowID: UInt32, generation: UInt64, epoch: UInt64, text: String)?
     private var captureID = UUID()
     private var continuousStreaming = false
@@ -129,6 +130,9 @@ import Vision
                 }
                 self.receiver = receiver
                 self.stream = stream
+                if self.continuousStreaming, receiver.latestImage() != nil {
+                    self.scheduleOCR(for: window, signal: signal, captureID: id)
+                }
             } catch { return }
         }
     }
@@ -159,9 +163,10 @@ import Vision
                 return
             }
         }
-        guard let frame = receiver?.latestImage() else { return }
+        guard let frame = receiver?.latestImage(), frame.generation != lastOCRGeneration else { return }
         let frameGeneration = frame.generation
         let frameEpoch = frame.epoch
+        lastOCRGeneration = frameGeneration
         ocrDeferredTask?.cancel()
         ocrDeferredTask = nil
         ocrPending = false
@@ -210,6 +215,7 @@ import Vision
         ocrDeferredTask = nil
         ocrPending = false
         latestOCR = nil
+        lastOCRGeneration = nil
         receiver?.clearFrame()
     }
 
@@ -226,6 +232,7 @@ import Vision
         ocrPending = false
         latestOCR = nil
         lastOCRAt = nil
+        lastOCRGeneration = nil
         if let stream { Task { try? await stream.stopCapture() } }
         stream = nil
         receiver?.clearFrame()
