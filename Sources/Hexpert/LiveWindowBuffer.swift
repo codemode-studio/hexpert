@@ -23,7 +23,7 @@ import Vision
     private var ocrDeferredTask: Task<Void, Never>?
     private var ocrPending = false
     private var lastOCRAt: ContinuousClock.Instant?
-    private var latestOCR: (windowID: UInt32, generation: UInt64, text: String)?
+    private var latestOCR: (windowID: UInt32, generation: UInt64, epoch: UInt64, text: String)?
     private var captureID = UUID()
     private var continuousStreaming = false
 
@@ -109,7 +109,6 @@ import Vision
                 case .frame:
                     signal.signal()
                     if self.continuousStreaming {
-                        self.latestOCR = nil
                         self.scheduleOCR(for: window, signal: signal, captureID: id)
                     }
                 }
@@ -162,6 +161,7 @@ import Vision
         }
         guard let frame = receiver?.latestImage() else { return }
         let frameGeneration = frame.generation
+        let frameEpoch = frame.epoch
         ocrDeferredTask?.cancel()
         ocrDeferredTask = nil
         ocrPending = false
@@ -191,9 +191,12 @@ import Vision
                 self.clearCachedVisuals()
                 return
             }
-            guard self.receiver?.currentGeneration() == frameGeneration else { return }
+            // Allow benign cursor blinks while rejecting frames predating a password-field clear or a newer OCR pass.
+            guard self.receiver?.currentEpoch() == frameEpoch,
+                self.latestOCR.map({ frameGeneration >= $0.generation }) ?? true
+            else { return }
             if let text, !text.isEmpty {
-                self.latestOCR = (window.id, frameGeneration, text)
+                self.latestOCR = (window.id, frameGeneration, frameEpoch, text)
             } else {
                 self.latestOCR = nil
             }
@@ -240,7 +243,7 @@ import Vision
         observer = nil
     }
 
-    func screenContext(for window: ComputerWindow) async -> ScreenContext? {
+    func screenContext(for window: ComputerWindow, onDemand: Bool = false) async -> ScreenContext? {
         guard target == window, CGPreflightScreenCaptureAccess() else { return nil }
         let signal = changes
         let id = captureID
@@ -251,12 +254,13 @@ import Vision
             return nil
         }
         if stream != nil, let cached = latestOCR, cached.windowID == window.id,
-            cached.generation == receiver?.currentGeneration()
+            cached.epoch == receiver?.currentEpoch()
         {
             return ScreenContext(window: window, visibleText: cached.text)
         }
-        if stream != nil, let frame = receiver?.latestImage() {
+        if onDemand, stream != nil, let frame = receiver?.latestImage() {
             let frameGeneration = frame.generation
+            let frameEpoch = frame.epoch
             let text = await Self.recognizeText(in: frame.image)
             guard !Task.isCancelled, changes === signal, captureID == id else { return nil }
             let blockedAfter = await ComputerAccess.focusBlock(window.pid) != nil
@@ -265,14 +269,18 @@ import Vision
                 clearCachedVisuals()
                 return nil
             }
-            guard receiver?.currentGeneration() == frameGeneration else {
+            guard receiver?.currentEpoch() == frameEpoch else {
                 return ScreenContext(window: window, visibleText: nil)
             }
             if let text, !text.isEmpty {
-                latestOCR = (window.id, frameGeneration, text)
+                if latestOCR.map({ frameGeneration >= $0.generation }) ?? true {
+                    latestOCR = (window.id, frameGeneration, frameEpoch, text)
+                }
                 return ScreenContext(window: window, visibleText: text)
             }
-            latestOCR = nil
+            if latestOCR.map({ frameGeneration >= $0.generation }) ?? true {
+                latestOCR = nil
+            }
         }
         return ScreenContext(window: window, visibleText: nil)
     }
@@ -288,7 +296,7 @@ import Vision
             return nil
         }
         if stream != nil, let frame = receiver?.latestImage() {
-            let frameGeneration = frame.generation
+            let frameEpoch = frame.epoch
             if let data = await Self.encodeJPEG(frame.image) {
                 guard !Task.isCancelled, changes === signal, captureID == id else { return nil }
                 let blockedAfter = await ComputerAccess.focusBlock(window.pid) != nil
@@ -297,7 +305,7 @@ import Vision
                     clearCachedVisuals()
                     return nil
                 }
-                if receiver?.currentGeneration() == frameGeneration {
+                if receiver?.currentEpoch() == frameEpoch {
                     return data
                 }
             }
@@ -375,7 +383,8 @@ nonisolated private final class StreamReceiver: NSObject, SCStreamOutput, SCStre
     private struct State {
         var lastHash: Int?
         var generation: UInt64 = 0
-        var latestFrame: (image: CGImage, generation: UInt64)?
+        var clearEpoch: UInt64 = 0
+        var latestFrame: (image: CGImage, generation: UInt64, epoch: UInt64)?
     }
 
     private let pid: Int32
@@ -389,11 +398,11 @@ nonisolated private final class StreamReceiver: NSObject, SCStreamOutput, SCStre
         self.event = event
     }
 
-    func currentGeneration() -> UInt64 {
-        state.withLock { $0.generation }
+    func currentEpoch() -> UInt64 {
+        state.withLock { $0.clearEpoch }
     }
 
-    func latestImage() -> (image: CGImage, generation: UInt64)? {
+    func latestImage() -> (image: CGImage, generation: UInt64, epoch: UInt64)? {
         state.withLock { $0.latestFrame }
     }
 
@@ -401,6 +410,7 @@ nonisolated private final class StreamReceiver: NSObject, SCStreamOutput, SCStre
         state.withLock {
             $0.latestFrame = nil
             $0.generation &+= 1
+            $0.clearEpoch &+= 1
         }
     }
 
@@ -411,6 +421,7 @@ nonisolated private final class StreamReceiver: NSObject, SCStreamOutput, SCStre
                 current.latestFrame = nil
                 current.lastHash = nil
                 current.generation &+= 1
+                current.clearEpoch &+= 1
                 return hadFrame
             }
             return cleared ? .protected : nil
@@ -443,6 +454,7 @@ nonisolated private final class StreamReceiver: NSObject, SCStreamOutput, SCStre
                     current.latestFrame = nil
                     current.lastHash = nil
                     current.generation &+= 1
+                    current.clearEpoch &+= 1
                 }
                 return .protected
             }
@@ -452,7 +464,7 @@ nonisolated private final class StreamReceiver: NSObject, SCStreamOutput, SCStre
             current.lastHash = next
             if let image {
                 current.generation &+= 1
-                current.latestFrame = (image, current.generation)
+                current.latestFrame = (image, current.generation, current.clearEpoch)
             }
             return changed || image != nil
         }

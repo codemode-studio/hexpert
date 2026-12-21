@@ -165,12 +165,18 @@ public struct SpeechVocabularyStore: Sendable {
         }
     }
 
-    /// Filters out common everyday English nouns (mostly stock macOS apps) so normal dictation isn't over-biased.
+    /// Filters out common everyday English nouns (mostly stock macOS apps) and background helper processes
+    /// so normal dictation isn't over-biased.
     public static func shouldIncludeAppTerm(_ baseName: String) -> Bool {
         let trimmed = baseName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.count >= 3, trimmed.count <= 48 else { return false }
         let lower = trimmed.lowercased()
         if commonGenericAppNames.contains(lower) { return false }
+        if lower.contains(" helper") || lower.hasSuffix("agent") || lower.hasSuffix("updater")
+            || lower.hasSuffix("daemon") || lower.hasSuffix("authwarn") || lower.hasSuffix("xpc")
+        {
+            return false
+        }
         return true
     }
 
@@ -212,12 +218,12 @@ public struct SpeechVocabularyStore: Sendable {
         for entry in hexEntries {
             upsert(term: entry.term, soundsLike: entry.soundsLike)
         }
-        // 3. Running apps first, then installed apps.
-        for app in apps where app.running {
+        // 3. Running apps first, then installed apps (skipping Apple background accessory processes).
+        for app in apps where app.running && !(app.background && app.id.hasPrefix("com.apple.")) {
             let base = baseAppName(app.name)
             if shouldIncludeAppTerm(base) { upsert(term: base, soundsLike: []) }
         }
-        for app in apps where !app.running {
+        for app in apps where !app.running && !(app.background && app.id.hasPrefix("com.apple.")) {
             let base = baseAppName(app.name)
             if shouldIncludeAppTerm(base) { upsert(term: base, soundsLike: []) }
         }

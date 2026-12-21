@@ -716,6 +716,9 @@ struct DecisionEngineTests {
         let apps = [
             DecisionApp(id: "com.purpose.os", name: "Purpose OS (Nightly)", running: true),
             DecisionApp(id: "com.apple.mail", name: "Mail", running: true),
+            DecisionApp(id: "com.apple.accessibility.universalAccessAuthWarn", name: "universalAccessAuthWarn", running: true, background: true),
+            DecisionApp(id: "org.chromium.helper", name: "Chromium Helper (Aperitif)", running: true, background: true),
+            DecisionApp(id: "com.example.updater", name: "Updater", running: true, background: true),
             DecisionApp(id: "com.excalidraw.stable", name: "Excalidraw", running: false),
             DecisionApp(id: "com.excalidraw.nightly", name: "Excalidraw (Nightly)", running: true),
         ]
@@ -740,6 +743,9 @@ struct DecisionEngineTests {
         #expect(terms.contains("Hexpert"))
         #expect(terms.contains("Excalidraw"))
         #expect(!terms.contains("Mail"))
+        #expect(!terms.contains("universalAccessAuthWarn"))
+        #expect(!terms.contains("Chromium Helper (Aperitif)"))
+        #expect(!terms.contains("Updater"))
         let purposeEntry = vocab.first { $0["term"]?.stringValue == "Purpose OS" }
         #expect(purposeEntry?["sounds_like"]?.arrayValue?.compactMap(\.stringValue) == ["purple s"])
 

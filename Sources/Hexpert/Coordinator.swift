@@ -1082,7 +1082,8 @@ enum ProbeResult: Equatable {
                             focusedWin, settings: self.config.computerUse,
                             continuous: self.assistantListening)
                     }
-                    screenCtx = await self.liveWindowBuffer.screenContext(for: focusedWin)
+                    // Non-blocking read of cached OCR so Vision cold-start never stalls local routing.
+                    screenCtx = await self.liveWindowBuffer.screenContext(for: focusedWin, onDemand: false)
                 } else {
                     screenCtx = nil
                 }
@@ -1570,8 +1571,10 @@ enum ProbeResult: Equatable {
                 else { return (nil, nil) }
                 // Track after bindSession()'s computer.beginTurn() reset so typed, held, and continuous turns share one fresh state.
                 _ = liveWindowBuffer.track(window, settings: config.computerUse, continuous: true)
+                let providerSupportsImage = await session.supportsImage
+                guard canUseVisualGrounding() else { return (nil, nil) }
                 var contextText: String?
-                if let ctx = await liveWindowBuffer.screenContext(for: window), canUseVisualGrounding() {
+                if let ctx = await liveWindowBuffer.screenContext(for: window, onDemand: !providerSupportsImage), canUseVisualGrounding() {
                     if let visible = ctx.visibleText, !visible.isEmpty {
                         contextText = "\(window.displayName): \(visible)"
                     } else {
@@ -1581,7 +1584,7 @@ enum ProbeResult: Equatable {
                     contextText = window.displayName
                 }
                 var image: AgentSession.PromptImage?
-                if canUseVisualGrounding(), await session.supportsImage, canUseVisualGrounding(),
+                if canUseVisualGrounding(), providerSupportsImage,
                     desktop || window.isElectron || contextText != nil,
                     let jpeg = await liveWindowBuffer.captureJPEG(for: window), canUseVisualGrounding()
                 {
