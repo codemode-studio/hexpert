@@ -128,6 +128,8 @@ package struct ComputerWindow: Equatable, Sendable {
         if activity != .textEntry { activity = .interaction }
     }
     private var reader: ComputerWindow?
+    /// The window the assistant read or used last in this turn.
+    package var currentWindow: ComputerWindow? { reader }
     private var driverAutonomous = false
     private var listed: [ComputerWindow] = []
     private var snapshot: WindowSnapshot?

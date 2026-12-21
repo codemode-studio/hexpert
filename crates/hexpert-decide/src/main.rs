@@ -772,6 +772,41 @@ mod tests {
     }
 
     #[test]
+    fn shutting_hexpert_down_never_quits_by_accident_or_touches_another_app() {
+        let torn = |sleep: f64, quit: f64, quit_app: f64, app: &str| obj([("answers", obj([
+            ("route", obj([
+                ("choice", Value::String(if sleep > quit { "stop_listening" } else { "quit_hexpert" }.into())),
+                ("probabilities", obj([
+                    ("stop_listening", Value::Number(sleep)), ("quit_hexpert", Value::Number(quit)), ("quit_app", Value::Number(quit_app)),
+                ])),
+            ])),
+            ("app", obj([("choice", Value::String(app.into())), ("confidence", Value::Number(0.95))])),
+            ("audience", obj([("probabilities", obj([("assistant", Value::Number(0.8))]))])),
+        ]))]);
+        let spoken = |text: &str| DecideRequest { continuous_mode: true, ..req(text) };
+        let routed = |text: &str, answer: &Value| systemone::interpret_response(answer, &spoken(text), &[0, 1, 2, 3]).unwrap().0;
+        assert_eq!(routed("Shut yourself down", &torn(0.03, 0.82, 0.12, "none")), Action::QuitHexpert);
+        for text in ["Vai dormir", "Go to sleep", "Pode parar de ouvir"] {
+            assert_eq!(routed(text, &torn(0.46, 0.42, 0.04, "none")), Action::StopListening, "{text}");
+        }
+        assert_eq!(routed("Desliga você mesmo", &torn(0.08, 0.70, 0.17, "none")), Action::QuitHexpert);
+        assert_eq!(routed("Turn off the lights before you leave", &torn(0.09, 0.50, 0.19, "none")), Action::Delegate);
+        assert!(matches!(
+            routed("Turn T3 Code off", &torn(0.02, 0.80, 0.15, "app_3")), Action::QuitApp { app_name, .. } if app_name == "T3 Code (Nightly)"
+        ));
+
+        for text in ["Quit Hexpert.", "Fecha o Hexpert", "Please close Hexpert"] {
+            assert_eq!(rules::decide(&spoken(text)), Some(Action::QuitHexpert), "{text}");
+        }
+        assert_eq!(rules::decide(&spoken("Stop yourself.")), Some(Action::StopListening));
+        assert_eq!(rules::decide(&req("Stop listening")), None);
+        assert_eq!(rules::decide(&spoken("Don't quit Hexpert")), None);
+        let mut answering = spoken("Quit Hexpert");
+        answering.awaiting_answer = true;
+        assert_eq!(rules::decide(&answering), Some(Action::QuitHexpert));
+    }
+
+    #[test]
     fn d1_sees_the_app_that_was_heard_and_only_routes_it_can_use() {
         let mut crowded = req("Bring the tricode to front.");
         crowded.apps.splice(0..0, (0..20).map(|i| AppInfo {

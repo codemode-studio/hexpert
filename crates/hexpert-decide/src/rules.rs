@@ -15,6 +15,10 @@ pub fn decide(req: &DecideRequest) -> Option<Action> {
         return Some(Action::Ignore);
     }
 
+    if let Some(action) = control_hexpert(req, &norm) {
+        return Some(action);
+    }
+
     if req.awaiting_answer {
         return if is_stop_action_command(&norm) {
             Some(Action::StopAction)
@@ -483,6 +487,18 @@ fn match_recording(norm: &str, recording_active: bool) -> Option<Action> {
     }
 
     None
+}
+
+/// The names of Hexpert's own Stop Listening and Quit commands. d1 recognizes every other way to ask.
+fn control_hexpert(req: &DecideRequest, norm: &str) -> Option<Action> {
+    if not_a_command(norm) {
+        return None;
+    }
+    if req.continuous_mode && matches!(strip_leading_polite(norm), "stop listening" | "stop yourself") {
+        return Some(Action::StopListening);
+    }
+    let (name, _) = extract_quit_target(norm)?;
+    matches!(name.as_str(), "hexpert" | "expert" | "hex pert").then_some(Action::QuitHexpert)
 }
 
 fn is_stop_action_command(norm: &str) -> bool {

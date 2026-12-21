@@ -327,6 +327,8 @@ public struct AppConfirmation: Sendable, Equatable {
         self.candidates = candidates
     }
 
+    package static let quitHexpert = AppConfirmation(intent: .quit, force: false, spoken: "", candidates: [.hexpert])
+
     public func displayName(for app: DecisionApp) -> String {
         let base = SpeechVocabularyStore.baseAppName(app.name)
         let sameBase = candidates.filter { SpeechVocabularyStore.baseAppName($0.name).caseInsensitiveCompare(base) == .orderedSame }.count
@@ -342,6 +344,7 @@ public struct AppConfirmation: Sendable, Equatable {
     }
 
     public var userQuestion: UserQuestion {
+        if self == .quitHexpert { return UserQuestion(question: "Quit Hexpert?", choices: ["Quit"]) }
         let verb = intent == .quit ? "Stop" : "Open"
         if candidates.count == 1, let only = candidates.first {
             let name = displayName(for: only)
@@ -374,12 +377,12 @@ public struct AppConfirmation: Sendable, Equatable {
             return mentionsCandidate ? .declined : .unrelated
         }
 
-        let verb = intent == .quit ? "stop" : "open"
+        let verbs = intent == .quit ? ["stop", "quit"] : ["open"]
         func exactMatch(_ text: String) -> DecisionApp? {
             let matches = candidates.filter { candidate in
                 let display = Self.normalize(displayName(for: candidate))
                 let full = Self.normalize(candidate.name)
-                return text == display || text == full || text == "\(verb) \(display)" || text == "\(verb) \(full)"
+                return text == display || text == full || verbs.contains { text == "\($0) \(display)" || text == "\($0) \(full)" }
             }
             return matches.count == 1 ? matches[0] : nil
         }

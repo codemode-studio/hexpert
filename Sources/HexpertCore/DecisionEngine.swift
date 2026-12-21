@@ -7,6 +7,8 @@ public struct DecisionApp: Codable, Sendable, Equatable {
     public let background: Bool
     public let aliases: [String]
 
+    package static let hexpert = DecisionApp(id: Bundle.main.bundleIdentifier ?? "dev.donnes.hexpert", name: "Hexpert", running: true)
+
     public init(id: String, name: String, running: Bool, background: Bool = false, aliases: [String] = []) {
         self.id = id
         self.name = name
@@ -122,6 +124,7 @@ public enum LocalDecision: Sendable, Equatable {
     case startRecording
     case stopRecording
     case stopAction
+    case stopListening
     case ignore
     case delegate
 }
@@ -303,6 +306,8 @@ public struct DecisionResult: Sendable, Equatable {
             case "start_recording": .startRecording
             case "stop_recording": .stopRecording
             case "stop_action": .stopAction
+            case "stop_listening": .stopListening
+            case "quit_hexpert": .confirmApp(.quitHexpert)
             case "ignore": .ignore
             default: .delegate
             }

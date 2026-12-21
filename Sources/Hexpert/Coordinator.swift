@@ -36,6 +36,8 @@ struct Card: Identifiable {
     var voice: HistoryEvent.Attempt.Speech?
     var privateMode = false
     var desktopRequest: DecisionResult.DesktopRequest?
+    /// The request only asks to open or switch to something.
+    var navigates = false
     /// Providers in the order their first words arrived.
     var arrived: [String] = []
     var latency: [String: Duration] = [:]
@@ -227,7 +229,13 @@ enum ProbeResult: Equatable {
     private(set) var pendingQuestion: UserQuestion? {
         didSet { if pendingQuestion == nil { desktopQuestion = nil } }
     }
-    @ObservationIgnored private var desktopQuestion: (usedScreen: Bool, request: DecisionResult.DesktopRequest?)?
+    private struct DesktopQuestion {
+        let usedScreen: Bool
+        let request: DecisionResult.DesktopRequest?
+        /// Where a choice can be clicked directly, when the request only asked to open something.
+        let opensIn: ComputerWindow?
+    }
+    @ObservationIgnored private var desktopQuestion: DesktopQuestion?
     @ObservationIgnored private var pendingConfirmation: (confirmation: AppConfirmation, voice: HistoryEvent.Attempt.Speech?)?
     @ObservationIgnored private var learnedAliases: [LearnedAppAlias] = ConfigFile.vocabularyStore.loadAliases()
     @ObservationIgnored private var localSince: [(at: ContinuousClock.Instant, text: String)] = []
@@ -1075,7 +1083,7 @@ enum ProbeResult: Equatable {
                 }
             } else if let choice = question.choice(for: text) {
                 prepared?.cancel()
-                replyToQuestion(question, text: choice, focused: focused, voice: voice)
+                choose(choice, for: question, focused: focused, voice: voice)
                 return
             } else if !(continuousMode && routesLocally) {
                 prepared?.cancel()
@@ -1157,7 +1165,9 @@ enum ProbeResult: Equatable {
                 logRouting { try $0.decision(outcome, id: routingID, mode: mode, config: self.config) }
                 guard !Task.isCancelled else { return }
                 if case .ignore = outcome.decision {} else if localActivity == nil { localActivity = "Thinking…" }
-                if let question, pendingQuestion == question {
+                if question != nil, outcome.decision == .stopListening || outcome.decision == .confirmApp(.quitHexpert) {
+                    dismissQuestion()
+                } else if let question, pendingQuestion == question {
                     switch outcome.decision {
                     case .ignore: return
                     case .stopAction: dismissQuestion()
@@ -1199,7 +1209,8 @@ enum ProbeResult: Equatable {
                         }
                     }
                     dispatchToAssistant(text, focused: targetFocused, voice: voice, apps: apps,
-                                        connector: outcome.connector, desktopHint: desktopHint, desktopRequest: outcome.desktopRequest)
+                                        connector: outcome.connector, desktopHint: desktopHint, desktopRequest: outcome.desktopRequest,
+                                        navigates: outcome.windowTarget != nil)
                 }
             }
             updateStopGesture()
@@ -1323,6 +1334,9 @@ enum ProbeResult: Equatable {
             return true
         case .stopAction:
             stopAgent()
+            return true
+        case .stopListening:
+            stopContinuousAssistant()
             return true
         case .integration(let action):
             guard makeRoom(usesScreen: false) else { return false }
@@ -1465,7 +1479,9 @@ enum ProbeResult: Equatable {
                     changes: localBuffer.track(window, settings: config.computerUse),
                     focus: ComputerAccess.focusedFrame(pid: window.pid),
                     quickPick: { await decider.pickControl(query: $0, controls: $1, rulesOnly: true) },
-                    pick: { q, controls in await decider.pickControl(query: q, controls: controls) },
+                    pick: { q, controls in
+                        await decider.pickControl(query: q, controls: controls, rulesOnly: outcome.source == "choice")
+                    },
                     windows: { try await self.clickWindows(window) },
                     approve: { [weak self] request in (try? await self?.requestApproval(request, fromAssistant: false)) ?? false },
                     prepareInput: prepare)
@@ -1590,7 +1606,8 @@ enum ProbeResult: Equatable {
         answering: String? = nil,
         connector: Bool = false,
         desktopHint: Bool = false,
-        desktopRequest: DecisionResult.DesktopRequest? = nil
+        desktopRequest: DecisionResult.DesktopRequest? = nil,
+        navigates: Bool = false
     ) {
         lastRequestAt = .now
         dismissHighlight()
@@ -1602,7 +1619,7 @@ enum ProbeResult: Equatable {
         let spec = assistantAgent
         let id = spec?.id ?? "assistant"
         let card = retrying ?? Card(meeting: assistantLog(), request: .task(text), answers: [id: .waiting], voice: voice,
-                                    privateMode: config.privateMode, desktopRequest: desktopRequest)
+                                    privateMode: config.privateMode, desktopRequest: desktopRequest, navigates: navigates)
         if let index = cards.lastIndex(where: { $0.id == card.id }) {
             cards[index].answers = [id: .waiting]
         } else {
@@ -1980,8 +1997,10 @@ enum ProbeResult: Equatable {
     private func showQuestion(_ question: UserQuestion) -> Bool {
         guard let owner = assistantRequest, conversation.authorizeTool(question.requestID) else { return false }
         pendingConfirmation = nil
-        let request = cards.last { $0.id == owner.id }?.desktopRequest
-        desktopQuestion = (assistantDrivesScreen(owner), request?.afterClarification)
+        let card = cards.last { $0.id == owner.id }
+        desktopQuestion = DesktopQuestion(
+            usedScreen: assistantDrivesScreen(owner), request: card?.desktopRequest?.afterClarification,
+            opensIn: card?.navigates == true ? computer?.currentWindow : nil)
         pendingQuestion = question
         if let lastRequestAt, ContinuousClock.now - lastRequestAt >= .seconds(20) {
             questionSound?.stop()
@@ -1994,15 +2013,38 @@ enum ProbeResult: Equatable {
     func answerQuestion(_ reply: String) {
         if resolveLocalConfirmation(reply, voice: nil, clearOnUnrelated: true) { return }
         guard let question = pendingQuestion else { return }
-        replyToQuestion(question, text: reply, focused: focusedWindow(), voice: nil)
+        choose(reply, for: question, focused: focusedWindow(), voice: nil)
+    }
+
+    /// Opening the chosen thing is one click when it's on screen. Anything else goes back to the assistant.
+    private func choose(
+        _ choice: String, for question: UserQuestion, focused: Task<ComputerWindow?, Never>?, voice: HistoryEvent.Attempt.Speech?
+    ) {
+        guard let context = desktopQuestion, let window = context.opensIn, let decider, config.localRouting, !config.privateMode,
+            config.computerUse.autonomy == .autonomous, config.computerUse.allows(window.bundleID)
+        else { return replyToQuestion(question, text: choice, focused: focused, voice: voice) }
+        pendingQuestion = nil
+        let outcome = DecisionResult(
+            decision: .openInApp(id: window.bundleID, name: window.app, target: choice), source: "choice", confidence: 1, latencyMs: 0,
+            interrupts: true)
+        runLocally(outcome, text: choice, focused: Task { window }, voice: voice, decider: decider) {
+            self.reply(choice, to: question, context: context, focused: focused, voice: voice)
+        }
     }
 
     private func replyToQuestion(
         _ question: UserQuestion, text: String, focused: Task<ComputerWindow?, Never>?, voice: HistoryEvent.Attempt.Speech?
     ) {
-        dispatchToAssistant(text, focused: focused, voice: voice, answering: question.question,
-                            desktopHint: desktopQuestion?.usedScreen == true, desktopRequest: desktopQuestion?.request)
+        reply(text, to: question, context: desktopQuestion, focused: focused, voice: voice)
         pendingQuestion = nil
+    }
+
+    private func reply(
+        _ text: String, to question: UserQuestion, context: DesktopQuestion?, focused: Task<ComputerWindow?, Never>?,
+        voice: HistoryEvent.Attempt.Speech?
+    ) {
+        dispatchToAssistant(text, focused: focused, voice: voice, answering: question.question,
+                            desktopHint: context?.usedScreen == true, desktopRequest: context?.request)
     }
 
     func dismissQuestion() {
@@ -2040,20 +2082,28 @@ enum ProbeResult: Equatable {
         app: DecisionApp,
         voice: HistoryEvent.Attempt.Speech?
     ) {
+        if app.id == DecisionApp.hexpert.id { return NSApp.terminate(nil) }
         guard let decider else {
             if confirmation.intent == .open {
                 Task { try? await MacApps.open(bundleID: app.id) }
             }
             return
         }
-        cancelLocalTurn()
-        let id = localID
-        let started = ContinuousClock.now
         let decision: LocalDecision = confirmation.intent == .quit
             ? .quitApp(id: app.id, name: app.name, force: confirmation.force)
             : .openApp(id: app.id, name: app.name)
         let outcome = DecisionResult(decision: decision, source: "confirmed", confidence: 1, latencyMs: 0)
         let text = confirmation.intent == .quit ? "Stop \(app.name)" : "Open \(app.name)"
+        runLocally(outcome, text: text, focused: nil, voice: voice, decider: decider)
+    }
+
+    private func runLocally(
+        _ outcome: DecisionResult, text: String, focused: Task<ComputerWindow?, Never>?, voice: HistoryEvent.Attempt.Speech?,
+        decider: DecisionEngine, otherwise: @escaping () -> Void = {}
+    ) {
+        cancelLocalTurn()
+        let id = localID
+        let started = ContinuousClock.now
         localTurn = Task {
             defer {
                 if localID == id {
@@ -2069,9 +2119,10 @@ enum ProbeResult: Equatable {
                 }
             }
             guard !Task.isCancelled else { return }
-            _ = await handleLocalDecision(
-                outcome, text: text, focused: nil, voice: voice, started: started,
+            let handled = await handleLocalDecision(
+                outcome, text: text, focused: focused, voice: voice, started: started,
                 decider: decider, prepared: nil, routingID: UUID())
+            if !handled, !Task.isCancelled { otherwise() }
         }
         updateStopGesture()
     }

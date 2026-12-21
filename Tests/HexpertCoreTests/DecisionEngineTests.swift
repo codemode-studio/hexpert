@@ -898,6 +898,21 @@ struct DecisionEngineTests {
         #expect(duplicateNames.interpret(reply: "Excalidraw") == .unrelated)
     }
 
+    @Test func `quitting Hexpert always asks and only a clear yes confirms it`() {
+        guard case .confirmApp(let quit) = DecisionResult.parse(["action": "quit_hexpert", "source": "systemone"]).decision else {
+            Issue.record("Quitting must ask first")
+            return
+        }
+        #expect(quit.userQuestion == UserQuestion(question: "Quit Hexpert?", choices: ["Quit"]))
+        for reply in ["Yes.", "Sim", "Quit", "Quit Hexpert", "Option 1"] {
+            #expect(quit.interpret(reply: reply) == .confirmed(.hexpert), "\(reply)")
+        }
+        #expect(quit.interpret(reply: "No") == .declined)
+        #expect(quit.interpret(reply: "Don't quit Hexpert") == .declined)
+        #expect(quit.interpret(reply: "Quit Slack") == .unrelated)
+        #expect(DecisionResult.parse(["action": "stop_listening"]).decision == .stopListening)
+    }
+
     @Test func `a spoken number or label picks one of the listed choices`() {
         let question = UserQuestion(question: "Which one?", choices: ["UGREEN $29.99", "Anker $40.99", "Neither"])
         for (reply, index) in [

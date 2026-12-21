@@ -309,6 +309,16 @@ pub fn build_payload(req: &DecideRequest, selected: &[usize]) -> Value {
             Value::String("Stop, cancel, pause or abort the assistant's currently running action without closing listening.".into()),
         );
     }
+    if req.continuous_mode {
+        route_map.insert(
+            "stop_listening".into(),
+            Value::String("Hexpert itself should stop listening, turn off the microphone, go to sleep or take a break.".into()),
+        );
+    }
+    route_map.insert(
+        "quit_hexpert".into(),
+        Value::String("Quit, turn off or shut down Hexpert, the assistant itself. Not another application.".into()),
+    );
     route_map.insert(
         "delegate".into(),
         Value::String("Write or compose text, answer a question, play, find or search for something inside an app, code, or any multi-step task for the AI agent.".into()),
@@ -417,6 +427,18 @@ fn interpret_action(
     answers: &Value, req: &DecideRequest, selected: &[usize], route_label: &str, route_prob: f64,
 ) -> Option<(Action, f64)> {
     const MIN_CONFIDENCE: f64 = 0.72;
+    let (mut route_label, mut route_prob) = (route_label, route_prob);
+    if matches!(route_label, "stop_listening" | "quit_hexpert") {
+        let share = |label| answers.get("route").and_then(|route| probability(route, label)).unwrap_or(0.0);
+        let names_app = !crate::rules::names_hexpert(&req.text)
+            && matches!(mentioned_app(&req.text, &req.apps), AppMention::Named(_) | AppMention::Several(_));
+        if names_app {
+            (route_label, route_prob) = ("quit_app", share("quit_app") + share("quit_hexpert"));
+        } else if route_prob < MIN_CONFIDENCE {
+            // Sure it means Hexpert itself but split between the two. A click undoes one, and the other asks first.
+            route_prob = share("stop_listening") + share("quit_hexpert");
+        }
+    }
     if route_prob < MIN_CONFIDENCE {
         return None;
     }
@@ -453,6 +475,8 @@ fn interpret_action(
     match route_label {
         "ignore" => Some((Action::Ignore, route_prob)),
         "stop_action" if req.assistant_busy => Some((Action::StopAction, route_prob)),
+        "stop_listening" if req.continuous_mode => Some((Action::StopListening, route_prob)),
+        "quit_hexpert" => Some((Action::QuitHexpert, route_prob)),
         "start_recording" if req.meetings_enabled => Some((Action::StartRecording, route_prob)),
         "stop_recording" if req.meetings_enabled => Some((Action::StopRecording, route_prob)),
         "ui_action" => {

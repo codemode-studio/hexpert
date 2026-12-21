@@ -199,7 +199,7 @@ import Testing
 
             // Simulate Coordinator state transitions (mic NEVER closes on any action/interrupt/chatter!).
             switch result.decision {
-            case .ignore:
+            case .ignore, .stopListening:
                 ignoredCount += 1
             case .desktopBatch, .integration, .stopAction, .openApp, .quitApp, .confirmApp, .typeInApp, .openInApp, .clickControl, .scrollWindow, .openURL:
                 assistantBusy = false

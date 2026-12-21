@@ -259,6 +259,8 @@ pub enum Action {
     StartRecording,
     StopRecording,
     StopAction,
+    StopListening,
+    QuitHexpert,
     Ignore,
     Delegate,
 }
@@ -489,6 +491,12 @@ impl Decision {
             }
             Action::StopAction => {
                 map.insert("action".into(), Value::String("stop_action".into()));
+            }
+            Action::StopListening => {
+                map.insert("action".into(), Value::String("stop_listening".into()));
+            }
+            Action::QuitHexpert => {
+                map.insert("action".into(), Value::String("quit_hexpert".into()));
             }
             Action::Ignore => {
                 map.insert("action".into(), Value::String("ignore".into()));

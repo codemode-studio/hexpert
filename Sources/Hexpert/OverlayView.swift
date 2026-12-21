@@ -1440,6 +1440,7 @@ private struct Tray: View {
                 if canShowAnswer { IconButton(symbol: "text.bubble", size: 26, label: "Show Answer", action: showAnswer) }
                 if inMeeting || !followUp {
                     IconButton(symbol: "gearshape", size: 26, label: "Settings", action: openSettings)
+                    IconButton(symbol: "power", size: 26, label: "Quit Hexpert") { NSApp.terminate(nil) }
                 }
             }
         }
