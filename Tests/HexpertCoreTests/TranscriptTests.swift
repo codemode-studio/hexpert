@@ -235,9 +235,59 @@ struct PermissionPolicyTests {
         #expect(try JSONValue.decode(withdrawal)["result"]?["outcome"]?["outcome"] == "cancelled")
     }
 
+    @Test func `Antigravity can drive only the exact Hexpert MCP call announced in this session, once`() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "acp-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let provider = #"""
+            read -r init
+            echo '{"id":1,"result":{}}'
+            read -r new
+            echo '{"id":2,"result":{"sessionId":"s"}}'
+            read -r prompt
+            call() {
+                args='{"ServerName":"'$1'","ToolName":"'$2'","Arguments":{"window_id":'$3'}}'
+                echo '{"sessionUpdate":"tool_call","toolCallId":"a","name":"'$4'","kind":"execute","title":"MCP Tool computer_focus","rawInput":'$args',"args":'$args'}'
+            }
+            announce() {
+                echo '{"method":"session/update","params":{"sessionId":"'$1'","update":'"$good"'}}'
+            }
+            request() {
+                echo '{"id":4,"method":"session/request_permission","params":{"sessionId":"'$1'","toolCall":'"$2"',"options":[{"kind":"allow_once","optionId":"allow"},{"kind":"reject_once","optionId":"reject"}]}}'
+                read -r reply
+                echo "$reply" >> "$0"
+            }
+            good=$(call hexpert-computer computer_focus 24 call_mcp_tool)
+            announce s
+            request s "$good"
+            request s "$good"
+            announce other
+            request s "$good"
+            announce s
+            request other "$good"
+            for bad in "$(call other computer_focus 24 call_mcp_tool)" "$(call hexpert-computer computer_click 24 call_mcp_tool)" \
+                "$(call hexpert-computer computer_focus 37 call_mcp_tool)" "$(call hexpert-computer computer_focus 24 shell)"; do
+                announce s
+                request s "$bad"
+            done
+            echo '{"id":3,"result":{"stopReason":"end_turn"}}'
+            """#
+        let responses = folder.appending(path: "responses")
+        let spec = AgentSpec(id: "antigravity", name: "Antigravity", command: "/bin/sh", args: ["-c", provider, responses.path], enabled: true)
+        let session = try AgentSession(spec: spec, environment: [:], logURL: folder.appending(path: "log"), allowedTools: ["computer_focus"])
+        _ = try await session.start(cwd: folder, mcpServers: [])
+        var updates: [AgentSession.Update] = []
+        for try await update in try await session.prompt("Test") { updates.append(update) }
+        await session.stop()
+        let replies = try Data(contentsOf: responses).split(separator: 10)
+        let choices = try replies.map { try JSONValue.decode($0)["result"]?["outcome"]?["optionId"]?.stringValue }
+        #expect(choices == ["allow", "reject", "reject", "reject", "reject", "reject", "reject", "reject"])
+        #expect(updates.first == .activity("Switching window…"))
+    }
+
     @Test func `agent session attaches ACP image blocks only when the provider advertises image prompt support`() async throws {
         let folder = FileManager.default.temporaryDirectory.appending(path: "acp-img-\(UUID())")
         defer { try? FileManager.default.removeItem(at: folder) }
+        let jpeg = try testWindowJPEG()
         func run(supportsImage: Bool) async throws -> JSONValue {
             let cap = supportsImage ? #"{"agentCapabilities":{"promptCapabilities":{"image":true}}}"# : "{}"
             let provider = """
@@ -254,7 +304,7 @@ struct PermissionPolicyTests {
             let session = try AgentSession(spec: spec, environment: [:], logURL: folder.appending(path: "log-\(supportsImage)"))
             _ = try await session.start(cwd: folder, mcpServers: [])
             #expect(await session.supportsImage == supportsImage)
-            let img = AgentSession.PromptImage(data: Data([0xFF, 0xD8, 0xFF, 0xD9]))
+            let img = AgentSession.PromptImage(data: jpeg)
             for try await _ in try await session.prompt("See the screen", image: img) {}
             await session.stop()
             return try JSONValue.decode(Data(contentsOf: captured))
@@ -265,12 +315,14 @@ struct PermissionPolicyTests {
         #expect(blocks[0]["type"] == "text")
         #expect(blocks[1]["type"] == "image")
         #expect(blocks[1]["mimeType"] == "image/jpeg")
-        #expect(blocks[1]["data"] == .string(Data([0xFF, 0xD8, 0xFF, 0xD9]).base64EncodedString()))
+        #expect(blocks[1]["data"] == .string(jpeg.base64EncodedString()))
+        #expect(blocks[0]["text"]?.stringValue?.contains("240 × 180 pixels") == true)
 
         let withoutImage = try await run(supportsImage: false)
         let textOnly = try #require(withoutImage["params"]?["prompt"]?.arrayValue)
         #expect(textOnly.count == 1)
         #expect(textOnly[0]["type"] == "text")
+        #expect(textOnly[0]["text"] == "See the screen")
     }
 
     @Test func `overlapping Claude and Codex tool calls show safe activity and only enabled tools get permission`() async throws {
@@ -282,6 +334,7 @@ struct PermissionPolicyTests {
             read -r new
             echo '{"id":2,"result":{"sessionId":"s"}}'
             read -r prompt
+            echo '{"method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Checking."}}}}'
             echo '{"method":"session/update","params":{"update":{"sessionUpdate":"tool_call","toolCallId":"b","name":"mcp__hexpert-actions__find_files","title":"Private query","status":"pending"}}}'
             for tool in open send_message; do
                 echo '{"method":"session/update","params":{"update":{"sessionUpdate":"tool_call","toolCallId":"a","kind":"execute","_meta":{"is_mcp_tool_call":true},"rawInput":{"server":"hexpert-actions","tool":"'$tool'"}}}}'
@@ -291,7 +344,8 @@ struct PermissionPolicyTests {
                 echo '{"method":"session/update","params":{"update":{"sessionUpdate":"tool_call_update","toolCallId":"a","status":"completed"}}}'
             done
             echo '{"method":"session/update","params":{"update":{"sessionUpdate":"tool_call_update","toolCallId":"b","status":"failed"}}}'
-            echo '{"method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Reply"}}}}'
+            echo '{"method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Rep"}}}}'
+            echo '{"method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"ly"}}}}'
             echo '{"id":3,"result":{"stopReason":"end_turn"}}'
             """#
         let responses = folder.appending(path: "responses")
@@ -302,8 +356,9 @@ struct PermissionPolicyTests {
         for try await update in try await session.prompt("Test") { updates.append(update) }
         await session.stop()
         #expect(updates == [
+            .text("Checking."),
             .activity("Searching Spotlight…"), .activity("Opening…"), .activity("Searching Spotlight…"),
-            .activity("Working…"), .activity("Searching Spotlight…"), .activity(nil), .text("Reply"),
+            .activity("Working…"), .activity("Searching Spotlight…"), .activity(nil), .text("\n\nRep"), .text("ly"),
         ])
         let replies = try Data(contentsOf: responses).split(separator: 10)
         let choices = try replies.map { try JSONValue.decode($0)["result"]?["outcome"]?["optionId"]?.stringValue }
@@ -498,6 +553,44 @@ struct PermissionPolicyTests {
 }
 
 struct AssistantConversationTests {
+    @Test func `explicit follow-ons wait for completion in order and stopping drops the rest`() async throws {
+        let engine = try makeDecisionEngine()
+        var conversation = AssistantConversation()
+        let first = conversation.begin(UUID(), agent: "test")
+        conversation.start(first.id)
+        for text in ["After that, draft a reply", "Then open a new thread", "Actually use Wednesday", "Stop"] {
+            let outcome = await engine.decide(
+                text: text, apps: [], computerUseAllowed: true, recordingActive: false, meetingsEnabled: false, assistantBusy: true)
+            if outcome.afterCurrent {
+                let accepted = conversation.enqueue(text, voice: nil, after: first.id)
+                #expect(accepted)
+            }
+        }
+        await engine.stop()
+        #expect(conversation.queuedCount == 2)
+        #expect(conversation.nextQueued() == nil)
+        #expect(conversation.allowsTools(first.toolID))
+        conversation.finish(first.id, at: .now, completed: true)
+        #expect(conversation.nextQueued()?.text == "After that, draft a reply")
+        let second = conversation.begin(UUID(), agent: "test")
+        conversation.start(second.id)
+        #expect(!conversation.allowsTools(first.toolID))
+        #expect(conversation.queuedCount == 1)
+        conversation.finish(second.id, at: .now)
+        #expect(conversation.nextQueued() == nil)
+        let late = conversation.enqueue("Then use the cancelled result", voice: nil, after: second.id)
+        #expect(!late)
+        let completed = conversation.begin(UUID(), agent: "test")
+        conversation.start(completed.id)
+        let whileBusy = conversation.enqueue("Then draft a reply", voice: nil, after: completed.id)
+        #expect(whileBusy)
+        conversation.finish(completed.id, at: .now, completed: true)
+        let afterCompletion = conversation.enqueue("Then open the project", voice: nil, after: completed.id)
+        #expect(afterCompletion)
+        #expect(conversation.nextQueued()?.text == "Then draft a reply")
+        #expect(conversation.nextQueued()?.text == "Then open the project")
+    }
+
     @Test func `a replacement session can resolve references without repeating a superseded instruction`() {
         var conversation = AssistantConversation()
         let original = conversation.begin(UUID(), agent: "test")
@@ -560,6 +653,30 @@ struct SuggestionTests {
         #expect(reply.say == "I'm targeting around 120 thousand a year.\nWhat range do you have approved?")
         #expect(reply.note == "120k is the target in your notes.")
         #expect(Suggestion("Sure, happy to.").note == nil)
+    }
+
+    @Test func `the overlay keeps the outcome and blocker together without losing the full answer`() {
+        let outcome = "The Gmail draft is saved and unsent. LinkedIn still needs sign-in."
+        let reply = outcome + "\n\n" + String(repeating: "Here is the requested draft. ", count: 12) + "Thanks!"
+        let message = OverlayMessage(reply)
+        #expect(message.summary == outcome)
+        #expect(message.details == reply)
+        #expect(OverlayMessage(outcome).details == nil)
+        let draft = "Your draft is unsent.\n\nHi Alex,\n\(reply)"
+        #expect(OverlayMessage(draft).summary == "Your draft is unsent.")
+        let steps = (1...12).map { "- Step \($0)" }.joined(separator: "\n")
+        #expect(OverlayMessage(steps).details == steps)
+    }
+
+    @Test func `only exact repetitions of a notice are discarded`() {
+        let notice = "The provider isn’t available right now. Please retry later."
+        let repeated = String(repeating: notice + " ", count: 40)
+        let message = OverlayMessage(repeated, isNotice: true)
+        #expect(message.summary == notice)
+        #expect(message.details == nil)
+        let different = repeated + "Reconnect the account."
+        #expect(OverlayMessage(different, isNotice: true).details == different)
+        #expect(OverlayMessage(repeated).details != nil)
     }
 }
 

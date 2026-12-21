@@ -568,6 +568,25 @@ pub fn interrupts(req: &DecideRequest) -> bool {
         || (strip_interrupt_prefix(&norm).is_some() && decide_command(req, req.text.trim(), &norm).is_none())
 }
 
+pub fn after_current(req: &DecideRequest) -> bool {
+    if !req.assistant_busy || req.awaiting_answer {
+        return false;
+    }
+    let norm = normalize(&req.text);
+    let command = strip_leading_polite(&norm);
+    let Some(rest) = following_command(command) else { return false };
+    !rest.is_empty() && !is_stop_action_command(rest) && strip_interrupt_prefix(rest).is_none()
+        && !["don t ", "dont ", "do not ", "nao "].iter().any(|prefix| rest.starts_with(prefix))
+}
+
+fn following_command(command: &str) -> Option<&str> {
+    [
+        "after that ", "and then ", "then ", "when you re done ", "once you re done ",
+        "when you are done ", "once you are done ", "once that s done ", "once that is done ",
+        "e depois ", "depois disso ", "depois ",
+    ].iter().find_map(|prefix| command.strip_prefix(prefix)).map(strip_leading_polite)
+}
+
 fn strip_interrupt_prefix(norm: &str) -> Option<&str> {
     let s = norm
         .strip_prefix("oh ")
@@ -1634,6 +1653,53 @@ fn extract_quit_target(norm: &str) -> Option<(String, bool)> {
     None
 }
 
+pub fn window_target(req: &DecideRequest) -> Option<String> {
+    if !req.computer_use_allowed || req.awaiting_answer || req.text.contains(['/', ':', '@']) {
+        return None;
+    }
+    let norm = normalize(&req.text);
+    if not_a_command(&norm) || has_phrase(&norm, "and") || has_phrase(&norm, "e") {
+        return None;
+    }
+    let target = extract_open_target(&norm)?;
+    window_name(&target)
+}
+
+pub fn context_window(req: &DecideRequest) -> Option<(String, bool)> {
+    if !req.computer_use_allowed || req.awaiting_answer {
+        return None;
+    }
+    let mut clauses = req.text.split(',').map(str::trim);
+    let first = clauses.find(|part| !matches!(normalize(part).as_str(), "hexpert" | "hey hexpert" | "please" | "por favor"))?;
+    if first.contains(['/', ':', '@']) {
+        return None;
+    }
+    let norm = normalize(first);
+    let first = strip_leading_polite(&norm);
+    if clauses.next().is_some() {
+        if let Some(name) = ["in ", "on ", "no ", "na ", "em "].iter().find_map(|p| first.strip_prefix(p)) {
+            return if name.starts_with("the ") { None } else { window_name(name).map(|name| (name, false)) };
+        }
+    }
+    let head = first.split(" and ").next()?.split(" e ").next()?;
+    if not_a_command(head) { return None; }
+    let name = window_name(&extract_open_target(head)?)?;
+    let full = normalize(&req.text);
+    let switch = ["go to ", "switch to ", "vai pro ", "vai pra ", "vai para ", "muda para "]
+        .iter().any(|prefix| head.starts_with(prefix))
+        && !req.assistant_busy && (!req.continuous_mode || names_hexpert(&req.text))
+        && !is_explicit_cancel_or_prohibition(&full)
+        && !["background", "segundo plano", "if", "unless", "se", "without", "sem", "don t switch",
+             "dont switch", "do not switch", "don t focus", "do not focus", "nao mude"]
+            .iter().any(|cue| has_phrase(&full, cue));
+    Some((name, switch))
+}
+
+fn window_name(target: &str) -> Option<String> {
+    let name = target.strip_prefix("my ").unwrap_or(target);
+    (name.chars().count() >= 3 && !is_generic_noun(name)).then(|| name.to_owned())
+}
+
 fn extract_open_target(norm: &str) -> Option<String> {
     let s = strip_leading_polite(norm);
     if looks_compound(s) {
@@ -1650,6 +1716,7 @@ fn extract_open_target(norm: &str) -> Option<String> {
         "go to ",
         "show me ",
         "show ",
+        "abra ",
         "abre ",
         "abrir ",
         "muda pro ",
@@ -2150,6 +2217,9 @@ pub(crate) enum AppMention<'a> {
 
 pub(crate) fn mentioned_app<'a>(text: &str, apps: &'a [AppInfo]) -> AppMention<'a> {
     let normalized = normalize(text);
+    if let Some(target) = extract_open_target(&normalized).or_else(|| extract_quit_target(&normalized).map(|(name, _)| name)) {
+        return resolve_app(&target, apps, false).map_or(AppMention::Ambiguous, AppMention::Named);
+    }
     let words = normalized.split_whitespace().collect::<Vec<_>>();
     let mut found: Option<&AppInfo> = None;
     for len in (1..=words.len().min(4)).rev() {
@@ -2322,11 +2392,85 @@ fn extract_speculative_open_app(stripped: &str, apps: &[AppInfo]) -> Option<AppI
     None
 }
 
+pub struct DesktopRequest {
+    pub destination: Option<String>,
+    pub draft: bool,
+}
+
+pub fn desktop_request(req: &DecideRequest) -> Option<DesktopRequest> {
+    if !req.computer_use_allowed || req.awaiting_answer {
+        return None;
+    }
+    let normalized = normalize(&req.text);
+    let request = strip_leading_polite(&normalized);
+    let request = following_command(request).unwrap_or(request);
+    let task = ["don t ", "do not ", "dont ", "nao "].iter()
+        .filter_map(|p| request.find(p)).min().map_or(request, |i| request[..i].trim_end());
+    if not_a_command(task) || task.starts_with("should ") {
+        return None;
+    }
+    let direct = ["click ", "type ", "scroll ", "press ", "drag ", "paste ", "clica ", "digita ", "rola "]
+        .iter().any(|prefix| task.starts_with(prefix));
+    let destination = named_destination(task);
+    let draft = (task.starts_with("draft ") || ["draft a", "draft an", "draft the", "new draft", "compose a draft", "um rascunho"]
+        .iter().any(|cue| has_phrase(task, cue)))
+        && (destination.is_some() || editor_draft(request));
+    let create = ["open a new", "create a new", "start a new", "nova thread", "novo documento"]
+        .iter().any(|cue| has_phrase(task, cue))
+        && (destination.is_some() || task.split_whitespace().any(|word| matches!(word,
+            "thread" | "document" | "documento" | "window" | "tab" | "file" | "note" | "board" | "page" | "folder")));
+    (direct || draft || create).then_some(DesktopRequest { destination, draft })
+}
+
+fn editor_draft(text: &str) -> bool {
+    ["unsent", "don t send", "do not send", "dont send", "sem enviar", "nao envie", "new draft", "follow up"]
+        .iter().any(|cue| has_phrase(text, cue))
+        || (has_phrase(text, "in") && ["reply", "email", "message"].iter().any(|cue| has_phrase(text, cue)))
+}
+
+fn named_destination(task: &str) -> Option<String> {
+    let words: Vec<_> = task.split_whitespace().collect();
+    let mut destination = None;
+    for (i, word) in words.iter().enumerate() {
+        let before = &words[..i];
+        let after = &words[i+1..];
+        let name = match *word {
+            "project" | "folder" | "workspace" | "channel" => {
+                let Some(start) = before.iter().rposition(|w| matches!(*w, "in" | "under" | "inside" | "into")) else { continue };
+                let prefix = &before[start+1..];
+                let prefix = prefix.strip_prefix(&["the"]).unwrap_or(prefix);
+                if prefix.is_empty() {
+                    let rest = after.strip_prefix(&["named"]).or_else(|| after.strip_prefix(&["called"])).unwrap_or(after);
+                    &rest[..rest.iter().position(|w| matches!(*w, "and" | "then" | "in" | "to" | "on")).unwrap_or(rest.len())]
+                } else {
+                    prefix
+                }
+            }
+            "projeto" | "pasta" | "canal" if matches!(before.last(), Some(&"no" | &"na" | &"em")) => {
+                &after[..after.iter().position(|w| matches!(*w, "e" | "para" | "no" | "na")).unwrap_or(after.len())]
+            }
+            _ => continue,
+        };
+        if !(1..=6).contains(&name.len()) || name.iter().any(|w| matches!(*w, "and" | "or" | "my" | "new" | "same" | "current")) {
+            continue;
+        }
+        let found = name.join(" ");
+        if destination.as_ref().is_some_and(|prior| prior != &found) {
+            return None;
+        }
+        destination = Some(found);
+    }
+    destination
+}
+
 fn looks_like_desktop_task(norm: &str, has_app: bool) -> bool {
+    if (has_phrase(norm, "draft") || has_phrase(norm, "rascunho")) && editor_draft(norm) {
+        return true;
+    }
     const HINTS: &[&str] = &[
-        "click", "type", "write", "send", "scroll", "select", "press", "fill", "paste",
+        "click", "type", "send", "scroll", "select", "press", "fill", "paste",
         "thread", "channel", "tab", "window", "screen", "button", "field", "document",
-        "clica", "digita", "escreve", "manda", "envia", "rola", "seleciona",
+        "clica", "digita", "manda", "envia", "rola", "seleciona",
     ];
     if HINTS.iter().any(|h| has_phrase(norm, h)) {
         return true;
@@ -2349,7 +2493,6 @@ fn canonicalize_query(query: &str) -> String {
         "notas" => "notes".into(),
         "mensagens" => "messages".into(),
         "ajustes" | "configuracoes" | "preferencias" => "system settings".into(),
-        "navegador" => "safari".into(),
         _ => norm,
     }
 }
@@ -2390,7 +2533,7 @@ fn score_app(q_norm: &str, q_compact: &str, app: &AppInfo) -> u32 {
     } else if name_norm.split_whitespace().any(|tok| tok == q_norm) && q_norm.len() >= 4 {
         // Handles "chrome" -> "Google Chrome", "teams" -> "Microsoft Teams".
         86
-    } else if q_compact.len() >= 5
+    } else if q_compact.len() >= 5 && q_compact.chars().next() == name_compact.chars().next()
         && (edit_distance(q_compact, &name_compact) <= 1
             || (!base_compact.is_empty() && edit_distance(q_compact, &base_compact) <= 1))
     {

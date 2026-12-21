@@ -475,7 +475,7 @@ package enum OpenWindowsContext {
             } else {
                 label = app
             }
-            let formatted = window.id == focusedID ? "\(label) [focused]" : label
+            let formatted = "[window_id=\(window.id)] \(label)" + (window.id == focusedID ? " [focused]" : "")
             guard seen.insert(formatted.lowercased()).inserted else { continue }
             result.append(formatted)
             if result.count >= limit { break }

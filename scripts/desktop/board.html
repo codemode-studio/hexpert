@@ -1,0 +1,108 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src 'self' data:">
+<style>body { margin: 0 } #app { width: 100vw; height: 100vh }</style>
+<div id="app"></div>
+<dialog><form method="dialog">Choose a file <button>Cancel</button></form></dialog>
+<script>
+window.EXCALIDRAW_ASSET_PATH = "./"
+// Offscreen WebKit pauses animation frames and throttles timers. Advance the editor's frame queue on input.
+let drawFrame
+if (document.hidden) {
+  const callbacks = new Map()
+  let id = 0
+  window.requestAnimationFrame = callback => {
+    callbacks.set(++id, callback)
+    return id
+  }
+  window.cancelAnimationFrame = key => callbacks.delete(key)
+  drawFrame = () => {
+    const now = performance.now()
+    for (const [key, callback] of Array.from(callbacks)) {
+      if (callbacks.delete(key)) callback(now)
+    }
+  }
+}
+</script>
+<script src="react.js"></script>
+<script src="react-dom.js"></script>
+<script src="excalidraw.js"></script>
+<script>
+const ready = new Promise(resolve => {
+  ReactDOM.createRoot(document.getElementById("app")).render(
+    React.createElement(ExcalidrawLib.Excalidraw, {
+      handleKeyboardGlobally: true,
+      excalidrawAPI: resolve,
+    })
+  )
+})
+
+function nextEvent() {
+  return new Promise(resolve => {
+    const channel = new MessageChannel()
+    channel.port1.onmessage = () => {
+      channel.port1.close()
+      channel.port2.close()
+      drawFrame?.()
+      resolve()
+    }
+    channel.port2.postMessage(null)
+  })
+}
+
+let drawingTarget
+async function stroke(type, x, y) {
+  if (type === "pointerdown") drawingTarget = document.elementFromPoint(x, y)
+  if (!drawingTarget) throw new Error("No target for this stroke")
+  drawingTarget.dispatchEvent(new PointerEvent(type, {
+    bubbles: true, cancelable: true, clientX: x, clientY: y, pointerId: 1, pointerType: "mouse",
+    isPrimary: true, button: 0, buttons: type === "pointerup" ? 0 : 1, view: window,
+  }))
+  if (type === "pointerup") drawingTarget = null
+  await nextEvent()
+}
+
+async function input(tool, args) {
+  const keys = args.keys || args.modifier || []
+  const modifiers = {
+    shiftKey: keys.includes("shift"), ctrlKey: keys.includes("ctrl"),
+    metaKey: keys.includes("cmd"), altKey: keys.includes("option"),
+  }
+  const event = { bubbles: true, cancelable: true, ...modifiers }
+  if (tool === "press_key" || tool === "hotkey") {
+    const key = args.key || keys.at(-1)
+    const dialog = document.querySelector("dialog")
+    if (dialog.open && key === "escape") {
+      dialog.close()
+      await nextEvent()
+      return
+    }
+    const code = key.length === 1 ? (/\d/.test(key) ? "Digit" : "Key") + key.toUpperCase()
+      : key[0].toUpperCase() + key.slice(1)
+    for (const type of ["keydown", "keyup"]) {
+      document.activeElement.dispatchEvent(new KeyboardEvent(type, {
+        ...event, code, key: key.length === 1 ? key : code,
+      }))
+    }
+  } else {
+    const x = args.x ?? args.from_x, y = args.y ?? args.from_y
+    const target = document.elementFromPoint(x, y)
+    if (!target) throw new Error("Outside the editor")
+    const pointer = (type, clientX, clientY) => target.dispatchEvent(new PointerEvent(type, {
+      ...event, clientX, clientY, pointerId: 1, pointerType: "mouse",
+      isPrimary: true, button: 0, buttons: type === "pointerup" ? 0 : 1, view: window,
+    }))
+    pointer("pointerdown", x, y)
+    await nextEvent()
+    if (tool === "drag") {
+      for (let i = 1; i <= args.steps; i++) {
+        pointer("pointermove", x + (args.to_x - x) * i / args.steps, y + (args.to_y - y) * i / args.steps)
+        await nextEvent()
+      }
+    }
+    pointer("pointerup", args.to_x ?? x, args.to_y ?? y)
+    if (tool === "click") target.dispatchEvent(new MouseEvent("click", { ...event, clientX: x, clientY: y }))
+  }
+  await nextEvent()
+}
+</script>

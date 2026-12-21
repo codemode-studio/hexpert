@@ -100,7 +100,7 @@ public struct KnowledgeSource: Codable, Sendable, Hashable, Identifiable {
     }
 }
 
-/// Where the overlay sits on screen. It snaps to the nearest one when dragged.
+/// Preset positions for the launcher. A free drag can place it between presets.
 public enum OverlayPosition: String, Codable, Sendable, CaseIterable {
     case topLeft, topCenter, topRight, bottomLeft, bottomCenter, bottomRight
 

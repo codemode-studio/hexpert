@@ -302,6 +302,108 @@ enum ComputerAccess: String, CaseIterable, LocalizedError {
         return dismissed
     }
 
+    nonisolated private static func attribute(_ element: AXUIElement, _ key: String) -> CFTypeRef? {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, key as CFString, &value) == .success else { return nil }
+        return value
+    }
+
+    nonisolated private static func related(_ element: AXUIElement, _ key: String) -> AXUIElement? {
+        guard let value = attribute(element, key), CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+        return unsafeDowncast(value, to: AXUIElement.self)
+    }
+
+    nonisolated private static func focusedWindow(_ pid: pid_t) -> AXUIElement? {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.12)
+        guard let focused = related(app, kAXFocusedWindowAttribute) else { return nil }
+        AXUIElementSetMessagingTimeout(focused, 0.12)
+        return focused
+    }
+
+    nonisolated fileprivate static func accessibilityWindow(_ window: ComputerWindow) -> AXUIElement? {
+        guard AXIsProcessTrusted(), !Task.isCancelled else { return nil }
+        let app = AXUIElementCreateApplication(window.pid)
+        AXUIElementSetMessagingTimeout(app, 0.12)
+        guard let windows = attribute(app, kAXWindowsAttribute) as? [AXUIElement] else { return nil }
+        return windows.first {
+            var id = CGWindowID()
+            return _AXUIElementGetWindow($0, &id) == .success && id == window.id
+        }
+    }
+
+    nonisolated static func activatePreservingFrontWindow(_ running: NSRunningApplication) {
+        _ = running.activate()
+        if !running.isActive, AXIsProcessTrusted(), !Task.isCancelled {
+            let app = AXUIElementCreateApplication(running.processIdentifier)
+            AXUIElementSetMessagingTimeout(app, 0.2)
+            _ = AXUIElementSetAttributeValue(app, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+        }
+    }
+
+    @concurrent static func raise(_ window: ComputerWindow) async throws {
+        guard ComputerUseSettings.canAdd(window.bundleID) else { throw DesktopBlock.protectedApp }
+        guard let app = NSRunningApplication(processIdentifier: window.pid), !app.isTerminated,
+            app.bundleIdentifier == window.bundleID, let element = accessibilityWindow(window)
+        else { throw DesktopBlock.changed }
+        AXUIElementSetMessagingTimeout(element, 0.12)
+        guard !isBlockingDialog(element), !isSheet(element), await !hasDialog(window),
+            !(attribute(element, kAXChildrenAttribute) as? [AXUIElement] ?? []).contains(where: isSheet)
+        else { throw DesktopBlock.needsForeground }
+        if let block = focusBlockSync(window.pid) { throw block }
+        try Task.checkCancellation()
+        guard AXUIElementPerformAction(element, kAXRaiseAction as CFString) == .success else { throw DesktopBlock.changed }
+        try Task.checkCancellation()
+        if !app.isActive { activatePreservingFrontWindow(app) }
+        let deadline = ContinuousClock.now + .milliseconds(480)
+        while .now < deadline {
+            try Task.checkCancellation()
+            if app.isActive, let focused = focusedWindow(window.pid), CFEqual(focused, element) {
+                if let block = focusBlockSync(window.pid) { throw block }
+                return
+            }
+            try await Task.sleep(for: .milliseconds(16))
+        }
+        throw DesktopBlock.changed
+    }
+
+    @concurrent static func pageAddress(in window: ComputerWindow) async -> URL? {
+        func address(_ element: AXUIElement, _ key: String) -> URL? {
+            let value = attribute(element, key)
+            if let url = value as? URL { return url }
+            return (value as? String).flatMap { URL(string: $0) }
+        }
+        guard let focused = focusedWindow(window.pid) else { return nil }
+        var id = CGWindowID()
+        guard _AXUIElementGetWindow(focused, &id) == .success, id == window.id else { return nil }
+        if let document = address(focused, kAXDocumentAttribute), document.scheme?.hasPrefix("http") == true {
+            return document
+        }
+        var nodes = [focused]
+        for index in 0..<150 {
+            guard index < nodes.count, !Task.isCancelled else { break }
+            let node = nodes[index]
+            let role = attribute(node, kAXRoleAttribute) as? String
+            if role == "AXWebArea" {
+                return address(node, kAXURLAttribute)
+            }
+            if role == kAXToolbarRole || role == kAXMenuBarRole || role == kAXOutlineRole { continue }
+            if let children = attribute(node, kAXChildrenAttribute) as? [AXUIElement] {
+                nodes.append(contentsOf: children.prefix(150 - nodes.count))
+            }
+        }
+        return nil
+    }
+
+    @concurrent static func hasDialog(_ window: ComputerWindow) async -> Bool {
+        guard let focused = focusedWindow(window.pid) else { return false }
+        if isBlockingDialog(focused) || isSheet(focused) { return true }
+        var id = CGWindowID()
+        guard _AXUIElementGetWindow(focused, &id) == .success, id == window.id,
+            let elements = attribute(focused, kAXChildrenAttribute) as? [AXUIElement] else { return false }
+        return elements.contains(where: isSheet)
+    }
+
     nonisolated private static func isBlockingDialog(_ element: AXUIElement) -> Bool {
         var subroleVal: CFTypeRef?
         let subrole = AXUIElementCopyAttributeValue(element, kAXSubroleAttribute as CFString, &subroleVal) == .success
@@ -429,15 +531,6 @@ extension NSRunningApplication {
 
 extension ComputerAccess {
     @concurrent static func scrollPosition(in window: ComputerWindow, frame: CGRect, vertical: Bool) async -> Double? {
-        func attribute(_ element: AXUIElement, _ key: String) -> CFTypeRef? {
-            var value: CFTypeRef?
-            guard AXUIElementCopyAttributeValue(element, key as CFString, &value) == .success else { return nil }
-            return value
-        }
-        func related(_ element: AXUIElement, _ key: String) -> AXUIElement? {
-            guard let value = attribute(element, key), CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
-            return unsafeDowncast(value, to: AXUIElement.self)
-        }
         let app = AXUIElementCreateApplication(window.pid)
         AXUIElementSetMessagingTimeout(app, 0.12)
         var hit: AXUIElement?
@@ -458,20 +551,19 @@ extension ComputerAccess {
     }
 
     @concurrent static func emptyEditor(in window: ComputerWindow, frame: CGRect) async -> Bool {
+        guard ComputerUseSettings.canAdd(window.bundleID), !Task.isCancelled else { return false }
         let app = AXUIElementCreateApplication(window.pid)
         AXUIElementSetMessagingTimeout(app, 0.12)
-        var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(app, kAXFocusedUIElementAttribute as CFString, &value) == .success,
-            let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return false }
-        let field = unsafeDowncast(value, to: AXUIElement.self)
+        guard let field = related(app, kAXFocusedUIElementAttribute) else { return false }
         AXUIElementSetMessagingTimeout(field, 0.12)
-        var role: CFTypeRef?
-        var count: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(field, kAXRoleAttribute as CFString, &role) == .success,
-            role as? String == kAXTextAreaRole, axFrame(of: field)?.integral == frame.integral,
-            AXUIElementCopyAttributeValue(field, kAXNumberOfCharactersAttribute as CFString, &count) == .success
+        var id = CGWindowID()
+        guard let role = attribute(field, kAXRoleAttribute) as? String, role == kAXTextAreaRole || role == kAXTextFieldRole,
+            attribute(field, kAXSubroleAttribute) as? String != kAXSecureTextFieldSubrole,
+            let owner = related(field, kAXWindowAttribute), _AXUIElementGetWindow(owner, &id) == .success, id == window.id,
+            axFrame(of: field)?.integral == frame.integral,
+            attribute(field, kAXNumberOfCharactersAttribute) as? Int == 0
         else { return false }
-        return count as? Int == 0
+        return true
     }
 
     nonisolated static func focusBlockSync(_ pid: Int32) -> DesktopBlock? {
@@ -506,17 +598,7 @@ nonisolated final class WindowObserver: @unchecked Sendable {
     }
 
     @concurrent static func make(_ window: ComputerWindow, changes: WindowChanges) async -> WindowObserver? {
-        guard AXIsProcessTrusted(), !Task.isCancelled else { return nil }
-        let app = AXUIElementCreateApplication(window.pid)
-        AXUIElementSetMessagingTimeout(app, 0.12)
-        var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &value) == .success,
-            let windows = value as? [AXUIElement],
-            let element = windows.first(where: {
-                var id: CGWindowID = 0
-                return _AXUIElementGetWindow($0, &id) == .success && id == window.id
-            })
-        else { return nil }
+        guard let element = ComputerAccess.accessibilityWindow(window) else { return nil }
         var observer: AXObserver?
         guard AXObserverCreate(window.pid, { _, _, _, context in
             guard let context else { return }

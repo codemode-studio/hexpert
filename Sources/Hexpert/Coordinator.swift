@@ -16,9 +16,15 @@ enum Answer: Equatable {
     case waiting
     case streaming(String)
     case done(String)
+    case unconfirmed(ComputerUse.Issue, String)
     case abstained
     case failed(String)
     case stopped(String)
+
+    var completed: Bool {
+        if case .done = self { return true }
+        return false
+    }
 }
 
 /// One request and every provider's answer to it.
@@ -29,6 +35,7 @@ struct Card: Identifiable {
     var answers: [String: Answer]
     var voice: HistoryEvent.Attempt.Speech?
     var privateMode = false
+    var desktopRequest: DecisionResult.DesktopRequest?
     /// Providers in the order their first words arrived.
     var arrived: [String] = []
     var latency: [String: Duration] = [:]
@@ -141,6 +148,7 @@ enum ProbeResult: Equatable {
         didSet { if oldValue.current?.id != assistantRequest?.id { updateStopGesture() } }
     }
     var assistantRequest: AssistantConversation.Request? { conversation.current }
+    var queuedRequestCount: Int { conversation.queuedCount }
     private(set) var computerIssue: String?
     private(set) var speech = SpeechState.idle {
         didSet { updateStopGesture() }
@@ -215,12 +223,13 @@ enum ProbeResult: Equatable {
     @ObservationIgnored private let micOn = NSSound(named: "minimal-on")
     @ObservationIgnored private let micOff = NSSound(named: "minimal-off")
     @ObservationIgnored private let questionSound = NSSound(named: "question")
-    private(set) var pendingQuestion: UserQuestion?
+    private(set) var pendingQuestion: UserQuestion? {
+        didSet { if pendingQuestion == nil { desktopQuestion = nil } }
+    }
+    @ObservationIgnored private var desktopQuestion: (usedScreen: Bool, request: DecisionResult.DesktopRequest?)?
     @ObservationIgnored private var pendingConfirmation: (confirmation: AppConfirmation, voice: HistoryEvent.Attempt.Speech?)?
     @ObservationIgnored private var learnedAliases: [LearnedAppAlias] = ConfigFile.vocabularyStore.loadAliases()
     @ObservationIgnored private var localSince: [(at: ContinuousClock.Instant, text: String)] = []
-    /// Requests Hexpert can do itself, held while the agent drives the screen so the two don't fight over it.
-    @ObservationIgnored private var afterAgentTurn: [(text: String, voice: HistoryEvent.Attempt.Speech?)] = []
     @ObservationIgnored private var speechTask: Task<Void, Never>?
     @ObservationIgnored private var assistantListeningTask: Task<Void, Never>?
     @ObservationIgnored private var lastAssistantReplyAt: ContinuousClock.Instant?
@@ -417,11 +426,10 @@ enum ProbeResult: Equatable {
     private func apply(_ changed: OverlayConfig) {
         let old = config
         if changed.computerUse != old.computerUse || changed.hideFromSharing != old.hideFromSharing
-            || changed.localRouting != old.localRouting || changed.setupComplete != old.setupComplete {
+            || changed.localRouting != old.localRouting || changed.setupComplete != old.setupComplete
+            || changed.privateMode != old.privateMode {
+            conversation.clearQueue()
             cancelLocalTurn()
-            liveWindowBuffer.stop()
-        }
-        if changed.privateMode != old.privateMode {
             liveWindowBuffer.stop()
         }
         if changed.hideFromSharing != old.hideFromSharing {
@@ -772,6 +780,7 @@ enum ProbeResult: Equatable {
 
     /// Starts the provider that carries out spoken requests and primes it, so a request costs one prompt.
     private func startAssistant() {
+        conversation.clearQueue()
         if let request = assistantRequest { stopAssistantRequest(request.id) }
         assistantTurn = nil
         connectAssistant()
@@ -828,12 +837,28 @@ enum ProbeResult: Equatable {
                 }
                 computer?.canDrive = { [weak self] window in try await self?.clickWindows(window).first != nil }
                 computer?.canCapture = { window in await ComputerAccess.focusBlock(window.pid) == nil }
+                computer?.raiseWindow = ComputerAccess.raise
+                computer?.openWebsite = { [weak self] website in
+                    guard let self, let current = self.assistantRequest else { throw CancellationError() }
+                    let browser = try BrowserNavigation(website, settings: computerSettings, instruction: current.lastSubmitted ?? "")
+                    let authorized = {
+                        self.ownsDesktop(current.id) && self.config.computerUse == computerSettings
+                            && self.config.macIntegrations[.finder] == true
+                    }
+                    guard authorized() else { throw CancellationError() }
+                    self.showOverlay()
+                    _ = try await self.control.prepare(
+                        owner: current.id, bundleID: browser.bundleID, app: browser.name, requirement: .activate,
+                        hideFromSharing: self.config.hideFromSharing, destinations: browser.destinations)
+                    return try await browser.open(authorized: authorized)
+                }
+                computer?.beginStroke = WindowPointer.begin
+                computer?.hasDialog = { await ComputerAccess.hasDialog($0) }
                 computer?.emptyEditor = { await ComputerAccess.emptyEditor(in: $0, frame: $1) }
-                computer?.dismissDialogs = { ComputerAccess.dismissBlockingDialogs(pid: $0) }
                 computer?.onTrackWindow = { [weak self] win in
-                    guard let self else { return nil }
-                    if win == nil, self.assistantListening, !self.config.privateMode { return nil }
-                    let allowContinuous = !self.config.privateMode && (self.assistantListening || self.assistantRequest != nil)
+                    guard let self, !self.config.privateMode else { return nil }
+                    if win == nil, self.assistantListening { return nil }
+                    let allowContinuous = self.assistantListening || self.assistantRequest != nil
                     return self.liveWindowBuffer.track(win, settings: self.config.computerUse, continuous: allowContinuous)
                 }
                 computer?.captureFrame = { [weak self] win in
@@ -952,6 +977,7 @@ enum ProbeResult: Equatable {
     }
 
     private func cancelLocalTurn(stopped: Bool = false) {
+        if stopped { conversation.clearQueue() }
         if let id = localActionID {
             control.finish(id)
             if stopped { localStop?() }
@@ -1025,7 +1051,8 @@ enum ProbeResult: Equatable {
         preparedApps: [DecisionApp]? = nil,
         speechSpan: (startedAt: ContinuousClock.Instant, endedAt: ContinuousClock.Instant)? = nil
     ) {
-        let busy = assistantRequest != nil || localTurn != nil
+        let predecessor = assistantRequest?.id
+        let busy = predecessor != nil || localTurn != nil
         let prepared = voice == nil ? nil : preparation
         if prepared != nil { preparation = nil }
         cancelLocalTurn()
@@ -1039,8 +1066,7 @@ enum ProbeResult: Equatable {
                 }
             } else if !(continuousMode && routesLocally) {
                 prepared?.cancel()
-                pendingQuestion = nil
-                dispatchToAssistant(text, focused: focused, voice: voice, answering: question.question)
+                replyToQuestion(question, text: text, focused: focused, voice: voice)
                 return
             }
         }
@@ -1073,6 +1099,7 @@ enum ProbeResult: Equatable {
                         localTurn = nil
                         localBuffer.stop()
                         updateStopGesture()
+                        startNextQueuedRequest()
                     }
                 }
                 guard !Task.isCancelled else { return }
@@ -1093,6 +1120,16 @@ enum ProbeResult: Equatable {
                     screenCtx = nil
                 }
                 guard !Task.isCancelled else { return }
+                let settings = config.computerUse
+                let matchesWindow: (@Sendable (String) async -> Bool)?
+                if !config.privateMode, computerUseAllowed, settings.autonomy == .autonomous {
+                    matchesWindow = { name in
+                        guard let windows = try? await ComputerAccess.windows(for: settings, screenshot: false) else { return false }
+                        return await LocalComputerAction.matchingWindow(name, in: windows, settings: settings) != nil
+                    }
+                } else {
+                    matchesWindow = nil
+                }
                 let outcome = await decider.decide(
                     text: text, apps: apps, focusedApp: focusedApp,
                     windowTitle: focusedWin?.title, screenText: screenCtx?.visibleText,
@@ -1100,7 +1137,7 @@ enum ProbeResult: Equatable {
                     allowLocalBatch: config.computerUse.autonomy == .autonomous,
                     recordingActive: recordingActive, meetingsEnabled: meetingsEnabled,
                     continuousMode: continuousMode, assistantBusy: busy, recentAssistantReply: recentReply,
-                    awaitingAnswer: question != nil, macIntegrations: config.macIntegrations)
+                    awaitingAnswer: question != nil, macIntegrations: config.macIntegrations, matchesWindow: matchesWindow)
                 if localID == id { inFlightContinuousDecision = nil }
                 let routingID = UUID()
                 let mode: RoutingLog.Mode = continuousMode ? .continuous : voice == nil ? .typed : .held
@@ -1119,9 +1156,12 @@ enum ProbeResult: Equatable {
                                 preparedApps: preparedApps, speechSpan: speechSpan)
                             return
                         }
-                        pendingQuestion = nil
-                        dispatchToAssistant(text, focused: focused, voice: voice, answering: question.question)
+                        replyToQuestion(question, text: text, focused: focused, voice: voice)
                     }
+                    return
+                }
+                if outcome.afterCurrent, let predecessor {
+                    conversation.enqueue(text, voice: voice, after: predecessor)
                     return
                 }
                 let handled = await handleLocalDecision(
@@ -1129,16 +1169,24 @@ enum ProbeResult: Equatable {
                     routingID: routingID)
                 if !handled, !Task.isCancelled {
                     var targetFocused = focused
+                    var desktopHint = false
                     if computerUseAllowed, !outcome.connector, case .delegate = outcome.decision {
                         let hint = await decider.speculate(text: text, apps: apps, computerUseAllowed: true)
                         guard !Task.isCancelled else { return }
-                        if let appID = hint.appID, self.config.computerUse.allows(appID) {
+                        desktopHint = hint.needsDesktop
+                        if let request = outcome.desktopRequest, let name = request.contextWindow {
+                            if !desktopHint, !request.needsDesktop {
+                                desktopHint = await matchesWindow?(name) == true
+                                guard !Task.isCancelled else { return }
+                            }
+                        } else if let appID = hint.appID, self.config.computerUse.allows(appID) {
                             let resolved = try? await visibleWindow(for: appID, preferred: focused)
                             guard !Task.isCancelled else { return }
                             targetFocused = Task { resolved }
                         }
                     }
-                    dispatchToAssistant(text, focused: targetFocused, voice: voice, apps: apps, connector: outcome.connector)
+                    dispatchToAssistant(text, focused: targetFocused, voice: voice, apps: apps,
+                                        connector: outcome.connector, desktopHint: desktopHint, desktopRequest: outcome.desktopRequest)
                 }
             }
             updateStopGesture()
@@ -1188,6 +1236,7 @@ enum ProbeResult: Equatable {
             case .stopped: .stopped
             default: .answered
             }
+            if !answer.completed { conversation.clearQueue() }
             let errText: String? = if case .failed(let msg) = answer { msg } else { nil }
             record(.attempt(.init(
                 request: card.id, agent: "local", options: ["source": source], prompt: text,
@@ -1220,8 +1269,7 @@ enum ProbeResult: Equatable {
                 return true
             }
             guard usesScreen, assistantDrivesScreen(active) else { return true }
-            afterAgentTurn.append((text, voice))
-            return false
+            return !conversation.enqueue(text, voice: voice, after: active.id)
         }
 
         func stopLocal(_ error: any Error) -> Bool {
@@ -1240,7 +1288,24 @@ enum ProbeResult: Equatable {
 
         switch outcome.decision {
         case .delegate:
-            return false
+            guard let target = outcome.windowTarget, assistantRequest == nil, !config.privateMode,
+                config.computerUse.autonomy == .autonomous else { return false }
+            localActionID = turnID
+            let settings = config.computerUse
+            do {
+                let window = try await LocalComputerAction.focus(
+                    target, settings: settings,
+                    windows: { try await ComputerAccess.windows(for: settings, screenshot: false) },
+                    prepareInput: prepare, activate: ComputerAccess.raise)
+                guard let window else { return false }
+                try Task.checkCancellation()
+                guard NSWorkspace.shared.frontmostApplication?.processIdentifier == window.pid else { throw DesktopBlock.changed }
+                let reply = "Switched to \(window.displayName)."
+                showLocal(.done(reply), reply: reply, source: "window")
+                return true
+            } catch {
+                return stopLocal(error)
+            }
         case .ignore:
             return true
         case .stopAction:
@@ -1339,7 +1404,7 @@ enum ProbeResult: Equatable {
                     guard let cloudTask, !cloudTask.isEmpty else { return true }
                     let nextFocused: Task<ComputerWindow?, Never>? = win.map { w in Task { w } } ?? focused
                     dispatchToAssistant(cloudTask, focused: nextFocused, voice: voice, localPrep: summary)
-                case .declined: break
+                case .declined: conversation.clearQueue()
                 case .notAllowed:
                     showLocal(.failed("Computer Use isn’t allowed for this request."), reply: "")
                 case .partial(let window, let completed):
@@ -1396,7 +1461,9 @@ enum ProbeResult: Equatable {
                     let reply = "Clicked “\(label)” in \(appName)."
                     showLocal(.done(reply), reply: reply, source: source)
                     return true
-                case .declined, .notAllowed: return true
+                case .declined, .notAllowed:
+                    conversation.clearQueue()
+                    return true
                 case .noMatch: return false
                 }
             } catch is CancellationError {
@@ -1489,7 +1556,7 @@ enum ProbeResult: Equatable {
                 text: reply, firstWords: reply.isEmpty ? nil : .now - started, asked: started)
             if assistantRequest?.id == card.id {
                 integrationTurn = nil
-                endAssistantRequest(card.id)
+                endAssistantRequest(card.id, completed: answer.completed)
             }
         }
     }
@@ -1510,7 +1577,9 @@ enum ProbeResult: Equatable {
         localPrep: String? = nil,
         apps: [DecisionApp]? = nil,
         answering: String? = nil,
-        connector: Bool = false
+        connector: Bool = false,
+        desktopHint: Bool = false,
+        desktopRequest: DecisionResult.DesktopRequest? = nil
     ) {
         dismissHighlight()
         if integrationTurn != nil, let active = assistantRequest { stopAssistantRequest(active.id) }
@@ -1520,7 +1589,8 @@ enum ProbeResult: Equatable {
         }
         let spec = assistantAgent
         let id = spec?.id ?? "assistant"
-        let card = retrying ?? Card(meeting: assistantLog(), request: .task(text), answers: [id: .waiting], voice: voice, privateMode: config.privateMode)
+        let card = retrying ?? Card(meeting: assistantLog(), request: .task(text), answers: [id: .waiting], voice: voice,
+                                    privateMode: config.privateMode, desktopRequest: desktopRequest)
         if let index = cards.lastIndex(where: { $0.id == card.id }) {
             cards[index].answers = [id: .waiting]
         } else {
@@ -1532,6 +1602,7 @@ enum ProbeResult: Equatable {
                 if !config.agents.contains(where: \.enabled) { "No provider is turned on." }
                 else if case .failed(let message) = assistantState { message }
                 else { "Turn on a provider in Settings to use the assistant." }
+            conversation.clearQueue()
             return setAnswer(.failed(reason), card: card.id, agent: id)
         }
         let asked = ContinuousClock.now
@@ -1539,7 +1610,7 @@ enum ProbeResult: Equatable {
         let prior = assistantRequest
         if let prior {
             previous?.cancel()
-            endAssistantRequest(prior.id)
+            endAssistantRequest(prior.id, completed: pendingQuestion?.requestID == prior.toolID)
         }
         let request = conversation.begin(card.id, agent: id, replacing: prior)
         let since = config.privateMode ? [] : localSince.filter { ContinuousClock.now - $0.at < .seconds(600) }.map(\.text)
@@ -1562,7 +1633,8 @@ enum ProbeResult: Equatable {
             if case .failed(let message) = assistantState { throw AgentError.rpc(message) }
             guard let assistant, assistantState == .ready else { throw AgentError.cancelled }
             if !connector, conversation.allowsTools(request.toolID) {
-                computer?.beginTurn(requestID: request.toolID, focused: focused, privateMode: config.privateMode || card.privateMode)
+                computer?.beginTurn(requestID: request.toolID, focused: focused, privateMode: config.privateMode || card.privateMode,
+                                    desktopRequest: card.desktopRequest)
             }
             return assistant
         }
@@ -1574,13 +1646,16 @@ enum ProbeResult: Equatable {
             }
             @MainActor func gatherVisuals(
                 for session: AgentSession, desktop: Bool
-            ) async -> (screenContext: String?, openWindows: [String], image: AgentSession.PromptImage?) {
-                guard canUseVisualGrounding() else { return (nil, [], nil) }
-                let window = if let focusedTask = focused { await focusedTask.value } else { nil as ComputerWindow? }
+            ) async throws -> (screenContext: String?, openWindows: [String], image: AgentSession.PromptImage?) {
+                guard desktop, canUseVisualGrounding() else { return (nil, [], nil) }
+                let front = if let focusedTask = focused { await focusedTask.value } else { nil as ComputerWindow? }
                 guard canUseVisualGrounding() else { return (nil, [], nil) }
                 let allowedWindows = (try? await ComputerAccess.windows(for: config.computerUse, screenshot: false)) ?? []
                 guard canUseVisualGrounding() else { return (nil, [], nil) }
-                let openWindows = OpenWindowsContext.summarize(allowedWindows, focusedID: window?.id)
+                let window = try await computer?.initialWindow(in: allowedWindows, front: front)
+                guard canUseVisualGrounding() else { return (nil, [], nil) }
+                let activeID = card.desktopRequest?.focusWindow == true ? window?.id ?? front?.id : front?.id
+                let openWindows = OpenWindowsContext.summarize(allowedWindows, focusedID: activeID)
                 guard let window, config.computerUse.allows(window.bundleID) else {
                     return (nil, openWindows, nil)
                 }
@@ -1588,19 +1663,13 @@ enum ProbeResult: Equatable {
                 _ = liveWindowBuffer.track(window, settings: config.computerUse, continuous: true)
                 let providerSupportsImage = await session.supportsImage
                 guard canUseVisualGrounding() else { return (nil, [], nil) }
-                var contextText: String?
-                if let ctx = await liveWindowBuffer.screenContext(for: window, onDemand: !providerSupportsImage), canUseVisualGrounding() {
-                    if let visible = ctx.visibleText, !visible.isEmpty {
-                        contextText = "\(window.displayName): \(visible)"
-                    } else {
-                        contextText = window.displayName
-                    }
-                } else if canUseVisualGrounding() {
-                    contextText = window.displayName
+                var contextText = "[window_id=\(window.id)] \(window.displayName)"
+                if let ctx = await liveWindowBuffer.screenContext(for: window, onDemand: !providerSupportsImage),
+                    canUseVisualGrounding(), let visible = ctx.visibleText, !visible.isEmpty {
+                    contextText += ": \(visible)"
                 }
                 var image: AgentSession.PromptImage?
                 if canUseVisualGrounding(), providerSupportsImage,
-                    desktop || window.isElectron || contextText != nil,
                     let jpeg = await liveWindowBuffer.captureJPEG(for: window), canUseVisualGrounding()
                 {
                     image = AgentSession.PromptImage(data: jpeg)
@@ -1617,9 +1686,11 @@ enum ProbeResult: Equatable {
             conversation.start(card.id)
             var failure: (any Error)?
             var producedOutput = false
+            var completed = false
             do {
                 var session = try bindSession()
-                let desktop = !connector && isDesktopTask(text, apps: apps)
+                let desktop = !connector && config.computerUse.hasAccess
+                    && (desktopHint || card.desktopRequest?.needsDesktop == true || isDesktopTask(text, apps: apps))
                 let complexDesktop = desktop && isComplexDesktopTask(text)
                 await applyAssistantOptions(to: session, spec: spec, forDesktop: desktop, preserveEffort: complexDesktop)
                 guard !Task.isCancelled, assistantRequest?.id == card.id else { throw AgentError.cancelled }
@@ -1630,7 +1701,7 @@ enum ProbeResult: Equatable {
                         guard await session.cancelTurn() else { throw AgentSession.UnsentCorrection() }
                         guard !Task.isCancelled, assistantRequest?.id == card.id else { throw AgentError.cancelled }
                     }
-                    let visuals = await gatherVisuals(for: session, desktop: desktop)
+                    let visuals = try await gatherVisuals(for: session, desktop: desktop)
                     guard !Task.isCancelled, assistantRequest?.id == card.id else { throw AgentError.cancelled }
                     let isPrivateNow = config.privateMode || card.privateMode
                     let allowVisualsNow = canUseVisualGrounding()
@@ -1640,6 +1711,7 @@ enum ProbeResult: Equatable {
                         localSince: isPrivateNow ? [] : since,
                         screenContext: allowVisualsNow ? visuals.screenContext : nil,
                         openWindows: allowVisualsNow ? visuals.openWindows : [],
+                        requestedWindow: desktop && allowVisualsNow ? card.desktopRequest?.contextWindow : nil,
                         privateMode: isPrivateNow, connector: connector)
                     updates = try await session.redirect(prompt, image: allowVisualsNow ? visuals.image : nil, review: review)
                 } catch is AgentSession.UnsentCorrection {
@@ -1649,7 +1721,7 @@ enum ProbeResult: Equatable {
                     session = try bindSession()
                     await applyAssistantOptions(to: session, spec: spec, forDesktop: desktop, preserveEffort: complexDesktop)
                     guard !Task.isCancelled, assistantRequest?.id == card.id else { throw AgentError.cancelled }
-                    let retryVisuals = await gatherVisuals(for: session, desktop: desktop)
+                    let retryVisuals = try await gatherVisuals(for: session, desktop: desktop)
                     guard !Task.isCancelled, assistantRequest?.id == card.id else { throw AgentError.cancelled }
                     let retryPrivate = config.privateMode || card.privateMode
                     let retryAllowVisuals = canUseVisualGrounding()
@@ -1659,6 +1731,7 @@ enum ProbeResult: Equatable {
                         localSince: retryPrivate ? [] : since,
                         screenContext: retryAllowVisuals ? retryVisuals.screenContext : nil,
                         openWindows: retryAllowVisuals ? retryVisuals.openWindows : [],
+                        requestedWindow: desktop && retryAllowVisuals ? card.desktopRequest?.contextWindow : nil,
                         privateMode: retryPrivate,
                         connector: connector)
                     updates = try await session.prompt(prompt, image: retryAllowVisuals ? retryVisuals.image : nil, review: review)
@@ -1667,6 +1740,7 @@ enum ProbeResult: Equatable {
                 let outcome = await stream(prompt, to: session, card: card, agent: id, asked: asked, assistantUpdates: updates)
                 failure = outcome.error
                 producedOutput = outcome.producedOutput
+                completed = outcome.answer.completed || (outcome.answer == .abstained && pendingQuestion?.requestID == request.toolID)
             } catch {
                 focused?.cancel()
                 failure = error
@@ -1692,7 +1766,7 @@ enum ProbeResult: Equatable {
                 }
                 return
             }
-            endAssistantRequest(card.id)
+            endAssistantRequest(card.id, completed: completed)
             if assistantState == .ready, let session = assistant, await session.hasStopped, assistant === session, !Task.isCancelled {
                 connectAssistant()
             }
@@ -1700,17 +1774,20 @@ enum ProbeResult: Equatable {
     }
 
     private func isDesktopTask(_ text: String, apps: [DecisionApp]?) -> Bool {
-        guard config.computerUse.hasAccess else { return false }
-        let lower = text.lowercased()
+        func words(_ value: String) -> String {
+            value.lowercased().split { !$0.isLetter && !$0.isNumber }.joined(separator: " ")
+        }
+        let request = " " + words(text) + " "
         let cues = [
-            "open ", "switch to ", "go to ", "click", "press ", "type ", "write ", "send ",
-            "scroll", "drag", "draw", "sketch", "resize", "tile ", "window", "screen",
+            "open", "switch to", "go to", "click", "press", "type", "send",
+            "scroll", "drag", "draw", "sketch", "resize", "tile", "window", "screen",
             "thread", "tab", "button", "app", "document", "canvas",
-            "abra ", "abre ", "clica", "digita", "escreve", "manda ", "envia ", "rola", "desenha",
+            "abra", "abre", "clica", "digita", "manda", "envia", "rola", "desenha",
         ]
-        if cues.contains(where: { lower.contains($0) }) { return true }
+        if cues.contains(where: { request.contains(" \($0) ") }) { return true }
         return (apps ?? MacApps.list()).contains { app in
-            app.name.count >= 3 && lower.contains(app.name.lowercased())
+            let name = words(app.name)
+            return name.count >= 3 && request.contains(" \(name) ")
         }
     }
 
@@ -1815,7 +1892,6 @@ enum ProbeResult: Equatable {
     func interrupt() {
         pendingQuestion = nil
         pendingConfirmation = nil
-        afterAgentTurn = []
         for approval in approvals where approval.deferred { answer(approval.id, approved: false) }
         cancelLocalTurn(stopped: true)
         stopContinuousAssistant()
@@ -1828,20 +1904,19 @@ enum ProbeResult: Equatable {
         control.dismissHighlight()
     }
 
-    private func endAssistantRequest(_ id: UUID) {
-        guard assistantRequest?.id == id else { return }
+    private func endAssistantRequest(_ id: UUID, completed: Bool = false) {
+        guard let request = assistantRequest, request.id == id else { return }
+        let blocked = computer?.needsRecovery == true && pendingQuestion?.requestID != request.toolID
         lastAssistantReplyAt = .now
         suspendAssistantTools()
-        conversation.finish(id, at: .now)
-        guard !afterAgentTurn.isEmpty else { return }
-        let queued = afterAgentTurn
-        afterAgentTurn = []
-        Task {
-            for request in queued {
-                askAssistant(request.text, focused: focusedWindow(), voice: request.voice)
-                await localTurn?.value
-            }
-        }
+        conversation.finish(id, at: .now, completed: completed && !blocked && !request.suspended && !Task.isCancelled)
+        startNextQueuedRequest()
+    }
+
+    private func startNextQueuedRequest() {
+        guard localTurn == nil, pendingQuestion == nil, approvals.isEmpty, !Task.isCancelled,
+            let next = conversation.nextQueued() else { return }
+        askAssistant(next.text, focused: focusedWindow(), voice: next.voice)
     }
 
     private func suspendAssistantTools() {
@@ -1891,8 +1966,10 @@ enum ProbeResult: Equatable {
     }
 
     private func showQuestion(_ question: UserQuestion) -> Bool {
-        guard conversation.authorizeTool(question.requestID) else { return false }
+        guard let owner = assistantRequest, conversation.authorizeTool(question.requestID) else { return false }
         pendingConfirmation = nil
+        let request = cards.last { $0.id == owner.id }?.desktopRequest
+        desktopQuestion = (assistantDrivesScreen(owner), request?.afterClarification)
         pendingQuestion = question
         questionSound?.stop()
         questionSound?.play()
@@ -1903,11 +1980,19 @@ enum ProbeResult: Equatable {
     func answerQuestion(_ reply: String) {
         if resolveLocalConfirmation(reply, voice: nil, clearOnUnrelated: true) { return }
         guard let question = pendingQuestion else { return }
+        replyToQuestion(question, text: reply, focused: focusedWindow(), voice: nil)
+    }
+
+    private func replyToQuestion(
+        _ question: UserQuestion, text: String, focused: Task<ComputerWindow?, Never>?, voice: HistoryEvent.Attempt.Speech?
+    ) {
+        dispatchToAssistant(text, focused: focused, voice: voice, answering: question.question,
+                            desktopHint: desktopQuestion?.usedScreen == true, desktopRequest: desktopQuestion?.request)
         pendingQuestion = nil
-        dispatchToAssistant(reply, focused: focusedWindow(), answering: question.question)
     }
 
     func dismissQuestion() {
+        if pendingQuestion != nil { conversation.clearQueue() }
         pendingQuestion = nil
         pendingConfirmation = nil
     }
@@ -1928,14 +2013,10 @@ enum ProbeResult: Equatable {
             runConfirmedApp(pending.confirmation, app: app, voice: voice ?? pending.voice)
             return true
         case .declined:
-            pendingConfirmation = nil
-            pendingQuestion = nil
+            dismissQuestion()
             return true
         case .unrelated:
-            if clearOnUnrelated {
-                pendingConfirmation = nil
-                pendingQuestion = nil
-            }
+            if clearOnUnrelated { dismissQuestion() }
             return false
         }
     }
@@ -1970,6 +2051,7 @@ enum ProbeResult: Equatable {
                     localTurn = nil
                     localBuffer.stop()
                     updateStopGesture()
+                    startNextQueuedRequest()
                 }
             }
             guard !Task.isCancelled else { return }
@@ -2019,6 +2101,7 @@ enum ProbeResult: Equatable {
 
     func answer(_ id: UUID, approved: Bool) {
         let approval = approvals.first { $0.id == id }
+        if approval != nil, !approved { conversation.clearQueue() }
         approvals.removeAll { $0.id == id }
         if let reply = approvalReplies.removeValue(forKey: id) {
             reply.resume(returning: approved)
@@ -2152,7 +2235,9 @@ enum ProbeResult: Equatable {
                             next.text, focused: next.focused, voice: next.voice,
                             continuousMode: true, preparedApps: next.apps, speechSpan: next.speechSpan)
                         await self.localTurn?.value
-                        if !pendingDispatches.isEmpty, self.assistantRequest != nil {
+                        if !pendingDispatches.isEmpty, self.assistantRequest != nil,
+                            !self.config.localRouting || self.decider == nil
+                        {
                             await self.assistantTurn?.value
                         }
                     }
@@ -2408,6 +2493,7 @@ enum ProbeResult: Equatable {
 
     func stopContinuousAssistant() {
         guard assistantListening || assistantListeningTask != nil else { return }
+        conversation.clearQueue()
         cancelLocalTurn()
         continuousSpeaking = false
         continuousMerger.clear()
@@ -2759,6 +2845,7 @@ enum ProbeResult: Equatable {
     private struct StreamOutcome {
         let error: (any Error)?
         let producedOutput: Bool
+        let answer: Answer
     }
 
     private func stream(
@@ -2792,6 +2879,10 @@ enum ProbeResult: Equatable {
             let final = text.trimmingCharacters(in: .whitespacesAndNewlines)
             answer =
                 if Task.isCancelled || !isCurrent(session) { .stopped(text) }
+                else if let request = assistantRequest, request.id == card.id, pendingQuestion?.requestID != request.toolID,
+                    let issue = computer?.issue(usedTools: request.usedTools) {
+                    .unconfirmed(issue, final == Prompts.abstain || final == "…" ? "" : final)
+                }
                 else if final.isEmpty || final == Prompts.abstain || final == "…" { .abstained }
                 else { .done(final) }
         } catch AgentError.cancelled {
@@ -2801,7 +2892,7 @@ enum ProbeResult: Equatable {
             answer = Task.isCancelled || !isCurrent(session) ? .stopped(text) : .failed(error.localizedDescription)
         }
         finish(answer, card: card, agent: agent, prompt: prompt, options: options, text: text, firstWords: firstWords, asked: asked, firstActivity: firstActivity)
-        return StreamOutcome(error: failure, producedOutput: firstWords != nil || firstActivity != nil)
+        return StreamOutcome(error: failure, producedOutput: firstWords != nil || firstActivity != nil, answer: answer)
     }
 
     private func finish(
@@ -2815,6 +2906,7 @@ enum ProbeResult: Equatable {
             case .done, .streaming, .waiting: (.answered, nil)
             case .abstained: (.abstained, nil)
             case .failed(let message): (.failed, message)
+            case .unconfirmed(let issue, _): (.failed, issue.rawValue)
             case .stopped: (.stopped, nil)
             }
         record(
@@ -2856,6 +2948,7 @@ enum ProbeResult: Equatable {
             switch answer {
             case .done(let detail): (.done, detail)
             case .failed(let detail): (.failed, detail)
+            case .unconfirmed(let issue, _): (.failed, issue.rawValue)
             case .stopped(let detail): (.stopped, detail)
             case .waiting, .streaming, .abstained: nil
             }

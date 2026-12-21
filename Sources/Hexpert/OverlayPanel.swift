@@ -2,24 +2,238 @@ import AppKit
 import HexpertCore
 import SwiftUI
 
-/// A floating panel that doesn't activate the app, so the call keeps focus. It only becomes key when the ask
-/// field is clicked. Dragging the bar moves it, and letting go snaps it to the nearest corner or edge center.
-final class OverlayPanel: NSPanel {
-    private var position: OverlayPosition
-    private var screenForPosition: NSScreen?
+@Observable
+final class OverlayInteraction {
+    var launcherHovered = false
+    var dragging = false
+    var statusBelow = true
+    var responseBelow = true
+    var hiddenReply: UUID?
+    var openedReply: UUID?
+}
+
+private struct OverlayPlacement: Codable {
+    var preset: OverlayPosition
+    var presetScreenCenter: CGPoint?
+    var launcherCenter: CGPoint?
+    var responseAnchor: CGPoint?
+
+    private static let url = FileManager.default.homeDirectoryForCurrentUser
+        .appending(path: "Library/Application Support/Hexpert/overlay.json")
+
+    static func load(preset: OverlayPosition) -> Self {
+        guard let data = try? Data(contentsOf: url),
+              let saved = try? JSONDecoder().decode(Self.self, from: data) else {
+            return Self(preset: preset)
+        }
+        return saved
+    }
+
+    func save() {
+        try? FileManager.default.createDirectory(at: Self.url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? JSONEncoder().encode(self).write(to: Self.url, options: .atomic)
+    }
+}
+
+final class OverlayController: NSObject {
+    private let launcher = OverlayPanel(.launcher)
+    private let status = OverlayPanel(.status)
+    private let response = OverlayPanel(.response)
+    private let interaction = OverlayInteraction()
     private let moved: (OverlayPosition) -> Void
-    private var dragging = false
-    private lazy var guide = SnapGuide()
+    private var placement: OverlayPlacement
+    private(set) var isVisible = false
 
     init(coordinator: Coordinator, openSettings: @escaping () -> Void, moved: @escaping (OverlayPosition) -> Void) {
-        position = coordinator.config.position
+        placement = .load(preset: coordinator.config.position)
         self.moved = moved
-        super.init(
-            contentRect: NSRect(x: 0, y: 0, width: 480, height: 64),
-            styleMask: [.nonactivatingPanel, .borderless],
-            backing: .buffered,
-            defer: false
-        )
+        super.init()
+        launcher.host(Halo(coordinator: coordinator) { [interaction] hovering in
+            interaction.launcherHovered = hovering
+        }, size: CGSize(width: Halo.diameter, height: Halo.diameter))
+        for panel in [status, response] {
+            panel.host(OverlayView(coordinator: coordinator, openSettings: openSettings, interaction: interaction,
+                                   attached: panel === status) { [weak self, weak panel] layout in
+                guard let self, let panel else { return }
+                // AppKit keeps the panel key after its text field disappears until it's ordered out.
+                if !layout.acceptsTyping, panel.isKeyWindow { panel.orderOut(nil) }
+                panel.layout = layout
+                place(panel)
+            }, size: .zero)
+        }
+        for panel in [launcher, response] {
+            panel.beganDrag = { [interaction] in
+                interaction.dragging = true
+                interaction.launcherHovered = false
+            }
+        }
+        launcher.dropped = { [weak self] screen in self?.dropLauncher(on: screen) }
+        response.dropped = { [weak self] screen in self?.dropResponse(on: screen) }
+        apply(coordinator.config)
+        placeLauncher()
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(launcherMoved), name: NSWindow.didMoveNotification, object: launcher)
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(screensChanged), name: NSApplication.didChangeScreenParametersNotification, object: nil)
+    }
+
+    func apply(_ config: OverlayConfig) {
+        for panel in [launcher, status, response] {
+            panel.sharingType = config.hideFromSharing ? .none : .readOnly
+            panel.collectionBehavior = config.allSpaces ? [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle] : [.ignoresCycle]
+        }
+        if config.position != placement.preset {
+            placement.preset = config.position
+            placement.launcherCenter = nil
+            placement.presetScreenCenter = nil
+            placement.save()
+            screensChanged()
+        }
+    }
+
+    func show() {
+        isVisible = true
+        launcher.orderFrontRegardless()
+        place(status)
+        place(response)
+    }
+
+    func hide() {
+        isVisible = false
+        interaction.launcherHovered = false
+        response.orderOut(nil)
+        status.orderOut(nil)
+        launcher.orderOut(nil)
+    }
+
+    @objc private func launcherMoved() {
+        place(status)
+    }
+
+    @objc private func screensChanged() {
+        placeLauncher()
+        place(status)
+        place(response)
+    }
+
+    private func placeLauncher() {
+        guard let screen = screen(at: placement.launcherCenter ?? placement.presetScreenCenter) else { return }
+        let bounds = Self.bounds(on: screen)
+        let center = placement.launcherCenter ?? Self.center(at: placement.preset, in: bounds)
+        launcher.place(size: launcher.contentRect.size, center: center, in: bounds)
+    }
+
+    private func dropLauncher(on screen: NSScreen) {
+        let bounds = Self.bounds(on: screen)
+        let center = launcher.contentRect.clamped(to: bounds).center
+        let corner = OverlayPosition(column: center.x < bounds.midX ? .left : .right, top: center.y > bounds.midY)
+        let target = Self.center(at: corner, in: bounds)
+        let snap = hypot(center.x - target.x, center.y - target.y) <= 40
+        launcher.place(size: launcher.contentRect.size, center: snap ? target : center, in: bounds, animate: snap)
+        placement.presetScreenCenter = snap ? screen.frame.center : nil
+        placement.launcherCenter = snap ? nil : center
+        if snap {
+            placement.preset = corner
+            moved(corner)
+        }
+        if response.isVisible, placement.responseAnchor == nil, let screen = response.screen {
+            placement.responseAnchor = response.contentRect.anchor(in: screen.visibleFrame)
+        }
+        placement.save()
+        interaction.dragging = false
+        place(status)
+        place(response)
+    }
+
+    private func dropResponse(on screen: NSScreen) {
+        let rect = response.contentRect.clamped(to: Self.bounds(on: screen))
+        placement.responseAnchor = rect.anchor(in: screen.visibleFrame)
+        placement.save()
+        interaction.dragging = false
+        place(response)
+    }
+
+    private func place(_ panel: OverlayPanel) {
+        let size = panel.layout.size
+        guard isVisible, size != .zero else {
+            if panel.isVisible { panel.orderOut(nil) }
+            return
+        }
+        let attached = panel === status
+        guard attached || !interaction.dragging else { return }
+        let halo = launcher.contentRect
+        let anchor = attached ? nil : placement.responseAnchor
+        guard let screen = screen(at: anchor ?? halo.center) else { return }
+        let bounds = Self.bounds(on: screen)
+        let down = (anchor?.y ?? halo.midY) > bounds.midY
+        if attached {
+            interaction.statusBelow = down
+        } else {
+            interaction.responseBelow = down
+        }
+        let gap: CGFloat = attached ? 10 : 112
+        let edge = anchor?.y ?? (down ? halo.minY - gap : halo.maxY + gap)
+        var center = CGPoint(x: anchor?.x ?? halo.midX, y: edge + (down ? -1 : 1) * size.height / 2)
+        let space = down ? edge - bounds.minY : bounds.maxY - edge
+        if anchor == nil, size.height > space {
+            let offset = 10 + size.width / 2
+            center.x = halo.midX > bounds.midX ? halo.minX - offset : halo.maxX + offset
+        }
+        panel.place(size: size, center: center, in: bounds)
+        if !panel.isVisible { panel.orderFrontRegardless() }
+    }
+
+    private func screen(at point: CGPoint?) -> NSScreen? {
+        if let point, let screen = NSScreen.screens.first(where: { $0.frame.contains(point) }) { return screen }
+        return NSScreen.main
+    }
+
+    private static func bounds(on screen: NSScreen) -> CGRect {
+        screen.visibleFrame.insetBy(dx: 12, dy: 12)
+    }
+
+    private static func center(at position: OverlayPosition, in bounds: CGRect) -> CGPoint {
+        let radius = Halo.diameter / 2
+        let x = switch position.column {
+        case .left: bounds.minX + radius
+        case .center: bounds.midX
+        case .right: bounds.maxX - radius
+        }
+        return CGPoint(x: x, y: position.isTop ? bounds.maxY - radius : bounds.minY + radius)
+    }
+}
+
+private extension CGRect {
+    var center: CGPoint { CGPoint(x: midX, y: midY) }
+
+    func anchor(in screen: CGRect) -> CGPoint {
+        CGPoint(x: midX, y: midY > screen.midY ? maxY : minY)
+    }
+
+    func clamped(to bounds: CGRect) -> CGRect {
+        let x = max(bounds.minX, min(minX, bounds.maxX - width))
+        let y = max(bounds.minY, min(minY, bounds.maxY - height))
+        return CGRect(origin: CGPoint(x: x.rounded(), y: y.rounded()), size: size)
+    }
+}
+
+final class OverlayPanel: NSPanel {
+    enum Role { case launcher, status, response }
+
+    private var padding: CGFloat { role == .launcher ? 32 : 44 }
+    private let role: Role
+    var layout = OverlayView.Layout()
+    var beganDrag: () -> Void = {}
+    var dropped: (NSScreen) -> Void = { _ in }
+
+    init(_ role: Role) {
+        self.role = role
+        super.init(contentRect: .zero, styleMask: [.nonactivatingPanel, .borderless], backing: .buffered, defer: false)
+        title = switch role {
+        case .launcher: "Hexpert Launcher"
+        case .status: "Hexpert Status"
+        case .response: "Hexpert Response"
+        }
         isFloatingPanel = true
         becomesKeyOnlyIfNeeded = true
         allowsToolTipsWhenApplicationIsInactive = true
@@ -29,118 +243,90 @@ final class OverlayPanel: NSPanel {
         backgroundColor = .clear
         isOpaque = false
         hasShadow = false
-        let host = NSHostingController(rootView: OverlayView(coordinator: coordinator, openSettings: openSettings))
-        host.sizingOptions = [.preferredContentSize]
-        contentViewController = host
-        apply(coordinator.config)
-        snap(animate: false)
-        NotificationCenter.default.addObserver(
-            self, selector: #selector(screensChanged), name: NSApplication.didChangeScreenParametersNotification, object: nil)
     }
 
-    override var canBecomeKey: Bool { true }
+    override var canBecomeKey: Bool { layout.acceptsTyping }
     override var canBecomeMain: Bool { false }
 
-    // AppKit otherwise stops the transparent top of the window at the menu bar, even when the island is at the bottom.
+    // AppKit otherwise constrains the transparent shadow margin to the menu bar.
     override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
 
-    func apply(_ config: OverlayConfig) {
-        sharingType = config.hideFromSharing ? .none : .readOnly
-        collectionBehavior = config.allSpaces ? [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle] : [.ignoresCycle]
-        if config.position != position {
-            position = config.position
-            snap(animate: !dragging)
+    var contentRect: CGRect { frame.insetBy(dx: padding, dy: padding) }
+
+    func host(_ view: some View, size: CGSize) {
+        let host = NSHostingView(rootView: view.fixedSize().padding(padding).environment(\.colorScheme, .dark))
+        host.sizingOptions = []
+        setContentSize(CGSize(width: size.width + 2 * padding, height: size.height + 2 * padding))
+        contentView = host
+    }
+
+    func place(size: CGSize, center: CGPoint, in bounds: CGRect, animate: Bool = false) {
+        let origin = CGPoint(x: center.x - size.width / 2, y: center.y - size.height / 2)
+        let target = CGRect(origin: origin, size: size).clamped(to: bounds).insetBy(dx: -padding, dy: -padding)
+        guard target != frame else { return }
+        guard animate, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+            return setFrame(target, display: true)
         }
-    }
-
-    /// Keeps the snapped corner or edge in place when the content grows or shrinks.
-    override func setFrame(_ frameRect: NSRect, display flag: Bool) {
-        guard frameRect.size != frame.size, !dragging else { return super.setFrame(frameRect, display: flag) }
-        guard frame.width > 0 else {
-            let visible = (screenForPosition ?? NSScreen.main)?.visibleFrame
-            let placed = visible.map { Self.frame(of: frameRect.size, at: position, in: $0) } ?? frameRect
-            return super.setFrame(placed, display: flag)
-        }
-        var anchored = frameRect
-        anchored.origin.x =
-            switch position.column {
-            case .left: frame.minX
-            case .center: frame.midX - frameRect.width / 2
-            case .right: frame.maxX - frameRect.width
-            }
-        anchored.origin.y = position.isTop ? frame.maxY - frameRect.height : frame.minY
-        super.setFrame(anchored, display: flag)
-    }
-
-    static func frame(of size: NSSize, at position: OverlayPosition, in visible: NSRect, margins: EdgeInsets = OverlayView.margins) -> NSRect {
-        let gap = OverlayView.screenGap
-        let x =
-            switch position.column {
-            case .left: visible.minX + gap - margins.leading
-            case .center: visible.midX - size.width / 2
-            case .right: visible.maxX - gap + margins.trailing - size.width
-            }
-        let y = position.isTop ? visible.maxY - gap + margins.top - size.height : visible.minY + gap - margins.bottom
-        return NSRect(origin: NSPoint(x: x, y: y), size: size)
-    }
-
-    // MARK: - Dragging
-
-    func drag(from event: NSEvent, islandSize: NSSize, firstDrag: NSEvent? = nil) {
-        let start = screenPoint(for: event)
-        let origin = frame.origin
-        var destination: (NSScreen, OverlayPosition)?
-        dragging = true
-        defer { dragging = false }
-        func move(_ event: NSEvent) {
-            let now = screenPoint(for: event)
-            let dx = now.x - start.x
-            let dy = now.y - start.y
-            guard destination != nil || hypot(dx, dy) > 3 else { return }
-            guard let (screen, nearest) = nearestPosition(to: now) else { return }
-            destination = (screen, nearest)
-            setFrameOrigin(NSPoint(x: origin.x + dx, y: origin.y + dy))
-            guide.show(on: screen, size: islandSize, nearest: nearest, below: self)
-        }
-        if let firstDrag { move(firstDrag) }
-        trackEvents(matching: [.leftMouseDragged, .leftMouseUp], timeout: .infinity, mode: .eventTracking) { event, stop in
-            guard let event, event.type != .leftMouseUp else { stop.pointee = true; return }
-            move(event)
-        }
-        guard let (screen, nearest) = destination else { return }
-        guide.hide()
-        screenForPosition = screen
-        if nearest == position { snap(animate: true) } else { moved(nearest) }
-    }
-
-    private func screenPoint(for event: NSEvent) -> NSPoint {
-        event.cgEvent?.unflippedLocation ?? convertPoint(toScreen: event.locationInWindow)
-    }
-
-    private func nearestPosition(to point: NSPoint) -> (NSScreen, OverlayPosition)? {
-        guard let screen = NSScreen.screens.first(where: { $0.frame.contains(point) }) ?? screen ?? NSScreen.main else {
-            return nil
-        }
-        let visible = screen.visibleFrame
-        let column: OverlayPosition.Column =
-            point.x < visible.minX + visible.width / 3 ? .left : point.x > visible.maxX - visible.width / 3 ? .right : .center
-        return (screen, OverlayPosition(column: column, top: point.y > visible.midY))
-    }
-
-    private func snap(animate: Bool) {
-        let screen = screenForPosition.flatMap { NSScreen.screens.contains($0) ? $0 : nil } ?? NSScreen.main
-        guard let visible = screen?.visibleFrame else { return }
-        let target = Self.frame(of: frame.size, at: position, in: visible)
-        guard animate else { return setFrameOrigin(target.origin) }
         NSAnimationContext.runAnimationGroup { context in
-            context.duration = 0.25
+            context.duration = 0.16
             context.timingFunction = CAMediaTimingFunction(controlPoints: 0.23, 1, 0.32, 1)
             animator().setFrame(target, display: true)
         }
     }
 
-    @objc private func screensChanged() {
-        snap(animate: false)
+    override func sendEvent(_ event: NSEvent) {
+        if role == .launcher, event.type == .leftMouseDown {
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0
+                animator().setFrame(frame, display: true)
+            }
+        }
+        // AppKit's selectable text starts tracking on mouse-down. Leave a click queued for links, but handle a drag here.
+        if layout.dragAnywhere, event.type == .leftMouseDown, contentRect.contains(screenPoint(for: event)),
+           !(contentView?.hitTest(event.locationInWindow) is NSScroller) {
+            while let next = nextEvent(
+                matching: [.leftMouseDragged, .leftMouseUp], until: .distantFuture, inMode: .eventTracking, dequeue: false),
+                  next.type == .leftMouseDragged {
+                if next.isDrag(from: event) {
+                    drag(from: event, firstDrag: next)
+                    return
+                }
+                _ = nextEvent(matching: .leftMouseDragged)
+            }
+        }
+        super.sendEvent(event)
+    }
+
+    fileprivate func drag(from down: NSEvent, firstDrag: NSEvent) {
+        guard role != .status else { return }
+        let start = screenPoint(for: down)
+        let origin = frame.origin
+        var pointer = start
+        beganDrag()
+        func move(_ event: NSEvent) {
+            pointer = screenPoint(for: event)
+            setFrameOrigin(CGPoint(x: origin.x + pointer.x - start.x, y: origin.y + pointer.y - start.y))
+        }
+        move(firstDrag)
+        trackEvents(matching: [.leftMouseDragged, .leftMouseUp], timeout: .infinity, mode: .eventTracking) { event, stop in
+            guard let event, event.type != .leftMouseUp else { stop.pointee = true; return }
+            move(event)
+        }
+
+        if let destination = NSScreen.screens.first(where: { $0.frame.contains(pointer) }) ?? screen ?? NSScreen.main {
+            dropped(destination)
+        }
+    }
+
+    private func screenPoint(for event: NSEvent) -> NSPoint {
+        event.cgEvent?.unflippedLocation ?? convertPoint(toScreen: event.locationInWindow)
+    }
+}
+
+private extension NSEvent {
+    func isDrag(from down: NSEvent) -> Bool {
+        let a = down.locationInWindow, b = locationInWindow
+        return hypot(a.x - b.x, a.y - b.y) > 3
     }
 }
 
@@ -175,12 +361,9 @@ struct IslandMouseArea: NSViewRepresentable {
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
         override func mouseDown(with event: NSEvent) {
-            guard let press else {
-                (window as? OverlayPanel)?.drag(from: event, islandSize: bounds.size)
-                return
-            }
             down = event
             held = false
+            guard let press else { return }
             holdTask = Task { [weak self] in
                 do { try await Task.sleep(for: .milliseconds(320)) } catch { return }
                 guard let self, down != nil else { return }
@@ -190,11 +373,10 @@ struct IslandMouseArea: NSViewRepresentable {
 
         override func mouseDragged(with event: NSEvent) {
             guard let down, !held else { return }
-            let a = down.locationInWindow, b = event.locationInWindow
-            guard hypot(a.x - b.x, a.y - b.y) > 3 else { return }
+            guard event.isDrag(from: down) else { return }
             holdTask?.cancel()
             self.down = nil
-            (window as? OverlayPanel)?.drag(from: down, islandSize: bounds.size, firstDrag: event)
+            (window as? OverlayPanel)?.drag(from: down, firstDrag: event)
         }
 
         override func mouseUp(with event: NSEvent) {
@@ -230,83 +412,5 @@ struct IslandMouseArea: NSViewRepresentable {
             move(nil)
             hover(false)
         }
-    }
-}
-
-// MARK: - Snap guide
-
-@Observable
-private final class SnapTargets {
-    var frames: [OverlayPosition: CGRect] = [:]
-    var nearest: OverlayPosition?
-}
-
-/// Outlines where the overlay can snap while it's dragged, highlighting the spot it will land on.
-private final class SnapGuide: NSPanel {
-    private let targets = SnapTargets()
-    private var shownFor: (visible: NSRect, size: NSSize)?
-
-    init() {
-        super.init(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
-        isOpaque = false
-        backgroundColor = .clear
-        hasShadow = false
-        ignoresMouseEvents = true
-        level = .floating
-        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
-        contentView = NSHostingView(rootView: SnapGuideView(targets: targets))
-    }
-
-    func show(on screen: NSScreen, size: NSSize, nearest: OverlayPosition, below panel: NSWindow) {
-        let visible = screen.visibleFrame
-        if shownFor?.visible != visible || shownFor?.size != size {
-            shownFor = (visible, size)
-            setFrame(visible, display: false)
-            targets.frames = Dictionary(uniqueKeysWithValues: OverlayPosition.allCases.map { position in
-                let island = OverlayPanel.frame(of: size, at: position, in: visible, margins: .init())
-                return (position, CGRect(x: island.minX - visible.minX, y: visible.maxY - island.maxY, width: size.width, height: size.height))
-            })
-        }
-        withAnimation(.easeOut(duration: 0.15)) { targets.nearest = nearest }
-        guard !isVisible else { return }
-        sharingType = panel.sharingType
-        alphaValue = 0
-        order(.below, relativeTo: panel.windowNumber)
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = 0.15
-            animator().alphaValue = 1
-        }
-    }
-
-    func hide() {
-        shownFor = nil
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = 0.15
-            animator().alphaValue = 0
-        } completionHandler: { [weak self] in
-            MainActor.assumeIsolated { self?.orderOut(nil) }
-        }
-    }
-}
-
-private struct SnapGuideView: View {
-    let targets: SnapTargets
-
-    var body: some View {
-        ZStack(alignment: .topLeading) {
-            ForEach(OverlayPosition.allCases, id: \.self) { position in
-                if let frame = targets.frames[position] {
-                    let nearest = targets.nearest == position
-                    RoundedRectangle(cornerRadius: 20, style: .continuous)
-                        .fill(nearest ? Color.accentColor.opacity(0.25) : .black.opacity(0.25))
-                        .strokeBorder(
-                            nearest ? Color.accentColor : .white.opacity(0.55),
-                            style: StrokeStyle(lineWidth: 2, dash: nearest ? [] : [6, 5]))
-                        .frame(width: frame.width, height: frame.height)
-                        .offset(x: frame.minX, y: frame.minY)
-                }
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 }

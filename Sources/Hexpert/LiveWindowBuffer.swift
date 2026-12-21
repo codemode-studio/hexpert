@@ -116,8 +116,10 @@ import Vision
             }
             let size = candidate.frame.size
             let streamConfig = continuous
-                ? Self.config(size, maxDimension: 1440, fps: 4)
+                ? Self.config(size, maxDimension: 1440, fps: 8)
                 : Self.config(size, maxDimension: 320, fps: 12)
+            // The latest CGImage and an in-flight Vision request can each retain a ScreenCaptureKit surface.
+            if continuous { streamConfig.queueDepth = 4 }
             let stream = SCStream(filter: SCContentFilter(desktopIndependentWindow: candidate),
                 configuration: streamConfig, delegate: receiver)
             do {

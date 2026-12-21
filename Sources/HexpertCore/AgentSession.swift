@@ -146,7 +146,7 @@ public actor AgentSession {
     private var connectors: [String: ConnectorCall] = [:]
     private var reviewed: Set<String> = []
     private var reviewing: [String: (id: JSONValue, task: Task<Void, Never>)] = [:]
-    private var mcpCalls: [String: String] = [:]
+    private var mcpCalls: [String: (tool: String, input: JSONValue?)] = [:]
     private var activity = ToolActivity()
 
     private var nextID = 1
@@ -160,7 +160,11 @@ public actor AgentSession {
     private var steeringID: Int?
     private var turnRequestID: Int?
     private var producedOutput = false
-    private var turn: AsyncThrowingStream<Update, any Error>.Continuation?
+    private enum ReplyPosition { case start, text, afterTool }
+    private var replyPosition = ReplyPosition.start
+    private var turn: AsyncThrowingStream<Update, any Error>.Continuation? {
+        didSet { replyPosition = .start }
+    }
     private var idleWaiters: [CheckedContinuation<Void, Never>] = []
     private var cancellationTimeout: Task<Void, Never>?
     private var exitError: AgentError?
@@ -330,15 +334,14 @@ public actor AgentSession {
     }
 
     private func promptBlocks(_ text: String, image: PromptImage?) -> [JSONValue] {
-        var blocks: [JSONValue] = [["type": "text", "text": .string(text)]]
-        if supportsImage, let image, !image.data.isEmpty, image.data.count <= 3_000_000 {
-            blocks.append([
-                "type": "image",
-                "data": .string(image.data.base64EncodedString()),
-                "mimeType": .string(image.mimeType),
-            ])
+        guard supportsImage, let image, !image.data.isEmpty, image.data.count <= 3_000_000 else {
+            return [["type": "text", "text": .string(text)]]
         }
-        return blocks
+        let dimensions = WindowPixels.dimensions(of: image.data).map { "\nAttached image is \($0)." } ?? ""
+        return [
+            ["type": "text", "text": .string(text + dimensions)],
+            ["type": "image", "data": .string(image.data.base64EncodedString()), "mimeType": .string(image.mimeType)],
+        ]
     }
 
     package struct UnsentCorrection: Error {
@@ -501,7 +504,9 @@ public actor AgentSession {
         if let method, let id {
             respond(to: method, id: id, params: message["params"] ?? .null)
         } else if let method {
-            if method == "session/update", review == nil || message["params"]?["sessionId"]?.stringValue == sessionID {
+            if method == "session/update" {
+                let source = message["params"]?["sessionId"]?.stringValue
+                guard source == sessionID || (source == nil && review == nil && spec.id != "antigravity") else { return }
                 handleUpdate(message["params"]?["update"])
             } else if method == "$/cancel_request", let request = message["params"]?["requestId"],
                 let call = reviewing.first(where: { $0.value.id == request })?.key
@@ -543,6 +548,14 @@ public actor AgentSession {
         return true
     }
 
+    private func antigravityTool(_ call: JSONValue) -> String? {
+        guard call["name"] == "call_mcp_tool", call["kind"] == "execute",
+            let input = call["rawInput"], call["args"] == input, case .object = input["Arguments"],
+            let tool = input["ToolName"]?.stringValue, allowedTools.contains(tool),
+            input["ServerName"]?.stringValue == PermissionPolicy.server(for: tool) else { return nil }
+        return tool
+    }
+
     private func respond(to method: String, id: JSONValue, params: JSONValue) {
         if method == "session/request_permission" { producedOutput = true }
         let callID = params["toolCall"]?["toolCallId"]?.stringValue
@@ -555,12 +568,20 @@ public actor AgentSession {
             reply = ["jsonrpc": "2.0", "id": id, "result": decision]
         } else if method == "session/request_permission" {
             let announced = callID.flatMap { mcpCalls.removeValue(forKey: $0) }
-            let decision = PermissionPolicy.response(to: params, allowing: allowedTools, announcedTool: announced)
+            let decision: JSONValue
+            if spec.id == "antigravity" {
+                let call = params["toolCall"] ?? .null
+                let valid = params["sessionId"]?.stringValue == sessionID && announced != nil
+                    && antigravityTool(call) == announced?.tool && call["rawInput"] == announced?.input
+                decision = ConnectorCall.once(params, allow: valid) ?? ["outcome": ["outcome": "cancelled"]]
+            } else {
+                decision = PermissionPolicy.response(to: params, allowing: allowedTools, announcedTool: announced?.tool)
+            }
             let chosen = decision["outcome"]?["optionId"]?.stringValue ?? decision["outcome"]?["outcome"]?.stringValue ?? "none"
             let toolLabel = params["toolCall"]?["title"]?.stringValue ?? params["toolCall"]?["name"]?.stringValue ?? "nil"
             let toolKind = params["toolCall"]?["kind"]?.stringValue ?? "nil"
             Logger(subsystem: "dev.donnes.hexpert", category: "acp")
-                .info("Permission \(self.spec.id, privacy: .public) announced=\(announced ?? "nil", privacy: .public) title=\(toolLabel, privacy: .public) kind=\(toolKind, privacy: .public) -> \(chosen, privacy: .public)")
+                .info("Permission \(self.spec.id, privacy: .public) announced=\(announced?.tool ?? "nil", privacy: .public) title=\(toolLabel, privacy: .public) kind=\(toolKind, privacy: .public) -> \(chosen, privacy: .public)")
             reply = ["jsonrpc": "2.0", "id": id, "result": decision]
         } else {
             reply = ["jsonrpc": "2.0", "id": id, "error": ["code": -32601, "message": .string("\(method) isn't supported")]]
@@ -574,11 +595,14 @@ public actor AgentSession {
         case "agent_message_chunk":
             producedOutput = true
             if update["content"]?["type"] == "text", let text = update["content"]?["text"]?.stringValue, !text.isEmpty {
-                turn?.yield(.text(text))
+                let separate = replyPosition == .afterTool && text.first?.isWhitespace == false
+                turn?.yield(.text(separate ? "\n\n" + text : text))
+                replyPosition = text.last?.isWhitespace == true ? .start : .text
             }
         case "tool_call", "tool_call_update":
             producedOutput = true
             guard let id = update["toolCallId"]?.stringValue else { return }
+            if replyPosition == .text, update["sessionUpdate"] == "tool_call" { replyPosition = .afterTool }
             let previous = activity.current
             let status = update["status"]?.stringValue
             if review != nil {
@@ -596,15 +620,18 @@ public actor AgentSession {
             } else {
                 let start = update["sessionUpdate"] == "tool_call"
                 if start {
-                    // Codex sends the server and tool here, then requests approval by call ID alone.
                     mcpCalls[id] = nil
-                    if update["_meta"]?["is_mcp_tool_call"] == true, let tool = update["rawInput"]?["tool"]?.stringValue,
+                    if spec.id == "antigravity" {
+                        if !id.isEmpty, let tool = antigravityTool(update) {
+                            mcpCalls[id] = (tool, update["rawInput"])
+                        }
+                    } else if update["_meta"]?["is_mcp_tool_call"] == true, let tool = update["rawInput"]?["tool"]?.stringValue,
                         update["rawInput"]?["server"]?.stringValue == PermissionPolicy.server(for: tool), allowedTools.contains(tool)
                     {
-                        mcpCalls[id] = tool
+                        mcpCalls[id] = (tool, nil)
                     }
                 }
-                let tool = mcpCalls[id] ?? PermissionPolicy.namedTool(in: update, allowing: allowedTools)
+                let tool = mcpCalls[id]?.tool ?? PermissionPolicy.namedTool(in: update, allowing: allowedTools)
                 if start || tool != nil { activity.track(id, tool: tool) }
             }
             if activity.current != previous { turn?.yield(.activity(activity.current)) }

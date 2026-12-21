@@ -125,14 +125,22 @@ struct WindowSnapshot {
                 }
                 terms = expanded
             }
+            func matchesLabel(_ text: String, term: String) -> Bool {
+                if textInputOnly { return text.contains(term) }
+                let separators = "·•|—–\n"
+                return text.ranges(of: term).contains { range in
+                    let before = text[..<range.lowerBound].trimmingCharacters(in: .whitespaces).last
+                    let after = text[range.upperBound...].trimmingCharacters(in: .whitespaces).first
+                    return before.map(separators.contains) != false && after.map(separators.contains) != false
+                }
+            }
             func score(_ el: JSONValue) -> Int {
                 let texts = ["label", "title", "description", "placeholder"].compactMap { el[$0]?.stringValue?.lowercased() }
                 var best = 0
                 for text in texts {
                     for term in terms {
                         if text == term { best = max(best, 100) }
-                        else if text.hasPrefix(term) { best = max(best, 70) }
-                        else if text.contains(term) { best = max(best, 50) }
+                        else if matchesLabel(text, term: term) { best = max(best, text.hasPrefix(term) ? 70 : 50) }
                     }
                 }
                 if textInputOnly, ["AXTextField", "AXTextArea", "AXComboBox"].contains(el["role"]?.stringValue ?? "") {
@@ -150,7 +158,7 @@ struct WindowSnapshot {
             guard let top = matches.map({ $0.1 }).max() else { return nil }
             let tied = matches.filter { $0.1 == top }.map { $0.0 }
             let choices = textInputOnly && tied.count > 1 ? tied.filter { $0["focused"] == true } : tied
-            guard !textInputOnly || choices.count == 1, case .number(let n) = choices.first?["element_index"] else { return nil }
+            guard choices.count == 1, case .number(let n) = choices.first?["element_index"] else { return nil }
             return Int(exactly: n)
         }
         if textInputOnly && (needle == nil || needle?.isEmpty == true) {
@@ -208,6 +216,33 @@ struct WindowSnapshot {
     static func displayLabel(of element: JSONValue) -> String? {
         ["title", "description", "placeholder", "label"].compactMap { element[$0]?.stringValue }
             .first { !$0.isEmpty }?.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
+
+    func conflicts(with destination: String, clicking control: JSONValue? = nil) -> Bool {
+        guard !destination.isEmpty else { return false }
+        func parts(_ label: String) -> [String] {
+            label.split(whereSeparator: { "·•|—–\n".contains($0) }).map {
+                $0.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
+                    .split { !$0.isLetter && !$0.isNumber }.joined(separator: " ")
+            }
+        }
+        func longerName(_ part: String) -> Bool {
+            part.hasPrefix(destination + " ") || part.contains(" in " + destination + " ")
+        }
+        if let control {
+            let label = Self.displayLabel(of: control) ?? ""
+            let primary = label.prefix { !"·•".contains($0) }
+            return parts(String(primary)).contains(where: longerName)
+        }
+        let headings = elements.compactMap { item -> String? in
+            guard item["role"] == "AXHeading" || item["role"] == "AXStaticText",
+                  let label = Self.displayLabel(of: item) else { return nil }
+            let fields = parts(label)
+            return item["role"] == "AXHeading" || fields.count > 1 ? fields.first : nil
+        }
+        if headings.contains(destination) { return false }
+        if headings.contains(where: longerName) { return true }
+        return ([window.title] + titles).flatMap(parts).contains(where: longerName)
     }
 
     private static func title(_ title: String, names name: String) -> Bool {

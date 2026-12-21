@@ -45,6 +45,36 @@ package enum LocalTaskOutcome: Sendable, Equatable {
         return "Couldn’t finish that in \(app)."
     }
 
+    package static func matchingWindow(
+        _ target: String, in windows: [ComputerWindow], settings: ComputerUseSettings
+    ) -> ComputerWindow? {
+        let name = target.filter { !$0.isWhitespace }
+        guard settings.autonomy == .autonomous, settings.hasAccess, settings.allowInteraction, !name.isEmpty else { return nil }
+        func matchesName(_ label: some StringProtocol) -> Bool {
+            String(label).filter { !$0.isWhitespace }.compare(name, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame
+        }
+        let matches = windows.filter { window in
+            settings.allows(window.bundleID) && (matchesName(window.app)
+                || window.title.split(separator: /\s+[—–|·-]\s+/).contains(where: matchesName))
+        }
+        return matches.count == 1 ? matches.first : nil
+    }
+
+    package static func focus(
+        _ target: String, settings: ComputerUseSettings, windows: () async throws -> [ComputerWindow],
+        prepareInput: InputDelivery.Prepare, activate: (ComputerWindow) async throws -> Void
+    ) async throws -> ComputerWindow? {
+        guard settings.autonomy == .autonomous, settings.hasAccess, settings.allowInteraction else { return nil }
+        guard let window = try await matchingWindow(target, in: windows(), settings: settings) else { return nil }
+        try Task.checkCancellation()
+        guard try await prepareInput(window, .activate) == .foreground else { throw DesktopBlock.needsForeground }
+        guard try await matchingWindow(target, in: windows(), settings: settings) == window else { throw DesktopBlock.changed }
+        try Task.checkCancellation()
+        try await activate(window)
+        guard try await windows().first(where: { $0.pid == window.pid }) == window else { throw DesktopBlock.changed }
+        return window
+    }
+
     package static func click(
         engine: DecisionEngine,
         window: ComputerWindow,

@@ -74,11 +74,33 @@ fn handle_line(line: &str, engine: &mut SystemOneEngine, workflows: &mut workflo
                 Ok(r) => r,
                 Err(err) => return error_reply(id, -32602, &err),
             };
-            let mut reply = run_decide(&decide_req, engine).to_json();
+            let decision = run_decide(&decide_req, engine);
+            let mut reply = decision.to_json();
             if let Value::Object(map) = &mut reply {
                 map.insert("interrupts".into(), Value::Bool(rules::interrupts(&decide_req)));
-                if map.get("action").and_then(Value::as_str) == Some("delegate") && rules::requests_connector(&decide_req.text) {
+                if !matches!(decision.action, Action::Ignore | Action::StopAction) && rules::after_current(&decide_req) {
+                    map.insert("afterCurrent".into(), Value::Bool(true));
+                }
+                if matches!(decision.action, Action::Delegate) && rules::requests_connector(&decide_req.text) {
                     map.insert("connector".into(), Value::Bool(true));
+                } else if matches!(decision.action, Action::Delegate) {
+                    if let Some(target) = rules::window_target(&decide_req) {
+                        map.insert("windowTarget".into(), Value::String(target));
+                    } else if let Some((name, focus)) = rules::context_window(&decide_req) {
+                        map.insert("contextWindow".into(), Value::String(name));
+                        if focus {
+                            map.insert("focusWindow".into(), Value::Bool(true));
+                        }
+                    }
+                    if let Some(intent) = rules::desktop_request(&decide_req) {
+                        map.insert("expectsInput".into(), Value::Bool(true));
+                        if intent.draft {
+                            map.insert("expectsDraft".into(), Value::Bool(true));
+                        }
+                        if let Some(name) = intent.destination {
+                            map.insert("destination".into(), Value::String(name));
+                        }
+                    }
                 }
             }
             ok_reply(id, reply)
@@ -186,6 +208,16 @@ fn run_decide(req: &DecideRequest, engine: &mut SystemOneEngine) -> Decision {
         return Decision {
             action,
             source: "rules",
+            confidence: 1.0,
+            latency_ms: started.elapsed().as_secs_f64() * 1000.0,
+        };
+    }
+    if req.check_window && !req.assistant_busy && !check_audience && !rules::interrupts(req)
+        && rules::window_target(req).is_some() && !rules::blocks_local_action(&req.text)
+    {
+        return Decision {
+            action: Action::Delegate,
+            source: "window",
             confidence: 1.0,
             latency_ms: started.elapsed().as_secs_f64() * 1000.0,
         };
@@ -476,6 +508,31 @@ mod tests {
 
     #[test]
     fn opens_apps_in_english_and_portuguese_with_corrections() {
+        let mut web = req("Go to Gmail");
+        web.apps.push(AppInfo {
+            id: "com.apple.mail".into(), name: "Mail".into(), running: true, background: false, aliases: vec![],
+        });
+        for name in ["Gmail", "G Mail", "XNotes"] {
+            web.text = format!("Go to {name}");
+            assert_eq!(run_decide(&web, &mut SystemOneEngine::new()).action, Action::Delegate, "{name}");
+            assert!(rules::speculate(&web).0.is_none(), "{name}");
+        }
+        web.text = "Go to Gmail and draft a follow-up".into();
+        assert!(rules::speculate(&web).0.is_none());
+        web.text = "Open Mail".into();
+        assert!(matches!(rules::decide(&web), Some(Action::OpenApp { app_name, .. }) if app_name == "Mail"));
+        web.apps.last_mut().unwrap().aliases.push("Gmail".into());
+        web.text = "Open Gmail".into();
+        assert!(matches!(rules::decide(&web), Some(Action::OpenApp { app_name, .. }) if app_name == "Mail"));
+        web.apps.push(AppInfo {
+            id: "com.apple.Safari".into(), name: "Safari".into(), running: true, background: false, aliases: vec![],
+        });
+        for request in ["Open browser", "Abra o navegador"] {
+            web.text = request.into();
+            assert!(!matches!(rules::decide(&web), Some(Action::OpenApp { app_name, .. }) if app_name == "Safari"), "{request}");
+        }
+        web.text = "Abra o Safari".into();
+        assert!(matches!(rules::decide(&web), Some(Action::OpenApp { app_name, .. }) if app_name == "Safari"));
         assert_eq!(
             rules::decide(&req("Open Spotify please")),
             Some(Action::OpenApp {
@@ -642,6 +699,14 @@ mod tests {
         let unavailable = req("Would you bring up the photo editor?");
         let unrelated = parse(r#"{"answers":{"route":{"choice":"open_app","confidence":0.98},"app":{"choice":"app_0","confidence":0.98}}}"#).unwrap();
         assert_eq!(systemone::interpret_response(&unrelated, &unavailable, &[0]), None);
+        let mut split = req("Open G Mail");
+        split.apps.push(AppInfo {
+            id: "com.apple.mail".into(), name: "Mail".into(), running: true, background: false, aliases: vec![],
+        });
+        let selected = [split.apps.len() - 1];
+        assert_eq!(systemone::interpret_response(&unrelated, &split, &selected), None);
+        split.text = "Open Mail".into();
+        assert!(matches!(systemone::interpret_response(&unrelated, &split, &selected), Some((Action::OpenApp { .. }, _))));
 
         let mut request = req("Please open my photo editor and improve the contrast");
         request.continuous_mode = true;
@@ -830,6 +895,110 @@ mod tests {
         assert_eq!(interrupts("Stop"), Some(true));
         assert_eq!(interrupts("Open Slack"), Some(false));
         assert_eq!(interrupts("Stop OpenCode"), Some(false));
+    }
+
+    #[test]
+    fn queued_followups_require_work_in_progress() {
+        let mut engine = SystemOneEngine::new();
+        let mut follows = |text: &str, busy: bool| {
+            let line = obj([("id", Value::Number(4.0)), ("method", Value::String("decide".into())), ("params", obj([
+                ("text", Value::String(text.into())), ("assistantBusy", Value::Bool(busy)),
+                ("computerUseAllowed", Value::Bool(true)),
+            ]))]);
+            handle_line(&line.encode(), &mut engine, &mut workflow::Workflows::default())
+                .get("result").and_then(|r| r.get("afterCurrent")).and_then(Value::as_bool).unwrap_or(false)
+        };
+        for text in [
+            "After that, draft a follow-up to the same person", "Then open a new thread in the project",
+            "When you are done open the browser", "Once that's done, draft a reply", "E depois abra o editor",
+        ] {
+            assert!(follows(text, true), "{text}");
+            assert!(!follows(text, false), "{text}");
+        }
+        for text in ["Actually use the other project", "Stop", "Then stop", "Wait, never mind, open Slack", "Then don't send it"] {
+            assert!(!follows(text, true), "{text}");
+        }
+    }
+
+    #[test]
+    fn desktop_requests_distinguish_work_from_context_and_explicit_switches() {
+        let mut engine = SystemOneEngine::new();
+        let mut desktop = |text: &str, allowed: bool| {
+            let line = obj([("id", Value::Number(5.0)), ("method", Value::String("decide".into())), ("params", obj([
+                ("text", Value::String(text.into())), ("computerUseAllowed", Value::Bool(allowed)),
+            ]))]);
+            handle_line(&line.encode(), &mut engine, &mut workflow::Workflows::default())
+                .get("result").cloned().unwrap()
+        };
+        for (text, name) in [
+            ("Open a new thread under the North Star project. Don't run it.", "north star"),
+            ("In the Delta folder, create a new document and type Hello.", "delta"),
+            ("Crie um rascunho no projeto Mar Azul e não envie.", "mar azul"),
+        ] {
+            let result = desktop(text, true);
+            assert_eq!(result.get("destination").and_then(Value::as_str), Some(name), "{text}");
+            assert_eq!(result.get("expectsInput").and_then(Value::as_bool), Some(true), "{text}");
+            assert!(desktop(text, false).get("destination").is_none());
+        }
+        for text in ["In the portal, compose a draft to Devon. Leave it unsent.",
+                     "Hexpert, after that, draft that same person a follow-up. Leave it unsent.",
+                     "Then please draft them a reply. Don't send it.",
+                     "Draft a reply, then open a new thread. Don't send or run anything."] {
+            assert_eq!(desktop(text, true).get("expectsDraft").and_then(Value::as_bool), Some(true), "{text}");
+        }
+        for text in ["What's on this screen?", "Summarize the window", "Write a poem", "Draft a response for me",
+                     "Read the unsent draft in the browser", "Summarize the draft in this window",
+                     "Create a new poem about winter", "Give me ideas for how to open a new business",
+                     "In English, draft a response for me", "Then read the unsent draft in the browser",
+                     "Should I open a new document?", "Give me a draft in Spanish", "Find the draft in my inbox",
+                     "Don't click anything", "Open the Atlas project using MCP", "Explain how to open the Atlas project"] {
+            let result = desktop(text, true);
+            assert!(result.get("expectsInput").is_none() && result.get("destination").is_none(), "{text}");
+        }
+        for (text, name) in [
+            ("In Nimbus, find Pat's email and draft a reply. Don't send it.", "nimbus"),
+            ("Go to my Night Sky and find the latest invoice.", "night sky"),
+            ("Hexpert, no Portal, encontre o pedido de ontem.", "portal"),
+        ] {
+            let result = desktop(text, true);
+            assert_eq!(result.get("contextWindow").and_then(Value::as_str), Some(name), "{text}");
+            assert!(result.get("windowTarget").is_none());
+            assert!(desktop(text, false).get("contextWindow").is_none());
+        }
+        for text in ["Don't go to Night Sky and find an invoice", "In the morning, remind me",
+                     "Go to https://example.com and check the weather", "In Portal, look up my files using MCP"] {
+            assert!(desktop(text, true).get("contextWindow").is_none(), "{text}");
+        }
+        for text in ["Go to my Night Sky and open the invoice. Don't change anything.",
+                     "Switch to Portal, then find the preview", "Vai pro Portal e procure o arquivo"] {
+            assert_eq!(desktop(text, true).get("focusWindow").and_then(Value::as_bool), Some(true), "{text}");
+        }
+        for text in ["In Nimbus, read the latest email", "Go to Portal and check it in the background",
+                     "Go to Nimbus and read the reply if I confirm", "Switch to Portal, never mind",
+                     "Go to Portal and check the preview. Don't switch windows.", "Open Portal and write a reply"] {
+            assert!(desktop(text, true).get("focusWindow").is_none(), "{text}");
+        }
+        let first_route = |text: &str, busy: bool, continuous: bool| {
+            let line = obj([("id", Value::Number(6.0)), ("method", Value::String("decide".into())), ("params", obj([
+                ("text", Value::String(text.into())), ("computerUseAllowed", Value::Bool(true)),
+                ("checkWindow", Value::Bool(true)), ("assistantBusy", Value::Bool(busy)), ("continuousMode", Value::Bool(continuous)),
+            ]))]);
+            handle_line(&line.encode(), &mut SystemOneEngine::new(), &mut workflow::Workflows::default())
+                .get("result").and_then(|r| r.get("source")).and_then(Value::as_str).map(str::to_owned)
+        };
+        assert_eq!(first_route("Switch to Project Atlas", false, false).as_deref(), Some("window"));
+        assert_ne!(first_route("Switch to Project Atlas", true, false).as_deref(), Some("window"));
+        assert_ne!(first_route("Switch to Project Atlas", false, true).as_deref(), Some("window"));
+        assert_ne!(first_route("Open Portal and write a reply", false, false).as_deref(), Some("window"));
+        let mut window = |text: &str, allowed: bool| desktop(text, allowed).get("windowTarget").and_then(Value::as_str).map(str::to_owned);
+        assert_eq!(window("Go to my Gmail", true).as_deref(), Some("gmail"));
+        assert_eq!(window("Switch to Project Atlas", true).as_deref(), Some("project atlas"));
+        assert_eq!(window("Abra o quadro", true).as_deref(), Some("quadro"));
+        assert_eq!(window("Go to my Gmail", false), None);
+        for text in ["Open the portal and draft a reply", "Don't open Sprint", "Go to Sprint using MCP",
+                     "What is the status of Sprint?", "Open https://example.org/", "open Sprint, then click Reply"] {
+            assert_eq!(window(text, true), None, "{text}");
+        }
     }
 
     #[test]
@@ -1055,6 +1224,17 @@ mod tests {
     #[test]
     fn speculates_safe_open_app_and_desktop_intent_from_partial_speech() {
         let apps = sample_apps();
+        for task in [
+            "In the client portal, compose a new draft to Devon. Leave it unsent.",
+            "Now draft the same person a follow-up on the website",
+            "Write an unsent draft to Sam",
+        ] {
+            assert_eq!(rules::speculate(&req(task)), (None, true), "{task}");
+        }
+        for other in ["Explain how to draft an email", "Draft a poem", "Write a poem about cats", "Don't open a new draft",
+                      "Draft a response for me", "In English, draft a response for me", "Draft a poem for my friend"] {
+            assert_eq!(rules::speculate(&req(other)), (None, false), "{other}");
+        }
 
         let (app, desktop) = rules::speculate(&DecideRequest {
             text: "open t3 code and type in the opened".into(),

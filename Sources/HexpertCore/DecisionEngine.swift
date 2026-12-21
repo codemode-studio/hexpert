@@ -177,6 +177,31 @@ public struct DecisionResult: Sendable, Equatable {
     /// The request drops the running task ("wait, never mind, open Safari") instead of adding to it.
     public let interrupts: Bool
     package let connector: Bool
+    package var afterCurrent: Bool { !interrupts && raw["afterCurrent"] == true }
+    package var windowTarget: String? { decision == .delegate && !connector && !interrupts ? raw["windowTarget"]?.stringValue : nil }
+    package struct DesktopRequest: Equatable, Sendable {
+        package enum Expectation { case interaction, draft }
+        package let contextWindow: String?
+        package let focusWindow: Bool
+        package let destination: String?
+        package let expected: Expectation?
+
+        package var needsDesktop: Bool { focusWindow || expected != nil }
+
+        package var afterClarification: Self? {
+            guard let expected else { return nil }
+            return Self(contextWindow: nil, focusWindow: false, destination: destination, expected: expected)
+        }
+    }
+    package var desktopRequest: DesktopRequest? {
+        guard decision == .delegate, !connector else { return nil }
+        let context = raw["contextWindow"]?.stringValue
+        let input = raw["expectsInput"] == true
+        guard input || context != nil else { return nil }
+        return DesktopRequest(contextWindow: context, focusWindow: !interrupts && raw["focusWindow"] == true,
+                              destination: input ? raw["destination"]?.stringValue : nil,
+                              expected: input ? (raw["expectsDraft"] == true ? .draft : .interaction) : nil)
+    }
     /// The `decide` params sent to the helper, so the request can be replayed.
     public let request: JSONValue
     /// The helper's result as it arrived, or a fallback object with an `error` when the helper didn't answer.
@@ -337,6 +362,7 @@ public actor DecisionEngine {
         recentAssistantReply: Bool = false,
         awaitingAnswer: Bool = false,
         macIntegrations: [MacIntegration: Bool] = [:],
+        matchesWindow: (@Sendable (String) async -> Bool)? = nil,
         timeout: Duration = .seconds(3)
     ) async -> DecisionResult {
         guard !stopped else { return .delegateFallback }
@@ -360,8 +386,15 @@ public actor DecisionEngine {
         if let screenText, !screenText.isEmpty {
             paramsDict["screenText"] = .string(String(screenText.prefix(600)))
         }
-        let params: JSONValue = .object(paramsDict)
+        if matchesWindow != nil { paramsDict["checkWindow"] = true }
+        var params: JSONValue = .object(paramsDict)
         do {
+            let first = DecisionResult.parse(try await request("decide", params, timeout: timeout), request: params)
+            guard first.source == "window", let target = first.windowTarget, let matchesWindow,
+                await !matchesWindow(target) else { return first }
+            try Task.checkCancellation()
+            paramsDict["checkWindow"] = nil
+            params = .object(paramsDict)
             return DecisionResult.parse(try await request("decide", params, timeout: timeout), request: params)
         } catch {
             let reason = error is CancellationError ? "The helper didn’t answer." : error.localizedDescription

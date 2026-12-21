@@ -1,5 +1,4 @@
 import AppKit
-import ApplicationServices
 import HexpertCore
 
 enum MacApps {
@@ -69,7 +68,7 @@ enum MacApps {
             if hasVisible {
                 if running.isActive { return }
                 if running.isHidden { running.unhide() }
-                activatePreservingFrontWindow(running)
+                ComputerAccess.activatePreservingFrontWindow(running)
                 for _ in 0..<6 {
                     if running.isActive { return }
                     try await Task.sleep(for: .milliseconds(25))
@@ -77,7 +76,7 @@ enum MacApps {
                 if running.isActive { return }
             } else if running.isHidden {
                 running.unhide()
-                activatePreservingFrontWindow(running)
+                ComputerAccess.activatePreservingFrontWindow(running)
                 for _ in 0..<6 {
                     if running.isActive && ComputerAccess.hasOnScreenWindow(pid: pid) { return }
                     try await Task.sleep(for: .milliseconds(25))
@@ -96,15 +95,6 @@ enum MacApps {
         }
         try Task.checkCancellation()
         _ = try await NSWorkspace.shared.openApplication(at: url, configuration: configuration)
-    }
-
-    private static func activatePreservingFrontWindow(_ running: NSRunningApplication) {
-        _ = running.activate()
-        if !running.isActive, AXIsProcessTrusted() {
-            let app = AXUIElementCreateApplication(running.processIdentifier)
-            AXUIElementSetMessagingTimeout(app, 0.2)
-            _ = AXUIElementSetAttributeValue(app, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
-        }
     }
 
     static func resolve(

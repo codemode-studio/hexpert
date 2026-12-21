@@ -55,17 +55,21 @@ To use **⌃⌘** for dictation, click the shortcut next to **Dictate Text**, ho
 
 ## Ask Hexpert
 
-Hold **⌃⌥D**, speak and release. The compact island shows the provider or local icon and what Hexpert is doing. When it finishes, the island shows a local action’s result for a few seconds, or the first line of the reply, or the error, until you open it. Hover over or click the island to see the full answer. It opens by itself only when Hexpert needs you: approvals, the assistant’s questions, speech or recording problems and meeting reminders. During a meeting, answers open as they arrive.
+Hold **⌃⌥D**, speak and release. **Listening…**, **Transcribing…**, progress, and alerts stay beside the round waveform. Local confirmations disappear after a few seconds. Replies open in a separate panel and stay visible while you start another request. Hexpert asks for a short summary. If a provider writes more, choose **Show full reply** to read the rest. Click the reply to open follow-up controls, or click outside to dismiss it. In Private Mode, click **Answer ready** beside the waveform to open the masked reply.
 
-Click the round waveform to start continuous listening and click again to stop. While quiet or when only background noise is present, the waveform stays softly lit without showing **Listening…**, and only pops up **Listening…** / **Transcribing…** when actual speech is detected. Optionally enable **Stop listening when idle** in **Settings → Speech** to automatically stop continuous listening after a chosen period of silence. While listening, you can keep talking as Hexpert works: a request Hexpert can do itself runs right away, or waits until the assistant stops using the screen, and when the assistant asks you something, your next reply answers it. Click anywhere outside the island to put an answer away. Direct commands like **Open Safari** work offline. For other speech during continuous listening, d1 estimates whether you’re addressing Hexpert. When it recognizes a request but can’t choose a local action, it can pass the request to the assistant. For 20 seconds after Hexpert replies or acts, a follow-up that d1 finds only likely to be for Hexpert also goes to the assistant, and never clicks, types or opens anything on its own. Without d1, say “Hexpert” to address the assistant. Hover over it to choose a provider or type in **Ask Hexpert**. Drag the waveform to a corner or the center of the top or bottom edge. The island opens below the waveform at the top of the screen and above it at the bottom.
+Drag the waveform anywhere. Drop it near a corner to snap it into place. The status moves with it. Replies, questions, approval prompts, and meeting views share a separate position. Drag any of those panels to set it. Hexpert remembers both positions on this Mac. Hover over the waveform to choose a provider or type in **Ask Hexpert**. **⌃⌥O** hides or shows the entire overlay.
+
+Click the round waveform to start continuous listening and click again to stop. While quiet or when only background noise is present, the waveform stays softly lit without showing **Listening…**, and only pops up **Listening…** / **Transcribing…** when actual speech is detected. Optionally enable **Stop listening when idle** in **Settings → Speech** to automatically stop continuous listening after a chosen period of silence. While listening, you can keep talking as Hexpert works: a request Hexpert can do itself runs right away, or waits until the assistant stops using the screen, and when the assistant asks you something, your next reply answers it. Direct commands like **Open Safari** work offline. For other speech during continuous listening, d1 estimates whether you’re addressing Hexpert. When it recognizes a request but can’t choose a local action, it can pass the request to the assistant. For 20 seconds after Hexpert replies or acts, a follow-up that d1 finds only likely to be for Hexpert also goes to the assistant, and never clicks, types or opens anything on its own. Without d1, say “Hexpert” to address the assistant.
 
 **To correct a request**, hold **⌃⌥D** again and say “Use the version from Tuesday instead.” Hexpert pauses pending actions when you start speaking and sends your words when you finish. If the provider supports live corrections, the same reply continues. Otherwise Hexpert stops that reply and sends a new prompt. After a disconnect, it retries only a correction it knows never reached the provider, quoting the interrupted request for context.
+
+**To add work while Hexpert is busy**, start a typed or continuously spoken request with “After that…” or “Then…”. With local routing enabled, the island shows how many requests are queued. Hexpert starts each one after the previous reply finishes. A clarification pauses the queue. Stopping, replacing or failing a request clears the remaining work.
 
 **To stop a request**, click the round waveform, choose **Stop Request** in the menu bar or press **Esc** twice quickly. Moving the pointer while the corners glow also stops the request. Your partial reply stays visible. Stop declines pending approvals. It can't undo completed actions.
 
 - **Decline** refuses a single action. Unanswered approvals expire after two minutes.
-- **×** on an answer hides it while work continues.
-- The red button next to a meeting timer stops the recording separately.
+- Clicking outside a reply hides it while work continues. Hover over the waveform and choose **Show Answer** to reopen it.
+- Choose **Stop Recording** in the menu bar to end a meeting recording separately.
 
 Your assistant remembers recent requests. After five idle minutes, Hexpert starts a fresh session if the assistant has handled 32 requests or read at least 4 MB of window data. You can still find earlier replies in **History**.
 
@@ -151,19 +155,29 @@ On a fresh install, setup preselects **Computer Use** and **Autonomous**. Deskto
 - **Supervised** lets you choose apps with **Add Apps…**. The assistant can read accessible text in allowed apps, and the island asks before each click, hover, text entry, key press, drag, scroll, menu item, window move/resize, or screenshot/zoom.
 - **Autonomous (Hands-Free)** lets your local decision model and assistant control non-protected apps without asking before every step. Local workflows that type and submit a message still ask you to review it. Password fields and security apps (Passwords, Keychain, Terminal, System Settings) remain off-limits in both modes.
 
-Keep working in another app while Hexpert reads or operates a background window. If it needs the foreground while you’re active, the island asks **Control Preview?** (with the target app’s name). Choose **Allow** to let it use that app for the rest of the request, or **Later** to pause. A paused request needs an explicit **Allow** and expires after 50 seconds.
+Keep working in another app while Hexpert reads or operates a background window. If it needs the foreground while you’re active, the floating panel asks **Control Preview?** (with the target app’s name). Choose **Allow** to let it use that app for the rest of the request, or **Later** to pause. The pause controls appear beside the waveform. A paused request needs an explicit **Allow** and expires after 50 seconds.
 
 During foreground control, the island names the app and a soft red glow marks the display corners. Move the pointer, click, scroll, type, switch apps or choose **Stop** to take over. **Esc twice** stops the request even in the background. The island shows **Stopped** when you take over. If a window disappears briefly, Hexpert checks again before reporting a problem.
 
 When you start a request, Hexpert remembers which allowed window was frontmost. Ask “Where do I click?” to have it briefly outline a control. Turn off **Allow Interaction** to keep only reading and screenshots. **Show Assistant Cursor** displays the animated cursor overlay when **Hide from screen sharing** is off.
 
+In Autonomous mode with Fast Local Actions on and Private Mode off, a simple “switch to” request can go straight to an open window. The name must match an app name or a whole section of a window title, with exactly one allowed match. Hexpert rechecks the match before bringing it forward. For a longer request like “Go to Mail and open the latest invoice”, Hexpert can make the switch before the provider starts. “In Mail” can keep the window in the background.
+
+For more complex requests, models vary in speed and how well they use the screen and tools. You can choose a separate model under **Computer Use → Model & Speed**. When Fast Local Actions recognizes a named destination such as “under the North Star project”, Hexpert checks visible controls and headings for conflicting names such as “North Star Archive”. This depends on the labels the app exposes through Accessibility.
+
+If a recognized desktop command gets only a text reply or a window inspection, Hexpert shows **No desktop action recorded** above the provider’s reply. Unresolved desktop actions stop dependent requests in the queue. A recorded input alone doesn’t prove the whole task succeeded.
+
 The local router can prepare a helper for the frontmost allowed window while you speak. It waits for the final transcript before opening an app or clicking. Hexpert rechecks the active window and control before sending input. For a control chosen by d1, the router requires at least 90% model confidence and rejects duplicate labels with the same role. For a composed message, it checks the destination and draft before pressing Return, then looks for the message in the conversation. An unclear result stays local so you can check it before trying again.
 
 While waiting for a control, Hexpert listens for Accessibility changes. In Autonomous mode with **Screen Recording** access (outside Private Mode), Hexpert also keeps a rolling local window stream and on-device Vision OCR of the active non-protected window while continuous listening or an assistant request is running. Protected apps and password fields are excluded and clear any buffered frame immediately; the stream stops when continuous listening and active requests end.
 
-For visual grounding in Autonomous mode (outside Private Mode), Hexpert may pass the active window's OCR summary and a compact list of open non-protected window titles to the local router and assistant prompt, and attach the buffered window frame to providers that support images (or on `computer_read` for Electron and sparse windows, post-batch canvas input, and visual recovery). Screenshots stay out of History (your provider may retain them). Active window OCR and open window titles included in an assistant prompt are stored with that prompt in local History, and enabled routing logs record the active window title and OCR snippet locally (both stay off in Private Mode). Supervised mode stays strictly on-demand and asks before every screenshot (including local coordinate-mapping captures for pixel actions).
+Outside Private Mode, the local router can use cached text from the active window. In Autonomous mode, Hexpert automatically includes screen context in the assistant prompt only for requests classified as desktop tasks. This can include allowed window IDs and titles, OCR from the active or requested window, and a buffered frame if the provider supports images. When Hexpert recognizes a named starting window but can’t match it uniquely, it omits the initial image and OCR. The assistant can request a window read when needed.
 
-Hexpert bundles [Cua Driver](https://cua.ai/docs/cua-driver/guides/use-the-sdk) and runs it locally for one window at a time, keeping the driver warm across steps in Autonomous mode.
+Images can also accompany `computer_read` for Electron and sparse windows, navigation, canvas input and visual recovery. Screenshots stay out of History (your provider may retain them). Window OCR, IDs and titles included in an assistant prompt are stored with that prompt in local History. Enabled routing logs record the active window title and OCR snippet locally. Both stay off in Private Mode. Supervised mode asks before every screenshot, including local coordinate-mapping captures for pixel actions.
+
+When a request needs a website, Hexpert can reuse an open window by ID. With the Finder integration enabled, `computer_focus` can also open an HTTP or HTTPS address through the default browser. Specify a different browser only when the user names it. If the default handler forwards links, Hexpert checks the receiving browser against macOS’s registered handlers and the Computer Use permissions. It checks the focused page address through Accessibility. A home page can redirect to another path on the same site in a new or changed window. Hexpert stops any remaining batch steps for inspection. A document link must match its path, query and fragment. If the page can’t be confirmed, inspect the window before continuing.
+
+Hexpert bundles [Cua Driver](https://cua.ai/docs/cua-driver/guides/use-the-sdk) and runs it locally for one window at a time, keeping the driver warm across steps in Autonomous mode. For a curved drag, Hexpert uses the driver's screenshot coordinates and sends one continuous mouse gesture directly to the foreground app. It checks the target under each point and releases the gesture on takeover. Supervised mode asks for approval of the full gesture before capture or input.
 
 ## Meetings
 
@@ -236,15 +250,15 @@ Only the active assistant gets the `hexpert-computer` server. Assistant tools re
 | Tool | What it does |
 | --- | --- |
 | `computer_windows` | Lists allowed windows |
-| `computer_focus` | Brings a window to the front or opens/focuses an allowed app by name |
+| `computer_focus` | Focuses a window or opens an allowed app. Pass `url` alone for the default web handler. In Autonomous mode outside Private Mode, pass `window_id` and `prepare: true` to get a screenshot while the window comes forward. The next tool waits for focus. |
 | `computer_read` | Reads a window by ID or uses the window that was active when you asked |
 | `computer_highlight` | Outlines a control from the latest read |
-| `computer_screenshot` | Captures an image of the window |
-| `computer_zoom` | Captures a cropped high-detail image of a window region |
+| `computer_screenshot` | Captures the window and reports the image dimensions in pixels |
+| `computer_zoom` | Captures a high-detail crop and reports the crop dimensions in pixels |
 | `computer_click`, `computer_type`, `computer_scroll` | Interact with a control from the latest read (or scroll at window pixel coordinates with an optional `amount`). In Autonomous mode, `computer_type` with `submit: true` checks the exact draft and focused field before pressing Return. Supervised mode requires a separate key approval. |
-| `computer_click_point`, `computer_hover`, `computer_key`, `computer_drag` | Click or hover at screenshot coordinates (with optional button, click count, and modifiers), press keys/hotkeys, or drag inside a window when interaction is enabled |
+| `computer_click_point`, `computer_hover`, `computer_key`, `computer_drag` | Click or hover at screenshot coordinates (with optional button, click count, and modifiers), press keys/hotkeys, or drag inside a window when interaction is enabled. An unmodified left drag accepts 1–128 intermediate `[x, y]` points in `via` between the usual endpoints. |
 | `computer_menu`, `computer_window_frame` | Invoke an exact macOS menu bar item by path or move/resize an allowed window |
-| `computer_batch` | Runs up to 30 steps in Autonomous mode (`click`, `click_point`, `drag`, `hover`, `type`, `key`, `keys`, `scroll`, `menu`, `wait`, `verify`, `focus`). Each key in a sequence counts separately. Batches with `drag` or `click_point` return a fresh post-batch screenshot outside Private Mode. Verify an exact output before switching apps with focus. After switching, typing requires an empty field. A failed check stops the remaining steps. |
+| `computer_batch` | Runs up to 30 steps in Autonomous mode (`click`, `click_point`, `drag`, `hover`, `type`, `key`, `keys`, `scroll`, `menu`, `wait`, `verify`, `focus`). Each key in a sequence counts separately. For clicks, match a full label or a complete segment separated by a bullet, dash or line break. For partial names, inspect the returned controls and select by index. Outside Private Mode, canvas edits and navigation with limited Accessibility feedback can return a window image. Each drag, including curves with `via`, checks the affected area against live frames. If the change is missing, the frame is unavailable or a dialog blocks the window, Hexpert stops and returns `needs_recovery` for inspection. Check the result before continuing. After an exact `verify`, use `focus` with a window ID, app or URL to continue in the same batch. A `type` followed by `verify` of the whole field preserves existing drafts and skips an already matching value. After switching, new text requires an empty field. A failed check stops the remaining steps. |
 
 `Hexpert actions` exposes Mac integrations over stdio. The assistant gets the enabled tools automatically. Another agent can use this server too, but only the running Hexpert can ask you to approve a message, moving files to the Trash or running a shortcut.
 
@@ -268,6 +282,7 @@ hexpert=/Applications/Hexpert.app/Contents/MacOS/Hexpert
 | --- | --- |
 | `~/.config/hexpert/config.json` | Settings |
 | `~/.config/hexpert/notes/` | Markdown notes saved with `write_note` |
+| `~/Library/Application Support/Hexpert/overlay.json` | Positions of the launcher and the response panel |
 | `~/Library/Application Support/Hexpert/history/` | One JSON Lines file per meeting and one per day of assistant requests, including prompts, replies, outcomes, model options, time to first activity and first words, and speech timings when available |
 | `~/Library/Application Support/Hexpert/routing/` | Only with **Log Routing Decisions** on: one JSON Lines file per day with each request sent to the local router, its decision and the local action's outcome |
 | `~/Library/Application Support/Hexpert/meetings/<UUID>/` | `meeting.json`, `transcript.rolling.ndjson` and separate 16 kHz mono audio tracks in `microphone.wav` and `system.wav` |
@@ -298,6 +313,54 @@ swift build --build-tests -Xswiftc -warnings-as-errors
 swift test -Xswiftc -warnings-as-errors
 swift scripts/make-icon.swift   # regenerates Support/AppIcon.icns and assets/hexpert-1024.png
 ```
+
+### Evaluate multi-app requests
+
+Run `scripts/evaluate-desktop desk-check` without a provider to exercise window selection, typing, verification and navigation across three simulated apps. The test opens an offscreen WebKit workspace with synthetic people, email, messages and projects. Its buttons record attempted sends and runs locally. No mailbox, social account or coding project is connected.
+
+The other workspace cases use your CLI sign-in and consume provider quota. Each run starts a fresh session with the selected provider, verifies the model and effort it accepted, then sends the simulated task. The provider sees the synthetic workspace, including window images when supported. The actions server exposes only clarification and setup planning. No change to the installed app’s provider selection is needed.
+
+```sh
+scripts/evaluate-desktop stack-voice --provider codex --model gpt-6.3-astra --effort medium
+scripts/evaluate-desktop stack-voice --provider codex --model gpt-6-luna --effort medium
+scripts/evaluate-desktop stack-voice --provider claude --model sonnet --effort medium
+scripts/evaluate-desktop stack-voice --provider grok --model grok-4.7 --effort medium
+scripts/evaluate-desktop stack-voice --provider antigravity --model gemini-4-neon --effort medium
+```
+
+- `navigate` starts in another app. It checks that the requested email stays open, that no drafts changed and that the answer contains the ticket and meeting time.
+- `stack` asks for a Gmail reply, a LinkedIn follow-up and a new T3 Code draft in the right project. The time, issue and ticket are available only inside the email.
+- `stack-voice` starts with both sites closed and feeds synthesized speech through the installed Parakeet v3 model without using the microphone.
+- `followups` gives the instructions in three separate turns with a different ticket and meeting time.
+- `queued` routes both follow-ups through Hexpert’s request queue while the first provider turn is active. It checks that the time and ticket survive across turns.
+- `correction` redirects the provider after it opens Gmail. Only the new meeting time should appear in the unsent draft.
+- `drafts` checks a new message’s recipient, subject and body.
+- `ambiguous` gives two profiles the same name, company and job. `resume` answers the clarification in a second turn. `occupied` puts an unsent draft in the target conversation. `missing` leaves only a similarly named project.
+
+Check `step-00.jpg` for the starting screen, the numbered images for each action and `drafts.json` for the final fields and attempted submissions. Each evaluation prints its folder under `build/`. The `run.json` file includes the request, router output, selected provider and model, setup and priming times, per-turn duration and input timings. The task clock starts after provider setup, any speech recognition and the first local routing decision. Native app permissions, real website layouts and network delays need separate checks.
+
+### Evaluate drawing and recovery
+
+Run `scripts/evaluate-desktop` to check two known gestures against a disposable Excalidraw board. The first run downloads checksum-pinned editor assets into `build/`. Calibration and `scripts/evaluate-desktop stroke` (a continuous curve and a small closed loop) use no provider.
+
+The following cases use the same provider, model and effort flags as the workspace cases. The provider sees synthetic window titles and images of the test board. Each case starts a fresh session with Hexpert’s assistant prompt, Computer Use tools and batch executor. The local router uses d1 when installed.
+
+```sh
+scripts/evaluate-desktop shapes
+scripts/evaluate-desktop recovery
+scripts/evaluate-desktop dialog
+scripts/evaluate-desktop duck --model gpt-6.3-astra --effort medium
+scripts/evaluate-desktop voice --model gpt-6.3-astra --effort medium
+scripts/evaluate-desktop launch --model gpt-6.3-astra --effort medium
+```
+
+`shapes` checks the size, order and spacing of two shapes. `recovery` drops a drag and `dialog` interrupts input with a simulated file picker. Both check that the batch stops and the final board contains exactly the requested pair.
+
+`duck` and `voice` start with a different window in focus. `launch` starts without an editor window or a title hint and simulates the default web handler opening the local board. The drawing checks cover both freehand and geometric side views. Inspect the picture too. The script defaults to `gpt-6-luna` at `low` effort independently of your saved preferences. Pass `--model` and `--effort` to reproduce a particular Computer Use configuration.
+
+`voice` and `launch` feed synthesized audio to the installed Hexpert speech helper and a temporary copy of the Parakeet v3 model. They never open the microphone. The test driver delivers input inside offscreen WebKit. Native input, browser selection, screen capture, focus changes and takeover need separate checks on a Mac.
+
+Each run prints its folder under `build/` with the editable `drawing.excalidraw`, `result.jpg` and `run.json` containing the request, route, provider options, reply and input timings. Input times are relative to the provider request. Keep these local.
 
 ### Computer Use benchmarks
 

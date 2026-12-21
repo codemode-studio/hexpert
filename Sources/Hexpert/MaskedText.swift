@@ -51,7 +51,7 @@ private struct RevealableText: View {
             revealed = visible ? nil : index
         } label: {
             HStack(spacing: 5) {
-                if !visible { Text("••••").font(.system(size: 12, weight: .medium)) }
+                if !visible { Text("••••").font(OverlayFont.label) }
                 Image(systemName: visible ? "eye.slash" : "eye")
                     .font(.system(size: 11, weight: .medium))
             }

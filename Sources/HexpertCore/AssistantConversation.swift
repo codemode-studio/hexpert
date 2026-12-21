@@ -15,10 +15,33 @@ package struct AssistantConversation {
     }
 
     package private(set) var current: Request?
+    private var lastCompleted: UUID?
+    private var waiting: [(text: String, voice: HistoryEvent.Attempt.Speech?)] = []
+    package var queuedCount: Int { waiting.count }
     private var turns = 0
     private var lastTurn: ContinuousClock.Instant?
 
     package init() {}
+
+    @discardableResult package mutating func enqueue(_ text: String, voice: HistoryEvent.Attempt.Speech?, after id: UUID) -> Bool {
+        if let current {
+            guard current.id == id, !current.suspended else { return false }
+        } else {
+            guard lastCompleted == id else { return false }
+        }
+        waiting.append((text, voice))
+        return true
+    }
+
+    package mutating func nextQueued() -> (text: String, voice: HistoryEvent.Attempt.Speech?)? {
+        guard current == nil, !waiting.isEmpty else { return nil }
+        return waiting.removeFirst()
+    }
+
+    package mutating func clearQueue() {
+        lastCompleted = nil
+        waiting.removeAll()
+    }
 
     package mutating func begin(_ id: UUID, agent: String, replacing prior: Request? = nil) -> Request {
         let request = Request(id: id, agent: agent, lastSubmitted: prior?.agent == agent ? prior?.lastSubmitted : nil)
@@ -59,8 +82,9 @@ package struct AssistantConversation {
         return current.started && !current.suspended && current.toolID == id
     }
 
-    package mutating func finish(_ id: UUID, at time: ContinuousClock.Instant) {
+    package mutating func finish(_ id: UUID, at time: ContinuousClock.Instant, completed: Bool = false) {
         guard let current, current.id == id else { return }
+        if completed { lastCompleted = id } else { clearQueue() }
         if current.started {
             turns += 1
             lastTurn = time

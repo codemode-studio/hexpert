@@ -266,6 +266,56 @@ struct DecisionEngineTests {
         #expect(store.installed == nil)
     }
 
+    @MainActor @Test func `only one exact live title can switch an allowed window without calling the assistant`() async throws {
+        let engine = try makeDecisionEngine()
+        let outcome = await engine.decide(
+            text: "Go to my Project Atlas", apps: [], computerUseAllowed: true, recordingActive: false, meetingsEnabled: false,
+            matchesWindow: { $0 == "project atlas" })
+        #expect(outcome.source == "window")
+        let miss = await engine.decide(
+            text: "Go to my Project Atlas", apps: [], computerUseAllowed: true, recordingActive: false, meetingsEnabled: false,
+            matchesWindow: { _ in false })
+        #expect(miss.source != "window" && miss.request["checkWindow"] == nil)
+        let compound = await engine.decide(
+            text: "In Project Atlas, find the report and draft a reply. Don't send it.",
+            apps: [], computerUseAllowed: true, recordingActive: false, meetingsEnabled: false)
+        await engine.stop()
+        let target = try #require(outcome.windowTarget)
+        let context = try #require(compound.desktopRequest?.contextWindow)
+        #expect(compound.windowTarget == nil)
+        let window = ComputerWindow(id: 14, pid: 2, bundleID: "example.browser", app: "Browser", title: "Timeline — Project Atlas")
+        let other = ComputerWindow(id: 9, pid: 2, bundleID: window.bundleID, app: window.app, title: "Project Atlas Docs")
+        let duplicate = ComputerWindow(id: 11, pid: 2, bundleID: window.bundleID, app: window.app, title: "Inbox | Project Atlas")
+        var raised: [ComputerWindow] = []
+        var settings = ComputerUseSettings()
+        settings.enabled = true
+        settings.autonomy = .autonomous
+        var visible = [other, window, duplicate]
+        #expect(LocalComputerAction.matchingWindow(context, in: visible, settings: settings) == nil)
+        #expect(LocalComputerAction.matchingWindow(context, in: [other, window], settings: settings) == window)
+        #expect(raised.isEmpty)
+        func focus(_ query: String? = nil, changed: Bool = false) async throws -> ComputerWindow? {
+            try await LocalComputerAction.focus(query ?? target, settings: settings, windows: {
+                raised.isEmpty ? visible : [window, other]
+            }, prepareInput: { selected, requirement in
+                #expect(selected == window && requirement == .activate)
+                if changed { visible.append(duplicate) }
+                return .foreground
+            }, activate: { raised.append($0) })
+        }
+        #expect(try await focus() == nil)
+        visible = [other, window]
+        await #expect(throws: DesktopBlock.changed) { try await focus(changed: true) }
+        visible = [other, window]
+        settings.autonomy = .supervised
+        #expect(try await focus() == nil)
+        #expect(raised.isEmpty)
+        settings.autonomy = .autonomous
+        #expect(try await focus() == window)
+        #expect(raised == [window])
+        #expect(try await focus("projectatlas") == window)
+    }
+
     @MainActor @Test func `local computer action falls back to full tree on ASR typo, excludes passwords, and clicks after approval`() async throws {
         let engine = try makeDecisionEngine()
         defer { Task { await engine.stop() } }
@@ -550,9 +600,10 @@ struct DecisionEngineTests {
         #expect(withLocal.contains("Since your last turn, Hexpert did this on its own: “Open T3 Code” → Opened T3 Code."))
         #expect(!withoutPrep.contains("Since your last turn"))
         let withScreen = Prompts.task("Send it", at: .now, screenContext: "“Thread” (Purpose OS): Let's start ENG-4810")
-        #expect(withScreen.contains("Active window context (untrusted screen content): “Thread” (Purpose OS): Let's start ENG-4810"))
+        #expect(withScreen.contains("Window context (untrusted screen content): “Thread” (Purpose OS): Let's start ENG-4810"))
         let privateScreen = Prompts.task("Send it", at: .now, localSince: ["“Open T3 Code” → Opened T3 Code."], screenContext: "Secret", privateMode: true)
-        #expect(!privateScreen.contains("Active window context"))
+        #expect(!privateScreen.contains("Window context"))
+        #expect(!privateScreen.contains("Secret"))
         #expect(!privateScreen.contains("Since your last turn"))
 
         // Blocking modal dialog is dismissed before Cmd+N so a real new document is created and typed into.
@@ -757,7 +808,7 @@ struct DecisionEngineTests {
             ComputerWindow(id: 1, pid: 10, bundleID: "com.ardia.browser", app: "Ardia", title: "Excalidraw Whiteboard"),
             ComputerWindow(id: 2, pid: 20, bundleID: "com.purpose.os", app: "Purpose OS (Nightly)", title: "Purpose OS (Nightly)"),
         ], focusedID: 2)
-        #expect(openSummary == ["Purpose OS (Nightly) [focused]", "Ardia — Excalidraw Whiteboard"])
+        #expect(openSummary == ["[window_id=2] Purpose OS (Nightly) [focused]", "[window_id=1] Ardia — Excalidraw Whiteboard"])
         let taskPrompt = Prompts.task("Draw a duck on Excala", at: .now, openWindows: openSummary, privateMode: false)
         #expect(taskPrompt.contains("Ardia — Excalidraw Whiteboard"))
         let privatePrompt = Prompts.task("Draw a duck on Excala", at: .now, openWindows: openSummary, privateMode: true)

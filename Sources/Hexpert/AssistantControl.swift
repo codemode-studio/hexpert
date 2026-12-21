@@ -38,12 +38,12 @@ import Observation
 
     func prepare(
         owner: UUID, bundleID: String, app: String, window: ComputerWindow? = nil, requirement: InputDelivery.Requirement,
-        hideFromSharing: Bool
+        hideFromSharing: Bool, destinations: Set<String> = []
     ) async throws -> InputDelivery {
         try Task.checkCancellation()
         guard self.owner == nil || self.owner == owner, permission == nil else { throw CancellationError() }
         let foreground = requirement != .window || NSWorkspace.shared.frontmostApplication?.bundleIdentifier == bundleID
-        if self.owner == owner, self.bundleID == bundleID, foreground == (status?.phase == .controlling) {
+        if destinations.isEmpty, self.owner == owner, self.bundleID == bundleID, foreground == (status?.phase == .controlling) {
             if foreground { showCorners(for: window, hideFromSharing: hideFromSharing) }
             return foreground ? .foreground : .background
         }
@@ -61,7 +61,7 @@ import Observation
         status = Status(owner: owner, app: app, phase: .controlling)
         let previous = NSWorkspace.shared.frontmostApplication
         let temporary = requirement != .activate && previous?.bundleIdentifier != bundleID
-        watchActivation(restoring: temporary ? previous?.processIdentifier : nil)
+        watchActivation(restoring: temporary ? previous?.processIdentifier : nil, destinations: destinations)
         watchPointer()
         showCorners(for: window, hideFromSharing: hideFromSharing)
         await Task.yield()
@@ -117,12 +117,13 @@ import Observation
         for panel in corners { panel.orderOut(nil) }
     }
 
-    private func watchActivation(restoring previous: pid_t? = nil) {
+    private func watchActivation(restoring previous: pid_t? = nil, destinations: Set<String> = []) {
         activation = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self, let owner = self.owner, let current = NSWorkspace.shared.frontmostApplication else { return }
+                if let id = current.bundleIdentifier, destinations.contains(id) { return }
                 let targetIsActive = current.bundleIdentifier == self.bundleID
                 guard targetIsActive != (self.status?.phase == .controlling) else { return }
                 // Cua restores the previous app after a temporary foreground input.
@@ -133,7 +134,7 @@ import Observation
     }
 
     private func showCorners(for window: ComputerWindow?, hideFromSharing: Bool) {
-        let target = window.flatMap { ControlHighlight.visibleBounds(of: $0) }
+        let target = window.flatMap { WindowPointer.visibleBounds(of: $0) }
         let screen = target.flatMap { bounds -> NSScreen? in
             guard let primary = NSScreen.screens.first else { return nil }
             let rect = CGRect(x: bounds.minX, y: primary.frame.maxY - bounds.maxY, width: bounds.width, height: bounds.height)
@@ -241,7 +242,7 @@ private final class ControlHighlight: NSPanel {
 
     func show(window: ComputerWindow, frame: CGRect, hideFromSharing: Bool) throws {
         dismiss()
-        guard let primary = NSScreen.screens.first, let bounds = Self.visibleBounds(of: window),
+        guard let primary = NSScreen.screens.first, let bounds = WindowPointer.visibleBounds(of: window),
             bounds.contains(frame), !frame.isEmpty
         else { throw HexEngineError(message: "That control isn’t visible. Bring its window forward and try again.") }
         let rect = CGRect(x: frame.minX, y: primary.frame.maxY - frame.maxY, width: frame.width, height: frame.height)
@@ -256,7 +257,7 @@ private final class ControlHighlight: NSPanel {
             repeat {
                 do { try await Task.sleep(for: .milliseconds(160)) } catch { return }
                 guard !Task.isCancelled else { return }
-            } while ContinuousClock.now < deadline && Self.visibleBounds(of: window) == bounds
+            } while ContinuousClock.now < deadline && WindowPointer.visibleBounds(of: window) == bounds
             self?.dismiss()
         }
     }
@@ -267,13 +268,6 @@ private final class ControlHighlight: NSPanel {
         if isVisible { orderOut(nil) }
     }
 
-    fileprivate static func visibleBounds(of window: ComputerWindow) -> CGRect? {
-        guard let info = CGWindowListCopyWindowInfo(.optionIncludingWindow, window.id) as? [[String: Any]],
-            let item = info.first, item[kCGWindowIsOnscreen as String] as? Bool == true,
-            item[kCGWindowOwnerPID as String] as? pid_t == window.pid,
-            let bounds = item[kCGWindowBounds as String] as? NSDictionary else { return nil }
-        return CGRect(dictionaryRepresentation: bounds)
-    }
 }
 
 private final class ControlCorner: NSPanel {

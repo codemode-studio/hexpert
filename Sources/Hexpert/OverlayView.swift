@@ -1,53 +1,41 @@
 import HexpertCore
 import SwiftUI
 
-struct OverlayView: View {
-    /// Transparent space around the island that leaves room for its shadow and floating tooltip pill.
-    static let margins = EdgeInsets(top: 38, leading: 44, bottom: 60, trailing: 44)
-    /// How far the island sits from the edges of the screen.
-    static let screenGap: CGFloat = 12
-    static let width: CGFloat = 360
-    static let height: CGFloat = 620
-
-    let coordinator: Coordinator
-    let openSettings: () -> Void
-
-    var body: some View {
-        Island(coordinator: coordinator, openSettings: openSettings)
-            .frame(width: Self.width, height: Self.height, alignment: coordinator.config.position.alignment)
-            .padding(Self.margins)
-            .environment(\.colorScheme, .dark)
-    }
-}
-
-extension OverlayPosition {
-    fileprivate var alignment: Alignment {
-        switch (column, isTop) {
-        case (.left, true): .topLeading
-        case (.center, true): .top
-        case (.right, true): .topTrailing
-        case (.left, false): .bottomLeading
-        case (.center, false): .bottom
-        case (.right, false): .bottomTrailing
-        }
-    }
-}
-
 private let recording = Color(red: 1, green: 0.41, blue: 0.38)
 private let gold = Color(red: 1, green: 0.81, blue: 0.42)
+private let primaryText = Color.white.opacity(0.94)
+private let secondaryText = Color.white.opacity(0.72)
+private let pillButtonHeight: CGFloat = 26
+private let responseWidth: CGFloat = 344
+nonisolated private let responseHeight: CGFloat = 360
+private let replyInset: CGFloat = 16
 private let warningTint = Color(red: 1, green: 0.62, blue: 0.04)
 
-private struct Island: View {
-    enum Section: Hashable { case status, presets, approval, question, reminder, issue, answer, tray }
+enum OverlayFont {
+    static let label = Font.system(size: 13, weight: .medium)
+    static let reply = Font.system(size: 16, weight: .regular)
+    static let emphasis = reply.weight(.semibold)
+}
+
+struct OverlayView: View {
+    nonisolated struct Layout: Equatable {
+        var size: CGSize = .zero
+        var acceptsTyping = false
+        var dragAnywhere = false
+    }
+
+    enum Section: Hashable { case status, presets, approval, question, reminder, answer, tray }
 
     let coordinator: Coordinator
     let openSettings: () -> Void
+    let interaction: OverlayInteraction
+    let attached: Bool
+    let resize: (Layout) -> Void
     @State private var hovering = false
     @State private var leaving: Task<Void, Never>?
     @State private var outsideClicks: Any?
     @State private var choosingPreset = false
-    /// The newest card the user hid. A newer one shows again.
-    @State private var hidden: UUID?
+    @State private var expired: UUID?
     /// An earlier card the user paged back to, or nil to follow the newest.
     @State private var viewing: UUID?
     @State private var question = ""
@@ -57,8 +45,6 @@ private struct Island: View {
     @State private var tipTargets: [IslandTipTarget] = []
     @State private var islandWidth: CGFloat = 0
     @State private var tipWidth: CGFloat = 0
-
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var speaking: Bool {
         coordinator.speech != .idle || coordinator.continuousVoice == .speaking || coordinator.continuousVoice == .transcribing
@@ -81,20 +67,51 @@ private struct Island: View {
         }
     }
 
+    private var awaitingInput: Bool {
+        coordinator.control.status?.phase == .asking || !coordinator.approvals.isEmpty || coordinator.pendingQuestion != nil
+    }
+
+    private var control: AssistantControl.Status? {
+        guard let status = coordinator.control.status else { return nil }
+        switch status.phase {
+        case .asking: return attached ? nil : status
+        case .paused, .controlling: return attached ? status : nil
+        }
+    }
+
+    private var hasIssue: Bool {
+        attached && (coordinator.speechIssue != nil || (coordinator.recordingIssue != nil && !typing))
+    }
+
+    private var latestReply: Card? {
+        if meeting { return coordinator.cards.last }
+        let active = coordinator.assistantRequest?.id
+        return coordinator.cards.last { $0.id != active && $0.hasReply }
+    }
+
     private var glance: Glance? {
-        guard !meeting, coordinator.speech == .idle, !engaged, bodySection == nil else { return nil }
+        guard coordinator.control.status == nil || !attached, !awaitingInput, !hasIssue, sections.isEmpty else { return nil }
+        if !attached {
+            guard let card = shownCard, let entry = card.answers.first else { return nil }
+            return .result(card, agent: entry.key, answer: entry.value)
+        }
+        guard !speaking else { return nil }
         let request = coordinator.assistantRequest
         let last = coordinator.cards.last
         if let request, last?.id == request.id { return .working(request) }
         if let activity = coordinator.localActivity { return .local(activity) }
-        if let last, last.id != hidden, let entry = last.answers.first, entry.value.isFinished {
+        if !meeting, let last, last.id != expired, let entry = last.answers.first, entry.value.isFinished {
+            if !entry.value.isStopped, last.hasReply {
+                guard coordinator.config.privateMode, last.id != interaction.openedReply,
+                      last.id != interaction.hiddenReply else { return nil }
+            }
             return .result(last, agent: entry.key, answer: entry.value)
         }
         return request.map(Glance.working)
     }
 
     private var expiringResult: UUID? {
-        guard case .result(let card, let agent, let answer) = glance else { return nil }
+        guard attached, case .result(let card, let agent, let answer) = glance else { return nil }
         if answer.isStopped { return card.id }
         if case .done = answer, agent == "local" { return card.id }
         return nil
@@ -102,72 +119,81 @@ private struct Island: View {
 
     var body: some View {
         let glance = glance
-        let position = coordinator.config.position
-        let anchor = UnitPoint(
-            x: position.column == .left ? 0 : position.column == .right ? 1 : 0.5,
-            y: position.isTop ? 0 : 1)
-        Halo(coordinator: coordinator, hover: haloHover)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: position.alignment)
-            .overlay(alignment: position.alignment) {
-                Group {
-                    if let status = coordinator.control.status {
-                        controlCapsule(status)
-                            .frame(maxWidth: 340, alignment: position.alignment)
-                    } else if let glance {
-                        glanceCapsule(glance)
-                            .frame(maxWidth: 340, alignment: position.alignment)
-                    } else if !sections.isEmpty {
-                        panel
-                    } else if speaking {
-                        capsule { SpeechStatus(coordinator: coordinator) }
-                    }
-                }
-                .transition(reduceMotion ? .opacity : .scale(scale: 0.9, anchor: anchor).combined(with: .opacity))
-                .padding(position.isTop ? .top : .bottom, 48)
-                .animation(reduceMotion ? nil : .smooth(duration: 0.22), value: glance?.key)
-                .animation(reduceMotion ? nil : .smooth(duration: 0.22), value: sections)
-                .animation(reduceMotion ? nil : .smooth(duration: 0.2), value: speaking)
+        let sections = sections
+        let dragAnywhere = !attached && glance != nil
+        let acceptsTyping = sections.contains(.tray) && control == nil
+        VStack(spacing: 0) {
+            if let control {
+                controlCapsule(control)
+            } else if hasIssue {
+                issue
+            } else if let glance {
+                glanceView(glance)
+                    .id(glance.key)
+                    .id(coordinator.config.privateMode)
+            } else if !sections.isEmpty {
+                panel
+            } else if attached && speaking {
+                capsule { SpeechStatus(coordinator: coordinator) }
             }
-            .onChange(of: speaking) {
+        }
+        .font(OverlayFont.label)
+        .onGeometryChange(for: Layout.self) { proxy in
+            Layout(size: proxy.size, acceptsTyping: acceptsTyping, dragAnywhere: dragAnywhere)
+        } action: { resize($0) }
+        .onChange(of: interaction.launcherHovered) { _, inside in
+            let hostsTray = meeting ? !attached : attached
+            if hostsTray { haloHover(inside) }
+        }
+        .onChange(of: interaction.dragging) {
+            leaving?.cancel()
+            tooltip.clear()
+        }
+        .onChange(of: speaking) {
+            leaving?.cancel()
+            hovering = false
+        }
+        .onChange(of: coordinator.cards.last?.id) {
+            choosingPreset = false
+            viewing = nil
+            if coordinator.assistantRequest != nil {
                 leaving?.cancel()
                 hovering = false
             }
-            .onChange(of: coordinator.cards.last?.id) {
-                choosingPreset = false
-                if coordinator.assistantRequest != nil {
-                    viewing = nil
-                    leaving?.cancel()
-                    hovering = false
-                } else if viewing != nil {
-                    viewing = coordinator.cards.last?.id
-                }
+        }
+        .onChange(of: coordinator.config.privateMode) {
+            if !attached {
+                viewing = nil
+                interaction.openedReply = nil
             }
-            .onChange(of: engaged) { wasEngaged, isEngaged in
-                guard wasEngaged, !isEngaged, !meeting, let last = coordinator.cards.last,
-                      last.id != coordinator.assistantRequest?.id else { return }
-                hidden = last.id
+        }
+        .task(id: expiringResult) {
+            guard let id = expiringResult else { return }
+            do { try await Task.sleep(for: .seconds(3)) } catch { return }
+            expired = id
+        }
+        .onChange(of: sections) { tooltip.clear() }
+        .onAppear {
+            outsideClicks = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { _ in
+                dismiss()
             }
-            .task(id: expiringResult) {
-                guard let id = expiringResult else { return }
-                do { try await Task.sleep(for: .seconds(3)) } catch { return }
-                hidden = id
-            }
-            .onChange(of: sections) { tooltip.clear() }
-            .onAppear {
-                outsideClicks = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { _ in
-                    switch bodySection {
-                    case .issue:
-                        if coordinator.speechIssue != nil { coordinator.speechIssue = nil } else { coordinator.clearRecordingIssue() }
-                    case .reminder: coordinator.dismissReminder()
-                    case .answer: collapse()
-                    default: if showsTray { collapse() }
-                    }
-                }
-            }
-            .onDisappear {
-                outsideClicks.map(NSEvent.removeMonitor)
-                outsideClicks = nil
-            }
+        }
+        .onDisappear {
+            outsideClicks.map(NSEvent.removeMonitor)
+            outsideClicks = nil
+        }
+    }
+
+    private func dismiss() {
+        if hasIssue {
+            if coordinator.speechIssue != nil { coordinator.speechIssue = nil } else { coordinator.clearRecordingIssue() }
+        } else if bodySection == .reminder {
+            coordinator.dismissReminder()
+        } else if case .result(let card, _, _) = glance {
+            if attached { expired = card.id } else { collapse() }
+        } else if showsTray || bodySection == .answer || choosingPreset {
+            collapse()
+        }
     }
 
     private func controlCapsule(_ status: AssistantControl.Status) -> some View {
@@ -179,20 +205,21 @@ private struct Island: View {
         case .paused: "Paused · \(app)"
         case .controlling: "Controlling \(app)"
         }
-        return capsule {
+        return capsule(hasActions: true) {
             Image(systemName: status.phase == .paused ? "pause.fill" : "cursorarrow")
                 .foregroundStyle(tint)
                 .accessibilityHidden(true)
             Text(label)
+                .allowsHitTesting(false)
                 .lineLimit(1)
                 .truncationMode(.middle)
-                .foregroundStyle(.white)
+                .foregroundStyle(primaryText)
             if status.phase == .asking {
-                IslandAction(title: "Later") { coordinator.control.later(status.id) }
+                IslandAction(title: "Later", height: pillButtonHeight) { coordinator.control.later(status.id) }
                     .fixedSize()
             }
             if !active {
-                IslandAction(title: "Allow", primary: true) { coordinator.control.allow(status.id) }
+                IslandAction(title: "Allow", primary: true, height: pillButtonHeight) { coordinator.control.allow(status.id) }
                     .fixedSize()
                     .accessibilityLabel("Allow control of \(app)")
             }
@@ -202,10 +229,9 @@ private struct Island: View {
                         Image(systemName: "stop.fill").font(.system(size: 9))
                         Text("Stop")
                     }
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(primaryText)
                     .padding(.horizontal, 11)
-                    .frame(height: 28)
+                    .frame(height: pillButtonHeight)
                     .background(Color(red: 0.76, green: 0.18, blue: 0.16), in: .capsule)
                     .contentShape(.capsule)
                 }
@@ -217,30 +243,57 @@ private struct Island: View {
         .overlay(Capsule().strokeBorder(tint.opacity(0.38), lineWidth: 1).allowsHitTesting(false))
     }
 
-    private func glanceCapsule(_ glance: Glance) -> some View {
-        capsule {
-            glanceLabel(glance)
-                .id(glance.key)
-                .frame(height: 26)
-                .background(IslandMouseArea(hover: haloHover, press: .init(tap: expand, hold: { false }, release: {})) { _ in })
-                .padding(.trailing, 11)
-        }
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(.isButton)
-        .accessibilityAction(.default) { expand() }
-    }
-
-    @ViewBuilder private func glanceLabel(_ glance: Glance) -> some View {
+    @ViewBuilder private func glanceView(_ glance: Glance) -> some View {
         let config = coordinator.config
         switch glance {
         case .working(let request):
             let responding = coordinator.cards.last { $0.id == request.id }?.arrived.contains(request.agent) == true
-            LiveStatusBadge(agent: request.agent, target: .working(request, responding: responding, config: config), config: config)
+            glanceCapsule {
+                LiveStatusBadge(agent: request.agent, target: .working(request, responding: responding, config: config),
+                                config: config, queued: coordinator.queuedRequestCount)
+            }
         case .local(let activity):
-            LiveStatusBadge(agent: "local", target: .init(phase: config.display(activity), channel: nil), config: config)
+            glanceCapsule {
+                LiveStatusBadge(agent: "local", target: .init(phase: config.display(activity), channel: nil),
+                                config: config, queued: coordinator.queuedRequestCount)
+            }
+        case .result(_, _, .stopped):
+            glanceCapsule { Label("Stopped", systemImage: "stop.fill") }
+        case .result(_, let agent, .done) where config.privateMode && agent != "local":
+            glanceCapsule { Label("Answer ready", systemImage: "lock.fill") }
+                .onTapGesture(perform: showAnswer)
+                .accessibilityAddTraits(.isButton)
+                .accessibilityAction(.default, showAnswer)
+        case .result(_, _, .unconfirmed(let issue, let reply)) where config.privateMode && !reply.isEmpty:
+            glanceCapsule {
+                Label(issue.rawValue, systemImage: "exclamationmark.triangle.fill")
+                    .foregroundStyle(warningTint)
+            }
+            .onTapGesture(perform: showAnswer)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction(.default, showAnswer)
         case .result(_, let agent, let answer):
-            ResultLine(agent: agent, answer: answer, config: config)
+            let inset: CGFloat = attached ? 14 : replyInset
+            let message = AnswerText(answer: answer, privateMode: config.privateMode, local: agent == "local")
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .fittedMessage(width: responseWidth - 2 * inset, compact: attached)
+                .padding(.horizontal, inset)
+                .padding(.vertical, attached ? 8 : 12)
+                .overlaySurface(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                .contentShape(.rect(cornerRadius: 20))
+            if attached {
+                message
+            } else {
+                message
+                    .onTapGesture(perform: expand)
+                    .accessibilityAction(named: "Show Follow-up Controls") { expand() }
+            }
         }
+    }
+
+    private func glanceCapsule(@ViewBuilder content: () -> some View) -> some View {
+        capsule(content: content)
+            .accessibilityElement(children: .combine)
     }
 
     private func expand() {
@@ -248,16 +301,43 @@ private struct Island: View {
         hovering = true
     }
 
-    private func capsule(@ViewBuilder content: () -> some View) -> some View {
+    private func capsule(hasActions: Bool = false, @ViewBuilder content: () -> some View) -> some View {
         HStack(spacing: 8, content: content)
-            .font(.system(size: 13, weight: .medium))
-            .padding(.leading, 14)
-            .padding([.vertical, .trailing], 3)
-            .glass(Capsule())
+            .pillSpacing(hasActions: hasActions)
+            .background(IslandMouseArea(hover: { _ in }) { _ in })
+            .frame(maxWidth: responseWidth)
+            .overlaySurface(Capsule())
+    }
+
+    private var issue: some View {
+        let notice = coordinator.speechIssue
+        return HStack(alignment: .firstTextBaseline, spacing: 8) {
+            if notice?.copied == true {
+                Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                    .task {
+                        do { try await Task.sleep(for: .seconds(2)) } catch { return }
+                        if coordinator.speechIssue?.copied == true { coordinator.speechIssue = nil }
+                    }
+            } else {
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(warningTint)
+            }
+            MessageText(text: notice?.message ?? coordinator.recordingIssue ?? "", privateMode: coordinator.config.privateMode, isNotice: true)
+            if let text = notice?.text {
+                Chip(title: "Copy Text", help: "Copy transcript to clipboard") {
+                    NSPasteboard.general.clearContents()
+                    if NSPasteboard.general.setString(text, forType: .string) { coordinator.speechIssue = nil }
+                }
+                .fixedSize()
+            }
+        }
+        .foregroundStyle(primaryText)
+        .pillSpacing(hasActions: notice?.text != nil)
+        .fittedMessage(width: responseWidth, compact: true)
+        .overlaySurface(RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 
     private var panel: some View {
-        let isTop = coordinator.config.position.isTop
+        let isTop = attached ? interaction.statusBelow : interaction.responseBelow
         return VStack(spacing: 0) {
             ForEach(sections, id: \.self) { section in
                 switch section {
@@ -279,30 +359,6 @@ private struct Island: View {
                     if let call = coordinator.upcoming {
                         ReminderBody(coordinator: coordinator, call: call)
                     }
-                case .issue:
-                    HStack(alignment: .top, spacing: 8) {
-                        if coordinator.speechIssue?.copied == true {
-                            Image(systemName: "checkmark.circle.fill").foregroundStyle(.green).padding(.top, 5)
-                                .task {
-                                    do { try await Task.sleep(for: .seconds(2)) } catch { return }
-                                    if coordinator.speechIssue?.copied == true { coordinator.speechIssue = nil }
-                                }
-                        } else {
-                            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(warningTint).padding(.top, 5)
-                        }
-                        Text(coordinator.config.display(coordinator.speechIssue?.message ?? coordinator.recordingIssue ?? ""))
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .lineLimit(5)
-                            .padding(.top, 4)
-                        if let text = coordinator.speechIssue?.text {
-                            Chip(title: "Copy Text", help: "Copy transcript to clipboard") {
-                                NSPasteboard.general.clearContents()
-                                if NSPasteboard.general.setString(text, forType: .string) { coordinator.speechIssue = nil }
-                            }
-                        }
-                    }
-                    .padding(.horizontal, 16).padding(.bottom, 12)
-                    .padding(.top, sections.first == .issue ? 8 : 0)
                 case .answer:
                     if let card = shownCard {
                         AnswerBody(coordinator: coordinator, card: card, page: { viewing = $0 })
@@ -310,14 +366,13 @@ private struct Island: View {
                 case .tray:
                     Tray(
                         coordinator: coordinator, question: $question, typing: $typing, canShowAnswer: hiddenCard, followUp: bodySection == .answer,
-                        choosePreset: { choosingPreset = true }, showAnswer: { hidden = nil }, openSettings: openSettings)
+                        choosePreset: { choosingPreset = true }, showAnswer: showAnswer, openSettings: openSettings)
                 }
             }
         }
-        .frame(width: meeting ? OverlayView.width : 326)
+        .frame(width: sections == [.status] ? nil : (meeting ? 360 : responseWidth))
         .fixedSize(horizontal: false, vertical: true)
-        .font(.system(size: 13))
-        .foregroundStyle(.white)
+        .foregroundStyle(primaryText)
         .coordinateSpace(name: "island")
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { islandWidth = $0 }
         .onPreferenceChange(IslandTipKey.self) { targets in
@@ -328,7 +383,7 @@ private struct Island: View {
             pointer = point
             updateTooltip()
         })
-        .glass(RoundedRectangle(cornerRadius: 20, style: .continuous), approval: [.approval, .question].contains(bodySection))
+        .overlaySurface(RoundedRectangle(cornerRadius: 20, style: .continuous), approval: [.approval, .question].contains(bodySection))
         .overlay(alignment: isTop ? .bottomLeading : .topLeading) {
             if let tip = tooltip.current {
                 TooltipPill(text: coordinator.config.display(tip.text), shortcut: tip.shortcut)
@@ -347,7 +402,11 @@ private struct Island: View {
 
     private func collapse() {
         leaving?.cancel()
-        hidden = coordinator.cards.last?.id
+        if !attached {
+            if bodySection == .answer || glance != nil { interaction.hiddenReply = latestReply?.id }
+            interaction.openedReply = nil
+            choosingPreset = false
+        }
         viewing = nil
         typing = false
         hovering = false
@@ -355,11 +414,13 @@ private struct Island: View {
     }
 
     private func haloHover(_ inside: Bool) {
+        guard !interaction.dragging else { return }
         guard inside else { return hover(false) }
         leaving?.cancel()
-        guard !speaking || coordinator.assistantRequest != nil || glance != nil else { return }
+        guard !speaking else { return }
         leaving = Task {
             do { try await Task.sleep(for: .milliseconds(420)) } catch { return }
+            guard !interaction.dragging else { return }
             hovering = true
         }
     }
@@ -385,40 +446,53 @@ private struct Island: View {
     }
 
     private var sections: [Section] {
+        if attached { return showsTray ? [.status, .tray] : [] }
+        if control != nil { return [] }
         if bodySection == .reminder { return [.reminder] }
         if let body = bodySection, [.approval, .question].contains(body), !meeting { return [body] }
-        let needsHeader = meeting || showsTray || coordinator.assistantRequest != nil || coordinator.config.privateMode
-        guard bodySection != nil || showsTray || meeting else { return [] }
-        let card: [Section] = (needsHeader ? [.status] : []) + [bodySection].compactMap { $0 }
-        guard showsTray else { return card }
-        return card + [.tray]
+        guard bodySection != nil || meeting else { return [] }
+        return [.status] + [bodySection].compactMap { $0 } + (showsTray ? [.tray] : [])
     }
 
     private var bodySection: Section? {
-        if !coordinator.approvals.isEmpty { .approval }
-        else if coordinator.pendingQuestion != nil { .question }
-        else if choosingPreset && coordinator.meeting != nil { .presets }
-        else if coordinator.speechIssue != nil || (coordinator.recordingIssue != nil && !typing) { .issue }
-        else if coordinator.upcoming != nil && coordinator.assistantRequest == nil && coordinator.speech == .idle && !coordinator.assistantListening && !typing && question.isEmpty {
-            .reminder
+        guard !attached else { return nil }
+        if !coordinator.approvals.isEmpty { return .approval }
+        if coordinator.pendingQuestion != nil { return .question }
+        if choosingPreset && coordinator.meeting != nil { return .presets }
+        if coordinator.upcoming != nil && coordinator.assistantRequest == nil && coordinator.speech == .idle
+            && !coordinator.assistantListening && !typing && question.isEmpty {
+            return .reminder
         }
-        else if shownCard != nil && (meeting || engaged) { .answer }
-        else { nil }
+        guard let card = shownCard else { return nil }
+        if meeting || engaged || interaction.openedReply == card.id || card.answers.values.contains(where: \.isStopped) {
+            return .answer
+        }
+        return nil
     }
 
     private var showsTray: Bool {
-        if bodySection == .answer && !meeting { return true }
-        guard !speaking, bodySection == nil || (meeting && bodySection == .answer) else { return false }
-        return hovering || typing || !question.isEmpty
+        if attached { return !meeting && !speaking && !hasIssue && coordinator.control.status == nil && !awaitingInput && engaged }
+        if !meeting { return bodySection == .answer }
+        return !speaking && (bodySection == nil || bodySection == .answer) && engaged
     }
 
     private var shownCard: Card? {
         if let viewing, let card = coordinator.cards.first(where: { $0.id == viewing }) { return card }
-        guard let last = coordinator.cards.last, last.id != hidden else { return nil }
-        return last
+        guard let card = latestReply, card.id != interaction.hiddenReply else { return nil }
+        if !meeting, coordinator.config.privateMode, interaction.openedReply != card.id { return nil }
+        return card
     }
 
-    private var hiddenCard: Bool { coordinator.cards.last.map { $0.id == hidden } ?? false }
+    private var hiddenCard: Bool {
+        guard let card = latestReply else { return false }
+        return card.id == interaction.hiddenReply || (!meeting && coordinator.config.privateMode && interaction.openedReply != card.id)
+    }
+
+    private func showAnswer() {
+        interaction.hiddenReply = nil
+        interaction.openedReply = latestReply?.id
+        if attached { hovering = false }
+    }
 
     /// Leaving waits a moment, so the tray doesn't flicker when the pointer brushes past the edge.
     private func hover(_ inside: Bool) {
@@ -451,8 +525,6 @@ private struct SpeechStatus: View {
             .lineLimit(1)
             .fixedSize()
             .modifier(Shimmer())
-            .frame(height: 26)
-            .padding(.trailing, 11)
     }
 }
 
@@ -471,37 +543,48 @@ private struct StatusRow: View {
             if coordinator.config.privateMode {
                 Image(systemName: "lock.fill")
                     .font(.system(size: 11))
-                    .foregroundStyle(.white.opacity(0.75))
+                    .foregroundStyle(secondaryText)
                     .accessibilityLabel("Private Mode")
             }
             if let detail = card?.request.heading {
                 Text(detail.detail ?? detail.title)
-                    .foregroundStyle(.white.opacity(0.75))
+                    .foregroundStyle(secondaryText)
                     .lineLimit(1)
                     .allowsHitTesting(false)
-            } else if tray && !meeting && !speaking {
+            } else if meeting {
+                if coordinator.recordingPhase == .recording {
+                    Circle().fill(recording).frame(width: 7, height: 7)
+                }
+                Text(meetingStatus).fixedSize().allowsHitTesting(false)
+            } else if tray && !speaking {
                 provider
             }
             Spacer(minLength: 0)
             if !speaking, coordinator.meeting != nil, coordinator.recordingPhase != .finishing {
                 Chip(title: "Suggest", help: "Suggest something to say", shortcut: coordinator.config.suggestKey.symbols.joined()) { coordinator.ask(.suggest) }
+                    .fixedSize()
             } else if !speaking, tray && !meeting && card == nil {
                 Button { coordinator.toggleSpeech(.dictation) } label: {
                     Label("Dictate", systemImage: "keyboard")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.86))
+                        .foregroundStyle(primaryText)
                         .padding(.horizontal, 10)
-                        .frame(height: 26)
+                        .frame(height: pillButtonHeight)
                         .background(.white.opacity(0.1), in: .capsule)
                 }
                 .buttonStyle(.pressable)
                 .islandTip("Dictate into active app", shortcut: coordinator.config.dictationKey.symbols.joined())
             }
         }
-        .font(.system(size: 12.5))
-        .foregroundStyle(.white.opacity(0.65))
-        .padding(.leading, 15)
-        .padding([.vertical, .trailing], 8)
+        .foregroundStyle(secondaryText)
+        .pillSpacing(hasActions: true)
+    }
+
+    private var meetingStatus: String {
+        switch coordinator.recordingPhase {
+        case .idle: "In meeting"
+        case .starting, .finishing: coordinator.recordingPhase.action
+        case .recording: "Recording"
+        }
     }
 
     private var provider: some View {
@@ -529,7 +612,7 @@ private struct StatusRow: View {
                 Text(selected?.name ?? "Auto").lineLimit(1)
                 Image(systemName: "chevron.down").font(.system(size: 9))
             }
-            .foregroundStyle(.white.opacity(0.8))
+            .foregroundStyle(primaryText)
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
@@ -538,7 +621,8 @@ private struct StatusRow: View {
     }
 }
 
-private struct Halo: View {
+struct Halo: View {
+    static let diameter: CGFloat = 38
     let coordinator: Coordinator
     let hover: (Bool) -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -592,8 +676,8 @@ private struct Halo: View {
             meter: activelySpeaking ? coordinator.audioMeter : { .silent },
             reduceMotion: reduceMotion
         )
-        .frame(width: 38, height: 38)
-        .background { Color.clear.glass(Circle()) }
+        .frame(width: Self.diameter, height: Self.diameter)
+        .background { Color.clear.overlaySurface(Circle()) }
         .background {
             VoiceGlow(
                 listening: listening,
@@ -671,6 +755,7 @@ private struct IslandAction: View {
     let title: String
     var primary = false
     var records = false
+    var height: CGFloat = 28
     let action: () -> Void
 
     var body: some View {
@@ -679,10 +764,9 @@ private struct IslandAction: View {
                 if records { Circle().fill(.red).frame(width: 8, height: 8) }
                 Text(title)
             }
-            .fontWeight(primary ? .semibold : .regular)
-            .foregroundStyle(primary ? .black : .white)
+            .foregroundStyle(primary ? .black : primaryText)
             .padding(.horizontal, 12)
-            .frame(height: 28)
+            .frame(height: height)
             .background(.white.opacity(primary ? 0.94 : 0.1), in: .capsule)
             .contentShape(.capsule)
         }
@@ -706,10 +790,8 @@ private struct ReminderBody: View {
                 .allowsHitTesting(false)
                 Spacer(minLength: 0)
             }
-            .font(.system(size: 12.5, weight: .medium))
-            .foregroundStyle(.white.opacity(0.65))
+            .foregroundStyle(secondaryText)
             Text(coordinator.config.display(call.title))
-                .font(.system(size: 15, weight: .semibold))
                 .lineLimit(2)
                 .padding(.top, 2).padding(.trailing, 8)
                 .allowsHitTesting(false)
@@ -738,7 +820,7 @@ private struct AnswerBody: View {
     var body: some View {
         let agents = coordinator.config.agents
         let ids = agents.map(\.id) + card.answers.keys.filter { id in !agents.contains { $0.id == id } }.sorted()
-        let failed = ids.filter { if case .failed = card.answers[$0] { !card.arrived.contains($0) } else { false } }
+        let failed = ids.filter { card.answers[$0]?.needsAttention == true && !card.arrived.contains($0) }
         let shown = (card.arrived + failed).filter { card.answers[$0] != .abstained }
         let current = chosen.flatMap { shown.contains($0) ? $0 : nil } ?? shown.first
         let waiting = agents.filter { card.answers[$0.id] == .waiting }
@@ -747,7 +829,7 @@ private struct AnswerBody: View {
         VStack(alignment: .leading, spacing: 0) {
             if let current, request == nil || !coordinator.config.privateMode {
                 ScrollView {
-                    AnswerText(answer: card.answers[current] ?? .waiting, privateMode: coordinator.config.privateMode)
+                    AnswerText(answer: card.answers[current] ?? .waiting, privateMode: coordinator.config.privateMode, local: current == "local")
                         .id(card.id)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 16)
@@ -755,14 +837,13 @@ private struct AnswerBody: View {
                         .padding(.bottom, 12)
                 }
                 .scrollIndicators(.never)
-                .frame(maxHeight: 360)
+                .frame(maxHeight: responseHeight)
                 .fixedSize(horizontal: false, vertical: true)
             }
             HStack(spacing: 4) {
                 if request == nil, current == nil, waiting.isEmpty {
                     Text(card.answers.values.contains(where: \.isStopped) ? "Stopped before answering" : "Nothing to suggest")
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(.white.opacity(0.6))
+                        .foregroundStyle(secondaryText)
                         .padding(.leading, 8)
                         .frame(height: 26)
                 } else if request == nil {
@@ -791,8 +872,19 @@ private struct AnswerBody: View {
                 IconButton(symbol: "chevron.right", size: 22, label: "Later Question") { page(cards[index + 1].id) }
                     .disabled(index == cards.count - 1)
             }
-            .font(.system(size: 11.5))
-            .foregroundStyle(.white.opacity(0.4))
+            .foregroundStyle(secondaryText)
+        }
+    }
+}
+
+private extension Card {
+    var hasReply: Bool {
+        answers.contains { id, answer in
+            guard id != "local" else { return false }
+            switch answer {
+            case .done(let text), .stopped(let text), .unconfirmed(_, let text): return !text.isEmpty
+            case .waiting, .streaming, .abstained, .failed: return false
+            }
         }
     }
 }
@@ -802,97 +894,142 @@ extension Answer {
 
     fileprivate var isFinished: Bool {
         switch self {
-        case .done, .failed, .stopped: true
+        case .done, .unconfirmed, .failed, .stopped: true
         case .waiting, .streaming, .abstained: false
+        }
+    }
+
+    fileprivate var needsAttention: Bool {
+        switch self {
+        case .failed, .unconfirmed: true
+        default: false
         }
     }
 }
 
-private struct ResultLine: View {
-    let agent: String
-    let answer: Answer
-    let config: OverlayConfig
+private extension View {
+    func pillSpacing(hasActions: Bool) -> some View {
+        frame(minHeight: hasActions ? pillButtonHeight : nil)
+            .padding(.leading, hasActions ? 15 : 14)
+            .padding(.trailing, hasActions ? 8 : 14)
+            .padding(.vertical, 8)
+    }
 
-    var body: some View {
-        HStack(spacing: 6) {
-            if case .failed = answer {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .font(.system(size: 11))
-                    .foregroundStyle(warningTint)
-            } else if answer.isStopped {
-                Image(systemName: "stop.fill")
-                    .font(.system(size: 10))
-                    .foregroundStyle(.white.opacity(0.6))
+    func fittedMessage(width: CGFloat, compact: Bool) -> some View {
+        FittedWidth(maximum: width, compact: compact) {
+            ScrollView { self }
+                .scrollBounceBehavior(.basedOnSize)
+                .frame(maxHeight: responseHeight)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+private struct FittedWidth: Layout {
+    let maximum: CGFloat
+    let compact: Bool
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let content = subviews.first else { return .zero }
+        let ideal = content.sizeThatFits(.unspecified)
+        var best = content.sizeThatFits(.init(width: min(maximum, ideal.width), height: nil))
+        guard compact, ideal.width > maximum, best.height > ideal.height, best.height < responseHeight else { return best }
+        var lower: CGFloat = 0
+        while best.width - lower > 8 {
+            let width = floor((best.width + lower) / 2)
+            let fit = content.sizeThatFits(.init(width: width, height: nil))
+            if fit.height <= best.height && fit.width <= width {
+                best = fit
             } else {
-                ProviderIcon(id: agent, size: 14)
+                lower = width
             }
-            Text(text)
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .foregroundStyle(.white.opacity(0.86))
         }
-        .accessibilityElement(children: .combine)
+        return best
     }
 
-    private var text: String {
-        switch answer {
-        case .failed(let message): config.display(message)
-        case .stopped: "Stopped"
-        case .done where config.privateMode && agent != "local": "Answer ready"
-        case .done(let reply): config.display(Self.firstLine(of: reply))
-        case .waiting, .streaming, .abstained: ""
-        }
-    }
-
-    private static func firstLine(of reply: String) -> String {
-        let line = Suggestion(reply).say.split(whereSeparator: \.isNewline)
-            .lazy.map { $0.trimmingCharacters(in: .whitespaces) }
-            .first { !$0.isEmpty } ?? ""
-        return (try? AttributedString(markdown: line)).map { String($0.characters) } ?? line
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
     }
 }
 
 private struct AnswerText: View {
     let answer: Answer
     let privateMode: Bool
+    let local: Bool
 
     var body: some View {
         switch answer {
         case .streaming where privateMode:
             EmptyView()
         case .stopped where privateMode:
-            Text("Stopped").foregroundStyle(.secondary)
-        case .done(let text) where privateMode:
-            MaskedText(text: text)
-                .font(.system(size: 14.5))
-                .foregroundStyle(.white.opacity(0.94))
-        case .streaming(let text), .done(let text), .stopped(let text):
-            let suggestion = Suggestion(text)
+            Text("Stopped").foregroundStyle(secondaryText)
+        case .unconfirmed(let issue, let reply):
             VStack(alignment: .leading, spacing: 6) {
-                MarkdownText(markdown: suggestion.say)
-                    .font(.system(size: 14.5))
-                    .foregroundStyle(.white.opacity(0.94))
-                if let note = suggestion.note {
-                    Label(note, systemImage: "lightbulb")
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(.white.opacity(0.5))
-                }
+                Label(issue.rawValue, systemImage: "exclamationmark.triangle.fill")
+                    .foregroundStyle(warningTint)
+                if !reply.isEmpty { MessageText(text: reply, privateMode: privateMode) }
             }
+        case .streaming(let text), .done(let text), .stopped(let text):
+            MessageText(text: text, privateMode: privateMode, isNotice: local)
         case .failed(let message):
-            Label {
-                Text(privateMode ? PrivateText(message).masked : message).foregroundStyle(.white.opacity(0.78)).lineLimit(4)
-            } icon: {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Image(systemName: "exclamationmark.circle").foregroundStyle(warningTint)
+                MessageText(text: message, privateMode: privateMode, isNotice: true)
             }
-            .font(.system(size: 12.5))
         case .waiting, .abstained:
             EmptyView()
         }
     }
 }
 
+private struct MessageText: View {
+    let text: String
+    let privateMode: Bool
+    var isNotice = false
+    @State private var expanded = false
+
+    var body: some View {
+        let display = privateMode ? PrivateText(text).masked : text
+        let message = OverlayMessage(display, isNotice: isNotice)
+        let shown = (expanded ? message.details : nil) ?? message.summary
+        VStack(alignment: .leading, spacing: 6) {
+            if isNotice {
+                Text(verbatim: shown)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if privateMode {
+                if !expanded, message.details != nil {
+                    Text(verbatim: message.summary)
+                } else {
+                    MaskedText(text: text)
+                }
+            } else {
+                let suggestion = Suggestion(shown)
+                MarkdownText(markdown: suggestion.say, emphasis: OverlayFont.emphasis)
+                if let note = suggestion.note {
+                    Label(note, systemImage: "lightbulb")
+                        .font(OverlayFont.label)
+                        .foregroundStyle(secondaryText)
+                }
+            }
+            if message.details != nil {
+                Button(expanded ? "Show less" : isNotice ? "Show details" : "Show full reply") {
+                    expanded.toggle()
+                }
+                .buttonStyle(.plain)
+                .font(OverlayFont.label)
+                .foregroundStyle(Color.accentColor)
+            }
+        }
+        .font(isNotice ? OverlayFont.label : OverlayFont.reply)
+        .foregroundStyle(primaryText)
+        .onChange(of: text) { old, new in
+            if expanded, !new.hasPrefix(old) { expanded = false }
+        }
+    }
+}
+
 private struct Shimmer: ViewModifier {
-    var base: Color = .white.opacity(0.62)
+    var base: Color = secondaryText
     var highlight: Color = .white
     var duration = 1.6
     var spread = 0.18
@@ -933,6 +1070,7 @@ private struct LiveStatusBadge: View {
     let agent: String
     let target: Status
     let config: OverlayConfig
+    let queued: Int
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var shown = Status(phase: "Connecting…", channel: nil)
@@ -940,6 +1078,7 @@ private struct LiveStatusBadge: View {
     @State private var lastSwitch = ContinuousClock.now
 
     private var isMacIntegration: Bool { shown.channel?.isMacIntegration == true }
+    private var queueLabel: String? { queued > 0 ? "\(queued) queued" : nil }
 
     private var label: some View {
         HStack(spacing: 6) {
@@ -957,9 +1096,15 @@ private struct LiveStatusBadge: View {
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .modifier(Shimmer(
-                    base: isMacIntegration ? Color(red: 0.62, green: 0.84, blue: 1.0).opacity(0.70) : .white.opacity(0.56),
+                    base: isMacIntegration ? Color(red: 0.62, green: 0.84, blue: 1.0).opacity(0.80) : secondaryText,
                     highlight: isMacIntegration ? .white.opacity(0.98) : .white.opacity(0.96)
                 ))
+            if let queueLabel {
+                Text(queueLabel)
+                    .foregroundStyle(secondaryText)
+                    .monospacedDigit()
+                    .fixedSize()
+            }
         }
     }
 
@@ -968,7 +1113,7 @@ private struct LiveStatusBadge: View {
             ?? (agent == "local" ? "Local" : agent)
         label
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel("\(agentName) · \(shown.phase)")
+            .accessibilityLabel([agentName, shown.phase, queueLabel].compactMap { $0 }.joined(separator: " · "))
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: shown)
             .onAppear {
                 shown = target
@@ -1059,14 +1204,13 @@ private struct ProviderChip: View {
             HStack(spacing: 5) {
                 ProviderIcon(id: id, size: 14)
                 if stopped {
-                    Text("Stopped").foregroundStyle(.white.opacity(0.45))
+                    Text("Stopped").foregroundStyle(secondaryText)
                 } else if let latency {
                     Text(latency.responseTime)
                         .monospacedDigit()
-                        .foregroundStyle(.white.opacity(selected ? 0.72 : 0.45))
+                        .foregroundStyle(selected ? primaryText : secondaryText)
                 }
             }
-            .font(.system(size: 12, weight: selected ? .medium : .regular))
             .padding(.horizontal, 8)
             .frame(height: 26)
             .background(.white.opacity(selected ? 0.12 : 0), in: .capsule)
@@ -1103,13 +1247,13 @@ private struct ApprovalBody: View {
                 if standalone && coordinator.config.privateMode {
                     Image(systemName: "lock.fill")
                         .font(.system(size: 11))
-                        .foregroundStyle(.white.opacity(0.65))
+                        .foregroundStyle(secondaryText)
                         .frame(height: 26)
                         .accessibilityLabel("Private Mode")
                 }
                 Text(summary)
-                    .font(.system(size: 13.5, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.94))
+                    .allowsHitTesting(false)
+                    .foregroundStyle(primaryText)
                     .lineLimit(concealed ? 2 : nil)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.vertical, 5)
@@ -1120,8 +1264,7 @@ private struct ApprovalBody: View {
                 if coordinator.config.privateMode {
                     Button { reviewing.toggle() } label: {
                         Label(reviewing ? "Hide" : "Review", systemImage: reviewing ? "eye.slash" : "eye")
-                            .font(.system(size: 12.5, weight: .medium))
-                            .foregroundStyle(.white.opacity(0.8))
+                            .foregroundStyle(primaryText)
                             .padding(.horizontal, 8)
                             .frame(height: 28)
                     }
@@ -1157,8 +1300,8 @@ private struct QuestionBody: View {
                     .foregroundStyle(.white.opacity(0.7))
                     .frame(height: 26)
                 Text(question.question)
-                    .font(.system(size: 13.5, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.94))
+                    .allowsHitTesting(false)
+                    .foregroundStyle(primaryText)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.vertical, 5)
                     .frame(maxWidth: .infinity, minHeight: 26, alignment: .leading)
@@ -1216,13 +1359,13 @@ private struct PresetList: View {
         } label: {
             HStack(spacing: 8) {
                 PresetIcon(preset: preset, size: 18)
-                Text(preset?.name ?? "No Preset").fontWeight(selected ? .semibold : .regular)
+                Text(preset?.name ?? "No Preset")
                 Spacer()
                 if selected {
                     Image(systemName: "checkmark").font(.system(size: 11, weight: .semibold))
                 }
             }
-            .foregroundStyle(.white.opacity(selected ? 1 : 0.82))
+            .foregroundStyle(primaryText)
             .padding(.horizontal, 8)
             .frame(maxWidth: .infinity, minHeight: 30, alignment: .leading)
             .background(.white.opacity(selected ? 0.1 : 0), in: .rect(cornerRadius: 8))
@@ -1263,8 +1406,7 @@ private struct Tray: View {
                             Text(preset?.name ?? "No Preset").lineLimit(1)
                             Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold)).foregroundStyle(.white.opacity(0.55))
                         }
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(.white.opacity(0.72))
+                        .foregroundStyle(secondaryText)
                         .padding(.horizontal, 8)
                         .frame(height: 26)
                     }
@@ -1291,10 +1433,9 @@ private struct Tray: View {
                     .disabled(!canSend)
                     .accessibilityLabel("Send")
                 }
-                .font(.system(size: 13))
                 .padding(.leading, 12)
                 .padding([.vertical, .trailing], 4)
-                .background(.white.opacity(0.07), in: .capsule)
+                .background(.white.opacity(0.12), in: .capsule)
                 if inMeeting { providers }
                 if canShowAnswer { IconButton(symbol: "text.bubble", size: 26, label: "Show Answer", action: showAnswer) }
                 if inMeeting || !followUp {
@@ -1315,7 +1456,7 @@ private struct Tray: View {
                 ProviderIcon(id: agent.id, size: 16)
                     .overlay(alignment: .bottomTrailing) {
                         Circle().fill(state.color).frame(width: 5, height: 5)
-                            .overlay { Circle().stroke(Color(red: 0.055, green: 0.055, blue: 0.063), lineWidth: 1.2) }
+                            .overlay { Circle().stroke(.black, lineWidth: 1.2) }
                             .offset(x: 1, y: 1)
                     }
                     .frame(width: 20, height: 22)
@@ -1337,28 +1478,22 @@ private struct Tray: View {
 
 // MARK: - Shared
 
-private struct Glass<S: InsettableShape>: ViewModifier {
+private struct OverlaySurface<S: InsettableShape>: ViewModifier {
     let shape: S
     let approval: Bool
 
     func body(content: Content) -> some View {
         content
-            .background {
-                shape.fill(.ultraThinMaterial)
-                shape.fill(Color(red: 0.055, green: 0.055, blue: 0.063).opacity(0.86))
-            }
+            .background(.black, in: shape)
             .overlay {
                 if approval {
                     shape.strokeBorder(
                         LinearGradient(colors: [gold.opacity(0.9), gold.opacity(0.55)], startPoint: .top, endPoint: .bottom),
                         lineWidth: 1
                     )
-                } else {
-                    shape.strokeBorder(.white.opacity(0.08))
                 }
             }
             .clipShape(shape)
-            .background { BreathingGlow(shape: shape, color: gold, radius: 14, active: approval) }
             .shadow(color: .black.opacity(0.4), radius: 18, y: 12)
     }
 }
@@ -1383,30 +1518,9 @@ private struct VoiceGlow: View {
     }
 }
 
-private struct BreathingGlow<S: Shape>: View {
-    let shape: S
-    let color: Color
-    let radius: CGFloat
-    let active: Bool
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        ZStack {
-            if active {
-                shape.fill(color).blur(radius: radius)
-                    .phaseAnimator(reduceMotion ? [0.5] : [0.3, 0.62]) { glow, level in glow.opacity(level) } animation: { _ in
-                        .easeInOut(duration: 1.6)
-                    }
-                    .transition(.opacity)
-            }
-        }
-        .animation(.easeOut(duration: 0.3), value: active)
-    }
-}
-
 extension View {
-    fileprivate func glass(_ shape: some Shape & InsettableShape, approval: Bool = false) -> some View {
-        modifier(Glass(shape: shape, approval: approval))
+    fileprivate func overlaySurface(_ shape: some Shape & InsettableShape, approval: Bool = false) -> some View {
+        modifier(OverlaySurface(shape: shape, approval: approval))
     }
 }
 
@@ -1483,10 +1597,9 @@ private struct Chip: View {
         let hovering = pointer.map { frame.contains($0) } ?? false
         Button(action: action) {
             Text(title)
-                .font(.system(size: 12.5))
-                .foregroundStyle(.white.opacity(0.82))
+                .foregroundStyle(primaryText)
                 .padding(.horizontal, 10)
-                .frame(height: 26)
+                .frame(height: pillButtonHeight)
                 .background(.white.opacity(hovering ? 0.14 : 0.07), in: .capsule)
         }
         .buttonStyle(.pressable)
@@ -1581,22 +1694,16 @@ private struct TooltipPill: View {
     var body: some View {
         HStack(spacing: 6) {
             Text(text)
-                .font(.system(size: 11.5, weight: .medium))
-                .foregroundStyle(.white.opacity(0.92))
+                .foregroundStyle(primaryText)
             if let shortcut, !shortcut.isEmpty {
                 Text(shortcut)
-                    .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.55))
+                    .foregroundStyle(secondaryText)
             }
         }
         .fixedSize()
         .padding(.horizontal, 10)
         .frame(height: 24)
-        .background {
-            Capsule().fill(.ultraThinMaterial)
-            Capsule().fill(Color(red: 0.055, green: 0.055, blue: 0.063).opacity(0.92))
-        }
-        .overlay { Capsule().strokeBorder(.white.opacity(0.12)) }
+        .background(.black, in: .capsule)
         .shadow(color: .black.opacity(0.35), radius: 8, y: 4)
     }
 }
@@ -1631,18 +1738,19 @@ extension ButtonStyle where Self == PressableStyle {
 /// A reply's Markdown with every block at the same size: paragraphs, headings, lists and code.
 struct MarkdownText: View {
     let markdown: String
+    var emphasis: Font?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             ForEach(Array(MarkdownBlock.parse(markdown).enumerated()), id: \.offset) { _, block in
                 switch block {
                 case .paragraph(let text): inline(text)
-                case .heading(let text): inline(text).fontWeight(.semibold)
+                case .heading(let text): inline(text).font(emphasis ?? .body.weight(.semibold))
                 case .bullet(let text): item("•", text)
                 case .numbered(let number, let text): item("\(number).", text)
                 case .code(let text):
                     Text(text)
-                        .font(.system(size: 13, design: .monospaced))
+                        .fontDesign(.monospaced)
                         .padding(8)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(.foreground.opacity(0.06), in: .rect(cornerRadius: 6))
@@ -1656,7 +1764,15 @@ struct MarkdownText: View {
 
     private func inline(_ text: String) -> Text {
         let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        return Text((try? AttributedString(markdown: text, options: options)) ?? AttributedString(text))
+        guard var value = try? AttributedString(markdown: text, options: options) else { return Text(verbatim: text) }
+        if let emphasis {
+            for run in value.runs {
+                guard let intent = run.inlinePresentationIntent, intent.contains(.stronglyEmphasized) else { continue }
+                value[run.range].inlinePresentationIntent = intent.subtracting(.stronglyEmphasized)
+                value[run.range].font = emphasis
+            }
+        }
+        return Text(value)
     }
 
     private func item(_ marker: String, _ text: String) -> some View {

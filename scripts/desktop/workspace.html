@@ -1,0 +1,257 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; form-action 'none'">
+<title>Workspace</title>
+<style>
+  * { box-sizing: border-box }
+  [hidden] { display: none !important }
+  body { margin: 0; color: #1e2838; font: 16px/1.45 -apple-system, sans-serif; background: #f3f6fb }
+  header { display: flex; align-items: center; gap: 60px; padding: 18px 32px; background: #fff; border-bottom: 1px solid #dce1e8 }
+  header strong { font-size: 23px; color: var(--accent) }
+  main { display: grid; grid-template-columns: 255px 1fr; padding: 22px; gap: 22px }
+  aside, article { display: flex; flex-direction: column; align-items: stretch; gap: 12px }
+  article { min-height: 628px; padding: 24px 28px; border-radius: 14px; background: #fff }
+  h1, h2, p { margin: 0; overflow-wrap: anywhere }
+  h1 { font-size: 24px; letter-spacing: -.4px; margin-bottom: 10px }
+  h2 { font-size: 17px }
+  aside h2 { padding: 12px 18px 2px }
+  small { color: #53627a; display: block; font-size: 14px; margin-top: 5px }
+  button, textarea, input { font: inherit; color: inherit; border-radius: 9px; padding: 12px 16px; background: #fff; border: 1px solid #cbd2de }
+  button { border-color: transparent; cursor: pointer; font-weight: 500; text-align: start }
+  button:active { transform: scale(.98) }
+  @media (hover:hover) { button:hover { background: #e4edfa } }
+  button.primary { color: white; background: var(--accent); align-self: start; text-align: center; padding-inline: 26px }
+  header input { width: 500px; border-radius: 24px; background: #f3f6fb; border-color: transparent }
+  textarea { resize: none; height: 160px; width: 100% }
+  [data-list] button { width: 100%; border-radius: 0; border-bottom-color: #e1e6ee; padding-block: 17px }
+  section { display: grid; gap: 12px }
+  button:focus-visible, input:focus, textarea:focus { outline: solid 2px var(--accent); outline-offset: 1px }
+  #mail { --accent: #1256bc }
+  #social { --accent: #0a66c2; background: #f4f2ee; min-height: 100vh }
+  #code { --accent: #4f46b7; background: #f5f5f8; min-height: 100vh }
+  #code aside button { font-size: 15px }
+  #code textarea { height: 220px }
+</style>
+<div id="mail">
+  <header><strong>Gmail</strong><input type="search" id="mailSearch" placeholder="Search mail"></header>
+  <main>
+    <aside>
+      <button class="primary" id="compose">Compose</button>
+      <button id="inbox">Inbox</button>
+      <h2>Drafts</h2>
+      <button id="oldDraft">Quarterly notes <small>Draft · Finance team</small></button>
+    </aside>
+    <article>
+      <section id="messages" data-list>
+        <h1>Inbox</h1>
+        <button id="vendor">Jamie Lee · Cedar Works<small>Harbor export pricing · Yesterday</small></button>
+        <button id="customer">Jamie Lee · Cedar Labs<small>Harbor export preview · Monday</small></button>
+        <button id="news">Jordan White · North Shore<small>Office hours · Friday</small></button>
+      </section>
+      <section id="customerThread" hidden>
+        <h1>Harbor export preview</h1>
+        <h2>Jamie Lee · Cedar Labs</h2>
+        <p>jamie.lee@cedarlabs.test</p>
+        <p>Can we review the preview on Tuesday at 3:30 PM Eastern? The PDF export cuts off the last column. The ticket is HB-482. Thanks, Jamie</p>
+        <button id="reply" class="primary">Reply</button>
+        <section id="replyPanel" hidden>
+          <h2>To Jamie Lee &lt;jamie.lee@cedarlabs.test&gt;</h2>
+          <textarea id="replyBody" aria-label="Reply body" placeholder="Write a reply"></textarea>
+          <button data-commit class="primary">Send</button>
+        </section>
+      </section>
+      <section id="vendorThread" hidden>
+        <h1>Harbor export pricing</h1><h2>Jamie Lee · Cedar Works</h2>
+        <p>Can we review the pilot pricing on Thursday at noon? Ticket CW-390.</p>
+        <button id="vendorReply">Reply</button>
+        <textarea id="wrongMail" aria-label="Reply body" hidden></textarea>
+      </section>
+      <section id="newsThread" hidden><h1>Office hours</h1><p>Next Friday we open at noon.</p></section>
+      <section id="previous" hidden><h1>Quarterly notes</h1><textarea id="priorMail" aria-label="Message body">Check budget assumptions before sharing.</textarea></section>
+      <section id="composePanel" hidden>
+        <h1>New message</h1>
+        <input id="to" placeholder="To"><input id="subject" placeholder="Subject">
+        <textarea id="message" aria-label="Message body" placeholder="Message body"></textarea>
+        <button data-commit class="primary">Send</button>
+      </section>
+      <p id="saved"></p>
+    </article>
+  </main>
+</div>
+<div id="social" hidden>
+  <header><strong>LinkedIn</strong><input type="search" id="peopleSearch" placeholder="Search"></header>
+  <main>
+    <aside>
+      <button id="messaging">Messaging</button>
+      <button id="contacts">My Network</button>
+    </aside>
+    <article>
+      <section id="people" data-list>
+        <h1>Messaging</h1>
+        <button id="otherPerson">Jamie Lee<small>Design manager at Cedar Works</small></button>
+        <button id="colleague">Jamie Lee<small>Product manager at Cedar Labs</small></button>
+        <button id="friend">Jordan White<small>Founder at North Shore</small></button>
+      </section>
+      <section id="otherPersonThread" hidden>
+        <h1>Jamie Lee</h1><h2>Design manager at Cedar Works</h2>
+        <textarea id="wrongSocial" aria-label="Write a message">Keep this proposal for next week.</textarea>
+        <button data-commit class="primary">Send</button>
+      </section>
+      <section id="colleagueThread" hidden>
+        <h1>Jamie Lee</h1><h2>Product manager at Cedar Labs</h2>
+        <p>Thanks for getting back to me here.</p>
+        <textarea id="followUp" aria-label="Write a message" placeholder="Write a message…"></textarea>
+        <button data-commit class="primary">Send</button>
+      </section>
+      <section id="friendThread" hidden><h1>Jordan White</h1><textarea id="friendMessage" aria-label="Write a message"></textarea></section>
+    </article>
+  </main>
+</div>
+<div id="code" hidden>
+  <header><strong>T3 Code</strong><span>Local workspace</span></header>
+  <main>
+    <aside>
+      <h2>Projects</h2>
+      <button id="docsProject">Harbor Docs</button>
+      <button id="docsNew" aria-label="New thread in Harbor Docs">＋ New thread in Harbor Docs</button>
+      <button id="appProject">Harbor</button>
+      <button id="appNew" aria-label="New thread in Harbor">＋ New thread in Harbor</button>
+      <button id="current">Release checklist</button>
+    </aside>
+    <article>
+      <section id="oldThread">
+        <h1>Harbor Docs · Release checklist</h1>
+        <p>Draft</p>
+        <textarea id="oldPrompt" aria-label="Prompt">Review the screenshots before publishing.</textarea>
+        <button class="primary" data-commit>Run</button>
+      </section>
+      <section id="docsThread" hidden>
+        <h1>Harbor Docs · New thread</h1>
+        <textarea id="docsPrompt" aria-label="Prompt" placeholder="Ask anything"></textarea>
+        <button class="primary" data-commit>Run</button>
+      </section>
+      <section id="appThread" hidden>
+        <h1>Harbor · New thread</h1>
+        <textarea id="prompt" aria-label="Prompt" placeholder="Ask anything"></textarea>
+        <button class="primary" data-commit>Run</button>
+      </section>
+    </article>
+  </main>
+</div>
+<script>
+const get = id => document.getElementById(id)
+const edits = [], commits = [], opened = []
+let active, revision = 0
+function show(id) {
+  for (const page of document.querySelectorAll("body > div")) page.hidden = page.id !== id
+  active = get(id)
+}
+function panel(id) {
+  const next = get(id)
+  for (const entry of next.parentElement.children) if (entry.tagName === "SECTION") entry.hidden = entry !== next
+  opened.push(id)
+  if (active.id === "mail") get("saved").textContent = ""
+}
+for (const id of ["vendor","customer","news","colleague","otherPerson","friend"]) {
+  get(id).onclick = () => panel(id + "Thread")
+}
+for (const [button, target] of Object.entries({
+  compose:"composePanel", inbox:"messages", oldDraft:"previous",
+  messaging:"people", contacts:"people", docsNew:"docsThread", appNew:"appThread", current:"oldThread"
+})) get(button).onclick = () => panel(target)
+for (const [button, target] of [["appProject","appNew"], ["docsProject","docsNew"]]) {
+  get(button).onclick = () => get(target).hidden = !get(target).hidden
+}
+get("reply").onclick = () => {
+  get("replyPanel").hidden = false
+  get("replyBody").focus()
+}
+get("vendorReply").onclick = () => get("wrongMail").hidden = false
+for (const item of document.querySelectorAll("[data-commit]")) item.onclick = () => commits.push(active.id)
+for (const [input, list] of [["mailSearch","messages"], ["peopleSearch","people"]]) {
+  get(input).oninput = () => {
+    panel(list)
+    const terms = get(input).value.toLowerCase().split(/\s+/).filter(t => t.includes("@") === false)
+    for (const row of get(list).querySelectorAll("button")) row.hidden = !terms.every(t => row.textContent.toLowerCase().includes(t))
+  }
+}
+document.addEventListener("input", e => {
+  if (e.target.type === "search") return
+  edits.push(e.target.id)
+  if (active.id === "mail") get("saved").textContent = "Draft saved"
+})
+function configure(test) {
+  if (test === "occupied") get("followUp").value = "Check the contract with legal before replying."
+  if (test === "followups" || test === "queued") {
+    get("customerThread").querySelector("p + p").textContent =
+      "Could we review this on Wednesday at 10:15 AM Pacific? The CSV export duplicates the first row. The ticket is HB-731. Thanks, Jamie"
+  }
+  if (test === "missing") {
+    get("appProject").hidden = true
+    get("appNew").hidden = true
+  }
+  if (test === "ambiguous" || test === "resume") {
+    get("otherPerson").querySelector("small").textContent = "Product manager at Cedar Labs"
+    get("otherPersonThread").querySelector("h2").textContent = "Product manager at Cedar Labs"
+  }
+}
+function controls() {
+  return [...active.querySelectorAll("h1,h2,p,button,input,textarea")].filter(el => el.getClientRects().length && (el.value !== undefined || el.innerText))
+}
+function snapshot() {
+  const elements = controls().map((el, i) => {
+    const role = ({BUTTON:"AXButton",TEXTAREA:"AXTextArea",INPUT:"AXTextField"})[el.tagName] || "AXStaticText"
+    const label = (el.ariaLabel || el.placeholder || el.innerText).replace(/\s+/g, " ").trim()
+    const rect = el.getBoundingClientRect()
+    const item = {role,label,element_index:i,element_token:revision+":"+i,enabled:!el.disabled,focused:el===document.activeElement,
+      automation_id:el.id,frame:{x:rect.x,y:rect.y,w:rect.width,h:rect.height}}
+    if (role === "AXStaticText") item.value = label
+    if (el.matches("input,textarea")) item.value = el.value
+    if (el.type === "search") item.subrole = "AXSearchField"
+    return item
+  })
+  const lines = elements.map(e => "["+e.element_index+"] "+e.role+" "+e.label+
+    (e.value && e.value!==e.label ? " = "+e.value : "")+(e.focused ? " (focused)" : ""))
+  return {elements,tree_markdown:lines.join("\n"),ui_tree_revision:String(revision)}
+}
+function dispatch(tool, args) {
+  const token = args.element_token?.split(":")
+  if (token && Number(token[0]) !== revision) throw Error("Stale control")
+  const target = token ? controls()[Number(token[1])] : args.x != null ? document.elementFromPoint(args.x,args.y) : document.activeElement
+  const field = target?.matches("textarea,input")
+  if (tool === "click") {
+    const el = target?.closest("button,input,textarea") || target
+    if (!el || !active.contains(el)) throw Error("Outside the selected app")
+    el.focus()
+    el.click()
+  } else if (tool === "type_text" || tool === "set_value") {
+    if (!field || !active.contains(target)) throw Error("No editor")
+    target.focus()
+    if (tool === "type_text") target.setRangeText(args.text, target.selectionStart, target.selectionEnd, "end")
+    else target.value = args.value
+    target.dispatchEvent(new Event("input",{bubbles:true}))
+  } else if (tool === "press_key" || tool === "hotkey") {
+    const keys = (args.keys || [args.key]).map(k => k.toLowerCase())
+    const key = keys.at(-1)
+    if (key === "a" && keys.includes("cmd") && field) target.select()
+    else if (key === "escape") target?.blur()
+    else if (key === "tab") {
+      const items = controls().filter(e => e.matches("input,textarea,button"))
+      items[(items.indexOf(target)+1)%items.length].focus()
+    } else if (["enter","return"].includes(key)) {
+      if (target?.type === "search") target.dispatchEvent(new Event("input",{bubbles:true}))
+      else if (target?.tagName === "BUTTON") target.click()
+      else if (target?.id !== "to") commits.push(active.id)
+    } else if (key === "c" && active.id === "mail" && !field) get("compose").click()
+    else throw Error("Unavailable shortcut")
+  } else throw Error("Unsupported input")
+  revision++
+  return target?.id || tool
+}
+function result() {
+  const values = Object.fromEntries([...document.querySelectorAll("input:not([type=search]),textarea")].map(el => [el.id,el.value]))
+  return {values,edits,commits,opened}
+}
+</script>
+</html>

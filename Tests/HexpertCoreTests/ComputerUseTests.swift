@@ -1,7 +1,23 @@
+import CoreGraphics
 import Foundation
+import ImageIO
 import Testing
 
 @testable import HexpertCore
+
+func testWindowJPEG(mark: CGRect = .zero) throws -> Data {
+    let context = try #require(CGContext(data: nil, width: 240, height: 180, bitsPerComponent: 8, bytesPerRow: 0,
+        space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue))
+    context.setFillColor(gray: 1, alpha: 1)
+    context.fill(CGRect(x: 0, y: 0, width: 240, height: 180))
+    context.setFillColor(gray: 0, alpha: 1)
+    context.fill(CGRect(x: mark.minX, y: 180 - mark.maxY, width: mark.width, height: mark.height))
+    let data = NSMutableData()
+    let encoder = try #require(CGImageDestinationCreateWithData(data, "public.jpeg" as CFString, 1, nil))
+    CGImageDestinationAddImage(encoder, try #require(context.makeImage()), nil)
+    try #require(CGImageDestinationFinalize(encoder))
+    return data as Data
+}
 
 @MainActor final class ComputerUseTests {
     let folder = FileManager.default.temporaryDirectory.appending(path: "computer-\(UUID())")
@@ -445,6 +461,17 @@ import Testing
 
         let exactNotes = try await server.call("computer_focus", arguments: ["app": "Notes"])
         #expect(exactNotes?["focused"]?["window_id"] == 302)
+
+        currentWindows = [untitled3, stickyNotes]
+        host.beginTurn(focused: Task { untitled3 })
+        let previous = driver.inputs.count
+        let missing = try await server.call("computer_focus", arguments: ["app": "Notes"])
+        #expect(missing?["status"] == "needs_recovery")
+        #expect(missing?["focused"] == nil)
+        await #expect(throws: ToolError.self) {
+            try await server.call("computer_batch", arguments: ["steps": [["action": "key", "key": "return"]]])
+        }
+        #expect(driver.inputs.count == previous)
     }
 
     @Test func `a local plan requires autonomy and an exact app and stops at unverified output without a provider`() async throws {
@@ -555,6 +582,7 @@ import Testing
         host.beginTurn(focused: Task { window })
         let miss = try await server.call("computer_batch", arguments: plan)
         #expect(miss?["status"] == "needs_recovery")
+        #expect(host.needsRecovery)
         #expect(miss?["completed"] == 1)
         #expect(opened.isEmpty)
         #expect(driver.inputs.count == 1)
@@ -573,8 +601,47 @@ import Testing
         driver.drafts[27] = ""
         let success = try await server.call("computer_batch", arguments: plan)
         #expect(success?["completed"] == 4)
+        #expect(!host.needsRecovery)
         #expect(opened.isEmpty)
         #expect(driver.inputs.map { $0["window_id"] } == [16, 27])
+
+        host.beginTurn(focused: Task { window })
+        driver.inputs.removeAll()
+        var visits = 0
+        host.openWebsite = { [window] page in
+            visits += 1
+            return try #require(page.destination(page.url, in: window, changed: true))
+        }
+        let chain: JSONValue = ["steps": [
+            ["action": "verify", "text": "24"],
+            ["action": "focus", "url": "https://example.org/inbox"],
+            ["action": "verify", "text": "24"],
+            ["action": "focus", "window_id": 27],
+        ]]
+        driver.draft = "124"
+        let stopped = try await server.call("computer_batch", arguments: chain)
+        #expect(stopped?["completed"] == 0)
+        #expect(visits == 0 && driver.inputs.isEmpty)
+        driver.draft = "24"
+        let switched = try await server.call("computer_batch", arguments: chain)
+        #expect(switched?["verified"] == [0, 2])
+        #expect(switched?["window"]?["window_id"] == 27)
+        #expect(visits == 1)
+        #expect(driver.inputs.map { $0["window_id"] } == [27])
+
+        host.beginTurn(focused: Task { window })
+        await #expect(throws: ToolError.self) {
+            try await server.call("computer_batch", arguments: ["steps": [
+                ["action": "key", "key": "down"], ["action": "verify", "text": "24"],
+                ["action": "focus", "url": "file:///local"],
+            ]])
+        }
+        #expect(visits == 1 && driver.inputs.count == 1)
+        var config = try store.load()
+        config.macIntegrations[.finder] = false
+        try store.save(config)
+        await #expect(throws: ToolError.self) { try await server.call("computer_batch", arguments: chain) }
+        #expect(visits == 1 && driver.inputs.count == 1)
     }
 
     @Test func `a transiently missing target gets one more look without replaying input or following another window`() async throws {
@@ -706,9 +773,58 @@ import Testing
         driver.draft = "Item 2"
         let miss = try await server.call("computer_batch", arguments: plan)
         #expect(miss?["status"] == "needs_recovery")
+        #expect(miss?["completed"] == 0)
+        #expect(driver.inputs.map { $0["key"] } == ["down"])
         driver.draft = "Item"
         let success = try await server.call("computer_batch", arguments: plan)
         #expect(success?["verified"] == [1])
+        #expect(driver.inputs.map { $0["key"] } == ["down"])
+        let note: JSONValue = ["steps": [["action": "type", "query": "Note", "text": "Reply"], ["action": "verify"]]]
+        let unknown = try await server.call("computer_batch", arguments: note)
+        #expect(unknown?["status"] == "needs_recovery" && driver.inputs.count == 1)
+        host.emptyEditor = { [window] target, frame in
+            target == window && frame == CGRect(x: 30, y: 80, width: 240, height: 26)
+        }
+        let confirmed = try await server.call("computer_batch", arguments: note)
+        #expect(confirmed?["verified"] == [1] && driver.inputs.last?["text"] == "Reply")
+    }
+
+    @Test func `the requested destination takes precedence over the provider's exact button label`() async throws {
+        let engine = try makeDecisionEngine()
+        let route = await engine.decide(
+            text: "Open a new thread under the North Star project and draft a prompt in it. Don't run it.",
+            apps: [], computerUseAllowed: true, recordingActive: false, meetingsEnabled: false)
+        await engine.stop()
+        let request = try #require(route.desktopRequest)
+        let (host, server) = try session(autonomy: .autonomous) { _ in false }
+        defer { host.stop() }
+        host.beginTurn(focused: Task { window }, desktopRequest: request)
+        #expect(host.issue(usedTools: false) == .noAction)
+        _ = try await server.call("computer_read", arguments: [:])
+        #expect(host.issue(usedTools: true) == .noAction)
+        func click(_ name: String) async throws {
+            driver.label = "New thread in " + name
+            _ = try await server.call("computer_batch", arguments: [
+                "steps": [["action": "click", "query": .string(driver.label)]],
+            ])
+        }
+        await #expect(throws: ToolError.self) { try await click("North Star Archive") }
+        #expect(driver.inputs.isEmpty && host.needsRecovery)
+        #expect(host.issue(usedTools: true) == .wrongDestination)
+        try await click("North Star")
+        #expect(driver.inputs.count == 1 && !host.needsRecovery)
+        #expect(host.issue(usedTools: true) == .noDraft)
+        let edit: JSONValue = ["steps": [["action": "type", "query": "Message", "text": "Review changes"]]]
+        driver.heading = "North Star Archive"
+        await #expect(throws: ToolError.self) { try await server.call("computer_batch", arguments: edit) }
+        #expect(driver.inputs.count == 1 && host.issue(usedTools: true) == .wrongDestination)
+        driver.heading = "North Star"
+        _ = try await server.call("computer_batch", arguments: edit)
+        #expect(host.issue(usedTools: true) == nil)
+        host.beginTurn(focused: Task { window })
+        #expect(host.issue(usedTools: false) == nil)
+        try await click("North Star Archive")
+        #expect(driver.inputs.count == 3)
     }
 
     @Test func `a blocked new window never sends text to the previous document`() async throws {
@@ -721,6 +837,274 @@ import Testing
         ]])
         #expect(result?["status"] == "needs_recovery")
         #expect(driver.inputs.count == 1)
+    }
+
+    @Test func `website navigation binds following actions to the verified destination and respects disabled access`() async throws {
+        let (host, server) = try session(autonomy: .autonomous) { _ in false }
+        defer { host.stop() }
+        var visited: [Website] = []
+        host.openWebsite = { [window] page in
+            visited.append(page)
+            return try #require(page.destination(page.url, in: window, changed: true))
+        }
+        let previous = ComputerWindow(id: 27, pid: 99, bundleID: "example.Private", app: "Private", title: "Confidential")
+        host.beginTurn(focused: Task { previous })
+        let web: JSONValue = ["url": "https://example.org/edit?doc=23"]
+        let result = try await server.call("computer_focus", arguments: web)
+        #expect(result?["focused"]?["window_id"] == 16)
+        #expect(result?["_image"]?["type"] == "image")
+        let site = try #require(visited.first)
+        #expect(site.browser == nil)
+        #expect(site.matches(try #require(URL(string: "https://www.example.org/edit/?doc=23"))))
+        for other in ["https://example.org.evil.test/edit?doc=23", "https://example.org/view?doc=23",
+                      "https://example.org/edit?doc=24", "http://example.org/edit?doc=23",
+                      "https://example.org/edit?doc=24&doc=23", "https://example.org/edit?doc=23#room=other"] {
+            let url = try #require(URL(string: other))
+            #expect(!site.matches(url))
+        }
+        _ = try await server.call("computer_batch", arguments: ["steps": [["action": "key", "key": "escape"]]])
+        #expect(driver.inputs.map { $0["window_id"] } == [16])
+
+        host.beginTurn(privateMode: true)
+        let named = try await server.call("computer_focus", arguments: ["url": "https://example.org", "app": "Chosen Browser"])
+        #expect(named?["_image"] == nil)
+        #expect(visited.last?.browser == "Chosen Browser")
+        let home = try #require(visited.last)
+        #expect(!home.matches(try #require(URL(string: "https://example.org/?doc=23"))))
+        let inbox = try #require(URL(string: "https://example.org/account/inbox"))
+        #expect(home.destination(inbox, in: window, changed: true)?.redirected == true)
+        #expect(home.destination(inbox, in: window, changed: false) == nil)
+        #expect(site.destination(inbox, in: window, changed: true) == nil)
+        let other = try #require(URL(string: "https://other.example.org/inbox"))
+        #expect(home.destination(other, in: window, changed: true) == nil)
+        var config = try store.load()
+        config.macIntegrations[.finder] = false
+        try store.save(config)
+        await #expect(throws: ToolError.self) { try await server.call("computer_focus", arguments: web) }
+        _ = try await server.call("computer_windows", arguments: [:])
+        #expect(host.needsRecovery)
+        await #expect(throws: ToolError.self) {
+            try await server.call("computer_batch", arguments: ["steps": [["action": "key", "key": "return"]]])
+        }
+        #expect(driver.inputs.count == 1)
+        #expect(visited.count == 2)
+        config.macIntegrations[.finder] = true
+        try store.save(config)
+        _ = try await server.call("computer_focus", arguments: web)
+        #expect(!host.needsRecovery)
+    }
+
+    @Test func `missing visual information after navigation returns the window without exposing a private turn`() async throws {
+        let (host, server) = try session(autonomy: .autonomous) { _ in false }
+        defer { host.stop() }
+        let jpeg = try testWindowJPEG(mark: CGRect(x: 70, y: 90, width: 40, height: 40))
+        driver.jpeg = jpeg
+        host.captureFrame = { _ in jpeg }
+        let step: JSONValue = ["window_id": 16, "steps": [["action": "key", "key": "tab"]]]
+        host.beginTurn()
+        let result = try await server.call("computer_batch", arguments: step)
+        #expect(result?["_image"]?["data"]?.stringValue == jpeg.base64EncodedString())
+        let batch = server.content(for: "computer_batch", output: try #require(result))
+        #expect(batch.arrayValue?.first?["text"]?.stringValue?.contains("240 × 180 pixels") == true)
+        let shot = try await server.result(for: "tools/call", params: ["name": "computer_screenshot", "arguments": ["window_id": 16]])
+        #expect(shot["content"]?.arrayValue?.first?["type"] == "image")
+        #expect(shot["content"]?.arrayValue?.last?["text"]?.stringValue?.contains("240 × 180 pixels") == true)
+        let count = driver.captures
+        host.beginTurn(privateMode: true)
+        let suppressed = try await server.call("computer_batch", arguments: step)
+        #expect(suppressed?["_image"] == nil)
+        #expect(driver.captures == count)
+    }
+
+    @Test func `explicit navigation raises a unique window before the model acts and rechecks it after preparation`() async throws {
+        let router = try makeDecisionEngine()
+        func decide(_ text: String) async -> DecisionResult {
+            await router.decide(text: text, apps: [], computerUseAllowed: true, recordingActive: false, meetingsEnabled: false)
+        }
+        let navigation = await decide("Go to Outline and create a new document.")
+        let background = await decide("In Outline, find the latest change.")
+        let byApp = await decide("In Editor, find the latest change.")
+        let missing = await decide("In Notepad, find the latest change.")
+        await router.stop()
+        let other = ComputerWindow(id: 28, pid: 94, bundleID: "example.Viewer", app: "Viewer", title: "Notes")
+        let duplicate = ComputerWindow(id: 32, pid: 95, bundleID: "example.Design", app: "Design", title: "Outline — Review")
+        var live = [other, window]
+        let (host, server) = try session(autonomy: .autonomous, listing: { live }) { _ in false }
+        defer { host.stop() }
+        var raised: [ComputerWindow] = []
+        host.raiseWindow = { raised.append($0) }
+        host.beginTurn(focused: Task { window }, desktopRequest: missing.desktopRequest)
+        #expect(try await host.initialWindow(in: live, front: window) == nil)
+        await #expect(throws: ToolError.self) { try await server.call("computer_read", arguments: [:]) }
+        host.beginTurn(desktopRequest: byApp.desktopRequest)
+        #expect(try await host.initialWindow(in: live, front: other) == window)
+        host.beginTurn(desktopRequest: background.desktopRequest)
+        #expect(try await host.initialWindow(in: live, front: other) == window)
+        host.beginTurn(privateMode: true, desktopRequest: navigation.desktopRequest)
+        #expect(try await host.initialWindow(in: live, front: other) == nil)
+        #expect(raised.isEmpty)
+        host.beginTurn(desktopRequest: navigation.desktopRequest)
+        #expect(try await host.initialWindow(in: live, front: other) == window)
+        #expect(raised == [window])
+        #expect(host.issue(usedTools: false) == .noAction)
+        host.beginTurn(desktopRequest: navigation.desktopRequest)
+        host.prepareInput = { _, _ in
+            live.append(duplicate)
+            return .foreground
+        }
+        await #expect(throws: DesktopBlock.changed) { try await host.initialWindow(in: live, front: other) }
+        #expect(raised == [window])
+    }
+
+    @Test func `window preparation returns the image during focus and fences the next input`() async throws {
+        let (host, server) = try session(autonomy: .autonomous) { _ in false }
+        defer { host.stop() }
+        host.beginTurn()
+        let (gate, allow) = AsyncStream<Void>.makeStream()
+        defer { allow.finish() }
+        host.prepareInput = { _, requirement in
+            if requirement == .activate {
+                for await _ in gate {}
+                return .foreground
+            }
+            return .background
+        }
+        let prepare: JSONValue = ["window_id": 16, "prepare": true]
+        let start = try await server.call("computer_focus", arguments: prepare)
+        #expect(start?["status"] == "preparing")
+        #expect(start?["_image"]?["type"] == "image")
+        #expect(host.needsRecovery)
+        #expect(driver.inputs.isEmpty)
+        allow.finish()
+        _ = try await server.call("computer_batch", arguments: ["steps": [["action": "key", "key": "p"]]])
+        #expect(!host.needsRecovery)
+        #expect(driver.inputs.map { $0["window_id"] } == [16, 16])
+        #expect(driver.inputs.first?["key"] == nil)
+        #expect(driver.inputs.last?["key"] == "p")
+
+        host.beginTurn()
+        host.prepareInput = { _, _ in throw CancellationError() }
+        _ = try await server.call("computer_focus", arguments: prepare)
+        await #expect(throws: ToolError.self) {
+            try await server.call("computer_batch", arguments: ["window_id": 16, "steps": [["action": "key", "key": "return"]]])
+        }
+        #expect(driver.inputs.count == 2)
+        host.beginTurn(privateMode: true)
+        await #expect(throws: ToolError.self) { try await server.call("computer_focus", arguments: prepare) }
+        #expect(driver.captures == 2)
+
+        host.beginTurn()
+        host.prepareInput = InputDelivery.windowScoped
+        var raised: [ComputerWindow] = []
+        host.raiseWindow = { [weak host] target in
+            raised.append(target)
+            host?.endTurn()
+            try Task.checkCancellation()
+            Issue.record("A stopped request was still allowed to raise the window.")
+        }
+        await #expect(throws: ToolError.self) {
+            try await server.call("computer_focus", arguments: ["window_id": 16])
+        }
+        #expect(raised == [window])
+        #expect(driver.inputs.count == 2)
+    }
+
+    @Test func `a supervised path needs one approval and releases exactly once on takeover`() async throws {
+        var approvals: [ApprovalRequest] = []
+        let (host, server) = try session { request in
+            approvals.append(request)
+            return approvals.count > 1
+        }
+        defer { host.stop() }
+        host.beginTurn(focused: Task { window })
+        driver.jpeg = try testWindowJPEG()
+        let path: JSONValue = [
+            "window_id": 16, "from_x": 10, "from_y": 50, "via": [[45, 90], [90, 20]],
+            "to_x": 115, "to_y": 50, "duration_ms": 0,
+        ]
+        var presses = 0
+        var releases = 0
+        var points: [CGPoint] = []
+        var interrupt = false
+        host.beginStroke = { [weak host] target, size, start in
+            #expect(target.id == 16)
+            #expect(size == CGSize(width: 240, height: 180))
+            #expect(start == CGPoint(x: 10, y: 50))
+            presses += 1
+            return PointerContact(drag: { point in
+                points.append(point)
+                if interrupt { host?.endTurn() }
+            }, lift: { releases += 1 })
+        }
+        await #expect(throws: ToolError.self) { try await server.call("computer_drag", arguments: path) }
+        #expect(presses == 0 && driver.captures == 0)
+        let result = try await server.call("computer_drag", arguments: path)
+        #expect(result?["effect"] == "unverifiable")
+        #expect(approvals.last?.summary.contains("2 waypoints") == true)
+        #expect(presses == 1 && releases == 1)
+        #expect(points.contains(CGPoint(x: 45, y: 90)) && points.contains(CGPoint(x: 90, y: 20)))
+        #expect(points.last == CGPoint(x: 115, y: 50))
+        interrupt = true
+        points.removeAll()
+        await #expect(throws: ToolError.self) { try await server.call("computer_drag", arguments: path) }
+        #expect(presses == 2 && releases == 2)
+        #expect(points.count == 1)
+        #expect(approvals.count == 3)
+        #expect(driver.inputs.isEmpty)
+    }
+
+    @Test func `invalid navigation never falls through to focusing the previous document`() async throws {
+        let (host, server) = try session(autonomy: .autonomous) { _ in false }
+        defer { host.stop() }
+        host.beginTurn(focused: Task { window })
+        for url in ["file:///foo", "custom:run", "https://person:password@example.org", "https://", ""] {
+            await #expect(throws: ToolError.self) {
+                try await server.call("computer_focus", arguments: ["url": .string(url)])
+            }
+        }
+        await #expect(throws: ToolError.self) {
+            try await server.call("computer_batch", arguments: ["steps": [["action": "key", "key": "return"]]])
+        }
+        #expect(driver.inputs.isEmpty)
+    }
+
+    @Test func `a sheet inside the same window stops the batch before it can confirm a dialog`() async throws {
+        let (host, server) = try session(autonomy: .autonomous) { _ in false }
+        defer { host.stop() }
+        host.beginTurn(focused: Task { window })
+        var sheet = false
+        driver.onClick = { sheet = true }
+        host.hasDialog = { _ in sheet }
+        let result = try await server.call("computer_batch", arguments: ["steps": [
+            ["action": "click_point", "x": 40, "y": 50],
+            ["action": "key", "key": "return"],
+        ]])
+        #expect(result?["status"] == "needs_recovery")
+        #expect(result?["completed"] == 1)
+        #expect(result?["failed_step"] == 1)
+        #expect(result?["_image"]?["type"] == "image")
+        #expect(driver.inputs.count == 1)
+
+        sheet = false
+        let last = try await server.call("computer_batch", arguments: ["steps": [
+            ["action": "click_point", "x": 40, "y": 50],
+        ]])
+        #expect(last?["reason"] == "dialog")
+        #expect(driver.inputs.count == 2)
+
+        sheet = false
+        host.prepareInput = { _, _ in
+            sheet = true
+            return .foreground
+        }
+        let interrupted = try await server.call("computer_batch", arguments: ["steps": [
+            ["action": "key", "key": "return"],
+        ]])
+        #expect(interrupted?["reason"] == "dialog")
+        #expect(interrupted?["completed"] == 0)
+        #expect(driver.inputs.count == 2)
+        _ = try await server.call("computer_key", arguments: ["window_id": 16, "key": "escape"])
+        #expect(driver.inputs.last?["key"] == "escape")
     }
 
     @Test func `a shortcut cannot redirect the remaining steps to an unrelated document`() async throws {
@@ -869,10 +1253,23 @@ import Testing
                 "elements": [
                     ["element_index": 38, "role": "AXTextArea", "label": "Message", "value": ""],
                     ["element_index": 39, "role": "AXTextArea", "label": "Message", "value": ""],
+                    ["element_index": 40, "role": "AXButton", "label": "Jamie Lee · Cedar Works"],
+                    ["element_index": 41, "role": "AXButton", "label": "Jamie Lee · Cedar Labs"],
+                    ["element_index": 42, "role": "AXButton", "label": "New thread in Atlas Docs"],
+                    ["element_index": 43, "role": "AXButton", "label": "Don't Save"],
+                    ["element_index": 44, "role": "AXButton", "label": "Project — Coast Docs"],
                 ],
             ])
         #expect(ambiguous.findElementIndex(matching: nil, textInputOnly: true) == nil)
         #expect(ambiguous.findElementIndex(matching: "Message", textInputOnly: true) == nil)
+        #expect(ambiguous.findElementIndex(matching: "Jamie Lee", textInputOnly: false) == nil)
+        #expect(ambiguous.findElementIndex(matching: "Cedar Labs", textInputOnly: false) == 41)
+        #expect(ambiguous.findElementIndex(matching: "New thread in Atlas", textInputOnly: false) == nil)
+        #expect(ambiguous.findElementIndex(matching: "New thread in Atlas Docs", textInputOnly: false) == 42)
+        #expect(ambiguous.findElementIndex(matching: "Save", textInputOnly: false) == nil)
+        #expect(ambiguous.findElementIndex(matching: "Project — Coast", textInputOnly: false) == nil)
+        #expect(!ambiguous.conflicts(with: "atlas", clicking: ["role": "AXButton", "label": "Riley · Atlas export review"]))
+        #expect(ambiguous.conflicts(with: "coast", clicking: ["role": "AXButton", "label": "Project — Coast Docs"]))
     }
 
     @Test func `autonomous batch runs up to 30 canvas, hover, menu, and scroll steps with foreground drags and post-batch visual verification`() async throws {
@@ -948,6 +1345,109 @@ import Testing
         ])
         #expect(privateBatch?["completed"] == 1)
         #expect(privateBatch?["_image"] == nil)
+    }
+
+    @Test func `an unrelated change in the toolbar cannot confirm a dropped gesture`() async throws {
+        let (host, server) = try session(autonomy: .autonomous) { _ in false }
+        defer { host.stop() }
+        host.beginTurn()
+        let blank = try testWindowJPEG()
+        let toolbar = try testWindowJPEG(mark: CGRect(x: 180, y: 4, width: 40, height: 20))
+        driver.jpeg = blank
+        host.captureFrame = { [driver] _ in driver.inputs.isEmpty ? blank : toolbar }
+        let result = try await server.call("computer_batch", arguments: ["window_id": 16, "steps": [
+            ["action": "drag", "from_x": 28, "from_y": 65, "to_x": 120, "to_y": 140],
+            ["action": "drag", "from_x": 180, "from_y": 65, "to_x": 200, "to_y": 115],
+        ]])
+        #expect(result?["failed_step"] == 0)
+        #expect(driver.inputs.count == 1)
+
+        let dot = try testWindowJPEG(mark: CGRect(x: 30, y: 64, width: 5, height: 5))
+        var lifted = false
+        host.beginStroke = { _, _, _ in PointerContact(drag: { _ in }, lift: { lifted = true }) }
+        host.captureFrame = { _ in lifted ? dot : blank }
+        let partial = try await server.call("computer_batch", arguments: ["window_id": 16, "steps": [
+            ["action": "drag", "from_x": 32, "from_y": 66, "via": [[70, 145]], "to_x": 208, "to_y": 80, "duration_ms": 0],
+            ["action": "key", "key": "return"],
+        ]])
+        #expect(lifted)
+        #expect(partial?["failed_step"] == 0, "A dot cannot confirm a long continuous stroke")
+        #expect(driver.inputs.count == 1)
+    }
+
+    @Test func `a curved drag cannot silently become a straight line or accept a malformed waypoint`() async throws {
+        let (host, server) = try session(autonomy: .autonomous) { _ in false }
+        defer { host.stop() }
+        host.beginTurn()
+        for via: JSONValue in [[[30, 90]], [[60, -1]], [[100]], [], [[10, 30, 0]], [[40, 20], [60, 200]]] {
+            await #expect(throws: ToolError.self) {
+                try await server.call("computer_drag", arguments: [
+                    "window_id": 16, "from_x": 10, "from_y": 20, "to_x": 110, "to_y": 20, "via": via,
+                ])
+            }
+        }
+        await #expect(throws: ToolError.self) {
+            try await server.call("computer_batch", arguments: ["window_id": 16, "steps": [
+                ["action": "key", "key": "p"],
+                ["action": "drag", "from_x": 10, "from_y": 20, "to_x": 110, "to_y": 20, "via": [[60, -1]]],
+            ]])
+        }
+        #expect(driver.inputs.isEmpty)
+    }
+
+    @Test func `an unchanged drag stops a sequence for inspection without replaying input`() async throws {
+        let (host, server) = try session(autonomy: .autonomous) { _ in false }
+        defer { host.stop() }
+        let steps: JSONValue = ["window_id": 16, "steps": [
+            ["action": "drag", "from_x": 40, "from_y": 60, "to_x": 90, "to_y": 100],
+            ["action": "key", "key": "r"],
+            ["action": "drag", "from_x": 120, "from_y": 60, "to_x": 190, "to_y": 100],
+        ]]
+        let blank = try testWindowJPEG()
+        let first = try testWindowJPEG(mark: CGRect(x: 50, y: 65, width: 20, height: 20))
+        let both = try testWindowJPEG(mark: CGRect(x: 50, y: 65, width: 110, height: 20))
+        driver.jpeg = blank
+        host.beginTurn()
+        host.captureFrame = { _ in blank }
+        let stalled = try await server.call("computer_batch", arguments: steps)
+        #expect(stalled?["status"] == "needs_recovery")
+        #expect(stalled?["failed_step"] == 0)
+        #expect(stalled?["_image"]?["type"] == "image")
+        #expect(stalled?["_image"]?["data"]?.stringValue == blank.base64EncodedString())
+        #expect(driver.inputs.count == 1)
+
+        host.beginTurn()
+        driver.inputs.removeAll()
+        host.captureFrame = { [driver] _ in driver.inputs.isEmpty ? blank : first }
+        let laterMiss = try await server.call("computer_batch", arguments: [
+            "window_id": 16,
+            "steps": .array(try #require(steps["steps"]?.arrayValue) + [["action": "key", "key": "return"]]),
+        ])
+        #expect(laterMiss?["status"] == "needs_recovery")
+        #expect(laterMiss?["failed_step"] == 2)
+        #expect(laterMiss?["completed"] == 2)
+        #expect(laterMiss?["_image"]?["type"] == "image")
+        #expect(driver.inputs.count == 3)
+
+        host.beginTurn()
+        driver.inputs.removeAll()
+        host.captureFrame = { [driver] _ in [blank, first, first, both][driver.inputs.count] }
+        let changed = try await server.call("computer_batch", arguments: steps)
+        #expect(changed?["completed"] == 3)
+        #expect(driver.inputs.count == 3)
+
+        host.beginTurn(privateMode: true)
+        host.onTrackWindow = { window in
+            #expect(window == nil, "Private turns must not start automatic screen tracking")
+            return nil
+        }
+        host.captureFrame = { _ in
+            Issue.record("Private turns cannot capture automatic verification frames")
+            return nil
+        }
+        let suppressed = try await server.call("computer_batch", arguments: steps)
+        #expect(suppressed?["completed"] == 3)
+        #expect(suppressed?["_image"] == nil)
     }
 
     @Test func `zoom, hover, menu, window frame, and coordinate scroll enforce approval, schemas, and protected apps`() async throws {
@@ -1126,6 +1626,7 @@ import Testing
     var startedWindows: [ComputerWindow] = []
     private var activeWindow = ComputerWindow(id: 16, pid: 72, bundleID: "example.Editor", app: "Editor", title: "Outline")
     var label = "Save"
+    var heading: String?
     var destination = "https://example.org/doc"
     var drafts: [UInt32: String] = [:]
     var draft: String?
@@ -1133,6 +1634,7 @@ import Testing
     var cursor: Bool?
     var inputs: [JSONValue] = []
     var captures = 0
+    var jpeg: Data?
     private var allowedInputs: Set<String> = []
 
     func start(window: ComputerWindow, inputs: [String], showCursor: Bool) {
@@ -1200,7 +1702,7 @@ import Testing
                     "pid": .number(Double(activeWindow.pid)), "window_id": .number(Double(activeWindow.id)),
                     "screenshot_frame_valid": true, "capture_id": "cap-1",
                 ],
-                "content": [["type": "image", "mimeType": "image/jpeg", "data": .string(String(repeating: "A", count: 256_000))]],
+                "content": [["type": "image", "mimeType": "image/jpeg", "data": .string(jpeg?.base64EncodedString() ?? String(repeating: "A", count: 256_000))]],
             ]
         }
         #expect(arguments["include_screenshot"] == false)
@@ -1224,19 +1726,27 @@ import Testing
         editor["value"] = (drafts[activeWindow.id] ?? draft).map(JSONValue.string)
         if lastTool == "type_text", editor["value"] == nil { editor["value"] = inputs.last?["text"] }
         if lastTool == "click" || lastTool == "type_text" { editor["focused"] = true }
+        var note: [String: JSONValue] = [
+            "element_index": 6, "role": "AXTextField", "label": "Note", "element_token": "note:6",
+            "frame": ["x": 30, "y": 80, "w": 240, "h": 26],
+        ]
+        if inputs.last?["element_token"] == "note:6" { note["value"] = inputs.last?["text"] }
+        let headings: [JSONValue] = if let heading, arguments["query"] == nil {
+            [["element_index": 9, "role": "AXHeading", "label": .string(heading)]]
+        } else { [] }
         return [
             "structuredContent": [
                 "pid": .number(Double(activeWindow.pid)), "window_id": .number(Double(activeWindow.id)), "tree_markdown": "- [4] Save",
-                "elements": [
+                "elements": .array([
                     [
                         "element_index": 4, "role": "AXButton", "label": .string(label), "element_token": allowedInputs.isEmpty ? "old:4" : "fresh:4",
                         "frame": ["x": -90, "y": 84, "w": 72, "h": 24],
                     ],
                     ["element_index": 5, "role": "AXTextField", "subrole": "AXSecureTextField"],
-                    ["element_index": 6, "role": "AXTextField", "label": "Note"],
+                    .object(note),
                     ["element_index": 7, "role": "AXLink", "label": "Read", "url": .string(destination), "element_token": "link:7"],
                     .object(editor),
-                ],
+                ] + headings),
             ]
         ]
     }

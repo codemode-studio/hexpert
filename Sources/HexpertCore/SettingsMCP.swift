@@ -167,7 +167,7 @@ public struct SettingsMCP: MCPStdioServer {
                         "allSpaces": flag("Show the overlay on every desktop Space."),
                         "position": [
                             "type": "string", "enum": .array(OverlayPosition.allCases.map { .string($0.rawValue) }),
-                            "description": "Where the overlay sits on screen.",
+                            "description": "Launcher position preset. Drag the launcher to place it freely.",
                         ],
                     ],
                     "additionalProperties": false,

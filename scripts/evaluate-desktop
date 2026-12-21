@@ -1,0 +1,115 @@
+#!/usr/bin/env python3
+"""Exercise Hexpert in an isolated WebKit workspace or Excalidraw document."""
+import argparse
+import base64
+import errno
+import hashlib
+import io
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tarfile
+import tempfile
+import urllib.request
+
+ROOT = Path(__file__).resolve().parents[1]
+BUILD = ROOT / "build"
+WORKFLOWS = ("desk-check", "navigate", "drafts", "stack", "stack-voice", "ambiguous", "occupied", "followups",
+             "queued", "correction", "resume", "missing")
+PACKAGES = [
+    ("react", "18.3.1", "wS+hAgJShR0KhEvPJArfuPVN1+Hz1t0Y6n5jLrGQbkb4urgPE/0Rve+1kMB1v/oWgHgm4WIcV+i7F2pTVj+2iQ=="),
+    ("react-dom", "18.3.1", "5m4nQKp+rZRb09LNH59GM4BxTh9251/ylbKIbpe7TpGxfJ+9kv6BLkLBXIjjspbgbnIBNqlI23tRnTWT0snUIw=="),
+    ("@excalidraw/excalidraw", "0.17.6", "fyCl+zG/Z5yhHDh5Fq2ZGmphcrALmuOdtITm8gN4d8w4ntnaopTXcTfnAAaU3VleDC6LhTkoLOTG6P5kgREiIg=="),
+]
+
+
+def editor(folder):
+    folder.mkdir()
+    shutil.copyfile(ROOT / "scripts/desktop/board.html", folder / "index.html")
+    for package, version, integrity in PACKAGES:
+        name = package.split("/")[-1]
+        archive = BUILD / f"{name}-{version}.tgz"
+        if archive.exists():
+            data = archive.read_bytes()
+        else:
+            url = f"https://registry.npmjs.org/{package}/-/{archive.name}"
+            with urllib.request.urlopen(url, timeout=30) as response:
+                data = response.read()
+        if hashlib.sha512(data).digest() != base64.b64decode(integrity):
+            raise SystemExit(f"{archive.name} failed its integrity check.")
+        if not archive.exists():
+            archive.write_bytes(data)
+        with tarfile.open(fileobj=io.BytesIO(data)) as tar:
+            dist = "dist" if name == "excalidraw" else "umd"
+            js = tar.extractfile(f"package/{dist}/{name}.production.min.js")
+            (folder / f"{name}.js").write_bytes(js.read())
+            if name == "excalidraw":
+                fonts = folder / "excalidraw-assets"
+                fonts.mkdir()
+                for entry in tar:
+                    if entry.name.startswith("package/dist/excalidraw-assets/") and entry.name.endswith(".woff2"):
+                        (fonts / Path(entry.name).name).write_bytes(tar.extractfile(entry).read())
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("case", choices=["calibrate", "stroke", "shapes", "recovery", "dialog", "duck", "voice", "launch", *WORKFLOWS],
+                        default="calibrate", nargs="?", help="All cases except calibrate, stroke and desk-check use your provider sign-in and quota.")
+    parser.add_argument("--provider", default="codex", choices=["codex", "claude", "grok", "antigravity"])
+    parser.add_argument("--model", help="ACP model ID (Codex defaults to gpt-6-luna).")
+    parser.add_argument("--effort", default="low", choices=["low", "medium", "high"], help="Reasoning effort (default low).")
+    args = parser.parse_args()
+    online = args.case not in ("calibrate", "stroke", "desk-check")
+    if online and not args.model and args.provider != "codex":
+        parser.error("Specify --model with the selected provider's model ID.")
+    os.chdir(ROOT)
+    BUILD.mkdir(exist_ok=True)
+    subprocess.run(["swift", "build", "-j", "2", "--build-tests", "-Xswiftc", "-warnings-as-errors"], check=True)
+    binary = Path(subprocess.check_output(["swift", "build", "--show-bin-path"], text=True).strip()) / "Hexpert"
+    tmp = tempfile.mkdtemp(prefix="ev-", dir=BUILD)
+    home = Path(tmp)
+    try:
+        if args.case in WORKFLOWS:
+            shutil.copyfile(ROOT / "scripts/desktop/workspace.html", home / "workspace.html")
+        else:
+            editor(home / "board")
+        if online and args.provider == "codex":
+            codex = home / "codex"
+            codex.mkdir(mode=0o700)
+            login = Path(os.environ.get("CODEX_HOME", Path.home() / ".codex")) / "auth.json"
+            if not login.is_file():
+                raise SystemExit("Sign in with the Codex CLI first.")
+            (codex / "auth.json").symlink_to(login)
+            (codex / "config.toml").write_text('project_doc_max_bytes = 0\nsandbox_mode = "read-only"\nweb_search = "disabled"\n')
+        if args.case in ("voice", "launch", "stack-voice"):
+            models = Path.home() / "Library/Application Support/Hexpert/engine/models"
+            parakeet = models / "parakeet-tdt-0.6b-v3-Q8_0.gguf"
+            if not parakeet.is_file():
+                raise SystemExit("Install Parakeet v3 in Hexpert first.")
+            target = home / "engine/models"
+            target.mkdir(parents=True)
+            subprocess.run(["/bin/cp", "-c", "-p", parakeet, Path(str(parakeet) + ".verified.json"), target], check=True)
+        out = Path(tempfile.mkdtemp(prefix=f"{args.case}-", dir=BUILD))
+        print(f"Results in {out}", flush=True)
+        env = dict(os.environ, NODE_DISABLE_COMPILE_CACHE="1", HEXPERT_EVAL=args.case, HEXPERT_OUTPUT=str(out), HEXPERT_BINARY=str(binary),
+                   HEXPERT_HOME=tmp, HEXPERT_PROVIDER=args.provider, HEXPERT_MODEL=args.model or "gpt-6-luna",
+                   HEXPERT_EFFORT=args.effort, TMPDIR=tmp)
+        result = subprocess.run(["swift", "test", "-j", "2", "--skip-build", "--filter", "DesktopEvaluation"], env=env)
+        if result.returncode:
+            raise SystemExit(result.returncode)
+        artifact = "drafts.json" if args.case in WORKFLOWS else "drawing.excalidraw"
+        if not (out / artifact).is_file():
+            raise SystemExit(f"Evaluation did not produce {artifact}.")
+    finally:
+        try:
+            shutil.rmtree(home)
+        except OSError as error:
+            if error.errno != errno.ENOTEMPTY:
+                raise
+            # Provider subprocesses can finish writing their lock files during cleanup.
+            shutil.rmtree(home)
+
+
+if __name__ == "__main__":
+    main()

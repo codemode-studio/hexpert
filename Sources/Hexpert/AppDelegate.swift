@@ -5,7 +5,7 @@ import SwiftUI
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let coordinator = Coordinator()
-    private var panel: OverlayPanel?
+    private var overlay: OverlayController?
     private var settingsWindow: NSWindow?
     private var setupWindow: NSWindow?
     private var statusItem: NSStatusItem?
@@ -27,20 +27,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.mainMenu = mainMenu()
-        let panel = OverlayPanel(coordinator: coordinator, openSettings: { [weak self] in self?.showSettings() }) {
+        let overlay = OverlayController(coordinator: coordinator, openSettings: { [weak self] in self?.showSettings() }) {
             [coordinator] position in coordinator.update { $0.position = position }
         }
-        self.panel = panel
-        coordinator.showOverlay = { [weak panel] in panel?.orderFrontRegardless() }
+        self.overlay = overlay
+        coordinator.showOverlay = { [weak overlay] in overlay?.show() }
         NSWorkspace.shared.notificationCenter.addObserver(
             self, selector: #selector(willSleep), name: NSWorkspace.willSleepNotification, object: nil)
         if coordinator.config.setupComplete {
-            panel.orderFrontRegardless()
+            overlay.show()
         } else {
             showSetup()
         }
-        coordinator.configDidChange = { [weak self, weak panel] config in
-            panel?.apply(config)
+        coordinator.configDidChange = { [weak self, weak overlay] config in
+            overlay?.apply(config)
             self?.settingsWindow?.sharingType = config.hideFromSharing ? .none : .readOnly
             self?.setupWindow?.sharingType = config.hideFromSharing ? .none : .readOnly
             self?.registerShortcuts()
@@ -117,7 +117,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
-        let visible = panel?.isVisible ?? false
+        let visible = overlay?.isVisible ?? false
         let toggle = menu.addItem(withTitle: visible ? "Hide Overlay" : "Show Overlay", action: #selector(toggleOverlay), keyEquivalent: "")
         applyShortcut(coordinator.config.overlayKey, to: toggle)
         for action in SpeechAction.allCases {
@@ -197,12 +197,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func toggleOverlay() {
-        guard let panel else { return }
-        if panel.isVisible {
+        guard let overlay else { return }
+        if overlay.isVisible {
             coordinator.dismissHighlight()
-            panel.orderOut(nil)
+            overlay.hide()
         } else {
-            panel.orderFrontRegardless()
+            overlay.show()
         }
     }
 
@@ -337,7 +337,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         coordinator.update { $0.setupComplete = true }
         setupWindow?.close()
         setupWindow = nil
-        panel?.orderFrontRegardless()
+        overlay?.show()
     }
 
     private func makeSettingsWindow() -> NSWindow {

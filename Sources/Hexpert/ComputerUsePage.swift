@@ -45,24 +45,6 @@ struct ComputerUsePage: View {
 
     private var usesCustomModel: Bool { modelOption == nil || selectedModel != nil }
 
-    private var effectiveEffort: String? {
-        if usesCustomModel, let custom = selectedEffort { return custom }
-        guard let agent = coordinator.assistantAgent, let opt = effortOption else { return nil }
-        return agent.options[opt.id] ?? opt.currentValue
-    }
-
-    private var effectiveFastMode: Bool {
-        if usesCustomModel { return settings.fastMode }
-        guard let agent = coordinator.assistantAgent, let opt = speedOption else { return true }
-        return (agent.options[opt.id] ?? opt.currentValue).lowercased() == "on"
-    }
-
-    private var showsSlowSpeedHint: Bool {
-        let slowEffort = effectiveEffort.map { !["low", "minimal", "default", "none"].contains($0.lowercased()) } ?? false
-        let fastModeOff = speedOption != nil && !effectiveFastMode
-        return settings.enabled && (slowEffort || fastModeOff)
-    }
-
     var body: some View {
         Form {
             Section {
@@ -165,21 +147,10 @@ struct ComputerUsePage: View {
                     } label: {
                         RowLabel("Model", symbol: "cpu")
                     }
-                    if showsSlowSpeedHint {
-                        HStack(alignment: .top, spacing: 8) {
-                            Image(systemName: "exclamationmark.triangle.fill")
-                                .foregroundStyle(.orange)
-                                .font(.callout)
-                            Text("Higher effort or Standard speed can make desktop actions slower.")
-                                .font(.callout)
-                                .foregroundStyle(.secondary)
-                        }
-                        .padding(.vertical, 2)
-                    }
                 } header: {
                     Text("Model & Speed")
                 } footer: {
-                    Text("Use a lighter, faster model for desktop control while keeping your primary model for meetings and reasoning.")
+                    Text("With Fast Local Actions on, Hexpert handles simple commands on your Mac. For more complex tasks, speed and accuracy vary by model.")
                 }
                 .disabled(!settings.enabled)
             }

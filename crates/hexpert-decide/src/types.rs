@@ -43,6 +43,7 @@ pub struct DecideRequest {
     pub window_title: Option<String>,
     pub screen_text: Option<String>,
     pub computer_use_allowed: bool,
+    pub check_window: bool,
     pub batch_apps: Vec<(String, String)>,
     pub recording_active: bool,
     pub meetings_enabled: bool,
@@ -115,6 +116,7 @@ impl DecideRequest {
             window_title,
             screen_text,
             computer_use_allowed,
+            check_window: v.get("checkWindow").and_then(Value::as_bool).unwrap_or(false),
             batch_apps: v.get("batchApps").and_then(Value::as_array).unwrap_or_default().iter()
                 .filter_map(|a| Some((a.get("id")?.as_str()?.into(), a.get("role")?.as_str()?.into()))).collect(),
             recording_active,
