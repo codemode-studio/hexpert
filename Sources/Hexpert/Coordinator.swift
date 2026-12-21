@@ -2025,9 +2025,9 @@ enum ProbeResult: Equatable {
         else { return replyToQuestion(question, text: choice, focused: focused, voice: voice) }
         pendingQuestion = nil
         let outcome = DecisionResult(
-            decision: .openInApp(id: window.bundleID, name: window.app, target: choice), source: "choice", confidence: 1, latencyMs: 0,
-            interrupts: true)
-        runLocally(outcome, text: choice, focused: Task { window }, voice: voice, decider: decider) {
+            decision: .clickControl(target: choice), source: "choice", confidence: 1, latencyMs: 0, interrupts: true)
+        let live = Task { window.current(in: (try? await ComputerAccess.windows(in: [window.bundleID], screenshot: false)) ?? []) }
+        runLocally(outcome, text: choice, focused: live, voice: voice, decider: decider) {
             self.reply(choice, to: question, context: context, focused: focused, voice: voice)
         }
     }

@@ -409,6 +409,15 @@ func testWindowJPEG(mark: CGRect = .zero) throws -> Data {
         #expect(untouched.map(\.id) == [10, 202, 201])
     }
 
+    @Test func `a window kept while a question is open is found again after its title changes, but not behind another window`() {
+        let asked = ComputerWindow(id: 1, pid: 10, bundleID: "com.example.app", app: "App", title: "Threads")
+        let renamed = ComputerWindow(id: 1, pid: 10, bundleID: "com.example.app", app: "App", title: "Projects")
+        let other = ComputerWindow(id: 2, pid: 10, bundleID: "com.example.app", app: "App", title: "Settings")
+        #expect(asked.current(in: [renamed, other]) == renamed)
+        #expect(asked.current(in: [other, renamed]) == nil)
+        #expect(asked.current(in: []) == nil)
+    }
+
     @Test func `focus and batch prefer the captured focused window and frontmost window when an app has multiple windows`() async throws {
         var config = OverlayConfig.defaults(name: "Test")
         config.setupComplete = true

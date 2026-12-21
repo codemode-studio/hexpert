@@ -22,6 +22,11 @@ package struct ComputerWindow: Equatable, Sendable {
         id == other.id && pid == other.pid && bundleID == other.bundleID
     }
 
+    /// This window with its latest title, or nil once another window of its app is in front.
+    package func current(in windows: [ComputerWindow]) -> ComputerWindow? {
+        windows.first { $0.pid == pid }.flatMap { $0.isSameWindow(as: self) ? $0 : nil }
+    }
+
     var target: [String: JSONValue] { ["pid": .number(Double(pid)), "window_id": .number(Double(id))] }
 
     package var displayName: String {
