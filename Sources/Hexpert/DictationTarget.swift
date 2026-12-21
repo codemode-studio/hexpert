@@ -11,7 +11,7 @@ enum DictationTarget {
         try Task.checkCancellation()
         let app = NSWorkspace.shared.frontmostApplication
         if let pid, app?.processIdentifier != pid {
-            try copy(text, to: clipboard)
+            try copy(text.trimmingCharacters(in: .whitespaces), to: clipboard)
             return false
         }
         let accessibility = ComputerAccess.accessibility.granted
@@ -28,7 +28,7 @@ enum DictationTarget {
         )
 
         guard case .paste(let restoreClipboard) = decision else {
-            try copy(text, to: clipboard)
+            try copy(text.trimmingCharacters(in: .whitespaces), to: clipboard)
             return false
         }
 

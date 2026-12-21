@@ -76,7 +76,7 @@ pub fn command(spoken: &str, previous: Option<&str>) -> Command {
 fn ends(norm: &str) -> bool {
     matches!(
         norm,
-        "done" | "i m done" | "im done" | "that s it" | "thats it" | "that s all" | "stop dictating" | "stop dictation"
+        "done" | "i m done" | "im done" | "that s it" | "thats it" | "that is it" | "that s all" | "that is all" | "stop dictating" | "stop dictation"
             | "end dictation" | "end of dictation" | "finish dictation" | "stop typing" | "pronto" | "terminei" | "acabei"
             | "fim do ditado" | "para de digitar"
     )
@@ -165,7 +165,7 @@ mod tests {
             Command { text: " I think it's faster and more reliable as well.".into(), finish: true, route: false }
         );
         assert_eq!(insert("more reliable, that's it", Some("It is")).text, " more reliable");
-        for text in ["Done.", "Okay, I'm done", "Stop dictating", "Stop.", "Cancel that", "Terminei"] {
+        for text in ["Done.", "Okay, I'm done", "Stop dictating", "Stop.", "Cancel that", "Terminei", "That is it."] {
             assert_eq!(insert(text, Some("Some text")), Command { text: String::new(), finish: true, route: false }, "{text}");
         }
         for text in ["Stop listening.", "Quit Hexpert", "Close yourself"] {
