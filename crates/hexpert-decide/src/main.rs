@@ -737,6 +737,96 @@ mod tests {
     }
 
     #[test]
+    fn d1_switches_apps_however_the_request_is_worded() {
+        let answer = |route: &str, sure: f64, app: &str, app_sure: f64| obj([("answers", obj([
+            ("route", obj([("choice", Value::String(route.into())), ("confidence", Value::Number(sure))])),
+            ("app", obj([("choice", Value::String(app.into())), ("confidence", Value::Number(app_sure))])),
+            ("audience", obj([("probabilities", obj([("assistant", Value::Number(0.76))]))])),
+        ]))]);
+        let spoken = |text: &str| DecideRequest { continuous_mode: true, ..req(text) };
+        let routed = |text: &str, route: &str, sure: f64, app: &str| {
+            systemone::interpret_response(&answer(route, sure, app, 0.91), &spoken(text), &[0, 1, 2, 3, 4, 5, 6]).unwrap().0
+        };
+        for (text, app, name) in [
+            ("Bring the tricode to front.", "app_3", "T3 Code (Nightly)"),
+            ("Bring Slack back", "app_1", "Slack"),
+            ("I want to see my calendar", "app_5", "Calendar"),
+            ("Can you put Slack in front of my notes?", "app_1", "Slack"),
+        ] {
+            assert!(matches!(routed(text, "open_app", 0.95, app), Action::OpenApp { app_name, .. } if app_name == name), "{text}");
+        }
+        assert_eq!(routed("Turn up the volume on Spotify.", "open_app", 0.63, "app_2"), Action::Delegate);
+        let two_apps = routed("I'm done with Slack, back to OpenCode", "quit_app", 0.95, "app_1");
+        assert!(matches!(two_apps, Action::ConfirmApp { intent: "quit", .. }), "{two_apps:?}");
+
+        let mut slip = spoken("Can you put purple s up?");
+        slip.apps.push(AppInfo {
+            id: "com.purpose.os".into(), name: "Purpose OS".into(), running: true, background: false, aliases: vec![],
+        });
+        let asked = systemone::interpret_response(&answer("open_app", 0.95, "app_0", 0.5), &slip, &[7]);
+        assert!(matches!(
+            asked,
+            Some((Action::ConfirmApp { intent: "open", ref spoken, ref candidates, .. }, _))
+                if spoken.contains("purple s") && candidates[0].name == "Purpose OS"
+        ), "{asked:?}");
+    }
+
+    #[test]
+    fn d1_sees_the_app_that_was_heard_and_only_routes_it_can_use() {
+        let mut crowded = req("Bring the tricode to front.");
+        crowded.apps.splice(0..0, (0..20).map(|i| AppInfo {
+            id: format!("com.other.{i}"), name: format!("Other {i}"), running: true, background: false, aliases: vec![],
+        }));
+        let payload = |request: &DecideRequest| {
+            systemone::build_payload(request, &systemone::select_candidate_apps(request, 12)).encode()
+        };
+        assert!(payload(&crowded).contains(r#"T3 Code (Nightly) (running), heard as \"tricode\""#), "{}", payload(&crowded));
+        assert!(!payload(&crowded).contains("ui_action"));
+        assert!(payload(&req("Click the Send button")).contains("ui_action"));
+    }
+
+    #[test]
+    fn an_unnamed_thing_in_an_app_is_never_clicked() {
+        for text in [
+            "Open a project on T3 Code.", "Open another project in T3 Code", "Go to some thread in T3 Code",
+            "Abre um projeto no T3 Code", "Abre outra thread no T3 Code",
+        ] {
+            assert_eq!(rules::decide(&req(text)), None, "{text}");
+        }
+        for (text, wanted) in [
+            ("Open the Planning project in T3 Code", "planning project"), ("Open a new tab in T3 Code", "new"),
+            ("Abre a thread Unblock no T3 Code", "unblock"),
+        ] {
+            let decided = rules::decide(&req(text));
+            assert!(matches!(&decided, Some(Action::OpenInApp { target, .. }) if target.contains(wanted)), "{text}: {decided:?}");
+        }
+        let mut stop = req("Stop, stop.");
+        stop.assistant_busy = true;
+        assert_eq!(rules::decide(&stop), Some(Action::StopAction));
+    }
+
+    #[test]
+    fn leading_filler_never_changes_the_request() {
+        let decide = |text: &str| {
+            let mut request = req(text);
+            request.continuous_mode = true;
+            let apps = request.apps.iter().map(|app| obj([
+                ("id", Value::String(app.id.clone())), ("name", Value::String(app.name.clone())), ("running", Value::Bool(app.running)),
+            ])).collect();
+            let line = obj([("id", Value::Number(1.0)), ("method", Value::String("decide".into())), ("params", obj([
+                ("text", Value::String(text.into())), ("apps", Value::Array(apps)), ("computerUseAllowed", Value::Bool(true)),
+            ]))]).encode();
+            handle_line(&line, &mut SystemOneEngine::new(), &mut workflow::Workflows::default()).get("result").unwrap().clone()
+        };
+        for text in ["Uh bring the tricode.", "Um, open T3 Code", "Uh... um, focus on the T3 Code."] {
+            assert_eq!(decide(text).get("appName").and_then(Value::as_str), Some("T3 Code (Nightly)"), "{text}");
+        }
+        assert_eq!(decide("Uh.").get("action").and_then(Value::as_str), Some("ignore"));
+        assert_eq!(decide("Focus on the budget").get("windowTarget").and_then(Value::as_str), Some("budget"));
+        assert_eq!(rules::strip_leading_filler("Umbrella order"), "Umbrella order");
+    }
+
+    #[test]
     fn validates_systemone_response_against_live_apps() {
         let r = req("shut down opencode");
         let selected: Vec<usize> = (0..r.apps.len()).collect();

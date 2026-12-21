@@ -7,6 +7,7 @@ package struct AssistantConversation {
         package fileprivate(set) var started = false
         package fileprivate(set) var suspended = false
         package fileprivate(set) var activity: String?
+        fileprivate var outcome: String?
         package fileprivate(set) var activeChannel: ToolChannel?
         package fileprivate(set) var lastSubmitted: String?
 
@@ -60,13 +61,20 @@ package struct AssistantConversation {
     }
 
     package mutating func showActivity(_ label: String?, for id: UUID) {
-        guard current?.id == id else { return }
-        current?.activity = label
+        guard let request = current, request.id == id else { return }
+        current?.activity = label ?? request.outcome
         if let channel = ToolActivity.channel(forActivity: label) {
             current?.activeChannel = channel
         } else if label == nil {
             current?.activeChannel = nil
         }
+    }
+
+    /// Keeps a finished step on screen whenever no later tool is running.
+    package mutating func showOutcome(_ label: String, for id: UUID) {
+        guard current?.id == id else { return }
+        current?.outcome = label
+        current?.activity = label
     }
 
     package mutating func suspend() { current?.suspended = true }

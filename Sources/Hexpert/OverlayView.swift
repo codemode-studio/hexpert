@@ -141,9 +141,9 @@ struct OverlayView: View {
         .onGeometryChange(for: Layout.self) { proxy in
             Layout(size: proxy.size, acceptsTyping: acceptsTyping, dragAnywhere: dragAnywhere)
         } action: { resize($0) }
-        .onChange(of: interaction.launcherHovered) { _, inside in
+        .onChange(of: interaction.controlsToggles) {
             let hostsTray = meeting ? !attached : attached
-            if hostsTray { haloHover(inside) }
+            if hostsTray { toggleControls() }
         }
         .onChange(of: interaction.dragging) {
             leaving?.cancel()
@@ -413,16 +413,15 @@ struct OverlayView: View {
         question = ""
     }
 
-    private func haloHover(_ inside: Bool) {
-        guard !interaction.dragging else { return }
-        guard inside else { return hover(false) }
-        leaving?.cancel()
-        guard !speaking else { return }
-        leaving = Task {
-            do { try await Task.sleep(for: .milliseconds(420)) } catch { return }
-            guard !interaction.dragging else { return }
-            hovering = true
+    private func toggleControls() {
+        guard !showsTray else {
+            leaving?.cancel()
+            typing = false
+            hovering = false
+            question = ""
+            return
         }
+        if !speaking { expand() }
     }
 
     private func updateTooltip() {
@@ -624,7 +623,7 @@ private struct StatusRow: View {
 struct Halo: View {
     static let diameter: CGFloat = 38
     let coordinator: Coordinator
-    let hover: (Bool) -> Void
+    let toggleControls: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var inside = false
 
@@ -691,12 +690,12 @@ struct Halo: View {
         .animation(.smooth(duration: reduceMotion ? 0 : 0.2), value: transcribing)
         .overlay {
             IslandMouseArea(
-                hover: { inside = $0; hover($0) },
+                hover: { inside = $0 },
                 press: .init(tap: tap, hold: {
                     guard coordinator.speech == .idle, !coordinator.assistantListening else { return false }
                     coordinator.startSpeech(.dictation)
                     return true
-                }, release: { coordinator.finishSpeech(.dictation) }),
+                }, release: { coordinator.finishSpeech(.dictation) }, secondary: toggleControls),
                 move: { _ in })
         }
         .accessibilityElement(children: .ignore)
@@ -704,6 +703,7 @@ struct Halo: View {
         .accessibilityAddTraits(.isButton)
         .accessibilityAction { tap() }
         .accessibilityAction(named: "Dictate Text") { coordinator.toggleSpeech(.dictation) }
+        .accessibilityAction(named: "Show Controls", toggleControls)
     }
 }
 
@@ -1317,8 +1317,8 @@ private struct QuestionBody: View {
 
     @ViewBuilder private var choices: some View {
         IslandAction(title: "Skip", action: coordinator.dismissQuestion)
-        ForEach(question.choices, id: \.self) { choice in
-            IslandAction(title: choice) { coordinator.answerQuestion(choice) }
+        ForEach(Array(question.choices.enumerated()), id: \.offset) { index, choice in
+            IslandAction(title: question.choices.count > 1 ? "\(index + 1). \(choice)" : choice) { coordinator.answerQuestion(choice) }
         }
     }
 }

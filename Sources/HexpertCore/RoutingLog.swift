@@ -10,7 +10,10 @@ public struct RoutingLog: Sendable {
         case done, failed, stopped
     }
 
+    public static let maxClips = 500
+
     public let folder: URL
+    public var audioFolder: URL { folder.appending(path: "audio") }
 
     public init(folder: URL) {
         self.folder = folder
@@ -32,6 +35,24 @@ public struct RoutingLog: Sendable {
 
     public func outcome(_ outcome: Outcome, detail: String, id: UUID, config: OverlayConfig, at date: Date = .now) throws {
         try append(["id": .string(id.uuidString), "outcome": .string(outcome.rawValue), "detail": .string(detail)], config: config, at: date)
+    }
+
+    /// Saves the audio the speech model heard beside the text it produced, dropping the oldest clips past the limit.
+    public func speech(
+        _ samples: [Float], heard: String, model: String, language: String, config: OverlayConfig, at date: Date = .now
+    ) throws {
+        guard Self.isEnabled(config), config.routingAudio else { return }
+        let name = "\(Int(date.timeIntervalSince1970 * 1000))-\(UUID().uuidString.prefix(8)).wav"
+        let files = FileManager.default
+        try files.createDirectory(at: audioFolder, withIntermediateDirectories: true)
+        try WAV.encode(samples).write(to: audioFolder.appending(path: name), options: .atomic)
+        try append(
+            ["audio": .string("audio/\(name)"), "heard": .string(heard), "model": .string(model), "language": .string(language)],
+            config: config, at: date)
+        let clips = try files.contentsOfDirectory(atPath: audioFolder.path).filter { $0.hasSuffix(".wav") }.sorted()
+        for clip in clips.dropLast(Self.maxClips) {
+            try files.removeItem(at: audioFolder.appending(path: clip))
+        }
     }
 
     public func delete() throws {

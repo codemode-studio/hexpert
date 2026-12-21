@@ -32,7 +32,7 @@ final class ConfigStoreTests {
         #expect(legacy.meetingsEnabled && !legacy.meetingReminders && !legacy.followHexMeetings)
         #expect(!legacy.computerUse.enabled && legacy.computerUse.allowedApps.isEmpty)
         #expect(legacy.talkKey == .standard && legacy.dictationKey == .dictation)
-        #expect(!legacy.routingLog)
+        #expect(!legacy.routingLog && !legacy.routingAudio)
         #expect(!legacy.autoSleepListening && legacy.autoSleepSeconds == OverlayConfig.defaultAutoSleepSeconds)
         try Data(#"{"autoSleepListening":true,"autoSleepSeconds":3}"#.utf8).write(to: store.url)
         let clampedLow = try store.load()

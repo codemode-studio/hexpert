@@ -58,7 +58,7 @@ enum SettingsPage: Identifiable {
 
     var keywords: String {
         switch self {
-        case .assistant: "name about profile provider preferred fallback default model private mode privacy screen sharing spaces position overlay general keyboard shortcuts hotkey stop escape automatic local routing decision model d1 llama"
+        case .assistant: "name about profile provider preferred fallback default model private mode privacy screen sharing spaces position overlay general keyboard shortcuts hotkey stop escape automatic local routing log voice recordings audio decision model d1 llama"
         case .integrations: "actions permissions finder files spotlight search contacts mail messages imessage shortcuts automation"
         case .computer: "cua accessibility screen recording screenshots cursor allowed apps click type scroll permissions controls"
         case .meetings: "hex recording microphone system audio calendar reminders video join earlier search suggest automatically keyboard shortcuts hotkey"
@@ -324,6 +324,13 @@ private struct AssistantPage: View {
                         RowLabel(
                             "Log Routing Decisions", symbol: "list.bullet.rectangle",
                             detail: "Records what Hexpert hears, including speech it ignores, on this Mac only.")
+                    }
+                    if coordinator.config.routingLog {
+                        Toggle(isOn: coordinator.binding(\.routingAudio)) {
+                            RowLabel(
+                                "Save Voice Recordings", symbol: "waveform",
+                                detail: "Keeps the last \(RoutingLog.maxClips) clips, including overheard speech, on this Mac only.")
+                        }
                     }
                     if coordinator.hasRoutingLog {
                         LabeledContent {

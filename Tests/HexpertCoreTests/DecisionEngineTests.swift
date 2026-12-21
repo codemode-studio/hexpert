@@ -861,6 +861,8 @@ struct DecisionEngineTests {
         #expect(two.userQuestion.choices == ["T3 Code (Nightly)", "T3 Code"])
         #expect(two.interpret(reply: "the first one") == .confirmed(two.candidates[0]))
         #expect(two.interpret(reply: "second") == .confirmed(two.candidates[1]))
+        #expect(two.interpret(reply: "Option 2.") == .confirmed(two.candidates[1]))
+        #expect(two.interpret(reply: "Not option 2") == .unrelated)
 
         let browsers = AppConfirmation(
             intent: .open, force: false, spoken: "chrom",
@@ -894,6 +896,21 @@ struct DecisionEngineTests {
         #expect(duplicateNames.userQuestion.choices == ["Excalidraw (app)", "Excalidraw (web)"])
         #expect(duplicateNames.interpret(reply: "Excalidraw (web)") == .confirmed(duplicateNames.candidates[1]))
         #expect(duplicateNames.interpret(reply: "Excalidraw") == .unrelated)
+    }
+
+    @Test func `a spoken number or label picks one of the listed choices`() {
+        let question = UserQuestion(question: "Which one?", choices: ["UGREEN $29.99", "Anker $40.99", "Neither"])
+        for (reply, index) in [
+            ("Option 1.", 0), ("Option one", 0), ("One.", 0), ("The first one, please.", 0), ("Opção um", 0),
+            ("Option 2", 1), ("Um, option two.", 1), ("I'll take the second one", 1), ("Option to", 1), ("A segunda", 1),
+            ("Number three", 2), ("Option tree.", 2), ("The last one", 2), ("anker $40.99", 1),
+        ] {
+            #expect(question.choice(for: reply) == question.choices[index], "\(reply)")
+        }
+        for reply in ["Option 4", "Two of them", "Option 1 or 2", "To", "The Anker with the longer cable", "Open Slack", ""] {
+            #expect(question.choice(for: reply) == nil, "\(reply)")
+        }
+        #expect(UserQuestion(question: "What time?").choice(for: "Two") == nil)
     }
 
     @Test func screenTextSummarizerKeepsTopHeaderAndBottomComposer() {

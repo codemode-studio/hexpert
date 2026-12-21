@@ -111,7 +111,16 @@ public actor HexEngine {
 
     package func transcribe(samples: [Float], model: String, language: String, optional: Bool = false) async throws -> String {
         try Task.checkCancellation()
-        return try await transcribe(WAV.encode(samples), model: model, language: language, optional: optional)
+        let text = try await transcribe(WAV.encode(samples), model: model, language: language, optional: optional)
+        return Self.latinized(text, languages: Locale.preferredLanguages + [language])
+    }
+
+    /// Parakeet picks its own language, and can write a short English word like "stop" in Cyrillic. For someone whose
+    /// languages all use the Latin alphabet, spell it back in that alphabet.
+    static func latinized(_ text: String, languages: [String]) -> String {
+        let latinOnly = languages.allSatisfy { $0 == "auto" || Locale.Language(identifier: $0).script == .latin }
+        guard latinOnly, text.range(of: #"[\p{L}&&\P{Latin}]"#, options: .regularExpression) != nil else { return text }
+        return text.applyingTransform(.toLatin, reverse: false) ?? text
     }
 
     /// Transcribes one WAV recording with a prepared model. Serializes calls so Hex's small HTTP queue never overflows.

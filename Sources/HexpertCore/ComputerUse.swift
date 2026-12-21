@@ -18,12 +18,20 @@ package struct ComputerWindow: Equatable, Sendable {
         self.isElectron = isElectron
     }
 
+    func isSameWindow(as other: ComputerWindow) -> Bool {
+        id == other.id && pid == other.pid && bundleID == other.bundleID
+    }
+
     var target: [String: JSONValue] { ["pid": .number(Double(pid)), "window_id": .number(Double(id))] }
 
     package var displayName: String {
-        let shortTitle = title.split(whereSeparator: \.isWhitespace).joined(separator: " ")
-        if shortTitle.isEmpty || shortTitle == app { return app }
-        return "“\(shortTitle.prefix(90))\(shortTitle.count > 90 ? "…" : "")” (\(app))"
+        let name = shortTitle
+        return name == app ? app : "“\(name)” (\(app))"
+    }
+
+    package var shortTitle: String {
+        let name = title.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        return name.isEmpty ? app : "\(name.prefix(90))\(name.count > 90 ? "…" : "")"
     }
 
     var summary: JSONValue {
@@ -249,6 +257,8 @@ package struct ComputerWindow: Equatable, Sendable {
         stopDriver()
     }
 
+    package var onNavigated: (ComputerWindow) -> Void = { _ in }
+
     private func track(_ window: ComputerWindow) -> WindowChanges? {
         turnPrivateMode ? nil : onTrackWindow(window)
     }
@@ -297,22 +307,29 @@ package struct ComputerWindow: Equatable, Sendable {
         return allowed.config
     }
 
-    private func target(_ id: JSONValue?, turn: UUID, screenshot: Bool) async throws -> ComputerWindow {
-        if id == nil, let window = await focused?.value {
-            try await validate(window, turn: turn, screenshot: screenshot)
-            return window
+    /// Reading follows a window whose title changed. Input stops until the assistant has seen the new title.
+    private func target(_ id: JSONValue?, turn: UUID, screenshot: Bool, reading: Bool = false) async throws -> ComputerWindow {
+        func current(_ window: ComputerWindow) async throws -> ComputerWindow {
+            guard reading else {
+                try await validate(window, turn: turn, screenshot: screenshot)
+                return window
+            }
+            let allowed = try await allowedWindows(turn: turn, screenshot: screenshot).windows
+            guard let latest = allowed.first(where: { $0.isSameWindow(as: window) }) else {
+                throw ToolError("The window changed. List the allowed windows again.")
+            }
+            if latest != window {
+                listed = allowed
+                if await focused?.value == window { focused = Task { latest } }
+            }
+            return latest
         }
+        if id == nil, let window = await focused?.value { return try await current(window) }
         guard case .number(let number) = id, let id = UInt32(exactly: number) else {
             throw ToolError("Choose an open window from computer_windows.")
         }
-        if let original = listed.first(where: { $0.id == id }) {
-            try await validate(original, turn: turn, screenshot: screenshot)
-            return original
-        }
-        if let window = await focused?.value, window.id == id {
-            try await validate(window, turn: turn, screenshot: screenshot)
-            return window
-        }
+        if let original = listed.first(where: { $0.id == id }) { return try await current(original) }
+        if let window = await focused?.value, window.id == id { return try await current(window) }
         if isAutonomous {
             let allowed = try await allowedWindows(turn: turn, screenshot: screenshot).windows
             if let matched = allowed.first(where: { $0.id == id }) {
@@ -507,7 +524,7 @@ package struct ComputerWindow: Equatable, Sendable {
             }
             return ["focused": window.summary]
         case .read, .screenshot:
-            let window = try await target(arguments["window_id"], turn: turn, screenshot: tool == .screenshot)
+            let window = try await target(arguments["window_id"], turn: turn, screenshot: tool == .screenshot, reading: true)
             let previous = snapshot
             snapshot = nil
             if tool == .screenshot {
@@ -1270,7 +1287,12 @@ package struct ComputerWindow: Equatable, Sendable {
                 completed += 1
             }
             if await hasDialog(window) { return try await dialogRecovery(at: steps.count - 1) }
+            let previousTitle = window.title
+            if windowMayHaveChanged, !newWindowExpected, localPlan == nil, changes != nil {
+                try await waitForNavigation(from: window, turn: turn)
+            }
             try await syncFrontWindowIfNeeded()
+            if window.title != previousTitle { onNavigated(window) }
             try await check(turn)
             keepReader = true
             let missedNewWindow = newWindowExpected
@@ -1310,6 +1332,15 @@ package struct ComputerWindow: Equatable, Sendable {
                 out.removeValue(forKey: "_image")
             }
             return .object(out)
+        }
+    }
+
+    /// Apps rename a window a moment after the click that navigates it, so give the new title time to arrive.
+    private func waitForNavigation(from window: ComputerWindow, turn: UUID) async throws {
+        for _ in 0..<8 {
+            let latest = try await allowedWindows(turn: turn).windows.first { $0.isSameWindow(as: window) }
+            guard latest == window else { return }
+            try await Task.sleep(for: .milliseconds(75))
         }
     }
 

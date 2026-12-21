@@ -4,6 +4,13 @@ import Testing
 @testable import HexpertCore
 
 struct HexEngineTests {
+    @Test func `speech written in an alphabet the user doesn't read is spelled in theirs`() {
+        #expect(HexEngine.latinized("Стоп, стоп.", languages: ["en-BR", "pt-BR", "auto"]) == "Stop, stop.")
+        #expect(HexEngine.latinized("Стоп, стоп.", languages: ["en-US", "ru-RU", "auto"]) == "Стоп, стоп.")
+        #expect(HexEngine.latinized("Стоп, стоп.", languages: ["en-US", "ru"]) == "Стоп, стоп.")
+        #expect(HexEngine.latinized("Não, amanhã às 10!", languages: ["pt-BR", "auto"]) == "Não, amanhã às 10!")
+    }
+
     @Test func `The handshake gives the engine's address, token and process`() throws {
         let endpoint = try HexEngine.endpoint(
             fromHandshake: #"{"type":"ready","url":"http://127.0.0.1:51813","token":"hex_abc","apiVersion":"2","pid":82899}"#)

@@ -58,8 +58,8 @@ impl DecideRequest {
         let text = v
             .get("text")
             .and_then(Value::as_str)
-            .ok_or("missing text")?
-            .to_string();
+            .ok_or("missing text")?;
+        let text = crate::rules::strip_leading_filler(text).to_string();
         let apps = v
             .get("apps")
             .and_then(Value::as_array)

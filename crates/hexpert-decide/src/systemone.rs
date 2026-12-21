@@ -1,5 +1,8 @@
 use crate::json::{Value, obj, parse};
-use crate::rules::{AppMention, ambiguous_number, is_control_candidate, is_interactive_role, mentioned_app, normalize};
+use crate::rules::{
+    AppMention, ambiguous_number, heard_apps, is_control_candidate, is_interactive_role, mentioned_app, normalize, requests_control,
+    unclear_app,
+};
 use crate::types::{Action, ControlInfo, DecideRequest, PickControlRequest};
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
@@ -199,6 +202,7 @@ pub fn select_candidate_apps(req: &DecideRequest, limit: usize) -> Vec<usize> {
     let text_norm = normalize(&req.text);
     let text_compact = text_norm.replace(' ', "");
     let text_words: Vec<&str> = text_norm.split_whitespace().collect();
+    let heard = heard_apps(&req.text, &req.apps);
 
     let mut ranked: Vec<(u8, usize)> = req
         .apps
@@ -207,12 +211,7 @@ pub fn select_candidate_apps(req: &DecideRequest, limit: usize) -> Vec<usize> {
         .map(|(idx, app)| {
             let name_norm = normalize(&app.name);
             let name_compact = name_norm.replace(' ', "");
-            let alias_match = app.aliases.iter().any(|alias| {
-                let alias_norm = normalize(alias);
-                let alias_compact = alias_norm.replace(' ', "");
-                !alias_compact.is_empty() && text_compact.contains(&alias_compact)
-            });
-            let text_match = alias_match
+            let text_match = heard.contains_key(&app.id)
                 || (!name_compact.is_empty()
                     && (text_compact.contains(&name_compact)
                         || name_norm
@@ -250,6 +249,7 @@ pub fn build_payload(req: &DecideRequest, selected: &[usize]) -> Value {
         }
         return obj([("state", Value::String(req.text.clone())), ("questions", Value::Object(questions))]);
     }
+    let heard = heard_apps(&req.text, &req.apps);
     let mut app_criteria = BTreeMap::new();
     for (slot, &app_idx) in selected.iter().enumerate() {
         let app = &req.apps[app_idx];
@@ -258,7 +258,11 @@ pub fn build_payload(req: &DecideRequest, selected: &[usize]) -> Value {
         } else {
             ""
         };
-        app_criteria.insert(format!("app_{slot}"), Value::String(format!("{}{status}", app.name)));
+        let sounded = match heard.get(&app.id) {
+            Some(phrase) if !normalize(&app.name).contains(phrase.as_str()) => format!(", heard as \"{phrase}\""),
+            _ => String::new(),
+        };
+        app_criteria.insert(format!("app_{slot}"), Value::String(format!("{}{status}{sounded}", app.name)));
     }
     app_criteria.insert(
         "none".into(),
@@ -268,17 +272,20 @@ pub fn build_payload(req: &DecideRequest, selected: &[usize]) -> Value {
     let mut route_map = BTreeMap::new();
     route_map.insert(
         "open_app".into(),
-        Value::String("Just launch, switch to or go back to a named application, with nothing to play, find or do inside it.".into()),
+        Value::String("Just launch, show, bring to the front, switch to or go back to a named application, with nothing to play, find or do inside it.".into()),
     );
     route_map.insert(
         "quit_app".into(),
         Value::String("Quit, close, stop or terminate a running or background application.".into()),
     );
-    if req.computer_use_allowed {
+    let offers_control = req.computer_use_allowed && requests_control(&req.text);
+    if offers_control {
         route_map.insert(
             "ui_action".into(),
             Value::String("Click, hit, press, submit, select or open a specific button, thread, tab or UI control inside the focused app or a named app.".into()),
         );
+    }
+    if req.computer_use_allowed {
         route_map.insert(
             "scroll_down".into(),
             Value::String("Scroll down in the focused window or a named app.".into()),
@@ -337,8 +344,10 @@ pub fn build_payload(req: &DecideRequest, selected: &[usize]) -> Value {
         if req.recording_active { "yes" } else { "no" }
     );
 
-    let route_instructions = if req.computer_use_allowed {
+    let route_instructions = if offers_control {
         "Choose the route for the speaker's final intent. Use ui_action only for an explicit request to activate one control. Use delegate for answers, searches, writing, transformations and multi-step tasks, even when an app is named or focused."
+    } else if req.computer_use_allowed {
+        "Choose the route for the speaker's final intent. Use delegate for answers, searches, writing, transformations and multi-step tasks, even when an app is named or focused."
     } else {
         "Choose the single route that matches the speaker's final intent. Use delegate whenever unsure or when the request asks to do something inside an app."
     };
@@ -420,23 +429,25 @@ fn interpret_action(
     }
 
     let target_app = || {
-        let named = match mentioned_app(&req.text, &req.apps) {
-            AppMention::Named(app) => Some(app),
-            AppMention::Unspecified => None,
-            AppMention::Ambiguous => return None,
-        };
+        let mention = mentioned_app(&req.text, &req.apps);
         let selected_app = answers.get("app").and_then(top_choice)
             .filter(|(key, prob)| *prob >= MIN_CONFIDENCE && key != "none");
         if let Some((key, prob)) = selected_app {
             let index = key.strip_prefix("app_")?.parse::<usize>().ok()?;
             let app = req.apps.get(*selected.get(index)?)?;
-            if app.id != named?.id {
-                return None;
-            }
-            Some((named, route_prob.min(prob)))
-        } else {
-            Some((named, if named.is_some() { MIN_CONFIDENCE } else { route_prob }))
+            let heard = match mention {
+                AppMention::Named(named) => named.id == app.id,
+                AppMention::Several(apps) => route_label == "open_app" && apps.iter().any(|heard| heard.id == app.id),
+                AppMention::Unspecified | AppMention::Unclear => false,
+            };
+            return heard.then_some((Some(app), route_prob.min(prob)));
         }
+        let named = match mention {
+            AppMention::Named(app) => Some(app),
+            AppMention::Unspecified => None,
+            AppMention::Several(_) | AppMention::Unclear => return None,
+        };
+        Some((named, if named.is_some() { MIN_CONFIDENCE } else { route_prob }))
     };
 
     match route_label {
@@ -445,7 +456,7 @@ fn interpret_action(
         "start_recording" if req.meetings_enabled => Some((Action::StartRecording, route_prob)),
         "stop_recording" if req.meetings_enabled => Some((Action::StopRecording, route_prob)),
         "ui_action" => {
-            if !req.computer_use_allowed || !crate::rules::requests_control(&req.text) {
+            if !req.computer_use_allowed || !requests_control(&req.text) {
                 return None;
             }
             let (app, confidence) = target_app()?;
@@ -472,9 +483,26 @@ fn interpret_action(
             ))
         }
         "open_app" | "quit_app" => {
-            let (app, confidence) = target_app()?;
-            let app = app?;
-            if route_label == "quit_app" {
+            let quits = route_label == "quit_app";
+            let Some((Some(app), confidence)) = target_app() else {
+                if matches!(mentioned_app(&req.text, &req.apps), AppMention::Named(_)) {
+                    return None;
+                }
+                let picked = answers.get("app").and_then(top_choice)
+                    .and_then(|(key, _)| key.strip_prefix("app_")?.parse::<usize>().ok())
+                    .and_then(|slot| req.apps.get(*selected.get(slot)?));
+                let (spoken, candidates) = unclear_app(&req.text, picked, &req.apps, quits)?;
+                return Some((
+                    Action::ConfirmApp {
+                        intent: if quits { "quit" } else { "open" },
+                        force: false,
+                        spoken,
+                        candidates: candidates.into_iter().cloned().collect(),
+                    },
+                    route_prob,
+                ));
+            };
+            if quits {
                 if !app.running {
                     return None;
                 }

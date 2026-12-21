@@ -138,6 +138,34 @@ struct PermissionPolicyTests {
         #expect(PermissionPolicy.response(to: shellCall)["outcome"]?["optionId"] == "reject")
     }
 
+    @Test func `Codex is told to skip its review for Hexpert's own servers only`() throws {
+        let server = MCPServer(name: "hexpert-computer", command: "/Applications/Hexpert", args: ["computer"], env: ["TOKEN": "t"])
+        let existing = #"{"model":"m","mcp_servers":{"mine":{"command":"/bin/mine"}}}"#
+        let config = try JSONValue.decode(Data(#require(try AgentSession.codexConfig(approving: [server], extending: existing)).utf8))
+        #expect(config["model"] == "m")
+        #expect(config["mcp_servers"]?["mine"] == ["command": "/bin/mine"])
+        #expect(config["mcp_servers"]?["hexpert-computer"] == [
+            "command": "/Applications/Hexpert", "args": ["computer"], "env": ["TOKEN": "t"], "default_tools_approval_mode": "approve",
+        ])
+        #expect(try AgentSession.codexConfig(approving: [], extending: nil) == nil)
+    }
+
+    @Test func `a finished step stays visible while no tool is running`() {
+        var conversation = AssistantConversation()
+        let id = UUID()
+        _ = conversation.begin(id, agent: "codex")
+        conversation.showActivity("Clicking…", for: id)
+        conversation.showOutcome("Switched to “Planning”", for: id)
+        conversation.showActivity(nil, for: id)
+        #expect(conversation.current?.activity == "Switched to “Planning”")
+        conversation.showActivity("Typing…", for: id)
+        #expect(conversation.current?.activity == "Typing…")
+        let next = UUID()
+        _ = conversation.begin(next, agent: "codex")
+        conversation.showActivity(nil, for: next)
+        #expect(conversation.current?.activity == nil)
+    }
+
     @Test func `the assistant may use its actions but never the agent's own shell, even one that names them`() {
         func choice(_ toolCall: JSONValue, allowing tools: [String]) -> JSONValue? {
             PermissionPolicy.response(to: ["toolCall": toolCall, "options": options], allowing: tools)["outcome"]?["optionId"]

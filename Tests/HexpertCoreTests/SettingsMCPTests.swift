@@ -74,7 +74,7 @@ final class SettingsMCPTests {
                 "computerUse": ["enabled": true, "allowedApps": ["com.apple.TextEdit"], "allowInteraction": false],
                 "meetingsEnabled": false, "meetingReminders": true, "followHexMeetings": true,
                 "talkKey": ["key": "f5", "modifiers": []], "dictationKey": ["key": "D", "modifiers": ["option", "control"]],
-                "talkMode": "toggle", "speechModel": "parakeet_v3", "routingLog": true,
+                "talkMode": "toggle", "speechModel": "parakeet_v3", "routingLog": true, "routingAudio": true,
             ])
 
         #expect(result["isError"] == nil)
@@ -97,6 +97,7 @@ final class SettingsMCPTests {
         expected.meetingReminders = true
         expected.followHexMeetings = true
         expected.routingLog = true
+        expected.routingAudio = true
         let settings = try await call("get_settings")
         let saved = try JSONValue.decode(Data(#require(settings["content"]?.arrayValue?.first?["text"]?.stringValue).utf8))
         #expect(saved["agents"]?.arrayValue?.map { $0["id"]?.stringValue } == ["claude", "codex"])
@@ -115,6 +116,7 @@ final class SettingsMCPTests {
         #expect(saved["meetingsEnabled"] == false)
         #expect(saved["followHexMeetings"] == true)
         #expect(saved["routingLog"] == true)
+        #expect(saved["routingAudio"] == true)
         #expect(saved["dictationKey"] == ["key": "D", "modifiers": ["control", "option"]])
         #expect(try store.load() == expected)
 

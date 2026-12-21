@@ -1,4 +1,5 @@
 use crate::types::{Action, AppInfo, ControlInfo, DecideRequest, LocalStep, PickControlRequest};
+use std::collections::HashMap;
 
 /// Fast deterministic local router for unambiguous OS/app/recording commands in English and Portuguese.
 /// Returns `Some(Action)` only when the intent and target are clear and safe; otherwise returns `None`
@@ -658,6 +659,21 @@ fn trails_off(norm: &str) -> bool {
         norm.split_whitespace().last(),
         Some("and" | "or" | "the" | "a" | "an" | "to" | "of" | "um" | "uh" | "but" | "so" | "because")
     )
+}
+
+pub(crate) fn strip_leading_filler(mut text: &str) -> &str {
+    loop {
+        text = text.trim_start();
+        let Some(rest) = ["uh", "um"].iter().find_map(|filler| {
+            let head = text.get(..filler.len())?;
+            head.eq_ignore_ascii_case(filler).then(|| &text[filler.len()..])
+        }) else { return text };
+        let next = rest.trim_start_matches(|c: char| !c.is_alphanumeric());
+        if next.len() == rest.len() && !rest.is_empty() {
+            return text;
+        }
+        text = next;
+    }
 }
 
 pub(crate) fn strip_leading_polite(mut s: &str) -> &str {
@@ -1587,7 +1603,7 @@ fn clean_app_query(raw: &str) -> String {
             break;
         }
     }
-    for prefix in ["the ", "o ", "a ", "do ", "da ", "pro ", "pra ", "no ", "na ", "app "] {
+    for prefix in ["on ", "the ", "my ", "o ", "a ", "do ", "da ", "pro ", "pra ", "no ", "na ", "app "] {
         if let Some(rest) = s.strip_prefix(prefix) {
             s = rest.trim().to_string();
         }
@@ -1916,6 +1932,7 @@ fn extract_open_in_app(norm: &str, apps: &[AppInfo]) -> Option<(AppInfo, String)
     if rest.is_empty() {
         return None;
     }
+    let portuguese = ["abr", "muda", "vai ", "clica", "seleciona"].iter().any(|p| s.starts_with(p));
 
     // Pattern A: "open <app> in/on/to/at <target>" (e.g. "open t3 code in the Unblock thread").
     const APP_THEN_TARGET_SEPS: &[&str] = &[
@@ -1949,6 +1966,9 @@ fn extract_open_in_app(norm: &str, apps: &[AppInfo]) -> Option<(AppInfo, String)
                 && right.split_whitespace().count() <= 6
             {
                 if let Some(app) = resolve_app(&left, apps, false) {
+                    if is_indefinite(&rest[idx + sep.len()..], portuguese) {
+                        return None;
+                    }
                     return Some((app.clone(), right));
                 }
             }
@@ -1969,6 +1989,9 @@ fn extract_open_in_app(norm: &str, apps: &[AppInfo]) -> Option<(AppInfo, String)
                 && left.split_whitespace().count() <= 6
             {
                 if let Some(app) = resolve_app(&right, apps, false) {
+                    if is_indefinite(&rest[..idx], portuguese) {
+                        return None;
+                    }
                     return Some((app.clone(), left));
                 }
             }
@@ -1977,6 +2000,17 @@ fn extract_open_in_app(norm: &str, apps: &[AppInfo]) -> Option<(AppInfo, String)
     }
 
     None
+}
+
+/// "A project" or "another thread" names no particular one, so clicking a match would be a guess. "A new tab" names a command.
+fn is_indefinite(target: &str, portuguese: bool) -> bool {
+    let mut words = target.split_whitespace();
+    let first = words.next().unwrap_or("");
+    let open_ended = matches!(
+        first,
+        "another" | "some" | "any" | "an" | "um" | "uma" | "outro" | "outra" | "algum" | "alguma" | "qualquer"
+    ) || (first == "a" && !portuguese);
+    open_ended && !matches!(words.next(), Some("new" | "novo" | "nova"))
 }
 
 fn click_target(s: &str) -> Option<&str> {
@@ -2212,27 +2246,76 @@ pub fn resolve_app<'a>(query: &str, apps: &'a [AppInfo], require_running: bool) 
 pub(crate) enum AppMention<'a> {
     Unspecified,
     Named(&'a AppInfo),
-    Ambiguous,
+    /// Different words in the sentence each match an app.
+    Several(Vec<&'a AppInfo>),
+    /// An app was asked for by a name that matches none, or more than one.
+    Unclear,
 }
 
 pub(crate) fn mentioned_app<'a>(text: &str, apps: &'a [AppInfo]) -> AppMention<'a> {
     let normalized = normalize(text);
-    if let Some(target) = extract_open_target(&normalized).or_else(|| extract_quit_target(&normalized).map(|(name, _)| name)) {
-        return resolve_app(&target, apps, false).map_or(AppMention::Ambiguous, AppMention::Named);
+    if let Some(target) = extract_open_target(&normalized) {
+        return resolve_app(&target, apps, false)
+            .or_else(|| name_phrases(&target).find_map(|name| resolve_app(name, apps, false)))
+            .map_or(AppMention::Unclear, AppMention::Named);
     }
-    let words = normalized.split_whitespace().collect::<Vec<_>>();
-    let mut found: Option<&AppInfo> = None;
-    for len in (1..=words.len().min(4)).rev() {
-        for gram in words.windows(len) {
-            if let Some(app) = resolve_app(&gram.join(" "), apps, false) {
-                match found {
-                    Some(seen) if seen.id != app.id => return AppMention::Ambiguous,
-                    _ => found = Some(app),
-                }
+    if let Some((target, _)) = extract_quit_target(&normalized) {
+        return resolve_app(&target, apps, false).map_or(AppMention::Unclear, AppMention::Named);
+    }
+    let mut found: Vec<&AppInfo> = Vec::new();
+    for phrase in spoken_phrases(&normalized) {
+        if let Some(app) = resolve_app(&phrase, apps, false) {
+            if !found.iter().any(|seen| seen.id == app.id) {
+                found.push(app);
             }
         }
     }
-    found.map_or(AppMention::Unspecified, AppMention::Named)
+    match found.as_slice() {
+        [] => AppMention::Unspecified,
+        [app] => AppMention::Named(app),
+        _ => AppMention::Several(found),
+    }
+}
+
+/// The target with words dropped from the end, longest first, as in "slack back" and then "slack".
+fn name_phrases(target: &str) -> impl Iterator<Item = &str> {
+    std::iter::successors(Some(target), |name| name.rsplit_once(' ').map(|(head, _)| head))
+}
+
+/// Every run of one to four words, longest first.
+fn spoken_phrases(normalized: &str) -> Vec<String> {
+    let words = normalized.split_whitespace().collect::<Vec<_>>();
+    (1..=words.len().min(4)).rev().flat_map(|len| words.windows(len).map(|gram| gram.join(" "))).collect()
+}
+
+/// Ids of the apps whose names sound like something in `text`, with the words that matched.
+pub(crate) fn heard_apps(text: &str, apps: &[AppInfo]) -> HashMap<String, String> {
+    let mut heard = HashMap::new();
+    for phrase in spoken_phrases(&normalize(text)).into_iter().rev() {
+        let clear = rank_apps(&phrase, apps, false).into_iter().filter(|(_, score)| *score >= 80).map(|(app, _)| app);
+        for app in clear.chain(suggest_apps(&phrase, apps, false)) {
+            heard.entry(app.id.clone()).or_insert_with(|| phrase.clone());
+        }
+    }
+    heard
+}
+
+/// The words that sounded like `picked` and the apps they could mean, for a "Did you mean…?" question.
+pub(crate) fn unclear_app<'a>(
+    text: &str, picked: Option<&AppInfo>, apps: &'a [AppInfo], require_running: bool,
+) -> Option<(String, Vec<&'a AppInfo>)> {
+    let normalized = normalize(text);
+    if let Some(target) = extract_open_target(&normalized).or_else(|| extract_quit_target(&normalized).map(|(name, _)| name)) {
+        return name_phrases(&target).find_map(|name| {
+            let options = suggest_apps(name, apps, require_running);
+            (!options.is_empty()).then(|| (name.to_owned(), options))
+        });
+    }
+    let picked = picked?;
+    spoken_phrases(&normalized).into_iter().find_map(|phrase| {
+        let options = suggest_apps(&phrase, apps, require_running);
+        options.iter().any(|app| app.id == picked.id).then_some((phrase, options))
+    })
 }
 
 /// Scores every app against a spoken name, best first, trying the words as said and with number words as digits.

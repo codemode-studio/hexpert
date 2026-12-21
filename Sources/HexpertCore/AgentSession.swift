@@ -148,6 +148,7 @@ public actor AgentSession {
     private var reviewing: [String: (id: JSONValue, task: Task<Void, Never>)] = [:]
     private var mcpCalls: [String: (tool: String, input: JSONValue?)] = [:]
     private var activity = ToolActivity()
+    private let preconfiguredServers: Set<String>
 
     private var nextID = 1
     private var pending: [Int: CheckedContinuation<JSONValue, any Error>] = [:]
@@ -175,14 +176,21 @@ public actor AgentSession {
     public var hasStopped: Bool { exitError != nil }
 
     /// The agent may use the listed Hexpert tools without an ACP permission prompt.
-    public init(spec: AgentSpec, environment: [String: String], logURL: URL, allowedTools: [String] = PermissionPolicy.hexTools) throws {
+    /// Hexpert enforces its own limits and approvals on `ownServers`, so an agent that supports it skips its own review of them.
+    public init(
+        spec: AgentSpec, environment: [String: String], logURL: URL, allowedTools: [String] = PermissionPolicy.hexTools,
+        ownServers: [MCPServer] = []
+    ) throws {
         self.spec = spec
+        let codexConfig = spec.args.contains { $0.contains("codex-acp") }
+            ? try Self.codexConfig(approving: ownServers, extending: environment["CODEX_CONFIG"]) : nil
+        preconfiguredServers = codexConfig == nil ? [] : Set(ownServers.map(\.name))
         self.logURL = logURL
         self.allowedTools = allowedTools
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
         process.arguments = [spec.command] + spec.args
-        process.environment = environment
+        process.environment = environment.merging(codexConfig.map { ["CODEX_CONFIG": $0] } ?? [:]) { _, new in new }
         let stdin = Pipe()
         let stdout = Pipe()
         process.standardInput = stdin
@@ -194,6 +202,27 @@ public actor AgentSession {
         self.process = process
         self.input = stdin.fileHandleForWriting
         self.output = stdout.fileHandleForReading
+    }
+
+    /// The adapter drops approval settings from servers sent over ACP and skips servers its config already defines,
+    /// so the only way to set them is to define the servers there.
+    static func codexConfig(approving servers: [MCPServer], extending existing: String?) throws -> String? {
+        guard !servers.isEmpty else { return nil }
+        var config: [String: JSONValue] = [:]
+        if let existing {
+            guard case .object(let object)? = try? JSONValue.decode(Data(existing.utf8)) else { return nil }
+            config = object
+        }
+        var all: [String: JSONValue] = [:]
+        if case .object(let object)? = config["mcp_servers"] { all = object }
+        for server in servers {
+            all[server.name] = [
+                "command": .string(server.command), "args": .array(server.args.map(JSONValue.string)),
+                "env": .object(server.env.mapValues(JSONValue.string)), "default_tools_approval_mode": "approve",
+            ]
+        }
+        config["mcp_servers"] = .object(all)
+        return String(decoding: try JSONValue.object(config).encoded(), as: UTF8.self)
     }
 
     /// Opens the session and applies the spec's option values the agent offers. Returns the session's options.
@@ -210,7 +239,7 @@ public actor AgentSession {
         canSteer = initialized["_meta"]?["steering"]?["supported"] == true
         supportsImage = initialized["agentCapabilities"]?["promptCapabilities"]?["image"] == true
         let session = try await request(
-            "session/new", ["cwd": .string(cwd.path), "mcpServers": .array(mcpServers.map(\.json))]
+            "session/new", ["cwd": .string(cwd.path), "mcpServers": .array(mcpServers.filter { !preconfiguredServers.contains($0.name) }.map(\.json))]
         )
         guard let id = session["sessionId"]?.stringValue, !id.isEmpty else { throw AgentError.rpc("session/new returned no session id") }
         sessionID = id

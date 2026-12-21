@@ -4,7 +4,7 @@ import SwiftUI
 
 @Observable
 final class OverlayInteraction {
-    var launcherHovered = false
+    var controlsToggles = 0
     var dragging = false
     var statusBelow = true
     var responseBelow = true
@@ -48,8 +48,8 @@ final class OverlayController: NSObject {
         placement = .load(preset: coordinator.config.position)
         self.moved = moved
         super.init()
-        launcher.host(Halo(coordinator: coordinator) { [interaction] hovering in
-            interaction.launcherHovered = hovering
+        launcher.host(Halo(coordinator: coordinator) { [interaction] in
+            interaction.controlsToggles += 1
         }, size: CGSize(width: Halo.diameter, height: Halo.diameter))
         for panel in [status, response] {
             panel.host(OverlayView(coordinator: coordinator, openSettings: openSettings, interaction: interaction,
@@ -64,7 +64,6 @@ final class OverlayController: NSObject {
         for panel in [launcher, response] {
             panel.beganDrag = { [interaction] in
                 interaction.dragging = true
-                interaction.launcherHovered = false
             }
         }
         launcher.dropped = { [weak self] screen in self?.dropLauncher(on: screen) }
@@ -100,7 +99,6 @@ final class OverlayController: NSObject {
 
     func hide() {
         isVisible = false
-        interaction.launcherHovered = false
         response.orderOut(nil)
         status.orderOut(nil)
         launcher.orderOut(nil)
@@ -336,6 +334,7 @@ struct IslandMouseArea: NSViewRepresentable {
         let tap: () -> Void
         let hold: () -> Bool
         let release: () -> Void
+        let secondary: () -> Void
     }
 
     let hover: (Bool) -> Void
@@ -360,7 +359,12 @@ struct IslandMouseArea: NSViewRepresentable {
 
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
+        override func rightMouseDown(with event: NSEvent) {
+            if let press { press.secondary() } else { super.rightMouseDown(with: event) }
+        }
+
         override func mouseDown(with event: NSEvent) {
+            if let press, event.modifierFlags.contains(.control) { return press.secondary() }
             down = event
             held = false
             guard let press else { return }

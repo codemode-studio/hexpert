@@ -155,6 +155,8 @@ public struct OverlayConfig: Codable, Sendable, Equatable {
     public var localRouting: Bool
     /// Append every local routing decision to a daily JSON Lines file on this Mac, for benchmarking the router.
     public var routingLog: Bool
+    /// Also keep the audio behind each logged request, to check what the speech model misheard.
+    public var routingAudio: Bool
     /// Optional path to a local System One GGUF model (such as d1-2B) for `hexpert-decide`.
     public var decisionModelPath: String?
     /// Optional path to a `llama-server` executable that supports `/v1/systemone`.
@@ -212,6 +214,7 @@ public struct OverlayConfig: Codable, Sendable, Equatable {
             preferredAssistant: nil,
             localRouting: true,
             routingLog: false,
+            routingAudio: false,
             decisionModelPath: nil,
             llamaServerPath: nil,
             macIntegrations: MacIntegration.defaults,
@@ -301,6 +304,7 @@ extension OverlayConfig {
         preferredAssistant = try container.decodeIfPresent(String.self, forKey: .preferredAssistant)
         localRouting = try value(.localRouting, defaults.localRouting)
         routingLog = try value(.routingLog, defaults.routingLog)
+        routingAudio = try value(.routingAudio, defaults.routingAudio)
         decisionModelPath = try container.decodeIfPresent(String.self, forKey: .decisionModelPath)
         llamaServerPath = try container.decodeIfPresent(String.self, forKey: .llamaServerPath)
         macIntegrations = try defaults.macIntegrations.merging(value(.macIntegrations, [:])) { _, saved in saved }

@@ -1107,6 +1107,40 @@ func testWindowJPEG(mark: CGRect = .zero) throws -> Data {
         #expect(driver.inputs.last?["key"] == "escape")
     }
 
+    @Test func `a click that navigates returns the renamed window, and reading follows it while input waits`() async throws {
+        func titled(_ title: String) -> ComputerWindow {
+            ComputerWindow(id: 16, pid: 72, bundleID: window.bundleID, app: window.app, title: title, isElectron: true)
+        }
+        var title = "Outline"
+        var listingsUntilRenamed: Int?
+        let (host, server) = try session(autonomy: .autonomous, listing: {
+            if let left = listingsUntilRenamed {
+                listingsUntilRenamed = left - 1
+                if left == 0 { (title, listingsUntilRenamed) = ("Planning", nil) }
+            }
+            return [titled(title)]
+        }) { _ in true }
+        defer { host.stop() }
+        host.onTrackWindow = { $0 == nil ? nil : WindowChanges() }
+        var opened: [String] = []
+        host.onNavigated = { opened.append($0.title) }
+        driver.onClick = { listingsUntilRenamed = 3 }
+        host.beginTurn()
+
+        let clicked = try await server.call("computer_batch", arguments: ["window_id": 16, "steps": [["action": "click", "query": "Save"]]])
+        #expect(clicked?["window"]?["title"] == "Planning")
+        #expect(opened == ["Planning"])
+
+        title = "Review"
+        await #expect(throws: ToolError.self) {
+            try await server.call("computer_key", arguments: ["window_id": 16, "key": "return"])
+        }
+        #expect(driver.inputs.count == 1)
+        #expect(try await server.call("computer_read", arguments: ["window_id": 16])?["snapshot"] != nil)
+        _ = try await server.call("computer_key", arguments: ["window_id": 16, "key": "return"])
+        #expect(driver.inputs.count == 2)
+    }
+
     @Test func `a shortcut cannot redirect the remaining steps to an unrelated document`() async throws {
         let replacement = ComputerWindow(id: 17, pid: window.pid, bundleID: window.bundleID, app: window.app, title: "Other")
         var visible = [window]

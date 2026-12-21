@@ -48,6 +48,43 @@ struct RoutingLogTests {
         #expect(!FileManager.default.fileExists(atPath: folder.path))
     }
 
+    @Test func `a saved clip is the audio the model heard and only the newest are kept`() throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let log = RoutingLog(folder: folder)
+        var config = OverlayConfig.defaults(name: "Donald")
+        config.routingLog = true
+        config.routingAudio = true
+        let samples: [Float] = [0, 0.5, -0.5, 1]
+        let date = Date(timeIntervalSince1970: 1_800_000_000)
+
+        for index in 0...RoutingLog.maxClips {
+            try log.speech(
+                samples, heard: "clip \(index)", model: "parakeet_v3", language: "auto", config: config, at: date + Double(index) / 100)
+        }
+
+        let logged = try lines(in: log, on: date)
+        let kept = try FileManager.default.contentsOfDirectory(atPath: log.audioFolder.path)
+        #expect(kept.count == RoutingLog.maxClips)
+        #expect(logged.first?["heard"] == "clip 0" && !kept.contains { logged.first?["audio"]?.stringValue == "audio/\($0)" })
+        let newest = try #require(logged.last?["audio"]?.stringValue)
+        #expect(try Data(contentsOf: folder.appending(path: newest)) == WAV.encode(samples))
+    }
+
+    @Test(arguments: [(true, false, false), (false, true, false), (true, true, true)])
+    func `no audio is saved unless both switches are on and private mode is off`(
+        routingLog: Bool, routingAudio: Bool, privateMode: Bool
+    ) throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        var config = OverlayConfig.defaults(name: "Donald")
+        config.routingLog = routingLog
+        config.routingAudio = routingAudio
+        config.privateMode = privateMode
+
+        try RoutingLog(folder: folder).speech([0.5], heard: "Hi", model: "parakeet_v3", language: "auto", config: config)
+
+        #expect(!FileManager.default.fileExists(atPath: folder.path))
+    }
+
     @Test func `delete removes every log file`() throws {
         var config = OverlayConfig.defaults(name: "Donald")
         config.routingLog = true

@@ -395,17 +395,15 @@ public struct AppConfirmation: Sendable, Equatable {
             }
         }
 
+        if let index = userQuestion.choiceIndex(for: raw) {
+            return .confirmed(candidates[index])
+        }
+
         if candidates.count == 1, let only = candidates.first {
             let intentPhrases = intent == .quit ? Self.quitConfirmPhrases : Self.openConfirmPhrases
             if Self.confirmPhrases.contains(norm) || intentPhrases.contains(norm) {
                 return .confirmed(only)
             }
-            return .unrelated
-        }
-
-        if candidates.count >= 2 {
-            if Self.firstOrdinal.contains(norm) { return .confirmed(candidates[0]) }
-            if Self.secondOrdinal.contains(norm) { return .confirmed(candidates[1]) }
         }
         return .unrelated
     }
@@ -414,7 +412,7 @@ public struct AppConfirmation: Sendable, Equatable {
         " \(haystack) ".contains(" \(needle) ")
     }
 
-    private static func normalize(_ text: String) -> String {
+    static func normalize(_ text: String) -> String {
         text.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
             .split { !$0.isLetter && !$0.isNumber }
             .map(String.init)
@@ -448,9 +446,6 @@ public struct AppConfirmation: Sendable, Equatable {
         "no", "nope", "nah", "cancel", "skip", "never mind", "nevermind", "forget it", "no thanks",
         "nao", "cancela", "cancelar", "pula", "pular", "deixa", "deixa pra la", "esquece",
     ]
-
-    private static let firstOrdinal: Set<String> = ["1", "one", "first", "the first", "the first one", "first one", "primeiro", "a primeira", "o primeiro"]
-    private static let secondOrdinal: Set<String> = ["2", "two", "second", "the second", "the second one", "second one", "segundo", "a segunda", "o segundo"]
 }
 
 /// Formats a compact, deduplicated list of open non-protected windows for assistant prompts.

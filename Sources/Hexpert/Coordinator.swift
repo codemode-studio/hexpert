@@ -223,6 +223,7 @@ enum ProbeResult: Equatable {
     @ObservationIgnored private let micOn = NSSound(named: "minimal-on")
     @ObservationIgnored private let micOff = NSSound(named: "minimal-off")
     @ObservationIgnored private let questionSound = NSSound(named: "question")
+    @ObservationIgnored private var lastRequestAt: ContinuousClock.Instant?
     private(set) var pendingQuestion: UserQuestion? {
         didSet { if pendingQuestion == nil { desktopQuestion = nil } }
     }
@@ -395,9 +396,12 @@ enum ProbeResult: Equatable {
         return spec
     }
 
-    private func makeSession(_ spec: AgentSpec, log: String, tools: [String] = []) async throws -> AgentSession {
+    private func makeSession(
+        _ spec: AgentSpec, log: String, tools: [String] = [], ownServers: [MCPServer] = []
+    ) async throws -> AgentSession {
         try AgentSession(
-            spec: spec, environment: await agentEnvironment(), logURL: ConfigFile.logURL(for: log), allowedTools: tools)
+            spec: spec, environment: await agentEnvironment(), logURL: ConfigFile.logURL(for: log), allowedTools: tools,
+            ownServers: ownServers)
     }
 
     // MARK: - Settings
@@ -853,6 +857,10 @@ enum ProbeResult: Equatable {
                     return try await browser.open(authorized: authorized)
                 }
                 computer?.beginStroke = WindowPointer.begin
+                computer?.onNavigated = { [weak self] window in
+                    guard let self, let id = self.assistantRequest?.id, !self.config.privateMode else { return }
+                    self.conversation.showOutcome("Switched to “\(window.shortTitle)”", for: id)
+                }
                 computer?.hasDialog = { await ComputerAccess.hasDialog($0) }
                 computer?.emptyEditor = { await ComputerAccess.emptyEditor(in: $0, frame: $1) }
                 computer?.onTrackWindow = { [weak self] win in
@@ -878,11 +886,12 @@ enum ProbeResult: Equatable {
         let started = ContinuousClock.now
         assistantStartup = Task {
             do {
-                let session = try await makeSession(spec, log: "\(spec.id)-assistant", tools: tools)
+                let servers = tools.isEmpty ? [] : actionServers
+                let session = try await makeSession(spec, log: "\(spec.id)-assistant", tools: tools, ownServers: servers)
                 guard !Task.isCancelled else { return await session.stop() }
                 assistant = session
                 let options = try await session.start(
-                    cwd: ConfigFile.workspace, mcpServers: tools.isEmpty ? [] : actionServers, probeModels: true)
+                    cwd: ConfigFile.workspace, mcpServers: servers, probeModels: true)
                 remember(options, byModel: await session.modelOptions, replaceAllModels: true, for: spec)
                 await knowledgeLoad?.value
                 guard !Task.isCancelled, assistant === session else { return }
@@ -1064,6 +1073,10 @@ enum ProbeResult: Equatable {
                     prepared?.cancel()
                     return
                 }
+            } else if let choice = question.choice(for: text) {
+                prepared?.cancel()
+                replyToQuestion(question, text: choice, focused: focused, voice: voice)
+                return
             } else if !(continuousMode && routesLocally) {
                 prepared?.cancel()
                 replyToQuestion(question, text: text, focused: focused, voice: voice)
@@ -1496,8 +1509,6 @@ enum ProbeResult: Equatable {
         case .confirmApp(let confirmation):
             pendingConfirmation = (confirmation, voice)
             pendingQuestion = confirmation.userQuestion
-            questionSound?.stop()
-            questionSound?.play()
             showOverlay()
             return true
         case .startRecording:
@@ -1581,6 +1592,7 @@ enum ProbeResult: Equatable {
         desktopHint: Bool = false,
         desktopRequest: DecisionResult.DesktopRequest? = nil
     ) {
+        lastRequestAt = .now
         dismissHighlight()
         if integrationTurn != nil, let active = assistantRequest { stopAssistantRequest(active.id) }
         if retrying == nil, startupFailure != nil, config.assistant == nil {
@@ -1971,8 +1983,10 @@ enum ProbeResult: Equatable {
         let request = cards.last { $0.id == owner.id }?.desktopRequest
         desktopQuestion = (assistantDrivesScreen(owner), request?.afterClarification)
         pendingQuestion = question
-        questionSound?.stop()
-        questionSound?.play()
+        if let lastRequestAt, ContinuousClock.now - lastRequestAt >= .seconds(20) {
+            questionSound?.stop()
+            questionSound?.play()
+        }
         showOverlay()
         return true
     }
@@ -2364,6 +2378,9 @@ enum ProbeResult: Equatable {
                                         }
                                     }
                                     guard !Task.isCancelled, !text.isEmpty, self.assistantListening else { continue }
+                                    self.logRouting {
+                                        try $0.speech(item.samples, heard: text, model: model, language: language, config: self.config)
+                                    }
                                     let elapsed = ContinuousClock.now - item.capturedAt
                                     self.logger.info("Continuous utterance (\(Double(item.samples.count) / Double(WAV.sampleRate), privacy: .public)s) transcribed in \(elapsed, privacy: .public)")
                                     let voiceInfo = HistoryEvent.Attempt.Speech(
@@ -2700,6 +2717,7 @@ enum ProbeResult: Equatable {
                 logger.info("Transcribed \(Double(samples.count) / Double(WAV.sampleRate), privacy: .public)s of speech in \(elapsed, privacy: .public)")
                 switch action {
                 case .assistant:
+                    logRouting { try $0.speech(samples, heard: text, model: model, language: language, config: config) }
                     askAssistant(text, focused: focused, voice: .init(
                         model: model, language: language, microphoneStart: microphoneStart, releaseToText: elapsed, reusedPreview: draft != nil), preparedApps: preparedApps)
                 case .dictation:
