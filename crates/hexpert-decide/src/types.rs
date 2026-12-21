@@ -1,20 +1,35 @@
 use crate::json::{Value, obj};
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct AppInfo {
     pub id: String,
     pub name: String,
     pub running: bool,
     pub background: bool,
+    pub aliases: Vec<String>,
 }
 
 impl AppInfo {
     pub fn from_json(v: &Value) -> Option<Self> {
+        let aliases = v
+            .get("aliases")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
         Some(Self {
             id: v.get("id")?.as_str()?.to_string(),
             name: v.get("name")?.as_str()?.to_string(),
             running: v.get("running").and_then(Value::as_bool).unwrap_or(false),
             background: v.get("background").and_then(Value::as_bool).unwrap_or(false),
+            aliases,
         })
     }
 }
@@ -228,6 +243,12 @@ pub enum Action {
         app_name: String,
         force: bool,
     },
+    ConfirmApp {
+        intent: &'static str,
+        force: bool,
+        spoken: String,
+        candidates: Vec<AppInfo>,
+    },
     OpenUrl {
         url: String,
         site: String,
@@ -424,6 +445,33 @@ impl Decision {
                 map.insert("appId".into(), Value::String(app_id.clone()));
                 map.insert("appName".into(), Value::String(app_name.clone()));
                 map.insert("force".into(), Value::Bool(*force));
+            }
+            Action::ConfirmApp {
+                intent,
+                force,
+                spoken,
+                candidates,
+            } => {
+                map.insert("action".into(), Value::String("confirm_app".into()));
+                map.insert("intent".into(), Value::String((*intent).into()));
+                map.insert("force".into(), Value::Bool(*force));
+                map.insert("spoken".into(), Value::String(spoken.clone()));
+                map.insert(
+                    "candidates".into(),
+                    Value::Array(
+                        candidates
+                            .iter()
+                            .map(|app| {
+                                obj([
+                                    ("id", Value::String(app.id.clone())),
+                                    ("name", Value::String(app.name.clone())),
+                                    ("running", Value::Bool(app.running)),
+                                    ("background", Value::Bool(app.background)),
+                                ])
+                            })
+                            .collect(),
+                    ),
+                );
             }
             Action::OpenUrl { url, site, query } => {
                 map.insert("action".into(), Value::String("open_url".into()));

@@ -201,7 +201,7 @@ import Testing
             switch result.decision {
             case .ignore:
                 ignoredCount += 1
-            case .desktopBatch, .integration, .stopAction, .openApp, .quitApp, .typeInApp, .openInApp, .clickControl, .scrollWindow, .openURL:
+            case .desktopBatch, .integration, .stopAction, .openApp, .quitApp, .confirmApp, .typeInApp, .openInApp, .clickControl, .scrollWindow, .openURL:
                 assistantBusy = false
             case .plan(_, let cloudTask):
                 if cloudTask != nil {

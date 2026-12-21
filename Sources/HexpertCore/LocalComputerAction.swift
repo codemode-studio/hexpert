@@ -375,7 +375,12 @@ package enum LocalTaskOutcome: Sendable, Equatable {
                     guard !previous.contains(window.id) else { throw LocalWorkflow.unverified }
                     destination = nil
                 } else {
-                    guard result["structuredContent"]?["effect"] == "confirmed" else { throw LocalWorkflow.unverified }
+                    let standaloneNonSubmit = steps.count == 1 && modifiers.isEmpty && key != "return"
+                    let effect = result["structuredContent"]?["effect"]?.stringValue
+                    let verified = standaloneNonSubmit
+                        ? (effect == "confirmed" || effect == "unverifiable")
+                        : effect == "confirmed"
+                    guard verified else { throw LocalWorkflow.unverified }
                 }
 
             case .clickControl(let target):

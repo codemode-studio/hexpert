@@ -116,7 +116,7 @@ import Vision
             }
             let size = candidate.frame.size
             let streamConfig = continuous
-                ? Self.config(size, maxDimension: 1024, fps: 4)
+                ? Self.config(size, maxDimension: 1440, fps: 4)
                 : Self.config(size, maxDimension: 320, fps: 12)
             let stream = SCStream(filter: SCContentFilter(desktopIndependentWindow: candidate),
                 configuration: streamConfig, delegate: receiver)
@@ -321,8 +321,8 @@ import Vision
 
     @concurrent private static func recognizeText(in image: CGImage) async -> String? {
         let request = VNRecognizeTextRequest()
-        request.recognitionLevel = .fast
-        request.usesLanguageCorrection = false
+        request.recognitionLevel = .accurate
+        request.usesLanguageCorrection = true
         let handler = VNImageRequestHandler(cgImage: image, options: [:])
         do {
             try handler.perform([request])
@@ -330,22 +330,16 @@ import Vision
             return nil
         }
         guard let observations = request.results, !observations.isEmpty else { return nil }
-        var lines: [String] = []
-        var seen: Set<String> = []
-        var total = 0
-        for observation in observations {
-            guard let text = observation.topCandidates(1).first?.string
-                .trimmingCharacters(in: .whitespacesAndNewlines),
-                !text.isEmpty, text.count <= 200
-            else { continue }
-            let key = text.lowercased()
-            guard seen.insert(key).inserted else { continue }
-            lines.append(text)
-            total += text.count + 3
-            if total >= 600 { break }
+        let positioned = observations.compactMap { observation -> ScreenTextSummarizer.PositionedLine? in
+            guard let candidate = observation.topCandidates(1).first,
+                candidate.confidence >= 0.45
+            else { return nil }
+            let text = candidate.string.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { return nil }
+            return ScreenTextSummarizer.PositionedLine(
+                text: text, midY: Double(observation.boundingBox.midY), minX: Double(observation.boundingBox.minX))
         }
-        guard !lines.isEmpty else { return nil }
-        return String(lines.joined(separator: " | ").prefix(600))
+        return ScreenTextSummarizer.summarize(ScreenTextSummarizer.orderLines(positioned), maxCharacters: 600)
     }
 
     @concurrent private static func capture(_ window: ComputerWindow) async -> Data? {

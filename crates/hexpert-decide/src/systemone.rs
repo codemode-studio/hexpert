@@ -207,11 +207,17 @@ pub fn select_candidate_apps(req: &DecideRequest, limit: usize) -> Vec<usize> {
         .map(|(idx, app)| {
             let name_norm = normalize(&app.name);
             let name_compact = name_norm.replace(' ', "");
-            let text_match = !name_compact.is_empty()
-                && (text_compact.contains(&name_compact)
-                    || name_norm
-                        .split_whitespace()
-                        .any(|w| w.len() >= 3 && text_words.iter().any(|tw| *tw == w || tw.starts_with(w) || w.starts_with(*tw))));
+            let alias_match = app.aliases.iter().any(|alias| {
+                let alias_norm = normalize(alias);
+                let alias_compact = alias_norm.replace(' ', "");
+                !alias_compact.is_empty() && text_compact.contains(&alias_compact)
+            });
+            let text_match = alias_match
+                || (!name_compact.is_empty()
+                    && (text_compact.contains(&name_compact)
+                        || name_norm
+                            .split_whitespace()
+                            .any(|w| w.len() >= 3 && text_words.iter().any(|tw| *tw == w || tw.starts_with(w) || w.starts_with(*tw)))));
             let tier = if text_match && app.running {
                 0
             } else if text_match {
@@ -317,7 +323,7 @@ pub fn build_payload(req: &DecideRequest, selected: &[usize]) -> Value {
     };
     let screen_line = match &req.screen_text {
         Some(text) => {
-            let snippet: String = text.chars().take(400).collect();
+            let snippet: String = text.chars().take(600).collect();
             format!("\nVisible screen text: {snippet}")
         }
         None => String::new(),

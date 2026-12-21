@@ -216,6 +216,8 @@ enum ProbeResult: Equatable {
     @ObservationIgnored private let micOff = NSSound(named: "minimal-off")
     @ObservationIgnored private let questionSound = NSSound(named: "question")
     private(set) var pendingQuestion: UserQuestion?
+    @ObservationIgnored private var pendingConfirmation: (confirmation: AppConfirmation, voice: HistoryEvent.Attempt.Speech?)?
+    @ObservationIgnored private var learnedAliases: [LearnedAppAlias] = ConfigFile.vocabularyStore.loadAliases()
     @ObservationIgnored private var localSince: [(at: ContinuousClock.Instant, text: String)] = []
     /// Requests Hexpert can do itself, held while the agent drives the screen so the two don't fight over it.
     @ObservationIgnored private var afterAgentTurn: [(text: String, voice: HistoryEvent.Attempt.Speech?)] = []
@@ -552,6 +554,10 @@ enum ProbeResult: Equatable {
 
     // MARK: - Engine
 
+    private func decisionApps(reusing cached: [DecisionApp]? = nil) -> [DecisionApp] {
+        SpeechVocabularyStore.attachAliases(learnedAliases, to: MacApps.list(reusing: cached))
+    }
+
     /// Starts Hex's engine and loads the speech model, downloading it the first time.
     func startEngine() {
         switch engineState {
@@ -561,8 +567,11 @@ enum ProbeResult: Equatable {
         if engine != nil { return reloadSpeechModel() }
         engineState = .starting
         let started = ContinuousClock.now
+        let initialApps = MacApps.list()
+        let initialAliases = learnedAliases
         Task {
             do {
+                ConfigFile.vocabularyStore.syncEngineSettings(apps: initialApps, aliases: initialAliases)
                 let engine = try await HexEngine(
                     executable: ConfigFile.engineExecutable, supportFolder: ConfigFile.engineFolder, logURL: ConfigFile.logURL(for: "engine"))
                 self.engine = engine
@@ -799,7 +808,8 @@ enum ProbeResult: Equatable {
                     windows: { try await ComputerAccess.windows(for: computerSettings, screenshot: $0) },
                     openApp: { [weak self] name in
                         guard let self, let owner = self.assistantRequest?.id else { throw CancellationError() }
-                        let app = try await MacApps.resolve(named: name, decider: self.decider, allows: computerSettings.allows)
+                        let app = try await MacApps.resolve(
+                            named: name, decider: self.decider, aliases: self.learnedAliases, allows: computerSettings.allows)
                         _ = try await self.resolveWindow(for: app.id, preferred: nil, owner: owner, activate: true)
                         return app.id
                     },
@@ -1016,16 +1026,23 @@ enum ProbeResult: Equatable {
         cancelLocalTurn()
         let id = localID
         let routesLocally = retrying == nil && config.localRouting && decider != nil
-        if retrying == nil, !(continuousMode && routesLocally), let question = pendingQuestion {
-            prepared?.cancel()
-            pendingQuestion = nil
-            dispatchToAssistant(text, focused: focused, voice: voice, answering: question.question)
-            return
+        if retrying == nil, let question = pendingQuestion {
+            if pendingConfirmation != nil {
+                if resolveLocalConfirmation(text, voice: voice, clearOnUnrelated: !(continuousMode && routesLocally)) {
+                    prepared?.cancel()
+                    return
+                }
+            } else if !(continuousMode && routesLocally) {
+                prepared?.cancel()
+                pendingQuestion = nil
+                dispatchToAssistant(text, focused: focused, voice: voice, answering: question.question)
+                return
+            }
         }
         let question = continuousMode ? pendingQuestion : nil
         if routesLocally, let decider {
             let started = ContinuousClock.now
-            let apps = MacApps.list(reusing: preparedApps)
+            let apps = decisionApps(reusing: preparedApps)
             let focusedApp = NSWorkspace.shared.frontmostApplication?.localizedName
             let computerUseAllowed = config.computerUse.hasAccess && config.computerUse.allowInteraction
             let recordingActive = recordingPhase == .recording
@@ -1089,6 +1106,13 @@ enum ProbeResult: Equatable {
                     case .ignore: return
                     case .stopAction: dismissQuestion()
                     default:
+                        if pendingConfirmation != nil {
+                            if resolveLocalConfirmation(text, voice: voice, clearOnUnrelated: true) { return }
+                            askAssistant(
+                                text, focused: focused, voice: voice, continuousMode: continuousMode,
+                                preparedApps: preparedApps, speechSpan: speechSpan)
+                            return
+                        }
                         pendingQuestion = nil
                         dispatchToAssistant(text, focused: focused, voice: voice, answering: question.question)
                     }
@@ -1395,6 +1419,13 @@ enum ProbeResult: Equatable {
                 logger.error("Quit \(id, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
                 showLocal(.failed("\(name) didn’t stop. Try quitting it from its menu."), reply: "")
             }
+            return true
+        case .confirmApp(let confirmation):
+            pendingConfirmation = (confirmation, voice)
+            pendingQuestion = confirmation.userQuestion
+            questionSound?.stop()
+            questionSound?.play()
+            showOverlay()
             return true
         case .startRecording:
             guard config.meetingsEnabled else { return false }
@@ -1748,6 +1779,7 @@ enum ProbeResult: Equatable {
 
     func interrupt() {
         pendingQuestion = nil
+        pendingConfirmation = nil
         afterAgentTurn = []
         for approval in approvals where approval.deferred { answer(approval.id, approved: false) }
         cancelLocalTurn(stopped: true)
@@ -1825,6 +1857,7 @@ enum ProbeResult: Equatable {
 
     private func showQuestion(_ question: UserQuestion) -> Bool {
         guard conversation.authorizeTool(question.requestID) else { return false }
+        pendingConfirmation = nil
         pendingQuestion = question
         questionSound?.stop()
         questionSound?.play()
@@ -1833,6 +1866,7 @@ enum ProbeResult: Equatable {
     }
 
     func answerQuestion(_ reply: String) {
+        if resolveLocalConfirmation(reply, voice: nil, clearOnUnrelated: true) { return }
         guard let question = pendingQuestion else { return }
         pendingQuestion = nil
         dispatchToAssistant(reply, focused: focusedWindow(), answering: question.question)
@@ -1840,6 +1874,75 @@ enum ProbeResult: Equatable {
 
     func dismissQuestion() {
         pendingQuestion = nil
+        pendingConfirmation = nil
+    }
+
+    private func resolveLocalConfirmation(
+        _ reply: String, voice: HistoryEvent.Attempt.Speech?, clearOnUnrelated: Bool
+    ) -> Bool {
+        guard let pending = pendingConfirmation else { return false }
+        switch pending.confirmation.interpret(reply: reply) {
+        case .confirmed(let app):
+            pendingConfirmation = nil
+            pendingQuestion = nil
+            if !config.privateMode {
+                learnedAliases = ConfigFile.vocabularyStore.recordAlias(
+                    spoken: pending.confirmation.spoken, appID: app.id, appName: app.name)
+                ConfigFile.vocabularyStore.syncEngineSettings(apps: MacApps.list(), aliases: learnedAliases)
+            }
+            runConfirmedApp(pending.confirmation, app: app, voice: voice ?? pending.voice)
+            return true
+        case .declined:
+            pendingConfirmation = nil
+            pendingQuestion = nil
+            return true
+        case .unrelated:
+            if clearOnUnrelated {
+                pendingConfirmation = nil
+                pendingQuestion = nil
+            }
+            return false
+        }
+    }
+
+    private func runConfirmedApp(
+        _ confirmation: AppConfirmation,
+        app: DecisionApp,
+        voice: HistoryEvent.Attempt.Speech?
+    ) {
+        guard let decider else {
+            if confirmation.intent == .open {
+                Task { try? await MacApps.open(bundleID: app.id) }
+            }
+            return
+        }
+        cancelLocalTurn()
+        let id = localID
+        let started = ContinuousClock.now
+        let decision: LocalDecision = confirmation.intent == .quit
+            ? .quitApp(id: app.id, name: app.name, force: confirmation.force)
+            : .openApp(id: app.id, name: app.name)
+        let outcome = DecisionResult(decision: decision, source: "confirmed", confidence: 1, latencyMs: 0)
+        let text = confirmation.intent == .quit ? "Stop \(app.name)" : "Open \(app.name)"
+        localTurn = Task {
+            defer {
+                if localID == id {
+                    control.finish(id)
+                    localStop = nil
+                    localActionID = nil
+                    localActivity = nil
+                    inFlightContinuousDecision = nil
+                    localTurn = nil
+                    localBuffer.stop()
+                    updateStopGesture()
+                }
+            }
+            guard !Task.isCancelled else { return }
+            _ = await handleLocalDecision(
+                outcome, text: text, focused: nil, voice: voice, started: started,
+                decider: decider, prepared: nil, routingID: UUID())
+        }
+        updateStopGesture()
     }
 
     private func requestApproval(_ request: ApprovalRequest, fromAssistant: Bool, canDefer: Bool = true) async throws -> Bool {
@@ -2229,7 +2332,7 @@ enum ProbeResult: Equatable {
                         lastSpeculation = .now
                         let model = config.speechModel
                         let language = config.speechLanguage
-                        let apps = cachedApps ?? MacApps.list()
+                        let apps = cachedApps ?? self.decisionApps()
                         cachedApps = apps
                         let cuAllowed = config.computerUse.hasAccess && config.computerUse.allowInteraction
                         speculationTask = Task {
@@ -2381,7 +2484,7 @@ enum ProbeResult: Equatable {
                     ContinuousClock.now - lastSpeculation >= .milliseconds(450)
                 {
                     lastSpeculation = .now
-                    let apps = speechApps ?? MacApps.list()
+                    let apps = speechApps ?? decisionApps()
                     speechApps = apps
                     let cuAllowed = config.computerUse.hasAccess && config.computerUse.allowInteraction
                     speculationTask = Task {

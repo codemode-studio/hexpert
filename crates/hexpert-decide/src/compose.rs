@@ -39,7 +39,48 @@ pub fn might_dictate(req: &DecideRequest) -> bool {
         "escrever", "digita", "digitar", "pergunta", "perguntar", "responde", "responder", "fala", "diz", "dizendo",
         "dile", "escribe", "diciendo",
     ];
-    req.text.contains(['"', '“', '”']) || words.iter().any(|w| CUES.contains(w))
+    if req.text.contains(['"', '“', '”']) {
+        return true;
+    }
+    const INFO_PREFIXES: &[&str] = &[
+        "tell me ", "tell us ", "ask me ", "ask us ", "show me ", "read me ",
+        "me diz ", "me fala ", "dime ",
+    ];
+    for segment in req.text.split(['.', '!', '?', ';', ',']) {
+        for sub in split_compose_clauses(&normalize(segment)) {
+            let mut clause = sub.trim();
+            loop {
+                let polite = crate::rules::strip_leading_polite(clause);
+                let next = polite
+                    .strip_prefix("and ")
+                    .or_else(|| polite.strip_prefix("then "))
+                    .or_else(|| polite.strip_prefix("e "))
+                    .or_else(|| polite.strip_prefix("depois "))
+                    .map(str::trim_start)
+                    .unwrap_or(polite);
+                if next.len() < clause.len() && !next.is_empty() {
+                    clause = next;
+                } else {
+                    break;
+                }
+            }
+            if clause.is_empty() || INFO_PREFIXES.iter().any(|p| clause.starts_with(p)) {
+                continue;
+            }
+            if clause.split_whitespace().any(|w| CUES.contains(&w)) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn split_compose_clauses(norm: &str) -> Vec<&str> {
+    let mut parts = vec![norm];
+    for sep in [" and then ", " then ", " and ", " e depois ", " depois "] {
+        parts = parts.into_iter().flat_map(|p| p.split(sep)).collect();
+    }
+    parts
 }
 
 /// Asks the extractor whether the request dictates text to send or draft, and turns it into a local plan.
@@ -185,7 +226,7 @@ mod tests {
     use super::*;
 
     fn request(text: &str) -> DecideRequest {
-        let app = |id: &str, name: &str| AppInfo { id: id.into(), name: name.into(), running: true, background: false };
+        let app = |id: &str, name: &str| AppInfo { id: id.into(), name: name.into(), running: true, background: false, aliases: vec![] };
         DecideRequest {
             text: text.into(),
             computer_use_allowed: true,

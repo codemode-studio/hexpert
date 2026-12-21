@@ -135,12 +135,22 @@ fn decide_command(req: &DecideRequest, raw: &str, norm: &str) -> Option<Action> 
                 force,
             });
         }
+        let suggestions = suggest_apps(&query, &req.apps, true);
+        if !suggestions.is_empty() {
+            return Some(Action::ConfirmApp {
+                intent: "quit",
+                force,
+                spoken: query,
+                candidates: suggestions.into_iter().cloned().collect(),
+            });
+        }
         return None;
     }
 
     // App open / switch / bring-to-front commands (running or installed apps).
-    if let Some(query) = extract_open_target(norm) {
-        if let Some(app) = resolve_app(&query, &req.apps, false) {
+    let open_query = extract_open_target(norm);
+    if let Some(ref query) = open_query {
+        if let Some(app) = resolve_app(query, &req.apps, false) {
             return Some(Action::OpenApp {
                 app_id: app.id.clone(),
                 app_name: app.name.clone(),
@@ -160,6 +170,18 @@ fn decide_command(req: &DecideRequest, raw: &str, norm: &str) -> Option<Action> 
     // Explicit click / select on a named control in the frontmost allowed window.
     if let Some(target) = extract_click_control(norm) {
         return Some(Action::ClickControl { target });
+    }
+
+    if let Some(query) = open_query {
+        let suggestions = suggest_apps(&query, &req.apps, false);
+        if !suggestions.is_empty() {
+            return Some(Action::ConfirmApp {
+                intent: "open",
+                force: false,
+                spoken: query,
+                candidates: suggestions.into_iter().cloned().collect(),
+            });
+        }
     }
 
     None
@@ -2340,7 +2362,19 @@ fn score_app(q_norm: &str, q_compact: &str, app: &AppInfo) -> u32 {
     let id_last = normalize(app.id.rsplit('.').next().unwrap_or(""));
     let id_compact = id_last.replace(' ', "");
 
-    let mut score = if q_norm == name_norm {
+    let alias_match = app.aliases.iter().any(|alias| {
+        let alias_norm = canonicalize_query(alias);
+        let alias_folded = fold_numbers(&alias_norm);
+        [alias_norm, alias_folded].iter().any(|variant| {
+            let compact = variant.replace(' ', "");
+            !variant.is_empty() && (q_norm == variant || (!q_compact.is_empty() && q_compact == compact))
+        })
+    });
+
+    let mut score = if alias_match {
+        // Explicit user-confirmed pronunciation or channel preference outranks unaliased sibling names.
+        106
+    } else if q_norm == name_norm {
         100
     } else if !q_compact.is_empty() && q_compact == name_compact {
         // Handles "open code" -> "OpenCode", "t 3 code" -> "T3 Code".
@@ -2377,6 +2411,172 @@ fn score_app(q_norm: &str, q_compact: &str, app: &AppInfo) -> u32 {
     score
 }
 
+/// Returns 1-2 plausible app candidates for a mispronounced or ambiguous open/quit command
+/// so the UI can ask "Did you mean <App>?" and auto-learn the spelling on confirmation.
+pub fn suggest_apps<'a>(query: &str, apps: &'a [AppInfo], require_running: bool) -> Vec<&'a AppInfo> {
+    let canonical = canonicalize_query(query);
+    let compact = canonical.replace(' ', "");
+    let words: Vec<&str> = canonical.split_whitespace().collect();
+    if compact.len() < 4 || words.is_empty() || words.len() > 4 || is_non_app_suggestion(&canonical, &words) {
+        return Vec::new();
+    }
+
+    // If two apps tied at high confidence (e.g. T3 Code vs T3 Code Nightly), ask between them.
+    let ranked = rank_apps(&canonical, apps, require_running);
+    if ranked.len() >= 2 && ranked[0].1 >= 80 && ranked[0].1 < ranked[1].1 + 4 {
+        return ranked.into_iter().take(2).map(|(app, _)| app).collect();
+    }
+
+    let mut scored: Vec<(&AppInfo, u32)> = apps
+        .iter()
+        .filter(|app| !require_running || app.running)
+        .filter_map(|app| {
+            let s = suggest_app_score(&compact, &words, app);
+            (s >= 68).then_some((app, s))
+        })
+        .collect();
+    if scored.is_empty() {
+        return Vec::new();
+    }
+    scored.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.0.running.cmp(&a.0.running)));
+    let top = scored[0].1;
+    let mut out = vec![scored[0].0];
+    if let Some(&(second_app, second_score)) = scored.get(1) {
+        if second_app.id != out[0].id && top <= second_score + 6 {
+            out.push(second_app);
+        }
+    }
+    out
+}
+
+fn is_non_app_suggestion(norm: &str, words: &[&str]) -> bool {
+    const STOP_WORDS: &[&str] = &[
+        "link", "url", "file", "folder", "directory", "tab", "page", "issue", "ticket", "pr", "pull",
+        "branch", "repo", "repository", "thread", "channel", "chat", "email", "doc", "document",
+        "sheet", "slide", "pdf", "image", "photo", "video", "website", "site", "project", "latest",
+        "last", "new", "next", "previous", "other", "settings", "preferences", "window", "screen",
+        "menu", "button", "door", "bottle", "book", "box", "bag", "car", "room", "report", "draft",
+        "message", "inbox", "search", "result", "results", "workspace", "session", "terminal",
+    ];
+    if is_generic_noun(norm) {
+        return true;
+    }
+    words.iter().any(|w| STOP_WORDS.contains(w))
+}
+
+fn suggest_app_score(q_compact: &str, q_words: &[&str], app: &AppInfo) -> u32 {
+    let base_norm = normalize(app.name.split('(').next().unwrap_or(&app.name));
+    let base_compact = base_norm.replace(' ', "");
+    if base_compact.len() < 4 {
+        return 0;
+    }
+
+    let mut score: u32 = 0;
+
+    // 1. Truncated ASR prefix on distinctive app names ("excala" -> "Excalidraw").
+    let shared_prefix = q_compact
+        .chars()
+        .zip(base_compact.chars())
+        .take_while(|(a, b)| a == b)
+        .count();
+    if shared_prefix >= 5 && q_compact.len() * 2 >= base_compact.len() && q_compact.len() <= base_compact.len() + 2 {
+        score = score.max(75);
+    }
+
+    // 2. Multi-word phonetic match ("purple s" -> "Purpose OS").
+    let base_words: Vec<&str> = base_norm.split_whitespace().collect();
+    if q_words.len() >= 2 && base_words.len() >= 2 {
+        let qw0 = q_words[0];
+        let bw0 = base_words[0];
+        let q_last = *q_words.last().unwrap_or(&"");
+        let b_last = *base_words.last().unwrap_or(&"");
+        let head_close = qw0 == bw0
+            || (qw0.len() >= 4
+                && bw0.len() >= 4
+                && qw0.chars().take(3).eq(bw0.chars().take(3))
+                && levenshtein(qw0, bw0) <= 3);
+        let tail_close = q_last == b_last
+            || (!q_last.is_empty() && (b_last.ends_with(q_last) || b_last.starts_with(q_last) || q_last.ends_with(b_last)))
+            || (q_last.len() >= 3 && b_last.len() >= 3 && levenshtein(q_last, b_last) <= 1);
+        if head_close && tail_close {
+            score = score.max(74);
+        }
+    }
+
+    // 3. Whole-name edit similarity with shared opening.
+    if q_compact.len() >= 5 && base_compact.len() >= 5 {
+        let dist = levenshtein(q_compact, &base_compact);
+        let max_len = q_compact.len().max(base_compact.len());
+        let sim = 1.0 - (dist as f64 / max_len as f64);
+        let same_first = q_compact.as_bytes().first() == base_compact.as_bytes().first();
+        if sim >= 0.62 && same_first {
+            score = score.max(60 + (sim * 16.0) as u32);
+        }
+        // 4. Dropped leading vowel / phonetic drift on long distinctive names ("xolydra" -> "Excalidraw").
+        let q_cons = consonant_skeleton(q_compact);
+        let b_cons = consonant_skeleton(&base_compact);
+        let leading_vowel_drop = base_compact
+            .chars()
+            .next()
+            .is_some_and(|c| matches!(c, 'a' | 'e' | 'i' | 'o' | 'u'))
+            && base_compact.chars().nth(1) == q_compact.chars().next();
+        if leading_vowel_drop
+            && q_cons.len() >= 4
+            && is_subsequence(&q_cons, &b_cons)
+            && q_cons.len() * 3 >= b_cons.len() * 2
+            && q_compact.len() * 2 >= base_compact.len()
+            && has_common_substring(q_compact, &base_compact, 3)
+        {
+            score = score.max(70);
+        }
+    }
+
+    if score > 0 && app.running {
+        score = (score + 4).min(79);
+    }
+    score
+}
+
+fn is_subsequence(needle: &str, haystack: &str) -> bool {
+    let mut hay = haystack.chars();
+    for ch in needle.chars() {
+        if !hay.any(|h| h == ch) {
+            return false;
+        }
+    }
+    true
+}
+
+fn has_common_substring(a: &str, b: &str, len: usize) -> bool {
+    let a_chars: Vec<char> = a.chars().collect();
+    if a_chars.len() < len {
+        return false;
+    }
+    for win in a_chars.windows(len) {
+        let sub: String = win.iter().collect();
+        if b.contains(&sub) {
+            return true;
+        }
+    }
+    false
+}
+
+fn levenshtein(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    let mut curr = vec![0; b.len() + 1];
+    for (i, &ca) in a.iter().enumerate() {
+        curr[0] = i + 1;
+        for (j, &cb) in b.iter().enumerate() {
+            let cost = usize::from(ca != cb);
+            curr[j + 1] = (prev[j + 1] + 1).min(curr[j] + 1).min(prev[j] + cost);
+        }
+        std::mem::swap(&mut prev, &mut curr);
+    }
+    prev[b.len()]
+}
+
 fn phonetic_app_match(query_compact: &str, target_compact: &str) -> bool {
     if query_compact.len() < 6 || target_compact.len() < 6 {
         return false;
@@ -2404,20 +2604,8 @@ fn consonant_skeleton(s: &str) -> String {
 }
 
 fn edit_distance(a: &str, b: &str) -> usize {
-    let a: Vec<char> = a.chars().collect();
-    let b: Vec<char> = b.chars().collect();
-    if a.len().abs_diff(b.len()) > 2 {
+    if a.chars().count().abs_diff(b.chars().count()) > 2 {
         return 3;
     }
-    let mut prev: Vec<usize> = (0..=b.len()).collect();
-    let mut curr = vec![0; b.len() + 1];
-    for (i, &ca) in a.iter().enumerate() {
-        curr[0] = i + 1;
-        for (j, &cb) in b.iter().enumerate() {
-            let cost = usize::from(ca != cb);
-            curr[j + 1] = (prev[j + 1] + 1).min(curr[j] + 1).min(prev[j] + cost);
-        }
-        std::mem::swap(&mut prev, &mut curr);
-    }
-    prev[b.len()]
+    levenshtein(a, b)
 }

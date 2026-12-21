@@ -1,0 +1,482 @@
+import Foundation
+
+public struct SpeechVocabularyEntry: Codable, Sendable, Equatable {
+    public var term: String
+    public var soundsLike: [String]
+
+    enum CodingKeys: String, CodingKey {
+        case term
+        case soundsLike = "sounds_like"
+    }
+
+    public init(term: String, soundsLike: [String] = []) {
+        self.term = term
+        self.soundsLike = soundsLike
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        term = try container.decode(String.self, forKey: .term)
+        soundsLike = try container.decodeIfPresent([String].self, forKey: .soundsLike) ?? []
+    }
+}
+
+public struct LearnedAppAlias: Codable, Sendable, Equatable {
+    public let spoken: String
+    public let appID: String
+    public let appName: String
+
+    public init(spoken: String, appID: String, appName: String) {
+        self.spoken = spoken
+        self.appID = appID
+        self.appName = appName
+    }
+}
+
+/// Keeps Hex's embedded speech engine seeded with the Mac's distinctive app names, any existing Hex vocabulary,
+/// and pronunciation aliases learned automatically when the user confirms a "Did you mean?" prompt.
+public struct SpeechVocabularyStore: Sendable {
+    public let engineFolder: URL
+    public let hexSettingsURL: URL?
+
+    public var aliasesURL: URL { engineFolder.appending(path: "learned-aliases.json") }
+    public var engineSettingsURL: URL { engineFolder.appending(path: "settings.json") }
+
+    public init(engineFolder: URL, hexSettingsURL: URL? = nil) {
+        self.engineFolder = engineFolder
+        self.hexSettingsURL = hexSettingsURL
+    }
+
+    public func loadAliases() -> [LearnedAppAlias] {
+        guard let data = try? Data(contentsOf: aliasesURL) else { return [] }
+        return (try? JSONDecoder().decode([LearnedAppAlias].self, from: data)) ?? []
+    }
+
+    @discardableResult
+    public func recordAlias(spoken: String, appID: String, appName: String) -> [LearnedAppAlias] {
+        var existing = loadAliases()
+        let trimmed = spoken.trimmingCharacters(in: .whitespacesAndNewlines)
+        let baseName = Self.baseAppName(appName)
+        guard trimmed.count >= 3, !baseName.isEmpty else { return existing }
+
+        let key = trimmed.lowercased()
+        existing.removeAll { $0.spoken.lowercased() == key }
+        existing.append(LearnedAppAlias(spoken: trimmed, appID: appID, appName: baseName))
+        if existing.count > 200 {
+            existing = Array(existing.suffix(200))
+        }
+        try? FileManager.default.createDirectory(at: engineFolder, withIntermediateDirectories: true)
+        if let data = try? JSONEncoder().encode(existing) {
+            try? data.write(to: aliasesURL, options: .atomic)
+        }
+        return existing
+    }
+
+    public func loadHexVocabulary() -> [SpeechVocabularyEntry] {
+        guard let hexSettingsURL,
+            let data = try? Data(contentsOf: hexSettingsURL),
+            let root = try? JSONValue.decode(data),
+            let entries = root["vocabulary"]?.arrayValue
+        else { return [] }
+        return entries.compactMap { entry in
+            if let plain = entry.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !plain.isEmpty {
+                return SpeechVocabularyEntry(term: plain, soundsLike: [])
+            }
+            guard let term = entry["term"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+                !term.isEmpty
+            else { return nil }
+            let soundsLike = (entry["sounds_like"]?.arrayValue ?? [])
+                .compactMap(\.stringValue)
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            return SpeechVocabularyEntry(term: term, soundsLike: soundsLike)
+        }
+    }
+
+    /// Writes `settings.json` for `hex service --embedded` so Parakeet biases toward the user's apps and learned terms.
+    public func syncEngineSettings(apps: [DecisionApp], aliases: [LearnedAppAlias]? = nil) {
+        let learned = aliases ?? loadAliases()
+        let hexEntries = loadHexVocabulary()
+        let merged = Self.mergeVocabulary(learned: learned, hexEntries: hexEntries, apps: apps)
+
+        var object: [String: JSONValue] = [:]
+        if let data = try? Data(contentsOf: engineSettingsURL),
+            case .object(let existing) = try? JSONValue.decode(data)
+        {
+            object = existing
+        }
+        object["vocabulary"] = .array(merged.map { entry in
+            [
+                "term": .string(entry.term),
+                "sounds_like": .array(entry.soundsLike.map(JSONValue.string)),
+            ]
+        })
+        if object["vocabulary_boost"] == nil {
+            object["vocabulary_boost"] = .string("normal")
+        }
+        try? FileManager.default.createDirectory(at: engineFolder, withIntermediateDirectories: true)
+        if let data = try? JSONEncoder().encode(JSONValue.object(object)) {
+            try? data.write(to: engineSettingsURL, options: .atomic)
+        }
+    }
+
+    public static func baseAppName(_ name: String) -> String {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let open = trimmed.firstIndex(of: "("), trimmed.hasSuffix(")") else { return trimmed }
+        let suffix = trimmed[trimmed.index(after: open)..<trimmed.index(before: trimmed.endIndex)]
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        let channels: Set<String> = ["nightly", "alpha", "beta", "dev", "canary", "preview", "insider", "insiders", "next"]
+        if channels.contains(suffix) {
+            let head = trimmed[..<open].trimmingCharacters(in: .whitespacesAndNewlines)
+            if !head.isEmpty { return head }
+        }
+        return trimmed
+    }
+
+    public static func attachAliases(_ aliases: [LearnedAppAlias], to apps: [DecisionApp]) -> [DecisionApp] {
+        guard !aliases.isEmpty else { return apps }
+        let presentIDs = Set(apps.map(\.id))
+        var baseNameCounts: [String: Int] = [:]
+        for app in apps {
+            baseNameCounts[baseAppName(app.name).lowercased(), default: 0] += 1
+        }
+        var byID: [String: [String]] = [:]
+        var byUniqueBaseName: [String: [String]] = [:]
+        for alias in aliases {
+            if presentIDs.contains(alias.appID) {
+                byID[alias.appID, default: []].append(alias.spoken)
+            } else {
+                let baseKey = baseAppName(alias.appName).lowercased()
+                if baseNameCounts[baseKey] == 1 {
+                    byUniqueBaseName[baseKey, default: []].append(alias.spoken)
+                }
+            }
+        }
+        return apps.map { app in
+            var combined = app.aliases
+            var seen = Set(combined.map { $0.lowercased() })
+            let extra = (byID[app.id] ?? []) + (byUniqueBaseName[baseAppName(app.name).lowercased()] ?? [])
+            for spoken in extra where seen.insert(spoken.lowercased()).inserted {
+                combined.append(spoken)
+            }
+            if combined == app.aliases { return app }
+            return DecisionApp(id: app.id, name: app.name, running: app.running, background: app.background, aliases: combined)
+        }
+    }
+
+    /// Filters out common everyday English nouns (mostly stock macOS apps) so normal dictation isn't over-biased.
+    public static func shouldIncludeAppTerm(_ baseName: String) -> Bool {
+        let trimmed = baseName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 3, trimmed.count <= 48 else { return false }
+        let lower = trimmed.lowercased()
+        if commonGenericAppNames.contains(lower) { return false }
+        return true
+    }
+
+    public static func mergeVocabulary(
+        learned: [LearnedAppAlias],
+        hexEntries: [SpeechVocabularyEntry],
+        apps: [DecisionApp],
+        maxEntries: Int = 120
+    ) -> [SpeechVocabularyEntry] {
+        var result: [SpeechVocabularyEntry] = []
+        var indexByTerm: [String: Int] = [:]
+
+        func upsert(term rawTerm: String, soundsLike: [String]) {
+            let term = rawTerm.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !term.isEmpty else { return }
+            let key = term.lowercased()
+            let cleanSounds = soundsLike
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty && $0.caseInsensitiveCompare(term) != .orderedSame }
+            if let idx = indexByTerm[key] {
+                var seen = Set(result[idx].soundsLike.map { $0.lowercased() })
+                for s in cleanSounds where seen.insert(s.lowercased()).inserted {
+                    result[idx].soundsLike.append(s)
+                }
+            } else {
+                guard result.count < maxEntries else { return }
+                var seen: Set<String> = []
+                let deduped = cleanSounds.filter { seen.insert($0.lowercased()).inserted }
+                indexByTerm[key] = result.count
+                result.append(SpeechVocabularyEntry(term: term, soundsLike: deduped))
+            }
+        }
+
+        // 1. Auto-learned pronunciation aliases have highest priority.
+        for alias in learned {
+            upsert(term: baseAppName(alias.appName), soundsLike: [alias.spoken])
+        }
+        // 2. Existing user vocabulary from Hex (read-only import).
+        for entry in hexEntries {
+            upsert(term: entry.term, soundsLike: entry.soundsLike)
+        }
+        // 3. Running apps first, then installed apps.
+        for app in apps where app.running {
+            let base = baseAppName(app.name)
+            if shouldIncludeAppTerm(base) { upsert(term: base, soundsLike: []) }
+        }
+        for app in apps where !app.running {
+            let base = baseAppName(app.name)
+            if shouldIncludeAppTerm(base) { upsert(term: base, soundsLike: []) }
+        }
+        return result
+    }
+
+    private static let commonGenericAppNames: Set<String> = [
+        "activity monitor", "app store", "audio midi setup", "automator", "bluetooth file exchange",
+        "books", "calculator", "calendar", "chess", "clock", "colorsync utility", "console", "contacts",
+        "dictionary", "digital color meter", "disk utility", "facetime", "find my", "finder", "font book",
+        "freeform", "games", "grapher", "home", "image capture", "image playground", "journal",
+        "keychain access", "launchpad", "mail", "maps", "messages", "migration assistant", "mission control",
+        "music", "news", "notes", "passwords", "phone", "photo booth", "photos", "podcasts", "preview",
+        "print center", "quicktime player", "reminders", "screenshot", "script editor", "settings",
+        "shortcuts", "siri", "stickies", "stocks", "system information", "system settings", "terminal",
+        "textedit", "time machine", "tips", "tv", "utilities", "voice memos", "weather",
+    ]
+}
+
+/// Interactive "Did you mean <App>?" confirmation shown when a spoken app name is a close phonetic match.
+public struct AppConfirmation: Sendable, Equatable {
+    public enum Intent: String, Sendable, Equatable {
+        case open
+        case quit
+    }
+
+    public enum Reply: Sendable, Equatable {
+        case confirmed(DecisionApp)
+        case declined
+        case unrelated
+    }
+
+    public let intent: Intent
+    public let force: Bool
+    public let spoken: String
+    public let candidates: [DecisionApp]
+
+    public init(intent: Intent, force: Bool, spoken: String, candidates: [DecisionApp]) {
+        self.intent = intent
+        self.force = force
+        self.spoken = spoken
+        self.candidates = candidates
+    }
+
+    public func displayName(for app: DecisionApp) -> String {
+        let base = SpeechVocabularyStore.baseAppName(app.name)
+        let sameBase = candidates.filter { SpeechVocabularyStore.baseAppName($0.name).caseInsensitiveCompare(base) == .orderedSame }.count
+        if sameBase <= 1 { return base }
+        let sameFull = candidates.filter { $0.name.caseInsensitiveCompare(app.name) == .orderedSame }.count
+        if sameFull <= 1 { return app.name }
+        let suffix = app.id.split(separator: ".").last.map(String.init) ?? app.id
+        let sameSuffix = candidates.filter {
+            $0.name.caseInsensitiveCompare(app.name) == .orderedSame
+                && ($0.id.split(separator: ".").last.map(String.init) ?? $0.id).caseInsensitiveCompare(suffix) == .orderedSame
+        }.count
+        return sameSuffix <= 1 ? "\(app.name) (\(suffix))" : "\(app.name) (\(app.id))"
+    }
+
+    public var userQuestion: UserQuestion {
+        let verb = intent == .quit ? "Stop" : "Open"
+        if candidates.count == 1, let only = candidates.first {
+            let name = displayName(for: only)
+            let prompt = intent == .quit ? "Did you mean to stop \(name)?" : "Did you mean \(name)?"
+            return UserQuestion(question: prompt, choices: ["\(verb) \(name)"])
+        }
+        let names = candidates.map { displayName(for: $0) }
+        let list = names.joined(separator: " or ")
+        let prompt = intent == .quit ? "Did you mean to stop \(list)?" : "Did you mean \(list)?"
+        return UserQuestion(question: prompt, choices: names)
+    }
+
+    public func interpret(reply raw: String) -> Reply {
+        let norm = Self.normalize(raw)
+        guard !norm.isEmpty else { return .unrelated }
+
+        if Self.declinePhrases.contains(norm) {
+            return .declined
+        }
+
+        let words = norm.split(separator: " ").map(String.init)
+        let hasNegation = words.contains { Self.negationWords.contains($0) }
+        if hasNegation {
+            let mentionsCandidate = candidates.contains { candidate in
+                let display = Self.normalize(displayName(for: candidate))
+                let full = Self.normalize(candidate.name)
+                return (!display.isEmpty && Self.containsPhrase(norm, display))
+                    || (!full.isEmpty && Self.containsPhrase(norm, full))
+            }
+            return mentionsCandidate ? .declined : .unrelated
+        }
+
+        let verb = intent == .quit ? "stop" : "open"
+        func exactMatch(_ text: String) -> DecisionApp? {
+            let matches = candidates.filter { candidate in
+                let display = Self.normalize(displayName(for: candidate))
+                let full = Self.normalize(candidate.name)
+                return text == display || text == full || text == "\(verb) \(display)" || text == "\(verb) \(full)"
+            }
+            return matches.count == 1 ? matches[0] : nil
+        }
+
+        if let match = exactMatch(norm) {
+            return .confirmed(match)
+        }
+
+        for prefix in Self.affirmativePrefixes where norm.hasPrefix(prefix) {
+            let rest = String(norm.dropFirst(prefix.count))
+            if let match = exactMatch(rest) {
+                return .confirmed(match)
+            }
+        }
+
+        if candidates.count == 1, let only = candidates.first {
+            let intentPhrases = intent == .quit ? Self.quitConfirmPhrases : Self.openConfirmPhrases
+            if Self.confirmPhrases.contains(norm) || intentPhrases.contains(norm) {
+                return .confirmed(only)
+            }
+            return .unrelated
+        }
+
+        if candidates.count >= 2 {
+            if Self.firstOrdinal.contains(norm) { return .confirmed(candidates[0]) }
+            if Self.secondOrdinal.contains(norm) { return .confirmed(candidates[1]) }
+        }
+        return .unrelated
+    }
+
+    private static func containsPhrase(_ haystack: String, _ needle: String) -> Bool {
+        " \(haystack) ".contains(" \(needle) ")
+    }
+
+    private static func normalize(_ text: String) -> String {
+        text.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
+            .split { !$0.isLetter && !$0.isNumber }
+            .map(String.init)
+            .joined(separator: " ")
+    }
+
+    private static let affirmativePrefixes: [String] = [
+        "yes ", "yeah ", "yep ", "yup ", "sure ", "ok ", "okay ", "sim ", "the ",
+    ]
+
+    private static let negationWords: Set<String> = [
+        "no", "not", "nope", "nah", "don", "dont", "never", "cancel", "skip",
+        "nao", "cancela", "cancelar", "nunca",
+    ]
+
+    private static let confirmPhrases: Set<String> = [
+        "yes", "yeah", "yep", "yup", "sure", "ok", "okay", "right", "correct", "exactly",
+        "yes please", "yeah please", "do it", "go ahead", "that one",
+        "sim", "isso", "e", "eh", "pode", "esse", "essa", "exato", "correto",
+    ]
+
+    private static let openConfirmPhrases: Set<String> = [
+        "yes open it", "open it", "abre", "abre sim",
+    ]
+
+    private static let quitConfirmPhrases: Set<String> = [
+        "yes stop it", "stop it", "close it", "quit it", "fecha", "para",
+    ]
+
+    private static let declinePhrases: Set<String> = [
+        "no", "nope", "nah", "cancel", "skip", "never mind", "nevermind", "forget it", "no thanks",
+        "nao", "cancela", "cancelar", "pula", "pular", "deixa", "deixa pra la", "esquece",
+    ]
+
+    private static let firstOrdinal: Set<String> = ["1", "one", "first", "the first", "the first one", "first one", "primeiro", "a primeira", "o primeiro"]
+    private static let secondOrdinal: Set<String> = ["2", "two", "second", "the second", "the second one", "second one", "segundo", "a segunda", "o segundo"]
+}
+
+/// Condenses Vision OCR lines into a compact context string that preserves both the top header and bottom composer.
+public enum ScreenTextSummarizer {
+    public struct PositionedLine: Sendable, Equatable {
+        public let text: String
+        public let midY: Double
+        public let minX: Double
+
+        public init(text: String, midY: Double, minX: Double) {
+            self.text = text
+            self.midY = midY
+            self.minX = minX
+        }
+    }
+
+    /// Orders normalized Vision bounding boxes top-to-bottom, then left-to-right within each visual row,
+    /// using a strict weak order before row grouping.
+    public static func orderLines(_ items: [PositionedLine], rowTolerance: Double = 0.015) -> [String] {
+        guard !items.isEmpty else { return [] }
+        let byY = items.sorted { a, b in
+            if a.midY != b.midY { return a.midY > b.midY }
+            return a.minX < b.minX
+        }
+        var ordered: [String] = []
+        ordered.reserveCapacity(byY.count)
+        var row: [PositionedLine] = [byY[0]]
+        var anchorY = byY[0].midY
+        for item in byY.dropFirst() {
+            if anchorY - item.midY <= rowTolerance {
+                row.append(item)
+            } else {
+                ordered.append(contentsOf: row.sorted { $0.minX < $1.minX }.map(\.text))
+                row = [item]
+                anchorY = item.midY
+            }
+        }
+        ordered.append(contentsOf: row.sorted { $0.minX < $1.minX }.map(\.text))
+        return ordered
+    }
+
+    public static func summarize(_ rawLines: [String], maxCharacters: Int = 600) -> String? {
+        var lines: [String] = []
+        var seen: Set<String> = []
+        for raw in rawLines {
+            let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty, text.count <= 200 else { continue }
+            guard seen.insert(text.lowercased()).inserted else { continue }
+            lines.append(text)
+        }
+        guard !lines.isEmpty else { return nil }
+        let joined = lines.joined(separator: " | ")
+        if joined.count <= maxCharacters { return joined }
+
+        let separator = " | "
+        let ellipsis = " … "
+        let headBudget = max(80, (maxCharacters - ellipsis.count) * 42 / 100)
+        let tailBudget = max(80, maxCharacters - ellipsis.count - headBudget)
+
+        var head: [String] = []
+        var headLen = 0
+        var headCount = 0
+        for line in lines {
+            let cost = line.count + (head.isEmpty ? 0 : separator.count)
+            if !head.isEmpty && headLen + cost > headBudget { break }
+            head.append(line)
+            headLen += cost
+            headCount += 1
+            if headLen >= headBudget { break }
+        }
+
+        var tail: [String] = []
+        var tailLen = 0
+        for line in lines.dropFirst(headCount).reversed() {
+            let cost = line.count + (tail.isEmpty ? 0 : separator.count)
+            if !tail.isEmpty && tailLen + cost > tailBudget { break }
+            tail.append(line)
+            tailLen += cost
+            if tailLen >= tailBudget { break }
+        }
+        tail.reverse()
+
+        if tail.isEmpty {
+            return String(joined.prefix(maxCharacters))
+        }
+        let headText = head.joined(separator: separator)
+        let tailText = tail.joined(separator: separator)
+        let combined = "\(headText)\(ellipsis)\(tailText)"
+        if combined.count <= maxCharacters { return combined }
+        let clampedHead = String(headText.prefix(headBudget))
+        let clampedTail = String(tailText.suffix(max(0, maxCharacters - clampedHead.count - ellipsis.count)))
+        return "\(clampedHead)\(ellipsis)\(clampedTail)"
+    }
+}

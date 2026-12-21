@@ -13,6 +13,8 @@ enum ConfigFile {
     static let routing = home.appending(path: "Library/Application Support/Hexpert/routing")
     /// Hex's engine keeps its speech models and logs here.
     static let engineFolder = home.appending(path: "Library/Application Support/Hexpert/engine")
+    static let hexSettingsURL = home.appending(path: "Library/Application Support/Hex/settings.json")
+    static let vocabularyStore = SpeechVocabularyStore(engineFolder: engineFolder, hexSettingsURL: hexSettingsURL)
     static let engineExecutable = Bundle.main.bundleURL.appending(path: "Contents/Helpers/hex")
     /// Managed `llama-server` and local decision model (`d1-2B`) live here.
     static let decisionFolder = home.appending(path: "Library/Application Support/Hexpert/decision")

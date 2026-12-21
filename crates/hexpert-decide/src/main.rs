@@ -333,49 +333,21 @@ mod tests {
     use crate::types::AppInfo;
 
     fn sample_apps() -> Vec<AppInfo> {
+        let app = |id: &str, name: &str, running: bool, background: bool| AppInfo {
+            id: id.into(),
+            name: name.into(),
+            running,
+            background,
+            aliases: vec![],
+        };
         vec![
-            AppInfo {
-                id: "ai.opencode.desktop".into(),
-                name: "OpenCode".into(),
-                running: true,
-                background: true,
-            },
-            AppInfo {
-                id: "com.tinyspeck.slackmacgap".into(),
-                name: "Slack".into(),
-                running: true,
-                background: false,
-            },
-            AppInfo {
-                id: "com.spotify.client".into(),
-                name: "Spotify".into(),
-                running: false,
-                background: false,
-            },
-            AppInfo {
-                id: "com.t3tools.t3code".into(),
-                name: "T3 Code (Nightly)".into(),
-                running: true,
-                background: false,
-            },
-            AppInfo {
-                id: "com.apple.Notes".into(),
-                name: "Notes".into(),
-                running: false,
-                background: false,
-            },
-            AppInfo {
-                id: "com.apple.iCal".into(),
-                name: "Calendar".into(),
-                running: false,
-                background: false,
-            },
-            AppInfo {
-                id: "com.apple.TextEdit".into(),
-                name: "TextEdit".into(),
-                running: true,
-                background: false,
-            },
+            app("ai.opencode.desktop", "OpenCode", true, true),
+            app("com.tinyspeck.slackmacgap", "Slack", true, false),
+            app("com.spotify.client", "Spotify", false, false),
+            app("com.t3tools.t3code", "T3 Code (Nightly)", true, false),
+            app("com.apple.Notes", "Notes", false, false),
+            app("com.apple.iCal", "Calendar", false, false),
+            app("com.apple.TextEdit", "TextEdit", true, false),
         ]
     }
 
@@ -523,7 +495,7 @@ mod tests {
             Some(Action::OpenApp { app_id: "com.t3tools.t3code".into(), app_name: "T3 Code (Nightly)".into() })
         );
         let mut two = sample_apps();
-        two.push(AppInfo { id: "com.t3tools.t3code.stable".into(), name: "T3 Code".into(), running: false, background: false });
+        two.push(AppInfo { id: "com.t3tools.t3code.stable".into(), name: "T3 Code".into(), running: false, background: false, aliases: vec![] });
         let resolve = |query: &str| {
             let apps = Value::Array(two.iter().map(|a| obj([("id", Value::String(a.id.clone())), ("name", Value::String(a.name.clone()))])).collect());
             let line = obj([("id", Value::Number(1.0)), ("method", Value::String("resolve_app".into())), ("params", obj([("query", Value::String(query.into())), ("apps", apps)]))]);
@@ -554,6 +526,7 @@ mod tests {
             name: "Monodrive (Nightly)".into(),
             running: true,
             background: false,
+            aliases: vec![],
         });
         assert_eq!(
             rules::decide(&mono_req),
@@ -794,6 +767,7 @@ mod tests {
                 name: format!("App {i}"),
                 running: false,
                 background: false,
+                aliases: vec![],
             });
         }
         apps.push(AppInfo {
@@ -801,6 +775,7 @@ mod tests {
             name: "Spotify".into(),
             running: false,
             background: false,
+            aliases: vec![],
         });
         let r = DecideRequest {
             text: "Hey pull up my music player Spotify".into(),
@@ -1131,12 +1106,14 @@ mod tests {
             name: "Visual Studio Code".into(),
             running: true,
             background: false,
+            aliases: vec![],
         });
         apps.push(AppInfo {
             id: "com.apple.Safari".into(),
             name: "Safari".into(),
             running: false,
             background: false,
+            aliases: vec![],
         });
 
         let cont = |text: &str, busy: bool, recent: bool| DecideRequest {
@@ -1313,6 +1290,7 @@ mod tests {
             name: "Purpose OS (Nightly)".into(),
             running: false,
             background: false,
+            aliases: vec![],
         });
         assert_eq!(
             rules::decide(&purpose_req),
@@ -1339,6 +1317,7 @@ mod tests {
             name: "Messages".into(),
             running: false,
             background: false,
+            aliases: vec![],
         });
         assert_eq!(rules::decide(&msg_req), None);
 
@@ -1442,6 +1421,7 @@ mod tests {
             name: "Purpose OS (Nightly)".into(),
             running: true,
             background: false,
+            aliases: vec![],
         });
         assert_eq!(
             rules::decide(&purple_req),
@@ -1451,17 +1431,106 @@ mod tests {
             })
         );
 
+        // Unclear phonetic slips prompt for confirmation ("Did you mean...?") instead of delegating blindly.
+        let mut confirm_req = req("Go to purple s");
+        confirm_req.apps.push(AppInfo {
+            id: "com.purpose.os".into(),
+            name: "Purpose OS (Nightly)".into(),
+            running: true,
+            background: false,
+            aliases: vec![],
+        });
+        confirm_req.apps.push(AppInfo {
+            id: "com.excalidraw.app".into(),
+            name: "Excalidraw".into(),
+            running: false,
+            background: false,
+            aliases: vec![],
+        });
+        assert!(matches!(
+            rules::decide(&confirm_req),
+            Some(Action::ConfirmApp { intent: "open", ref spoken, ref candidates, .. })
+                if spoken == "purple s" && candidates.len() == 1 && candidates[0].id == "com.purpose.os"
+        ));
+        let mut excala_req = confirm_req.clone();
+        excala_req.text = "Open Excala".into();
+        assert!(matches!(
+            rules::decide(&excala_req),
+            Some(Action::ConfirmApp { intent: "open", ref spoken, ref candidates, .. })
+                if spoken == "excala" && candidates.len() == 1 && candidates[0].id == "com.excalidraw.app"
+        ));
+        let mut xoly_req = confirm_req.clone();
+        xoly_req.text = "Open Xolydra".into();
+        assert!(matches!(
+            rules::decide(&xoly_req),
+            Some(Action::ConfirmApp { intent: "open", ref candidates, .. })
+                if candidates.len() == 1 && candidates[0].id == "com.excalidraw.app"
+        ));
+        // Non-app words never trigger confirmation.
+        let mut non_app_req = confirm_req.clone();
+        non_app_req.text = "Open the latest PR".into();
+        assert_eq!(rules::decide(&non_app_req), None);
+        // Once learned as an alias, the same pronunciation resolves directly with zero prompt,
+        // and an explicit channel preference beats a running sibling sharing the same base name.
+        let mut learned_req = confirm_req.clone();
+        learned_req.apps.iter_mut().find(|a| a.id == "com.purpose.os").unwrap().aliases.push("purple s".into());
+        assert_eq!(
+            rules::decide(&learned_req),
+            Some(Action::OpenApp {
+                app_id: "com.purpose.os".into(),
+                app_name: "Purpose OS (Nightly)".into(),
+            })
+        );
+        let mut channel_req = req("Open T3 Code");
+        channel_req.apps.push(AppInfo {
+            id: "com.t3tools.t3code.stable".into(),
+            name: "T3 Code".into(),
+            running: true,
+            background: false,
+            aliases: vec![],
+        });
+        channel_req.apps.iter_mut().find(|a| a.id == "com.t3tools.t3code").unwrap().aliases.push("t three code".into());
+        assert_eq!(
+            rules::decide(&channel_req),
+            Some(Action::OpenApp {
+                app_id: "com.t3tools.t3code".into(),
+                app_name: "T3 Code (Nightly)".into(),
+            })
+        );
+        let mut spoken_channel_req = channel_req.clone();
+        spoken_channel_req.text = "Open T three Code".into();
+        spoken_channel_req.apps.iter_mut().find(|a| a.id == "com.t3tools.t3code").unwrap().running = false;
+        assert_eq!(
+            rules::decide(&spoken_channel_req),
+            Some(Action::OpenApp {
+                app_id: "com.t3tools.t3code".into(),
+                app_name: "T3 Code (Nightly)".into(),
+            })
+        );
+
         let mut screen_req = req("Send the recommended prompt");
         screen_req.window_title = Some("Resume Focus Steps".into());
-        screen_req.screen_text = Some("Let's start ENG-4810 with Neon delegates".into());
+        let long_ocr = format!(
+            "Purpose OS Header | {} … Suggested prompt: Why don't we just fix the flaky test?",
+            "Sidebar item ".repeat(35)
+        );
+        assert!(long_ocr.chars().count() > 500 && long_ocr.chars().count() <= 600);
+        screen_req.screen_text = Some(long_ocr);
         let selected = systemone::select_candidate_apps(&screen_req, 12);
         let payload = systemone::build_payload(&screen_req, &selected);
         let state = payload.get("state").and_then(Value::as_str).unwrap_or("");
         assert!(state.contains("Focused window: Resume Focus Steps"));
-        assert!(state.contains("Visible screen text: Let's start ENG-4810 with Neon delegates"));
+        assert!(state.contains("Purpose OS Header"));
+        assert!(state.contains("Why don't we just fix the flaky test?"));
 
         assert!(!compose::might_dictate(&req("See the screen.")));
         assert!(!compose::might_dictate(&req("Uh are you done?")));
+        assert!(!compose::might_dictate(&req("And tell me what prompt is suggested there without sending it.")));
+        assert!(!compose::might_dictate(&req("Tell me what the message says")));
+        assert!(!compose::might_dictate(&req("Hexpert tell me what the message says")));
+        assert!(!compose::might_dictate(&req("Ask me what to write.")));
+        assert!(!compose::might_dictate(&req("Would you ask me what to write?")));
+        assert!(compose::might_dictate(&req("Tell me what is on screen and then send hi to Ana in Slack")));
         assert!(compose::might_dictate(&req("Tell Ana in Slack I am on my way")));
     }
 }

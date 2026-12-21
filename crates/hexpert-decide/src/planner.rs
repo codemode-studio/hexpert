@@ -341,7 +341,7 @@ mod tests {
         let mut req = DecideRequest { text: text.into(), computer_use_allowed: true, ..Default::default() };
         for (name, role) in [("Viewer", "viewer"), ("Calc", "calculator"), ("Writer", "editor")] {
             let id = format!("test.{name}");
-            req.apps.push(AppInfo { id: id.clone(), name: name.into(), running: true, background: false });
+            req.apps.push(AppInfo { id: id.clone(), name: name.into(), running: true, background: false, aliases: vec![] });
             req.batch_apps.push((id, role.into()));
         }
         req

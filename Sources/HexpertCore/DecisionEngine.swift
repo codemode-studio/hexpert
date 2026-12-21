@@ -5,21 +5,36 @@ public struct DecisionApp: Codable, Sendable, Equatable {
     public let name: String
     public let running: Bool
     public let background: Bool
+    public let aliases: [String]
 
-    public init(id: String, name: String, running: Bool, background: Bool = false) {
+    public init(id: String, name: String, running: Bool, background: Bool = false, aliases: [String] = []) {
         self.id = id
         self.name = name
         self.running = running
         self.background = background
+        self.aliases = aliases
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        name = try container.decode(String.self, forKey: .name)
+        running = try container.decode(Bool.self, forKey: .running)
+        background = try container.decodeIfPresent(Bool.self, forKey: .background) ?? false
+        aliases = try container.decodeIfPresent([String].self, forKey: .aliases) ?? []
     }
 
     var json: JSONValue {
-        [
+        var obj: [String: JSONValue] = [
             "id": .string(id),
             "name": .string(name),
             "running": .bool(running),
             "background": .bool(background),
         ]
+        if !aliases.isEmpty {
+            obj["aliases"] = .array(aliases.map(JSONValue.string))
+        }
+        return .object(obj)
     }
 }
 
@@ -102,6 +117,7 @@ public enum LocalDecision: Sendable, Equatable {
     case scrollWindow(appID: String?, appName: String?, direction: String)
     case typeInApp(appID: String?, appName: String?, target: String?, text: String, submit: Bool)
     case quitApp(id: String, name: String, force: Bool)
+    case confirmApp(AppConfirmation)
     case openURL(URL, site: String, query: String)
     case startRecording
     case stopRecording
@@ -232,6 +248,26 @@ public struct DecisionResult: Sendable, Equatable {
             case "quit_app":
                 if let id = result["appId"]?.stringValue, let name = result["appName"]?.stringValue {
                     .quitApp(id: id, name: name, force: result["force"]?.boolValue == true)
+                } else { .delegate }
+            case "confirm_app":
+                if let intentRaw = result["intent"]?.stringValue,
+                    let intent = AppConfirmation.Intent(rawValue: intentRaw),
+                    let spoken = result["spoken"]?.stringValue, !spoken.isEmpty,
+                    let rawCandidates = result["candidates"]?.arrayValue,
+                    case let candidates = rawCandidates.compactMap({ item -> DecisionApp? in
+                        guard let id = item["id"]?.stringValue, !id.isEmpty,
+                            let name = item["name"]?.stringValue, !name.isEmpty
+                        else { return nil }
+                        return DecisionApp(
+                            id: id, name: name,
+                            running: item["running"]?.boolValue == true,
+                            background: item["background"]?.boolValue == true)
+                    }),
+                    !candidates.isEmpty
+                {
+                    .confirmApp(AppConfirmation(
+                        intent: intent, force: result["force"]?.boolValue == true,
+                        spoken: spoken, candidates: candidates))
                 } else { .delegate }
             case "open_url":
                 if let raw = result["url"]?.stringValue, let url = URL(string: raw), url.scheme == "https",

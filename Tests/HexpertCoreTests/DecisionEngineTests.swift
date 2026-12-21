@@ -698,6 +698,227 @@ struct DecisionEngineTests {
         }
     }
 
+    @Test func autoVocabularyMergesAppsHexTermsAndLearnedAliases() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "hexpert-vocab-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let engineDir = root.appending(path: "engine")
+        let hexSettings = root.appending(path: "hex-settings.json")
+        try FileManager.default.createDirectory(at: engineDir, withIntermediateDirectories: true)
+
+        try Data("""
+        {"vocabulary":["Rune",{"term":"T3 Code","sounds_like":["3T Code"]},{"term":"Hexpert","sounds_like":["hex pert"]}]}
+        """.utf8).write(to: hexSettings)
+        try Data("""
+        {"custom_key":"keep-me"}
+        """.utf8).write(to: engineDir.appending(path: "settings.json"))
+
+        let store = SpeechVocabularyStore(engineFolder: engineDir, hexSettingsURL: hexSettings)
+        let apps = [
+            DecisionApp(id: "com.purpose.os", name: "Purpose OS (Nightly)", running: true),
+            DecisionApp(id: "com.apple.mail", name: "Mail", running: true),
+            DecisionApp(id: "com.excalidraw.stable", name: "Excalidraw", running: false),
+            DecisionApp(id: "com.excalidraw.nightly", name: "Excalidraw (Nightly)", running: true),
+        ]
+
+        let saved = store.recordAlias(spoken: "purple s", appID: "com.purpose.os", appName: "Purpose OS (Nightly)")
+        let savedExcal = store.recordAlias(spoken: "excala", appID: "com.excalidraw.stable", appName: "Excalidraw")
+        let savedChannel = store.recordAlias(spoken: "t3 code", appID: "com.t3tools.t3code.nightly", appName: "T3 Code (Nightly)")
+        #expect(saved == [LearnedAppAlias(spoken: "purple s", appID: "com.purpose.os", appName: "Purpose OS")])
+        #expect(savedChannel.contains(LearnedAppAlias(spoken: "t3 code", appID: "com.t3tools.t3code.nightly", appName: "T3 Code")))
+        #expect(store.loadAliases() == savedChannel)
+
+        store.syncEngineSettings(apps: apps, aliases: savedChannel)
+        let rawSettings = try Data(contentsOf: engineDir.appending(path: "settings.json"))
+        let json = try JSONValue.decode(rawSettings)
+        #expect(json["custom_key"] == "keep-me")
+        #expect(json["vocabulary_boost"] == "normal")
+        let vocab = json["vocabulary"]?.arrayValue ?? []
+        let terms = vocab.compactMap { $0["term"]?.stringValue }
+        #expect(terms.contains("Purpose OS"))
+        #expect(terms.contains("Rune"))
+        #expect(terms.contains("T3 Code"))
+        #expect(terms.contains("Hexpert"))
+        #expect(terms.contains("Excalidraw"))
+        #expect(!terms.contains("Mail"))
+        let purposeEntry = vocab.first { $0["term"]?.stringValue == "Purpose OS" }
+        #expect(purposeEntry?["sounds_like"]?.arrayValue?.compactMap(\.stringValue) == ["purple s"])
+
+        let attached = SpeechVocabularyStore.attachAliases(savedExcal, to: apps)
+        #expect(attached.first { $0.id == "com.purpose.os" }?.aliases == ["purple s"])
+        // Alias saved for stable Excalidraw must NOT attach to Nightly when stable is installed.
+        #expect(attached.first { $0.id == "com.excalidraw.stable" }?.aliases == ["excala"])
+        #expect(attached.first { $0.id == "com.excalidraw.nightly" }?.aliases == [])
+        // When the saved bundle ID is absent and only one channel shares the base name, fall back to it.
+        let nightlyOnly = SpeechVocabularyStore.attachAliases(
+            savedExcal, to: [DecisionApp(id: "com.excalidraw.nightly", name: "Excalidraw (Nightly)", running: true)])
+        #expect(nightlyOnly[0].aliases == ["excala"])
+    }
+
+    @Test func appConfirmationParsesRepliesAndDecisionJSON() {
+        let parsed = DecisionResult.parse([
+            "action": "confirm_app",
+            "intent": "open",
+            "force": false,
+            "spoken": "purple s",
+            "candidates": [
+                ["id": "com.purpose.os", "name": "Purpose OS (Nightly)", "running": true, "background": false]
+            ],
+            "source": "rules",
+            "confidence": .number(1.0),
+            "latencyMs": .number(0.2),
+        ])
+        guard case .confirmApp(let confirmation) = parsed.decision else {
+            Issue.record("Expected confirmApp decision, got \(parsed.decision)")
+            return
+        }
+        #expect(confirmation.userQuestion.question == "Did you mean Purpose OS?")
+        #expect(confirmation.userQuestion.choices == ["Open Purpose OS"])
+        #expect(confirmation.interpret(reply: "Yes") == .confirmed(confirmation.candidates[0]))
+        #expect(confirmation.interpret(reply: "Sim") == .confirmed(confirmation.candidates[0]))
+        #expect(confirmation.interpret(reply: "Open Purpose OS") == .confirmed(confirmation.candidates[0]))
+        #expect(confirmation.interpret(reply: "No") == .declined)
+        #expect(confirmation.interpret(reply: "Open Slack") == .unrelated)
+
+        let two = AppConfirmation(
+            intent: .open, force: false, spoken: "t3 code",
+            candidates: [
+                DecisionApp(id: "t3.nightly", name: "T3 Code (Nightly)", running: true),
+                DecisionApp(id: "t3.stable", name: "T3 Code", running: false),
+            ])
+        #expect(two.userQuestion.choices == ["T3 Code (Nightly)", "T3 Code"])
+        #expect(two.interpret(reply: "the first one") == .confirmed(two.candidates[0]))
+        #expect(two.interpret(reply: "second") == .confirmed(two.candidates[1]))
+
+        let browsers = AppConfirmation(
+            intent: .open, force: false, spoken: "chrom",
+            candidates: [
+                DecisionApp(id: "com.google.Chrome", name: "Chrome", running: true),
+                DecisionApp(id: "org.chromium.Chromium", name: "Chromium", running: false),
+            ])
+        #expect(browsers.interpret(reply: "Don't open Chrome") == .declined)
+        #expect(browsers.interpret(reply: "No, not Chrome") == .declined)
+        #expect(browsers.interpret(reply: "No, open Slack") == .unrelated)
+        #expect(browsers.interpret(reply: "not") == .unrelated)
+        #expect(browsers.interpret(reply: "Yes, Chrome") == .confirmed(browsers.candidates[0]))
+
+        // Open-specific affirmatives must not confirm a pending quit.
+        let quitPrompt = AppConfirmation(
+            intent: .quit, force: true, spoken: "purple s",
+            candidates: [DecisionApp(id: "com.purpose.os", name: "Purpose OS (Nightly)", running: true)])
+        #expect(quitPrompt.interpret(reply: "Open it") == .unrelated)
+        #expect(quitPrompt.interpret(reply: "Yes, open it") == .unrelated)
+        #expect(quitPrompt.interpret(reply: "Abre") == .unrelated)
+        #expect(quitPrompt.interpret(reply: "Yes") == .confirmed(quitPrompt.candidates[0]))
+        #expect(quitPrompt.interpret(reply: "Stop it") == .confirmed(quitPrompt.candidates[0]))
+
+        // Distinct bundle IDs sharing an identical display name get disambiguated choices and bind cleanly.
+        let duplicateNames = AppConfirmation(
+            intent: .open, force: false, spoken: "excalidraw",
+            candidates: [
+                DecisionApp(id: "com.excalidraw.app", name: "Excalidraw", running: false),
+                DecisionApp(id: "com.excalidraw.web", name: "Excalidraw", running: true),
+            ])
+        #expect(duplicateNames.userQuestion.choices == ["Excalidraw (app)", "Excalidraw (web)"])
+        #expect(duplicateNames.interpret(reply: "Excalidraw (web)") == .confirmed(duplicateNames.candidates[1]))
+        #expect(duplicateNames.interpret(reply: "Excalidraw") == .unrelated)
+    }
+
+    @Test func screenTextSummarizerKeepsTopHeaderAndBottomComposer() {
+        // Strict weak ordering + row grouping: 3 boxes within 0.015 midY must not invert vertical order.
+        let ordered = ScreenTextSummarizer.orderLines([
+            .init(text: "BottomPrompt", midY: 0.10, minX: 0.1),
+            .init(text: "Row1Right", midY: 0.52, minX: 0.8),
+            .init(text: "Row1Mid", midY: 0.51, minX: 0.5),
+            .init(text: "Row2Left", midY: 0.50, minX: 0.2),
+            .init(text: "TopHeader", midY: 0.95, minX: 0.1),
+        ])
+        #expect(ordered.first == "TopHeader")
+        #expect(ordered.last == "BottomPrompt")
+        #expect(ordered[1] == "Row1Mid" && ordered[2] == "Row1Right" && ordered[3] == "Row2Left")
+
+        var lines = ["Purpose OS Header", "Workspace Sidebar"]
+        for i in 1...40 {
+            lines.append("Middle history item number \(i) with extra text")
+        }
+        lines.append("Suggested prompt: Why don't we just fix the flaky test?")
+        let summary = ScreenTextSummarizer.summarize(lines, maxCharacters: 300)
+        #expect(summary != nil)
+        #expect((summary?.count ?? 999) <= 300)
+        #expect(summary?.contains("Purpose OS Header") == true)
+        #expect(summary?.contains("Why don't we just fix the flaky test?") == true)
+    }
+
+    @Test @MainActor func standaloneUnverifiableKeyPressSucceedsWhilePreSubmitTabFails() async throws {
+        let engine = try makeDecisionEngine()
+        defer { Task { await engine.stop() } }
+        let win = ComputerWindow(
+            id: 42, pid: 100, bundleID: "com.purpose.os", app: "Purpose OS (Nightly)", title: "Thread")
+        var settings = ComputerUseSettings()
+        settings.enabled = true
+        settings.autonomy = .autonomous
+        settings.allowInteraction = true
+
+        let singleDriver = FakeLocalDriver(window: win)
+        let singleOutcome = try await LocalComputerAction.runTask(
+            engine: engine,
+            steps: [.hotkey(key: "escape", modifiers: [], label: "Press Escape")],
+            initialWindow: win,
+            settings: settings,
+            hideFromSharing: true,
+            driver: singleDriver,
+            openApp: { _ in win },
+            pick: { _, _ in .none },
+            windows: { _ in [win] },
+            approve: { _ in true })
+        guard case .completed = singleOutcome else {
+            Issue.record("Expected standalone Escape press to complete, got \(singleOutcome)")
+            return
+        }
+        #expect(singleDriver.calls.contains { $0.tool == "press_key" && $0.arguments["key"] == "escape" })
+
+        // Standalone Return still requires confirmation.
+        let returnDriver = FakeLocalDriver(window: win)
+        do {
+            _ = try await LocalComputerAction.runTask(
+                engine: engine,
+                steps: [.hotkey(key: "return", modifiers: [], label: "Press Return")],
+                initialWindow: win,
+                settings: settings,
+                hideFromSharing: true,
+                driver: returnDriver,
+                openApp: { _ in win },
+                pick: { _, _ in .none },
+                windows: { _ in [win] },
+                approve: { _ in true })
+            Issue.record("Expected unverifiable standalone Return to throw")
+        } catch let error as ToolError {
+            #expect(error.localizedDescription == LocalWorkflow.unverified.localizedDescription)
+        }
+
+        // Unverifiable Tab preceding Cmd+Return must throw before sending Cmd+Return.
+        let submitDriver = FakeLocalDriver(window: win)
+        do {
+            _ = try await LocalComputerAction.runTask(
+                engine: engine,
+                steps: [
+                    .hotkey(key: "tab", modifiers: [], label: "Press Tab"),
+                    .hotkey(key: "return", modifiers: ["cmd"], label: "Press cmd+Return"),
+                ],
+                initialWindow: win,
+                settings: settings,
+                hideFromSharing: true,
+                driver: submitDriver,
+                openApp: { _ in win },
+                pick: { _, _ in .none },
+                windows: { _ in [win] },
+                approve: { _ in true })
+            Issue.record("Expected unconfirmed Tab before Cmd+Return to throw")
+        } catch let error as ToolError {
+            #expect(error.localizedDescription == LocalWorkflow.unverified.localizedDescription)
+        }
+        #expect(!submitDriver.calls.contains { $0.tool == "hotkey" })
+    }
+
     private func sha256Hex(_ data: Data) -> String {
         SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }

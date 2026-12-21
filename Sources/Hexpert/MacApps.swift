@@ -27,7 +27,13 @@ enum MacApps {
             ))
         }
 
-        if let cached, result.elementsEqual(cached.prefix(while: { $0.running })) { return cached }
+        if let cached,
+            result.elementsEqual(cached.prefix(while: { $0.running }), by: {
+                $0.id == $1.id && $0.name == $1.name && $0.running == $1.running && $0.background == $1.background
+            })
+        {
+            return cached
+        }
         let roots = [
             URL(fileURLWithPath: "/Applications"),
             URL(fileURLWithPath: "/System/Applications"),
@@ -101,10 +107,12 @@ enum MacApps {
         }
     }
 
-    static func resolve(named query: String, decider: DecisionEngine?, allows: (String) -> Bool) async throws -> DecisionApp {
+    static func resolve(
+        named query: String, decider: DecisionEngine?, aliases: [LearnedAppAlias] = [], allows: (String) -> Bool
+    ) async throws -> DecisionApp {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { throw HexEngineError(message: "Pass an app name to focus or open.") }
-        let apps = list()
+        let apps = SpeechVocabularyStore.attachAliases(aliases, to: list())
         var match = apps.first(where: { $0.id.caseInsensitiveCompare(trimmed) == .orderedSame })
             ?? apps.first(where: { $0.name.caseInsensitiveCompare(trimmed) == .orderedSame })
         if match == nil, let decider {
