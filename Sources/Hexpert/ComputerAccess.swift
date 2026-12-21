@@ -82,6 +82,31 @@ enum ComputerAccess: String, CaseIterable, LocalizedError {
         return CGRect(origin: position, size: size)
     }
 
+    nonisolated static func openWindowTitles(for settings: ComputerUseSettings) -> [String] {
+        guard CGPreflightScreenCaptureAccess() else { return [] }
+        var allowedPIDs: Set<pid_t> = []
+        for app in NSWorkspace.shared.runningApplications {
+            guard let id = app.bundleIdentifier, settings.allows(id), id != Bundle.main.bundleIdentifier,
+                app.activationPolicy == .regular, !app.isTerminated, app.processIdentifier != getpid()
+            else { continue }
+            allowedPIDs.insert(app.processIdentifier)
+        }
+        guard !allowedPIDs.isEmpty, let rawWindows = CGWindowListCopyWindowInfo(
+            [.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]
+        else { return [] }
+        let displays = activeDisplayBounds()
+        var titles: [String] = []
+        for item in rawWindows {
+            guard let pid = item[kCGWindowOwnerPID as String] as? pid_t, allowedPIDs.contains(pid),
+                visibleBounds(from: item, displays: displays) != nil,
+                let title = (item[kCGWindowName as String] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                !title.isEmpty
+            else { continue }
+            titles.append(title)
+        }
+        return titles
+    }
+
     nonisolated static func hasOnScreenWindow(pid: pid_t) -> Bool {
         guard let rawWindows = CGWindowListCopyWindowInfo(
             [.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]

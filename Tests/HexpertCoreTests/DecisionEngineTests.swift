@@ -730,7 +730,9 @@ struct DecisionEngineTests {
         #expect(savedChannel.contains(LearnedAppAlias(spoken: "t3 code", appID: "com.t3tools.t3code.nightly", appName: "T3 Code")))
         #expect(store.loadAliases() == savedChannel)
 
-        store.syncEngineSettings(apps: apps, aliases: savedChannel)
+        store.syncEngineSettings(
+            apps: apps, aliases: savedChannel,
+            windowTitles: ["Excalidraw Whiteboard", "! aws-alerts (Channel) - Slack", "ENG-4810 Feature review"])
         let rawSettings = try Data(contentsOf: engineDir.appending(path: "settings.json"))
         let json = try JSONValue.decode(rawSettings)
         #expect(json["custom_key"] == "keep-me")
@@ -742,10 +744,24 @@ struct DecisionEngineTests {
         #expect(terms.contains("T3 Code"))
         #expect(terms.contains("Hexpert"))
         #expect(terms.contains("Excalidraw"))
+        #expect(terms.contains("Slack"))
+        #expect(!terms.contains("Whiteboard"))
+        #expect(!terms.contains("Feature"))
+        #expect(!terms.contains("ENG-4810"))
         #expect(!terms.contains("Mail"))
         #expect(!terms.contains("universalAccessAuthWarn"))
         #expect(!terms.contains("Chromium Helper (Aperitif)"))
         #expect(!terms.contains("Updater"))
+
+        let openSummary = OpenWindowsContext.summarize([
+            ComputerWindow(id: 1, pid: 10, bundleID: "com.ardia.browser", app: "Ardia", title: "Excalidraw Whiteboard"),
+            ComputerWindow(id: 2, pid: 20, bundleID: "com.purpose.os", app: "Purpose OS (Nightly)", title: "Purpose OS (Nightly)"),
+        ], focusedID: 2)
+        #expect(openSummary == ["Purpose OS (Nightly) [focused]", "Ardia — Excalidraw Whiteboard"])
+        let taskPrompt = Prompts.task("Draw a duck on Excala", at: .now, openWindows: openSummary, privateMode: false)
+        #expect(taskPrompt.contains("Ardia — Excalidraw Whiteboard"))
+        let privatePrompt = Prompts.task("Draw a duck on Excala", at: .now, openWindows: openSummary, privateMode: true)
+        #expect(!privatePrompt.contains("Ardia — Excalidraw Whiteboard"))
         let purposeEntry = vocab.first { $0["term"]?.stringValue == "Purpose OS" }
         #expect(purposeEntry?["sounds_like"]?.arrayValue?.compactMap(\.stringValue) == ["purple s"])
 

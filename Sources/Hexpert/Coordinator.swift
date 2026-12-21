@@ -569,9 +569,13 @@ enum ProbeResult: Equatable {
         let started = ContinuousClock.now
         let initialApps = MacApps.list()
         let initialAliases = learnedAliases
+        let initialWindowTitles = (!config.privateMode && config.computerUse.autonomy == .autonomous)
+            ? ComputerAccess.openWindowTitles(for: config.computerUse)
+            : []
         Task {
             do {
-                ConfigFile.vocabularyStore.syncEngineSettings(apps: initialApps, aliases: initialAliases)
+                ConfigFile.vocabularyStore.syncEngineSettings(
+                    apps: initialApps, aliases: initialAliases, windowTitles: initialWindowTitles)
                 let engine = try await HexEngine(
                     executable: ConfigFile.engineExecutable, supportFolder: ConfigFile.engineFolder, logURL: ConfigFile.logURL(for: "engine"))
                 self.engine = engine
@@ -1565,14 +1569,22 @@ enum ProbeResult: Equatable {
                     && !connector && !self.config.privateMode && !card.privateMode
                     && self.config.computerUse.hasAccess && self.config.computerUse.autonomy == .autonomous
             }
-            @MainActor func gatherVisuals(for session: AgentSession, desktop: Bool) async -> (screenContext: String?, image: AgentSession.PromptImage?) {
-                guard canUseVisualGrounding(), let focusedTask = focused, let window = await focusedTask.value,
-                    canUseVisualGrounding(), config.computerUse.allows(window.bundleID)
-                else { return (nil, nil) }
+            @MainActor func gatherVisuals(
+                for session: AgentSession, desktop: Bool
+            ) async -> (screenContext: String?, openWindows: [String], image: AgentSession.PromptImage?) {
+                guard canUseVisualGrounding() else { return (nil, [], nil) }
+                let window = if let focusedTask = focused { await focusedTask.value } else { nil as ComputerWindow? }
+                guard canUseVisualGrounding() else { return (nil, [], nil) }
+                let allowedWindows = (try? await ComputerAccess.windows(for: config.computerUse, screenshot: false)) ?? []
+                guard canUseVisualGrounding() else { return (nil, [], nil) }
+                let openWindows = OpenWindowsContext.summarize(allowedWindows, focusedID: window?.id)
+                guard let window, config.computerUse.allows(window.bundleID) else {
+                    return (nil, openWindows, nil)
+                }
                 // Track after bindSession()'s computer.beginTurn() reset so typed, held, and continuous turns share one fresh state.
                 _ = liveWindowBuffer.track(window, settings: config.computerUse, continuous: true)
                 let providerSupportsImage = await session.supportsImage
-                guard canUseVisualGrounding() else { return (nil, nil) }
+                guard canUseVisualGrounding() else { return (nil, [], nil) }
                 var contextText: String?
                 if let ctx = await liveWindowBuffer.screenContext(for: window, onDemand: !providerSupportsImage), canUseVisualGrounding() {
                     if let visible = ctx.visibleText, !visible.isEmpty {
@@ -1590,8 +1602,8 @@ enum ProbeResult: Equatable {
                 {
                     image = AgentSession.PromptImage(data: jpeg)
                 }
-                guard canUseVisualGrounding() else { return (nil, nil) }
-                return (contextText, image)
+                guard canUseVisualGrounding() else { return (nil, [], nil) }
+                return (contextText, openWindows, image)
             }
             var prompt = Prompts.task(
                 text, at: date, requestID: requestID, interrupted: recovering ? request.lastSubmitted : nil,
@@ -1623,6 +1635,7 @@ enum ProbeResult: Equatable {
                         localPrep: retrying == nil ? localPrep : nil, answering: answering,
                         localSince: isPrivateNow ? [] : since,
                         screenContext: allowVisualsNow ? visuals.screenContext : nil,
+                        openWindows: allowVisualsNow ? visuals.openWindows : [],
                         privateMode: isPrivateNow, connector: connector)
                     updates = try await session.redirect(prompt, image: allowVisualsNow ? visuals.image : nil, review: review)
                 } catch is AgentSession.UnsentCorrection {
@@ -1641,6 +1654,7 @@ enum ProbeResult: Equatable {
                         localPrep: retrying == nil ? localPrep : nil,
                         localSince: retryPrivate ? [] : since,
                         screenContext: retryAllowVisuals ? retryVisuals.screenContext : nil,
+                        openWindows: retryAllowVisuals ? retryVisuals.openWindows : [],
                         privateMode: retryPrivate,
                         connector: connector)
                     updates = try await session.prompt(prompt, image: retryAllowVisuals ? retryVisuals.image : nil, review: review)

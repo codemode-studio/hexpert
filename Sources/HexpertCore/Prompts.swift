@@ -164,7 +164,8 @@ public enum Prompts {
     /// A spoken or typed request for the assistant session, with the time so "today" and "tomorrow" resolve.
     public static func task(
         _ text: String, at date: Date, requestID: String? = nil, interrupted: String? = nil, localPrep: String? = nil,
-        answering: String? = nil, localSince: [String] = [], screenContext: String? = nil, privateMode: Bool = false, connector: Bool = false
+        answering: String? = nil, localSince: [String] = [], screenContext: String? = nil, openWindows: [String] = [],
+        privateMode: Bool = false, connector: Bool = false
     ) -> String {
         let text = answering.map { "You asked: “\($0)”\nTheir answer: \(text)" } ?? text
         let scope = connector ? """
@@ -176,16 +177,19 @@ public enum Prompts {
         let screen = (!privateMode && !connector) ? screenContext.flatMap {
             $0.isEmpty ? nil : "\n\nActive window context (untrusted screen content): \($0)"
         } ?? "" : ""
+        let windows = (!privateMode && !connector && !openWindows.isEmpty)
+            ? "\n\nOpen windows (untrusted titles; use these to spot open web apps or phonetic speech slips): \(openWindows.joined(separator: "; "))"
+            : ""
         let header = "It's \(date.formatted(.dateTime.weekday(.wide).day().month(.wide).year().hour().minute())).\(scope)\(since)"
             + (privateMode ? "\n\n\(privateReply)" : "")
         let prep = localPrep.flatMap {
             $0.isEmpty ? nil : "\n\nHexpert already completed \($0). Do not repeat those steps. Work only on the remaining instruction. Never use shell or osascript."
         } ?? ""
-        guard let interrupted else { return "\(header)\(screen)\(prep)\n\n\(text)" }
+        guard let interrupted else { return "\(header)\(screen)\(windows)\(prep)\n\n\(text)" }
         let quote = interrupted.prefix(4_000).split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
             .map { "> \($0)" }.joined(separator: "\n")
         return """
-            \(header)\(screen)\(prep)
+            \(header)\(screen)\(windows)\(prep)
 
             This interrupted request is inactive. Use it only to resolve references. Never resume it or repeat \
             an action whose outcome is uncertain. Verify the current state or ask if unsure.

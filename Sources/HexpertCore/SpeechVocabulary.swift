@@ -93,11 +93,15 @@ public struct SpeechVocabularyStore: Sendable {
         }
     }
 
-    /// Writes `settings.json` for `hex service --embedded` so Parakeet biases toward the user's apps and learned terms.
-    public func syncEngineSettings(apps: [DecisionApp], aliases: [LearnedAppAlias]? = nil) {
+    /// Writes `settings.json` for `hex service --embedded` so Parakeet biases toward the user's apps,
+    /// distinctive open window titles, and learned terms.
+    public func syncEngineSettings(
+        apps: [DecisionApp], aliases: [LearnedAppAlias]? = nil, windowTitles: [String] = []
+    ) {
         let learned = aliases ?? loadAliases()
         let hexEntries = loadHexVocabulary()
-        let merged = Self.mergeVocabulary(learned: learned, hexEntries: hexEntries, apps: apps)
+        let windowTerms = Self.extractWindowTerms(from: windowTitles)
+        let merged = Self.mergeVocabulary(learned: learned, hexEntries: hexEntries, apps: apps, windowTerms: windowTerms)
 
         var object: [String: JSONValue] = [:]
         if let data = try? Data(contentsOf: engineSettingsURL),
@@ -180,10 +184,37 @@ public struct SpeechVocabularyStore: Sendable {
         return true
     }
 
+    /// Extracts distinctive single-word product/brand names from open non-protected window titles
+    /// (such as "Excalidraw" from "Excalidraw Whiteboard") without capturing digits, URLs, or common words.
+    public static func extractWindowTerms(from titles: [String], maxTerms: Int = 24) -> [String] {
+        var result: [String] = []
+        var seen: Set<String> = []
+        for title in titles {
+            let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            for rawToken in trimmed.split(whereSeparator: { !$0.isLetter && !$0.isNumber && $0 != "-" && $0 != "." && $0 != "@" }) {
+                let token = String(rawToken)
+                guard token.count >= 5, token.count <= 24,
+                    token.allSatisfy(\.isLetter),
+                    let first = token.first, first.isUppercase,
+                    token.dropFirst().contains(where: \.isLowercase)
+                else { continue }
+                let lower = token.lowercased()
+                guard !commonGenericAppNames.contains(lower), !commonWindowTitleWords.contains(lower) else { continue }
+                if seen.insert(lower).inserted {
+                    result.append(token)
+                    if result.count >= maxTerms { return result }
+                }
+            }
+        }
+        return result
+    }
+
     public static func mergeVocabulary(
         learned: [LearnedAppAlias],
         hexEntries: [SpeechVocabularyEntry],
         apps: [DecisionApp],
+        windowTerms: [String] = [],
         maxEntries: Int = 120
     ) -> [SpeechVocabularyEntry] {
         var result: [SpeechVocabularyEntry] = []
@@ -218,10 +249,13 @@ public struct SpeechVocabularyStore: Sendable {
         for entry in hexEntries {
             upsert(term: entry.term, soundsLike: entry.soundsLike)
         }
-        // 3. Running apps first, then installed apps (skipping Apple background accessory processes).
+        // 3. Running apps first, then distinctive open window titles, then installed apps.
         for app in apps where app.running && !(app.background && app.id.hasPrefix("com.apple.")) {
             let base = baseAppName(app.name)
             if shouldIncludeAppTerm(base) { upsert(term: base, soundsLike: []) }
+        }
+        for term in windowTerms where shouldIncludeAppTerm(term) {
+            upsert(term: term, soundsLike: [])
         }
         for app in apps where !app.running && !(app.background && app.id.hasPrefix("com.apple.")) {
             let base = baseAppName(app.name)
@@ -229,6 +263,31 @@ public struct SpeechVocabularyStore: Sendable {
         }
         return result
     }
+
+    private static let commonWindowTitleWords: Set<String> = [
+        "about", "account", "action", "actions", "active", "admin", "alert", "alerts", "board", "branch",
+        "browser", "build", "channel", "check", "checks", "client", "close", "coding", "comment", "comments",
+        "config", "create", "current", "dashboard", "debug", "default", "design", "desktop", "details",
+        "device", "devices", "direct", "display", "document", "documents", "download", "downloads", "draft",
+        "drafts", "editor", "email", "emails", "empty", "error", "errors", "event", "events", "feature",
+        "features", "files", "filter", "focus", "folder", "folders", "general", "guide", "history", "inbox",
+        "index", "input", "install", "issue", "issues", "items", "launch", "latest", "library", "links",
+        "lists", "little", "local", "login", "meeting", "meetings", "message", "modal", "models", "monitor",
+        "monthly", "nightly", "notes", "notice", "online", "options", "order", "output", "overview", "pages",
+        "panel", "patch", "people", "personal", "phone", "photo", "photos", "plans", "player", "portal",
+        "preview", "private", "profile", "project", "projects", "prompt", "prompts", "public", "pull", "queue",
+        "quick", "readiness", "reading", "recent", "record", "release", "remote", "reply", "report", "reports",
+        "request", "requests", "result", "results", "resume", "review", "reviews", "rules", "running", "saved",
+        "screen", "script", "search", "section", "security", "select", "server", "session", "sessions", "setting",
+        "share", "shared", "sheet", "sheets", "shift", "short", "sidebar", "signin", "signup", "slide", "slides",
+        "source", "space", "spaces", "speech", "stage", "start", "state", "status", "steps", "store", "stream",
+        "studio", "style", "summary", "support", "switch", "system", "table", "tables", "target", "tasks",
+        "teams", "template", "testing", "tests", "theme", "thread", "threads", "ticket", "tickets", "title",
+        "today", "toggle", "tools", "topic", "total", "track", "untitled", "update", "updates", "upload",
+        "usage", "users", "value", "values", "version", "video", "videos", "views", "voice", "watch", "website",
+        "weekly", "welcome", "whiteboard", "window", "windows", "worker", "workflow", "working", "workspace",
+        "write",
+    ]
 
     private static let commonGenericAppNames: Set<String> = [
         "activity monitor", "app store", "audio midi setup", "automator", "bluetooth file exchange",
@@ -392,6 +451,37 @@ public struct AppConfirmation: Sendable, Equatable {
 
     private static let firstOrdinal: Set<String> = ["1", "one", "first", "the first", "the first one", "first one", "primeiro", "a primeira", "o primeiro"]
     private static let secondOrdinal: Set<String> = ["2", "two", "second", "the second", "the second one", "second one", "segundo", "a segunda", "o segundo"]
+}
+
+/// Formats a compact, deduplicated list of open non-protected windows for assistant prompts.
+package enum OpenWindowsContext {
+    package static func summarize(_ windows: [ComputerWindow], focusedID: UInt32?, limit: Int = 10) -> [String] {
+        var result: [String] = []
+        var seen: Set<String> = []
+        let ordered = windows.sorted { a, b in
+            let aFocused = a.id == focusedID
+            let bFocused = b.id == focusedID
+            if aFocused != bFocused { return aFocused }
+            return false
+        }
+        for window in ordered {
+            let app = window.app.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !app.isEmpty else { continue }
+            let rawTitle = window.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            let title = rawTitle.count > 80 ? String(rawTitle.prefix(80)) + "…" : rawTitle
+            let label: String
+            if !title.isEmpty && title.caseInsensitiveCompare(app) != .orderedSame {
+                label = "\(app) — \(title)"
+            } else {
+                label = app
+            }
+            let formatted = window.id == focusedID ? "\(label) [focused]" : label
+            guard seen.insert(formatted.lowercased()).inserted else { continue }
+            result.append(formatted)
+            if result.count >= limit { break }
+        }
+        return result
+    }
 }
 
 /// Condenses Vision OCR lines into a compact context string that preserves both the top header and bottom composer.
