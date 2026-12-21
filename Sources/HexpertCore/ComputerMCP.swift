@@ -49,7 +49,7 @@ public struct ComputerMCP: MCPStdioServer {
     }
 
     public func content(for name: String, output: JSONValue) -> JSONValue {
-        if name == Tool.screenshot.rawValue { return [output] }
+        if name == Tool.screenshot.rawValue || name == Tool.zoom.rawValue { return [output] }
         if case .object(var dict) = output, let image = dict.removeValue(forKey: "_image") {
             return [["type": "text", "text": .string(Self.text(.object(dict)))], image]
         }
@@ -62,17 +62,21 @@ public struct ComputerMCP: MCPStdioServer {
         case read = "computer_read"
         case highlight = "computer_highlight"
         case screenshot = "computer_screenshot"
+        case zoom = "computer_zoom"
         case click = "computer_click"
         case clickPoint = "computer_click_point"
+        case hover = "computer_hover"
         case type = "computer_type"
         case key = "computer_key"
         case scroll = "computer_scroll"
         case drag = "computer_drag"
+        case menu = "computer_menu"
+        case windowFrame = "computer_window_frame"
         case batch = "computer_batch"
 
         static func enabled(in settings: ComputerUseSettings) -> [Self] {
             guard settings.hasAccess else { return [] }
-            guard settings.allowInteraction else { return [.windows, .read, .highlight, .screenshot] }
+            guard settings.allowInteraction else { return [.windows, .read, .highlight, .screenshot, .zoom] }
             return settings.autonomy == .autonomous ? allCases : allCases.filter { $0 != .batch }
         }
 
@@ -110,6 +114,16 @@ public struct ComputerMCP: MCPStdioServer {
                 description = "Capture a JPEG image of the focused allowed window (or a listed window_id) whenever the accessibility tree isn't enough—such as ghost-text placeholders, canvas apps, or visually present controls."
                 fields = ["window_id": window]
                 requiredOverride = []
+            case .zoom:
+                description = "Capture a high-detail cropped JPEG of a window region (x1, y1) to (x2, y2) in window-local screenshot pixels for small icons, dense tables, or toolbars."
+                fields = [
+                    "window_id": window,
+                    "x1": ["type": "number"],
+                    "y1": ["type": "number"],
+                    "x2": ["type": "number"],
+                    "y2": ["type": "number"],
+                ]
+                requiredOverride = ["window_id", "x1", "y1", "x2", "y2"]
             case .click:
                 description = "Click a named control from the latest computer_read."
             case .clickPoint:
@@ -120,6 +134,15 @@ public struct ComputerMCP: MCPStdioServer {
                     "y": ["type": "number", "description": "Y coordinate in window-local screenshot pixels."],
                     "button": ["type": "string", "enum": ["left", "right", "middle"]],
                     "count": ["type": "integer", "minimum": 1, "maximum": 3],
+                    "modifiers": ["type": "array", "items": ["type": "string", "enum": ["cmd", "shift", "option", "ctrl"]]],
+                ]
+                requiredOverride = ["window_id", "x", "y"]
+            case .hover:
+                description = "Move the cursor over window-local screenshot pixel coordinates (x, y) to reveal hover-only controls or tooltips."
+                fields = [
+                    "window_id": window,
+                    "x": ["type": "number"],
+                    "y": ["type": "number"],
                 ]
                 requiredOverride = ["window_id", "x", "y"]
             case .type:
@@ -137,20 +160,46 @@ public struct ComputerMCP: MCPStdioServer {
                 ]
                 requiredOverride = ["window_id", "key"]
             case .scroll:
-                description = "Scroll over the specified control."
+                description = "Scroll over the specified control (snapshot + element) or at window-local screenshot pixel coordinates (window_id + x + y)."
+                fields["window_id"] = window
                 fields["direction"] = ["type": "string", "enum": ["up", "down", "left", "right"]]
+                fields["amount"] = ["type": "integer", "minimum": 1, "maximum": 50]
+                fields["x"] = ["type": "number"]
+                fields["y"] = ["type": "number"]
+                requiredOverride = ["direction"]
             case .drag:
-                description = "Press-drag-release between window-local screenshot pixel coordinates (for canvas selections, sliders, or drag-and-drop)."
+                description = "Press-drag-release between window-local screenshot pixel coordinates (for canvas drawing, marquee selections, sliders, or drag-and-drop). Prefer batching multiple drags inside computer_batch."
                 fields = [
                     "window_id": window,
                     "from_x": ["type": "number"],
                     "from_y": ["type": "number"],
                     "to_x": ["type": "number"],
                     "to_y": ["type": "number"],
+                    "button": ["type": "string", "enum": ["left", "right", "middle"]],
+                    "modifiers": ["type": "array", "items": ["type": "string", "enum": ["cmd", "shift", "option", "ctrl"]]],
+                    "duration_ms": ["type": "integer", "minimum": 0, "maximum": 5000],
+                    "steps": ["type": "integer", "minimum": 1, "maximum": 200],
                 ]
                 requiredOverride = ["window_id", "from_x", "from_y", "to_x", "to_y"]
+            case .menu:
+                description = "Invoke an exact macOS application menu bar item by path, e.g. [\"File\", \"Export As...\"]."
+                fields = [
+                    "window_id": window,
+                    "path": ["type": "array", "items": ["type": "string", "minLength": 1, "maxLength": 200], "minItems": 1, "maxItems": 16],
+                ]
+                requiredOverride = ["window_id", "path"]
+            case .windowFrame:
+                description = "Move or resize an allowed window to desktop coordinates (x, y, width, height) in points."
+                fields = [
+                    "window_id": window,
+                    "x": ["type": "number"],
+                    "y": ["type": "number"],
+                    "width": ["type": "number", "minimum": 100],
+                    "height": ["type": "number", "minimum": 100],
+                ]
+                requiredOverride = ["window_id", "x", "y", "width", "height"]
             case .batch:
-                description = "Preferred autonomous action. Plan all known steps in one call, including across apps. Use keys for sequential key presses, type ONLY for editable fields. Verify the whole output with verify(text), or verify without text immediately after type. Continue with focus(app) immediately after verify, then type and verify in this SAME call. After switching, type requires an empty field. A failed check stops the plan. Never repeat completed steps."
+                description = "Preferred autonomous action. Plan all known steps upfront in ONE call (up to 30 steps), including clicks, keys, typing, scrolling, menu items, hover, and canvas drags. Batches containing drag or click_point automatically return a post-batch screenshot for verification. A failed check stops the plan. Never repeat completed steps."
                 fields = [
                     "app": ["type": "string", "description": "Use an existing window in the background when available, otherwise open this app."],
                     "window_id": window,
@@ -158,23 +207,33 @@ public struct ComputerMCP: MCPStdioServer {
                     "steps": [
                         "type": "array",
                         "minItems": 1,
-                        "maxItems": 10,
+                        "maxItems": 30,
                         "items": [
                             "type": "object",
                             "properties": [
-                                "action": ["type": "string", "enum": ["click", "click_point", "type", "key", "keys", "scroll", "wait", "verify", "focus"]],
+                                "action": ["type": "string", "enum": ["click", "click_point", "drag", "hover", "type", "key", "keys", "scroll", "menu", "wait", "verify", "focus"]],
                                 "app": ["type": "string", "description": "Exact app name for focus after successful verification."],
                                 "element": ["type": "integer", "minimum": 0],
                                 "query": ["type": "string", "description": "Case-insensitive control label/placeholder to match without a separate read."],
                                 "text": ["type": "string", "minLength": 1, "maxLength": 1000, "description": "Literal text for type, or exact expected output for verify (query optionally names the field)."],
                                 "submit": ["type": "boolean", "description": "Press Return only after the same focused field contains exactly this text."],
-                                "keys": ["type": "array", "items": ["type": "string"], "minItems": 1, "maxItems": 10,
-                                    "description": "Unmodified keys in order. Each counts as one step toward the ten-step limit."],
+                                "keys": ["type": "array", "items": ["type": "string"], "minItems": 1, "maxItems": 20,
+                                    "description": "Unmodified keys in order. Each counts as one step toward the step limit."],
                                 "key": ["type": "string"],
                                 "modifiers": ["type": "array", "items": ["type": "string", "enum": ["cmd", "shift", "option", "ctrl"]]],
+                                "button": ["type": "string", "enum": ["left", "right", "middle"]],
+                                "count": ["type": "integer", "minimum": 1, "maximum": 3],
                                 "direction": ["type": "string", "enum": ["up", "down", "left", "right"]],
+                                "amount": ["type": "integer", "minimum": 1, "maximum": 50],
                                 "x": ["type": "number"],
                                 "y": ["type": "number"],
+                                "from_x": ["type": "number"],
+                                "from_y": ["type": "number"],
+                                "to_x": ["type": "number"],
+                                "to_y": ["type": "number"],
+                                "duration_ms": ["type": "integer", "minimum": 0, "maximum": 5000],
+                                "steps": ["type": "integer", "minimum": 1, "maximum": 200],
+                                "path": ["type": "array", "items": ["type": "string", "minLength": 1, "maxLength": 200], "minItems": 1, "maxItems": 16],
                                 "ms": ["type": "integer", "minimum": 50, "maximum": 2000],
                             ],
                             "required": ["action"],

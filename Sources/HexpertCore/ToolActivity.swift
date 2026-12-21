@@ -73,8 +73,8 @@ public struct ToolActivity {
         case "Drafting a message…", "Preparing a message…": return .macIntegration(.messages)
         case "Finding shortcuts…", "Running a shortcut…": return .macIntegration(.shortcuts)
         case "Finding windows…", "Switching window…", "Reading a window…", "Highlighting a control…",
-            "Looking at a window…", "Clicking…", "Typing…", "Pressing keys…", "Scrolling…",
-            "Dragging…", "Driving app…":
+            "Looking at a window…", "Zooming in…", "Clicking…", "Hovering…", "Typing…", "Pressing keys…",
+            "Scrolling…", "Dragging…", "Opening menu…", "Resizing window…", "Driving app…":
             return .computerUse
         case "Checking the meeting…", "Requesting recording…", "Requesting a stop…",
             "Finding meetings…", "Searching transcripts…", "Reading a meeting…":
@@ -113,11 +113,15 @@ public struct ToolActivity {
             case .read: "Reading a window…"
             case .highlight: "Highlighting a control…"
             case .screenshot: "Looking at a window…"
+            case .zoom: "Zooming in…"
             case .click, .clickPoint: "Clicking…"
+            case .hover: "Hovering…"
             case .type: "Typing…"
             case .key: "Pressing keys…"
             case .scroll: "Scrolling…"
             case .drag: "Dragging…"
+            case .menu: "Opening menu…"
+            case .windowFrame: "Resizing window…"
             case .batch: "Driving app…"
             }
         }

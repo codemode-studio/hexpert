@@ -54,6 +54,48 @@ public struct SessionOption: Codable, Sendable, Hashable, Identifiable {
                 currentValue: current, choices: choices)
         }
     }
+
+    private static func effortRank(_ value: String) -> Int? {
+        switch value.lowercased() {
+        case "none", "off": 0
+        case "minimal": 1
+        case "low": 2
+        case "medium", "med", "default", "auto": 3
+        case "high": 4
+        case "xhigh", "very_high", "very-high": 5
+        case "max", "ultra", "ultrathink", "persistent": 6
+        default: nil
+        }
+    }
+
+    /// Resolves a desktop effort override while preventing low-effort downgrades on complex desktop tasks.
+    public func resolvedDesktopEffort(custom: String?, savedFallback: String?, preserveEffort: Bool) -> String? {
+        let validFallback: String? =
+            if let savedFallback, choices.contains(where: { $0.value == savedFallback }) {
+                savedFallback
+            } else if let savedFallback, let savedRank = Self.effortRank(savedFallback),
+                let nearest = choices.compactMap({ choice in Self.effortRank(choice.value).map { (choice.value, $0) } })
+                    .min(by: { lhs, rhs in
+                        let ld = abs(lhs.1 - savedRank), rd = abs(rhs.1 - savedRank)
+                        return ld != rd ? ld < rd : lhs.1 < rhs.1
+                    })?.0
+            {
+                nearest
+            } else if choices.contains(where: { $0.value == currentValue }) {
+                currentValue
+            } else {
+                choices.first?.value
+            }
+        guard let custom, choices.contains(where: { $0.value == custom }) else { return validFallback }
+        guard preserveEffort, let validFallback else { return custom }
+        if let customRank = Self.effortRank(custom), let fallbackRank = Self.effortRank(validFallback) {
+            return customRank < fallbackRank ? validFallback : custom
+        }
+        if let customRank = Self.effortRank(custom), customRank <= 2 {
+            return validFallback
+        }
+        return custom
+    }
 }
 
 public enum AgentError: Error, LocalizedError {

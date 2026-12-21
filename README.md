@@ -148,7 +148,7 @@ The optional d1-2B model can recognize indirect lookups such as “Look for Ana 
 
 On a fresh install, setup preselects **Computer Use** and **Autonomous**. Desktop control starts only after you finish setup and grant Accessibility. Screenshots also require Screen Recording. Turn Computer Use off or change the mode in setup or **Settings → Computer Use**. Existing settings are preserved.
 
-- **Supervised** lets you choose apps with **Add Apps…**. The assistant can read accessible text in allowed apps, and the island asks before each click, text entry, key press, drag, scroll or screenshot.
+- **Supervised** lets you choose apps with **Add Apps…**. The assistant can read accessible text in allowed apps, and the island asks before each click, hover, text entry, key press, drag, scroll, menu item, window move/resize, or screenshot/zoom.
 - **Autonomous (Hands-Free)** lets your local decision model and assistant control non-protected apps without asking before every step. Local workflows that type and submit a message still ask you to review it. Password fields and security apps (Passwords, Keychain, Terminal, System Settings) remain off-limits in both modes.
 
 Keep working in another app while Hexpert reads or operates a background window. If it needs the foreground while you’re active, the island asks **Control Preview?** (with the target app’s name). Choose **Allow** to let it use that app for the rest of the request, or **Later** to pause. A paused request needs an explicit **Allow** and expires after 50 seconds.
@@ -161,7 +161,7 @@ The local router can prepare a helper for the frontmost allowed window while you
 
 While waiting for a control, Hexpert listens for Accessibility changes. In Autonomous mode with **Screen Recording** access (outside Private Mode), Hexpert also keeps a rolling local window stream and on-device Vision OCR of the active non-protected window while continuous listening or an assistant request is running. Protected apps and password fields are excluded and clear any buffered frame immediately; the stream stops when continuous listening and active requests end.
 
-For visual grounding in Autonomous mode (outside Private Mode), Hexpert may pass the active window's OCR summary and a compact list of open non-protected window titles to the local router and assistant prompt, and attach the buffered window frame to providers that support images (or on `computer_read` for Electron and sparse windows) as well as for visual recovery. Screenshots stay out of History (your provider may retain them). Active window OCR and open window titles included in an assistant prompt are stored with that prompt in local History, and enabled routing logs record the active window title and OCR snippet locally (both stay off in Private Mode). Supervised mode stays strictly on-demand and asks before every screenshot.
+For visual grounding in Autonomous mode (outside Private Mode), Hexpert may pass the active window's OCR summary and a compact list of open non-protected window titles to the local router and assistant prompt, and attach the buffered window frame to providers that support images (or on `computer_read` for Electron and sparse windows, post-batch canvas input, and visual recovery). Screenshots stay out of History (your provider may retain them). Active window OCR and open window titles included in an assistant prompt are stored with that prompt in local History, and enabled routing logs record the active window title and OCR snippet locally (both stay off in Private Mode). Supervised mode stays strictly on-demand and asks before every screenshot (including local coordinate-mapping captures for pixel actions).
 
 Hexpert bundles [Cua Driver](https://cua.ai/docs/cua-driver/guides/use-the-sdk) and runs it locally for one window at a time, keeping the driver warm across steps in Autonomous mode.
 
@@ -240,9 +240,11 @@ Only the active assistant gets the `hexpert-computer` server. Assistant tools re
 | `computer_read` | Reads a window by ID or uses the window that was active when you asked |
 | `computer_highlight` | Outlines a control from the latest read |
 | `computer_screenshot` | Captures an image of the window |
-| `computer_click`, `computer_type`, `computer_scroll` | Interact with a control from the latest read. In Autonomous mode, `computer_type` with `submit: true` checks the exact draft and focused field before pressing Return. Supervised mode requires a separate key approval. |
-| `computer_click_point`, `computer_key`, `computer_drag` | Click screenshot coordinates, press keys/hotkeys, or drag inside a window when interaction is enabled |
-| `computer_batch` | Runs up to 10 steps in Autonomous mode. Each key in a sequence counts separately. Verify an exact output before switching apps with focus. After switching, typing requires an empty field. A failed check stops the remaining steps. |
+| `computer_zoom` | Captures a cropped high-detail image of a window region |
+| `computer_click`, `computer_type`, `computer_scroll` | Interact with a control from the latest read (or scroll at window pixel coordinates with an optional `amount`). In Autonomous mode, `computer_type` with `submit: true` checks the exact draft and focused field before pressing Return. Supervised mode requires a separate key approval. |
+| `computer_click_point`, `computer_hover`, `computer_key`, `computer_drag` | Click or hover at screenshot coordinates (with optional button, click count, and modifiers), press keys/hotkeys, or drag inside a window when interaction is enabled |
+| `computer_menu`, `computer_window_frame` | Invoke an exact macOS menu bar item by path or move/resize an allowed window |
+| `computer_batch` | Runs up to 30 steps in Autonomous mode (`click`, `click_point`, `drag`, `hover`, `type`, `key`, `keys`, `scroll`, `menu`, `wait`, `verify`, `focus`). Each key in a sequence counts separately. Batches with `drag` or `click_point` return a fresh post-batch screenshot outside Private Mode. Verify an exact output before switching apps with focus. After switching, typing requires an empty field. A failed check stops the remaining steps. |
 
 `Hexpert actions` exposes Mac integrations over stdio. The assistant gets the enabled tools automatically. Another agent can use this server too, but only the running Hexpert can ask you to approve a message, moving files to the Trash or running a shortcut.
 

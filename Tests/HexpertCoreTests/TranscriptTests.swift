@@ -609,6 +609,33 @@ struct SessionOptionTests {
         #expect(codex.selectableModelChoices(in: modelOption).map(\.value) == ["default", "opus", "sonnet", "haiku"])
     }
 
+    @Test func `resolvedDesktopEffort ranks effort levels independent of provider choice order and validates fallback`() {
+        let descending = SessionOption(
+            id: "effort", name: "Effort", category: "thought_level", currentValue: "low",
+            choices: [
+                .init(value: "high", name: "High"),
+                .init(value: "medium", name: "Medium"),
+                .init(value: "low", name: "Low"),
+                .init(value: "minimal", name: "Minimal"),
+            ]
+        )
+        // Complex desktop tasks keep explicit higher effort even on descending choice arrays.
+        #expect(descending.resolvedDesktopEffort(custom: "high", savedFallback: "low", preserveEffort: true) == "high")
+        // Complex desktop tasks preserve higher saved fallback over medium/low desktop overrides.
+        #expect(descending.resolvedDesktopEffort(custom: "medium", savedFallback: "high", preserveEffort: true) == "high")
+        // Complex desktop tasks never downgrade custom "low" to a lower saved "minimal".
+        #expect(descending.resolvedDesktopEffort(custom: "low", savedFallback: "minimal", preserveEffort: true) == "low")
+        // Unsupported saved fallback ("max") clamps to the highest supported choice ("high") instead of staying stuck on "low".
+        #expect(descending.resolvedDesktopEffort(custom: "low", savedFallback: "max", preserveEffort: true) == "high")
+        // Unsupported saved fallback below the supported range ("minimal") clamps to the lowest supported choice ("low").
+        let noMinimal = SessionOption(
+            id: "effort", name: "Effort", category: "thought_level", currentValue: "high",
+            choices: [.init(value: "low", name: "Low"), .init(value: "medium", name: "Medium"), .init(value: "high", name: "High")])
+        #expect(noMinimal.resolvedDesktopEffort(custom: nil, savedFallback: "minimal", preserveEffort: true) == "low")
+        // Routine desktop tasks apply the configured low override.
+        #expect(descending.resolvedDesktopEffort(custom: "low", savedFallback: "high", preserveEffort: false) == "low")
+    }
+
     @Test func `switching to a model without speed skips saved fast option and records per-model options`() async throws {
         let folder = FileManager.default.temporaryDirectory.appending(path: "model-opts-\(UUID())")
         defer { try? FileManager.default.removeItem(at: folder) }

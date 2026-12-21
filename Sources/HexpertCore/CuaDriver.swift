@@ -17,6 +17,8 @@ package enum InputDelivery: String {
     static func requirement(_ tool: String, _ input: [String: JSONValue], in window: ComputerWindow) -> Requirement {
         switch tool {
         case "bring_to_front": return .activate
+        case "drag": return .foreground
+        case "click": return input["modifier"] != nil ? .foreground : .window
         case "type_text": return window.isElectron ? .foreground : .window
         case "hotkey":
             let keys = input["keys"]?.arrayValue?.compactMap { $0.stringValue?.lowercased() } ?? []
@@ -62,9 +64,10 @@ extension WindowDriver {
         _ tool: String, arguments: [String: JSONValue], to window: ComputerWindow, matching action: WindowSnapshot.Action? = nil,
         prepare: InputDelivery.Prepare, validate: () async throws -> Void
     ) async throws -> JSONValue {
-        func dispatch(_ delivery: InputDelivery) async throws -> JSONValue {
+        func dispatch(_ delivery: InputDelivery, retrying: Bool = false) async throws -> JSONValue {
             try await validate()
             var input = arguments
+            if retrying { input["capture_id"] = nil }
             if let action, delivery == .foreground {
                 let fresh = try await read(window, query: action.query)
                 let checked = try action.input(in: fresh)
@@ -72,7 +75,9 @@ extension WindowDriver {
                 input["ui_tree_revision"] = checked["ui_tree_revision"]
                 try await validate()
             }
-            if tool != "set_value", tool != "bring_to_front" { input["delivery_mode"] = .string(delivery.rawValue) }
+            if !["set_value", "bring_to_front", "move_cursor", "set_window_frame", "zoom"].contains(tool) {
+                input["delivery_mode"] = .string(delivery.rawValue)
+            }
             try Task.checkCancellation()
             return try await call(tool, arguments: input)
         }
@@ -81,12 +86,14 @@ extension WindowDriver {
         do {
             return try await dispatch(delivery)
         } catch InputRefusal.backgroundUnavailable where delivery == .background {
-            guard tool != "set_value", action != nil || tool == "hotkey" || tool == "press_key" || tool == "scroll" else {
+            guard tool != "set_value",
+                action != nil || ["hotkey", "press_key", "scroll", "drag", "invoke_menu", "click"].contains(tool)
+            else {
                 throw DesktopBlock.needsForeground
             }
             try await validate()
             guard try await prepare(window, .ask) == .foreground else { throw DesktopBlock.needsForeground }
-            return try await dispatch(.foreground)
+            return try await dispatch(.foreground, retrying: true)
         }
     }
 

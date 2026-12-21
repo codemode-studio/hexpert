@@ -827,6 +827,7 @@ enum ProbeResult: Equatable {
                     self.control.finish(id)
                 }
                 computer?.canDrive = { [weak self] window in try await self?.clickWindows(window).first != nil }
+                computer?.canCapture = { window in await ComputerAccess.focusBlock(window.pid) == nil }
                 computer?.emptyEditor = { await ComputerAccess.emptyEditor(in: $0, frame: $1) }
                 computer?.dismissDialogs = { ComputerAccess.dismissBlockingDialogs(pid: $0) }
                 computer?.onTrackWindow = { [weak self] win in
@@ -1560,7 +1561,9 @@ enum ProbeResult: Equatable {
             if let startupFailure { throw startupFailure }
             if case .failed(let message) = assistantState { throw AgentError.rpc(message) }
             guard let assistant, assistantState == .ready else { throw AgentError.cancelled }
-            if !connector, conversation.allowsTools(request.toolID) { computer?.beginTurn(requestID: request.toolID, focused: focused) }
+            if !connector, conversation.allowsTools(request.toolID) {
+                computer?.beginTurn(requestID: request.toolID, focused: focused, privateMode: config.privateMode || card.privateMode)
+            }
             return assistant
         }
         assistantTurn = Task {
@@ -1617,7 +1620,8 @@ enum ProbeResult: Equatable {
             do {
                 var session = try bindSession()
                 let desktop = !connector && isDesktopTask(text, apps: apps)
-                await applyAssistantOptions(to: session, spec: spec, forDesktop: desktop)
+                let complexDesktop = desktop && isComplexDesktopTask(text)
+                await applyAssistantOptions(to: session, spec: spec, forDesktop: desktop, preserveEffort: complexDesktop)
                 guard !Task.isCancelled, assistantRequest?.id == card.id else { throw AgentError.cancelled }
                 let updates: AsyncThrowingStream<AgentSession.Update, any Error>
                 do {
@@ -1643,7 +1647,7 @@ enum ProbeResult: Equatable {
                     connectAssistant()
                     await assistantStartup?.value
                     session = try bindSession()
-                    await applyAssistantOptions(to: session, spec: spec, forDesktop: desktop)
+                    await applyAssistantOptions(to: session, spec: spec, forDesktop: desktop, preserveEffort: complexDesktop)
                     guard !Task.isCancelled, assistantRequest?.id == card.id else { throw AgentError.cancelled }
                     let retryVisuals = await gatherVisuals(for: session, desktop: desktop)
                     guard !Task.isCancelled, assistantRequest?.id == card.id else { throw AgentError.cancelled }
@@ -1700,8 +1704,9 @@ enum ProbeResult: Equatable {
         let lower = text.lowercased()
         let cues = [
             "open ", "switch to ", "go to ", "click", "press ", "type ", "write ", "send ",
-            "scroll", "drag", "window", "screen", "thread", "tab", "button", "app", "document",
-            "abra ", "abre ", "clica", "digita", "escreve", "manda ", "envia ", "rola",
+            "scroll", "drag", "draw", "sketch", "resize", "tile ", "window", "screen",
+            "thread", "tab", "button", "app", "document", "canvas",
+            "abra ", "abre ", "clica", "digita", "escreve", "manda ", "envia ", "rola", "desenha",
         ]
         if cues.contains(where: { lower.contains($0) }) { return true }
         return (apps ?? MacApps.list()).contains { app in
@@ -1709,7 +1714,20 @@ enum ProbeResult: Equatable {
         }
     }
 
-    private func applyAssistantOptions(to session: AgentSession, spec: AgentSpec, forDesktop: Bool) async {
+    /// Creative, visual, or multi-step planning tasks benefit from full reasoning effort instead of forcing `low`.
+    private func isComplexDesktopTask(_ text: String) -> Bool {
+        let lower = text.lowercased()
+        let cues = [
+            "draw", "sketch", "design", "diagram", "reorganize", "organize", "arrange",
+            "layout", "compare", "fill out", "fill in", "create a ", "build a ", "make a ",
+            "desenha", "desenhar", "organiza", "compara", "preenche",
+        ]
+        return cues.contains(where: { lower.contains($0) })
+    }
+
+    private func applyAssistantOptions(
+        to session: AgentSession, spec: AgentSpec, forDesktop: Bool, preserveEffort: Bool = false
+    ) async {
         guard let baseOptions = agentOptions[spec.id], !baseOptions.isEmpty else { return }
         let current = await session.optionValues
         var desired: [(String, String)] = []
@@ -1728,12 +1746,10 @@ enum ProbeResult: Equatable {
         }
         let targetOptions = options(for: spec.id, model: targetModel)
         if let effortOpt = targetOptions.first(where: { $0.category == "thought_level" }) {
-            let fallback = spec.options[effortOpt.id] ?? effortOpt.currentValue
-            let target =
-                if applyDesktopOverrides, let custom = config.computerUse.effort, effortOpt.choices.contains(where: { $0.value == custom }) {
-                    custom
-                } else { fallback }
-            if effortOpt.choices.contains(where: { $0.value == target }) {
+            let custom = applyDesktopOverrides ? config.computerUse.effort : nil
+            if let target = effortOpt.resolvedDesktopEffort(
+                custom: custom, savedFallback: spec.options[effortOpt.id], preserveEffort: preserveEffort
+            ) {
                 desired.append((effortOpt.id, target))
             }
         }
@@ -1750,9 +1766,11 @@ enum ProbeResult: Equatable {
             }
         }
 
-        for (id, value) in desired where current[id] != value {
+        var live = current
+        for (id, value) in desired where live[id] != value {
             do {
                 try await session.setOption(id, to: value)
+                live = await session.optionValues
             } catch {
                 logger.error("\(spec.id, privacy: .public) didn't take \(id, privacy: .public)=\(value, privacy: .public): \(error.localizedDescription, privacy: .public)")
             }

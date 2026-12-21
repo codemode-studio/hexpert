@@ -73,6 +73,7 @@ package struct ComputerWindow: Equatable, Sendable {
     package var finishInput: () -> Void = {}
     package var emptyEditor: (ComputerWindow, CGRect) async -> Bool = { _, _ in false }
     package var canDrive: (ComputerWindow) async throws -> Bool = { _ in true }
+    package var canCapture: (ComputerWindow) async throws -> Bool = { _ in true }
     package var dismissDialogs: (Int32) -> Bool = { _ in false }
     package var onTrackWindow: (ComputerWindow?) -> WindowChanges? = { _ in nil }
     package var captureFrame: ((ComputerWindow) async -> Data?)?
@@ -81,6 +82,7 @@ package struct ComputerWindow: Equatable, Sendable {
     private var listener: LocalListener?
     private let token = UUID().uuidString
     private var turn: UUID?
+    private var turnPrivateMode = false
     private var requestID: String?
     private var focused: Task<ComputerWindow?, Never>?
     private var busy = false
@@ -89,9 +91,11 @@ package struct ComputerWindow: Equatable, Sendable {
     private var listed: [ComputerWindow] = []
     private var snapshot: WindowSnapshot?
     private var lastCaptureID: [UInt32: String] = [:]
+    private var screenshotPrimedWindows: Set<UInt32> = []
 
     private static let autonomousInputs = [
         "click", "type_text", "set_value", "scroll", "press_key", "hotkey", "drag", "bring_to_front",
+        "move_cursor", "invoke_menu", "set_window_frame", "zoom",
     ]
 
     package convenience init(
@@ -160,15 +164,17 @@ package struct ComputerWindow: Equatable, Sendable {
         return [ComputerMCP.socketKey: listener.path, ComputerMCP.tokenKey: token]
     }
 
-    package func beginTurn(requestID: String? = nil, focused: Task<ComputerWindow?, Never>? = nil) {
+    package func beginTurn(requestID: String? = nil, focused: Task<ComputerWindow?, Never>? = nil, privateMode: Bool = false) {
         endTurn()
         turn = UUID()
+        turnPrivateMode = privateMode
         self.requestID = requestID
         self.focused = focused
     }
 
     package func endTurn() {
         turn = nil
+        turnPrivateMode = false
         requestID = nil
         focused?.cancel()
         focused = nil
@@ -177,6 +183,7 @@ package struct ComputerWindow: Equatable, Sendable {
         listed = []
         snapshot = nil
         lastCaptureID = [:]
+        screenshotPrimedWindows = []
         _ = onTrackWindow(nil)
         stopDriver()
     }
@@ -184,6 +191,8 @@ package struct ComputerWindow: Equatable, Sendable {
     private func stopDriver() {
         reader = nil
         driverAutonomous = false
+        lastCaptureID = [:]
+        screenshotPrimedWindows = []
         driver.stop()
     }
 
@@ -395,11 +404,11 @@ package struct ComputerWindow: Equatable, Sendable {
                 let request = ApprovalRequest(
                     summary: "Share a screenshot of \(window.displayName) with your assistant provider?", verb: "Share", requestID: requestID)
                 guard try await confirm(request) else { throw ToolError("Screenshot declined. Stop here.") }
-                try await validate(window, turn: turn, screenshot: true)
+                try await validateCapture(window, turn: turn)
                 try await startReader(window, turn: turn)
-                try await validate(window, turn: turn, screenshot: true)
+                try await validateCapture(window, turn: turn)
                 let image = try await screenshot(of: window)
-                try await validate(window, turn: turn, screenshot: true)
+                try await validateCapture(window, turn: turn)
                 outputBytes += image["data"]?.stringValue?.utf8.count ?? 0
                 keepReader = isAutonomous
                 return image
@@ -422,6 +431,40 @@ package struct ComputerWindow: Equatable, Sendable {
                 result = .object(dict)
             }
             return result
+        case .zoom:
+            let window = try await target(arguments["window_id"], turn: turn, screenshot: true)
+            guard let x1 = Self.parseCoordinate(arguments["x1"]), let y1 = Self.parseCoordinate(arguments["y1"]),
+                let x2 = Self.parseCoordinate(arguments["x2"]), let y2 = Self.parseCoordinate(arguments["y2"]),
+                x2 > x1, y2 > y1
+            else { throw ToolError("Pass valid non-negative zoom coordinates with x2 > x1 and y2 > y1.") }
+            snapshot = nil
+            if !isAutonomous { stopDriver() }
+            let request = ApprovalRequest(
+                summary: "Share a zoomed region of \(window.displayName) with your assistant provider?", verb: "Share", requestID: requestID)
+            guard try await confirm(request) else { throw ToolError("Screenshot declined. Stop here.") }
+            try await validateCapture(window, turn: turn)
+            if isAutonomous, settings.allowInteraction {
+                try await startReader(window, turn: turn)
+            } else {
+                stopDriver()
+                try await driver.start(window: window, inputs: ["zoom"], showCursor: false)
+            }
+            try await validateCapture(window, turn: turn)
+            try await ensureCoordinateContext(for: window, turn: turn)
+            var input = window.target
+            input["x1"] = .number(x1)
+            input["y1"] = .number(y1)
+            input["x2"] = .number(x2)
+            input["y2"] = .number(y2)
+            let result = try await driver.call("zoom", arguments: input)
+            try await validateCapture(window, turn: turn)
+            guard let image = result["content"]?.arrayValue?.first(where: { $0["type"] == "image" }),
+                let mime = image["mimeType"]?.stringValue, ["image/jpeg", "image/png"].contains(mime),
+                let data = image["data"]?.stringValue, !data.isEmpty, data.utf8.count < 4_000_000
+            else { throw ToolError("Couldn't capture a zoomed region of that window.") }
+            outputBytes += data.utf8.count
+            keepReader = isAutonomous && settings.allowInteraction
+            return ["type": "image", "mimeType": .string(mime), "data": .string(data)]
         case .highlight:
             guard let highlight, let snapshot, arguments["snapshot"]?.stringValue == snapshot.id else { throw WindowSnapshot.stale }
             self.snapshot = nil
@@ -434,6 +477,33 @@ package struct ComputerWindow: Equatable, Sendable {
             keepReader = true
             return "Highlighted."
         case .click, .type, .scroll:
+            if tool == .scroll, arguments["snapshot"] == nil, arguments["element"] == nil {
+                guard let direction = arguments["direction"]?.stringValue, ["up", "down", "left", "right"].contains(direction) else {
+                    throw ToolError("Choose up, down, left or right.")
+                }
+                guard let x = Self.parseCoordinate(arguments["x"]), let y = Self.parseCoordinate(arguments["y"]) else {
+                    throw ToolError("Pass snapshot + element or non-negative x and y coordinates to scroll.")
+                }
+                let amount = try Self.parseScrollAmount(arguments["amount"])
+                let window = try await target(arguments["window_id"], turn: turn, screenshot: !isAutonomous)
+                let request = ApprovalRequest(
+                    summary: "Capture \(window.displayName) locally and scroll \(direction) at (\(Int(x)), \(Int(y)))?", verb: "Scroll", requestID: requestID)
+                guard try await confirm(request) else { throw ToolError("Action declined. Stop here.") }
+                let config = try await validate(window, turn: turn)
+                try await validateInput(window, turn: turn)
+                try await startInputDriver(window, tool: "scroll", config: config, turn: turn)
+                try await ensureCoordinateContext(for: window, turn: turn)
+                var input = window.target
+                input["direction"] = .string(direction)
+                input["amount"] = .number(Double(amount))
+                input["x"] = .number(x)
+                input["y"] = .number(y)
+                input["post_action_wait"] = "none"
+                let result = try await send("scroll", input, to: window, turn: turn)
+                try await check(turn)
+                keepReader = isAutonomous
+                return ["effect": result["structuredContent"]?["effect"] ?? "unverifiable"]
+            }
             if tool == .type, arguments["submit"] == true, !isAutonomous {
                 throw ToolError("In Supervised mode, omit submit. Request approval for Return separately with computer_key.")
             }
@@ -499,24 +569,51 @@ package struct ComputerWindow: Equatable, Sendable {
                 "next": "Read the window again to verify the result. Do not blindly repeat an action.",
             ]
         case .clickPoint:
-            let window = try await target(arguments["window_id"], turn: turn, screenshot: false)
-            guard case .number(let x) = arguments["x"], case .number(let y) = arguments["y"], x >= 0, y >= 0 else {
+            let window = try await target(arguments["window_id"], turn: turn, screenshot: !isAutonomous)
+            guard let x = Self.parseCoordinate(arguments["x"]), let y = Self.parseCoordinate(arguments["y"]) else {
                 throw ToolError("Pass non-negative x and y pixel coordinates from the window screenshot.")
             }
-            let button = arguments["button"]?.stringValue ?? "left"
-            let count: Int = if case .number(let n) = arguments["count"], let i = Int(exactly: n), (1...3).contains(i) { i } else { 1 }
-            let request = ApprovalRequest(summary: "Click (\(Int(x)), \(Int(y))) in \(window.displayName)?", verb: "Click", requestID: requestID)
+            let button = try Self.parseButton(arguments["button"])
+            let count = try Self.parseClickCount(arguments["count"])
+            let modifiers = try Self.parseModifiers(arguments["modifiers"])
+            let gesture = Self.describeClickGesture(button: button, count: count, modifiers: modifiers, x: x, y: y)
+            let request = ApprovalRequest(
+                summary: "Capture \(window.displayName) locally and \(gesture)?", verb: "Click", requestID: requestID)
             guard try await confirm(request) else { throw ToolError("Action declined. Stop here.") }
             let config = try await validate(window, turn: turn)
+            try await validateInput(window, turn: turn)
             try await startInputDriver(window, tool: "click", config: config, turn: turn)
+            try await ensureCoordinateContext(for: window, turn: turn)
             var input = window.target
             input["x"] = .number(x)
             input["y"] = .number(y)
             input["button"] = .string(button)
             input["count"] = .number(Double(count))
+            if !modifiers.isEmpty { input["modifier"] = .array(modifiers.map(JSONValue.string)) }
             input["post_action_wait"] = "none"
-            if let captureID = lastCaptureID[window.id] { input["capture_id"] = .string(captureID) }
+            if let captureID = lastCaptureID.removeValue(forKey: window.id) { input["capture_id"] = .string(captureID) }
             let result = try await send("click", input, to: window, turn: turn)
+            try await check(turn)
+            keepReader = isAutonomous
+            return ["effect": result["structuredContent"]?["effect"] ?? "unverifiable"]
+        case .hover:
+            let window = try await target(arguments["window_id"], turn: turn, screenshot: !isAutonomous)
+            guard let x = Self.parseCoordinate(arguments["x"]), let y = Self.parseCoordinate(arguments["y"]) else {
+                throw ToolError("Pass non-negative x and y pixel coordinates from the window screenshot.")
+            }
+            let request = ApprovalRequest(
+                summary: "Capture \(window.displayName) locally and hover at (\(Int(x)), \(Int(y)))?", verb: "Hover", requestID: requestID)
+            guard try await confirm(request) else { throw ToolError("Action declined. Stop here.") }
+            let config = try await validate(window, turn: turn)
+            try await validateInput(window, turn: turn)
+            try await startInputDriver(window, tool: "move_cursor", config: config, turn: turn)
+            try await ensureCoordinateContext(for: window, turn: turn)
+            let input: [String: JSONValue] = [
+                "target": ["kind": "window", "pid": .number(Double(window.pid)), "window_id": .number(Double(window.id))],
+                "x": .number(x),
+                "y": .number(y),
+            ]
+            let result = try await send("move_cursor", input, to: window, turn: turn)
             try await check(turn)
             keepReader = isAutonomous
             return ["effect": result["structuredContent"]?["effect"] ?? "unverifiable"]
@@ -554,28 +651,64 @@ package struct ComputerWindow: Equatable, Sendable {
             keepReader = isAutonomous
             return .object(out)
         case .drag:
-            let window = try await target(arguments["window_id"], turn: turn, screenshot: false)
-            guard case .number(let fx) = arguments["from_x"], case .number(let fy) = arguments["from_y"],
-                case .number(let tx) = arguments["to_x"], case .number(let ty) = arguments["to_y"]
-            else { throw ToolError("Pass from_x, from_y, to_x and to_y pixel coordinates.") }
-            let request = ApprovalRequest(summary: "Drag in \(window.displayName)?", verb: "Drag", requestID: requestID)
+            let window = try await target(arguments["window_id"], turn: turn, screenshot: !isAutonomous)
+            let parsed = try Self.parseDragInput(arguments, window: window, defaultDurationMs: 200, defaultSteps: 12)
+            let gesture = Self.describeDragGesture(
+                button: parsed.button, modifiers: parsed.modifiers, from: parsed.from, to: parsed.to)
+            let request = ApprovalRequest(
+                summary: "Capture \(window.displayName) locally and \(gesture)?", verb: "Drag", requestID: requestID)
             guard try await confirm(request) else { throw ToolError("Action declined. Stop here.") }
             let config = try await validate(window, turn: turn)
+            try await validateInput(window, turn: turn)
             try await startInputDriver(window, tool: "drag", config: config, turn: turn)
-            var input = window.target
-            input["from_x"] = .number(fx)
-            input["from_y"] = .number(fy)
-            input["to_x"] = .number(tx)
-            input["to_y"] = .number(ty)
-            let result = try await send("drag", input, to: window, turn: turn)
+            try await ensureCoordinateContext(for: window, turn: turn)
+            let result = try await send("drag", parsed.input, to: window, turn: turn)
             try await check(turn)
+            keepReader = isAutonomous
+            return ["effect": result["structuredContent"]?["effect"] ?? "unverifiable"]
+        case .menu:
+            let window = try await target(arguments["window_id"], turn: turn, screenshot: false)
+            let path = try Self.parseMenuPath(arguments["path"])
+            let request = ApprovalRequest(
+                summary: "Choose \(path.joined(separator: " › ")) in \(window.displayName)?", verb: "Choose", requestID: requestID)
+            guard try await confirm(request) else { throw ToolError("Action declined. Stop here.") }
+            let config = try await validate(window, turn: turn)
+            try await startInputDriver(window, tool: "invoke_menu", config: config, turn: turn)
+            var input = window.target
+            input["path"] = .array(path.map(JSONValue.string))
+            let result = try await send("invoke_menu", input, to: window, turn: turn)
+            try await check(turn)
+            snapshot = nil
+            keepReader = isAutonomous
+            return ["effect": result["structuredContent"]?["effect"] ?? "unverifiable"]
+        case .windowFrame:
+            let window = try await target(arguments["window_id"], turn: turn, screenshot: false)
+            guard case .number(let x) = arguments["x"], case .number(let y) = arguments["y"],
+                case .number(let width) = arguments["width"], case .number(let height) = arguments["height"],
+                x.isFinite, y.isFinite, abs(x) <= Self.maxCoordinate, abs(y) <= Self.maxCoordinate,
+                width.isFinite, height.isFinite, (100...Self.maxCoordinate).contains(width), (100...Self.maxCoordinate).contains(height)
+            else { throw ToolError("Pass finite x, y, width (>= 100), and height (>= 100) coordinates.") }
+            let request = ApprovalRequest(summary: "Move or resize \(window.displayName)?", verb: "Resize", requestID: requestID)
+            guard try await confirm(request) else { throw ToolError("Action declined. Stop here.") }
+            let config = try await validate(window, turn: turn)
+            try await startInputDriver(window, tool: "set_window_frame", config: config, turn: turn)
+            var input = window.target
+            input["x"] = .number(x)
+            input["y"] = .number(y)
+            input["width"] = .number(width)
+            input["height"] = .number(height)
+            let result = try await send("set_window_frame", input, to: window, turn: turn)
+            try await check(turn)
+            snapshot = nil
+            lastCaptureID.removeValue(forKey: window.id)
+            screenshotPrimedWindows.remove(window.id)
             keepReader = isAutonomous
             return ["effect": result["structuredContent"]?["effect"] ?? "unverifiable"]
         case .batch:
             guard isAutonomous, let plan = arguments["steps"]?.arrayValue else {
                 throw ToolError("Pass the steps in Autonomous mode.")
             }
-            let steps = try Self.batchSteps(plan, limit: localPlan == nil ? 10 : DesktopPlan.stepLimit)
+            let steps = try Self.batchSteps(plan, limit: localPlan == nil ? 30 : DesktopPlan.stepLimit)
             func openWindow(_ appName: String) async throws -> ComputerWindow {
                 if let pending = focused { _ = await pending.value }
                 listed = try await allowedWindows(turn: turn).windows
@@ -623,6 +756,7 @@ package struct ComputerWindow: Equatable, Sendable {
             var completed = 0
             var verified: [JSONValue] = []
             var switchedApp = false
+            var canvasWindow: (id: UInt32, pid: Int32, bundleID: String)?
             var typedField: JSONValue?
             var windowMayHaveChanged = false
             var newWindowExpected = false
@@ -697,7 +831,10 @@ package struct ComputerWindow: Equatable, Sendable {
                 if let img = await visualAttachment(for: window) {
                     payload["_image"] = img
                 }
-                try await check(turn)
+                let finalConfig = try await check(turn)
+                if finalConfig.privateMode || turnPrivateMode {
+                    payload.removeValue(forKey: "_image")
+                }
                 return .object(payload)
             }
             for (stepIndex, step) in steps.enumerated() {
@@ -753,6 +890,7 @@ package struct ComputerWindow: Equatable, Sendable {
                         newWindowExpected = false
                         window = next
                         switchedApp = true
+                        canvasWindow = nil
                         changes = onTrackWindow(next)
                         try await startReader(next, turn: turn)
                     case "wait":
@@ -779,16 +917,52 @@ package struct ComputerWindow: Equatable, Sendable {
                         currentSnapshot = nil
                         windowMayHaveChanged = true
                     case "click_point":
-                        guard case .number(let x) = step["x"], case .number(let y) = step["y"], x >= 0, y >= 0 else {
+                        guard let x = Self.parseCoordinate(step["x"]), let y = Self.parseCoordinate(step["y"]) else {
                             throw ToolError("click_point step requires non-negative x and y.")
                         }
+                        let button = try Self.parseButton(step["button"])
+                        let count = try Self.parseClickCount(step["count"])
+                        let modifiers = try Self.parseModifiers(step["modifiers"])
+                        try await checkInput()
+                        try await ensureCoordinateContext(for: window, turn: turn)
                         var input = window.target
                         input["x"] = .number(x)
                         input["y"] = .number(y)
+                        input["button"] = .string(button)
+                        input["count"] = .number(Double(count))
+                        if !modifiers.isEmpty { input["modifier"] = .array(modifiers.map(JSONValue.string)) }
                         input["post_action_wait"] = "none"
-                        if let cid = lastCaptureID[window.id] { input["capture_id"] = .string(cid) }
-                        try await checkInput()
+                        if let cid = lastCaptureID.removeValue(forKey: window.id) { input["capture_id"] = .string(cid) }
                         _ = try await send("click", input, to: window, turn: turn)
+                        currentSnapshot = nil
+                        canvasWindow = (window.id, window.pid, window.bundleID)
+                        windowMayHaveChanged = true
+                    case "drag":
+                        let parsed = try Self.parseDragInput(step, window: window, defaultDurationMs: 160, defaultSteps: 12)
+                        try await checkInput()
+                        try await ensureCoordinateContext(for: window, turn: turn)
+                        _ = try await send("drag", parsed.input, to: window, turn: turn)
+                        currentSnapshot = nil
+                        canvasWindow = (window.id, window.pid, window.bundleID)
+                    case "hover":
+                        guard let x = Self.parseCoordinate(step["x"]), let y = Self.parseCoordinate(step["y"]) else {
+                            throw ToolError("hover step requires non-negative x and y.")
+                        }
+                        try await checkInput()
+                        try await ensureCoordinateContext(for: window, turn: turn)
+                        let input: [String: JSONValue] = [
+                            "target": ["kind": "window", "pid": .number(Double(window.pid)), "window_id": .number(Double(window.id))],
+                            "x": .number(x),
+                            "y": .number(y),
+                        ]
+                        _ = try await send("move_cursor", input, to: window, turn: turn)
+                        currentSnapshot = nil
+                    case "menu":
+                        let path = try Self.parseMenuPath(step["path"])
+                        var input = window.target
+                        input["path"] = .array(path.map(JSONValue.string))
+                        try await checkInput()
+                        _ = try await send("invoke_menu", input, to: window, turn: turn)
                         currentSnapshot = nil
                         windowMayHaveChanged = true
                     case "type":
@@ -888,11 +1062,20 @@ package struct ComputerWindow: Equatable, Sendable {
                         guard let direction = step["direction"]?.stringValue, ["up", "down", "left", "right"].contains(direction) else {
                             throw ToolError("scroll step requires up, down, left, or right.")
                         }
+                        let amount = try Self.parseScrollAmount(step["amount"])
                         var input = window.target
                         input["direction"] = .string(direction)
-                        input["amount"] = 5
+                        input["amount"] = .number(Double(amount))
                         input["post_action_wait"] = "none"
                         try await checkInput()
+                        if step["x"] != nil || step["y"] != nil {
+                            guard let x = Self.parseCoordinate(step["x"]), let y = Self.parseCoordinate(step["y"]) else {
+                                throw ToolError("scroll step x and y must both be non-negative numbers.")
+                            }
+                            try await ensureCoordinateContext(for: window, turn: turn)
+                            input["x"] = .number(x)
+                            input["y"] = .number(y)
+                        }
                         _ = try await send("scroll", input, to: window, turn: turn)
                         currentSnapshot = nil
                     default:
@@ -937,16 +1120,174 @@ package struct ComputerWindow: Equatable, Sendable {
                 if let img = await visualAttachment(for: window) {
                     out["_image"] = img
                 }
+            } else if let cw = canvasWindow, cw.id == window.id, cw.pid == window.pid, cw.bundleID == window.bundleID, localPlan == nil {
+                try? await Task.sleep(for: .milliseconds(120))
+                if let img = await postBatchVisual(for: window, turn: turn) {
+                    out["_image"] = img
+                }
+            }
+            let finalConfig = try await check(turn)
+            if finalConfig.privateMode || turnPrivateMode {
+                out.removeValue(forKey: "_image")
             }
             return .object(out)
         }
     }
 
+    private static let maxCoordinate: Double = 32_768
+
+    private static func parseCoordinate(_ value: JSONValue?) -> Double? {
+        guard case .number(let n) = value, n.isFinite, n >= 0, n <= maxCoordinate else { return nil }
+        return n
+    }
+
+    private static func describeClickGesture(button: String, count: Int, modifiers: [String], x: Double, y: Double) -> String {
+        let modPrefix = modifiers.isEmpty ? "" : modifiers.joined(separator: "+") + "+"
+        let buttonPrefix = button == "left" ? "" : "\(button)-"
+        let countPrefix = switch count {
+        case 2: "double-"
+        case 3: "triple-"
+        default: ""
+        }
+        return "\(modPrefix)\(buttonPrefix)\(countPrefix)click (\(Int(x)), \(Int(y)))"
+    }
+
+    private static func describeDragGesture(
+        button: String, modifiers: [String], from: (Double, Double), to: (Double, Double)
+    ) -> String {
+        let modPrefix = modifiers.isEmpty ? "" : modifiers.joined(separator: "+") + "+"
+        let buttonPrefix = button == "left" ? "" : "\(button)-"
+        return "\(modPrefix)\(buttonPrefix)drag from (\(Int(from.0)), \(Int(from.1))) to (\(Int(to.0)), \(Int(to.1)))"
+    }
+
+    @discardableResult private func validateCapture(_ window: ComputerWindow, turn: UUID) async throws -> OverlayConfig {
+        _ = try await validate(window, turn: turn, screenshot: true)
+        guard try await canCapture(window) else { throw ToolError("Focus changed or the field is protected. Stop here.") }
+        return try await check(turn)
+    }
+
+    private func ensureCoordinateContext(for window: ComputerWindow, turn: UUID) async throws {
+        guard !screenshotPrimedWindows.contains(window.id) else { return }
+        try await validateCapture(window, turn: turn)
+        _ = try await screenshot(of: window)
+        try await validateCapture(window, turn: turn)
+    }
+
+    private func postBatchVisual(for window: ComputerWindow, turn: UUID) async -> JSONValue? {
+        guard !turnPrivateMode, isAutonomous, settings.allows(window.bundleID),
+            let before = try? await validateCapture(window, turn: turn), !before.privateMode,
+            (try? await canDrive(window)) == true,
+            let beforeFinal = try? await check(turn), !beforeFinal.privateMode, !turnPrivateMode,
+            let image = try? await screenshot(of: window),
+            let after = try? await validateCapture(window, turn: turn), !after.privateMode,
+            (try? await canDrive(window)) == true,
+            let afterFinal = try? await check(turn), !afterFinal.privateMode, !turnPrivateMode
+        else { return nil }
+        outputBytes += image["data"]?.stringValue?.utf8.count ?? 0
+        return image
+    }
+
+    private static let allowedModifiers: Set<String> = ["cmd", "shift", "option", "ctrl"]
+
+    private static func parseButton(_ value: JSONValue?) throws -> String {
+        guard let value else { return "left" }
+        guard let button = value.stringValue, ["left", "right", "middle"].contains(button) else {
+            throw ToolError("Use left, right, or middle for button.")
+        }
+        return button
+    }
+
+    private static func parseClickCount(_ value: JSONValue?) throws -> Int {
+        guard let value else { return 1 }
+        guard case .number(let n) = value, let i = Int(exactly: n), (1...3).contains(i) else {
+            throw ToolError("Pass a click count from 1 to 3.")
+        }
+        return i
+    }
+
+    private static func parseModifiers(_ value: JSONValue?) throws -> [String] {
+        guard let value else { return [] }
+        guard let items = value.arrayValue else { throw ToolError("Pass modifiers as an array of cmd, shift, option, or ctrl.") }
+        var result: [String] = []
+        for item in items {
+            guard let mod = item.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+                allowedModifiers.contains(mod)
+            else { throw ToolError("Use cmd, shift, option, or ctrl for modifiers.") }
+            result.append(mod)
+        }
+        return result
+    }
+
+    private static func parseScrollAmount(_ value: JSONValue?) throws -> Int {
+        guard let value else { return 5 }
+        guard case .number(let n) = value, let i = Int(exactly: n), (1...50).contains(i) else {
+            throw ToolError("Pass an integer scroll amount from 1 to 50.")
+        }
+        return i
+    }
+
+    private static func parseMenuPath(_ value: JSONValue?) throws -> [String] {
+        guard let items = value?.arrayValue, (1...16).contains(items.count) else {
+            throw ToolError("Pass 1 to 16 menu path labels.")
+        }
+        var path: [String] = []
+        for item in items {
+            guard let label = item.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+                !label.isEmpty, label.count <= 200
+            else { throw ToolError("Each menu path label must be a non-empty string up to 200 characters.") }
+            path.append(label)
+        }
+        return path
+    }
+
+    private static func parseDragInput(
+        _ arguments: JSONValue, window: ComputerWindow, defaultDurationMs: Int, defaultSteps: Int
+    ) throws -> (input: [String: JSONValue], button: String, modifiers: [String], from: (Double, Double), to: (Double, Double)) {
+        guard let fx = parseCoordinate(arguments["from_x"]), let fy = parseCoordinate(arguments["from_y"]),
+            let tx = parseCoordinate(arguments["to_x"]), let ty = parseCoordinate(arguments["to_y"])
+        else { throw ToolError("Pass non-negative from_x, from_y, to_x and to_y pixel coordinates.") }
+        let button = try parseButton(arguments["button"])
+        let modifiers = try parseModifiers(arguments["modifiers"])
+        let durationMs: Int
+        if let raw = arguments["duration_ms"] {
+            guard case .number(let n) = raw, let i = Int(exactly: n), (0...5000).contains(i) else {
+                throw ToolError("Pass an integer duration_ms from 0 to 5000.")
+            }
+            durationMs = i
+        } else {
+            durationMs = defaultDurationMs
+        }
+        let steps: Int
+        if let raw = arguments["steps"] {
+            guard case .number(let n) = raw, let i = Int(exactly: n), (1...200).contains(i) else {
+                throw ToolError("Pass an integer steps count from 1 to 200.")
+            }
+            steps = i
+        } else {
+            steps = defaultSteps
+        }
+        var input = window.target
+        input["from_x"] = .number(fx)
+        input["from_y"] = .number(fy)
+        input["to_x"] = .number(tx)
+        input["to_y"] = .number(ty)
+        input["button"] = .string(button)
+        if !modifiers.isEmpty { input["modifier"] = .array(modifiers.map(JSONValue.string)) }
+        input["duration_ms"] = .number(Double(durationMs))
+        input["steps"] = .number(Double(steps))
+        input["post_action_wait"] = "none"
+        return (input, button, modifiers, (fx, fy), (tx, ty))
+    }
+
     private func visualAttachment(for window: ComputerWindow) async -> JSONValue? {
-        guard let turn, isAutonomous, settings.allows(window.bundleID), let captureFrame,
-            (try? await validate(window, turn: turn)) != nil,
+        guard let turn, !turnPrivateMode, isAutonomous, settings.allows(window.bundleID), let captureFrame,
+            let before = try? await validate(window, turn: turn), !before.privateMode,
+            (try? await canCapture(window)) == true,
+            let beforeFinal = try? await check(turn), !beforeFinal.privateMode, !turnPrivateMode,
             let jpeg = await captureFrame(window), !jpeg.isEmpty,
-            (try? await validate(window, turn: turn)) != nil
+            let after = try? await validate(window, turn: turn), !after.privateMode,
+            (try? await canCapture(window)) == true,
+            let afterFinal = try? await check(turn), !afterFinal.privateMode, !turnPrivateMode
         else { return nil }
         let encoded = jpeg.base64EncodedString()
         outputBytes += encoded.utf8.count
@@ -983,7 +1324,7 @@ package struct ComputerWindow: Equatable, Sendable {
                     steps.append(.object(fields))
                     continue
                 }
-            case "key", "type", "click", "click_point", "scroll", "wait": break
+            case "key", "type", "click", "click_point", "drag", "hover", "menu", "scroll", "wait": break
             default: throw ToolError("Unsupported batch action.")
             }
             steps.append(step)
@@ -1074,6 +1415,7 @@ package struct ComputerWindow: Equatable, Sendable {
             let image = result["content"]?.arrayValue?.first(where: { $0["type"] == "image" }),
             image["mimeType"] == "image/jpeg", let data = image["data"]?.stringValue, !data.isEmpty, data.utf8.count < 4_000_000
         else { throw ToolError("Couldn't capture that window. Check Screen Recording in Settings › Computer Use.") }
+        screenshotPrimedWindows.insert(window.id)
         if let cid = state?["capture_id"]?.stringValue, !cid.isEmpty {
             lastCaptureID[window.id] = cid
         }

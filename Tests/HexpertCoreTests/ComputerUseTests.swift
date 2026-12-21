@@ -287,7 +287,8 @@ import Testing
         #expect(driver.inputs[1]["key"] == "return")
         #expect(driver.inputs[2]["keys"] == ["cmd", "enter"])
         #expect(driver.inputs[3]["to_x"] == 100)
-        #expect(driver.inputs.allSatisfy { $0["delivery_mode"] == "background" })
+        #expect(driver.inputs[3]["delivery_mode"] == "foreground")
+        #expect([driver.inputs[0], driver.inputs[1], driver.inputs[2], driver.inputs[4]].allSatisfy { $0["delivery_mode"] == "background" })
 
         // Password fields are STILL strictly blocked even in autonomous mode.
         let secureRead = try await server.call("computer_read", arguments: ["window_id": 16])
@@ -873,11 +874,249 @@ import Testing
         #expect(ambiguous.findElementIndex(matching: nil, textInputOnly: true) == nil)
         #expect(ambiguous.findElementIndex(matching: "Message", textInputOnly: true) == nil)
     }
+
+    @Test func `autonomous batch runs up to 30 canvas, hover, menu, and scroll steps with foreground drags and post-batch visual verification`() async throws {
+        let (host, server) = try session(interactive: true, autonomy: .autonomous) { _ in
+            Issue.record("Autonomous mode must not prompt for approval")
+            return false
+        }
+        defer { host.stop() }
+        host.beginTurn()
+
+        var steps: [JSONValue] = [
+            ["action": "click_point", "x": 120, "y": 40, "modifiers": ["shift"]],
+            ["action": "click_point", "x": 160, "y": 40, "button": "right", "count": 2],
+            ["action": "hover", "x": 200, "y": 200],
+            ["action": "menu", "path": ["Edit", "Select All"]],
+            ["action": "scroll", "direction": "down", "amount": 8, "x": 400, "y": 300],
+        ]
+        for i in 0..<8 {
+            steps.append([
+                "action": "drag",
+                "from_x": .number(Double(300 + i * 20)),
+                "from_y": .number(Double(250 + i * 10)),
+                "to_x": .number(Double(360 + i * 20)),
+                "to_y": .number(Double(310 + i * 10)),
+                "modifiers": i == 0 ? ["shift"] : [],
+                "duration_ms": 120,
+                "steps": 10,
+            ])
+        }
+        let batchResult = try await server.call("computer_batch", arguments: ["window_id": 16, "steps": .array(steps)])
+        #expect(batchResult?["completed"] == 13)
+        #expect(batchResult?["_image"]?["type"] == "image")
+        #expect(batchResult?["_image"]?["mimeType"] == "image/jpeg")
+        // 1 capture to prime coordinate context on step 0, plus 1 fresh post-batch capture after canvas input.
+        #expect(driver.captures == 2)
+        #expect(driver.inputs.count == 13)
+
+        // Modified click uses foreground delivery and consumes capture_id atomically; second click_point does not resend consumed capture_id.
+        #expect(driver.inputs[0]["delivery_mode"] == "foreground")
+        #expect(driver.inputs[0]["modifier"] == ["shift"])
+        #expect(driver.inputs[0]["capture_id"] == "cap-1")
+        #expect(driver.inputs[1]["delivery_mode"] == "background")
+        #expect(driver.inputs[1]["button"] == "right")
+        #expect(driver.inputs[1]["count"] == 2)
+        #expect(driver.inputs[1]["capture_id"] == nil)
+
+        // Hover sends window target without delivery_mode.
+        #expect(driver.inputs[2]["target"] == ["kind": "window", "pid": 72, "window_id": 16])
+        #expect(driver.inputs[2]["delivery_mode"] == nil)
+
+        // Menu sends exact path.
+        #expect(driver.inputs[3]["path"] == ["Edit", "Select All"])
+
+        // Coordinate scroll passes x, y, and amount.
+        #expect(driver.inputs[4]["x"] == 400)
+        #expect(driver.inputs[4]["y"] == 300)
+        #expect(driver.inputs[4]["amount"] == 8)
+
+        // Drags always run foreground, map modifiers -> modifier, and never pass capture_id.
+        #expect(driver.inputs[5]["delivery_mode"] == "foreground")
+        #expect(driver.inputs[5]["modifier"] == ["shift"])
+        #expect(driver.inputs[5]["duration_ms"] == 120)
+        #expect(driver.inputs[5]["steps"] == 10)
+        #expect(driver.inputs[5]["capture_id"] == nil)
+
+        // Private Mode suppresses automatic post-batch visual attachment.
+        var privateConfig = try store.load()
+        privateConfig.privateMode = true
+        try store.save(privateConfig)
+        let privateBatch = try await server.call("computer_batch", arguments: [
+            "window_id": 16,
+            "steps": [["action": "drag", "from_x": 10, "from_y": 10, "to_x": 80, "to_y": 80]],
+        ])
+        #expect(privateBatch?["completed"] == 1)
+        #expect(privateBatch?["_image"] == nil)
+    }
+
+    @Test func `zoom, hover, menu, window frame, and coordinate scroll enforce approval, schemas, and protected apps`() async throws {
+        var approvals: [ApprovalRequest] = []
+        let (host, server) = try session(interactive: true, autonomy: .supervised) { req in
+            approvals.append(req)
+            return true
+        }
+        defer { host.stop() }
+        host.beginTurn()
+        _ = try await server.call("computer_windows", arguments: [:])
+
+        let zoomed = try await server.result(
+            for: "tools/call",
+            params: ["name": "computer_zoom", "arguments": ["window_id": 16, "x1": 10, "y1": 20, "x2": 210, "y2": 180]])
+        #expect(zoomed["content"]?.arrayValue?.first?["type"] == "image")
+        #expect(zoomed["content"]?.arrayValue?.first?["mimeType"] == "image/jpeg")
+        #expect(driver.inputs.last?["x1"] == 10)
+        #expect(driver.inputs.last?["delivery_mode"] == nil)
+
+        _ = try await server.call("computer_hover", arguments: ["window_id": 16, "x": 55, "y": 75])
+        #expect(driver.lastTool == "move_cursor")
+        #expect(driver.inputs.last?["target"] == ["kind": "window", "pid": 72, "window_id": 16])
+        #expect(driver.inputs.last?["delivery_mode"] == nil)
+
+        _ = try await server.call("computer_menu", arguments: ["window_id": 16, "path": ["File", "Export As..."]])
+        #expect(driver.lastTool == "invoke_menu")
+        #expect(driver.inputs.last?["path"] == ["File", "Export As..."])
+
+        _ = try await server.call("computer_window_frame", arguments: ["window_id": 16, "x": 40, "y": 50, "width": 900, "height": 700])
+        #expect(driver.lastTool == "set_window_frame")
+        #expect(driver.inputs.last?["width"] == 900)
+        #expect(driver.inputs.last?["delivery_mode"] == nil)
+
+        _ = try await server.call("computer_scroll", arguments: ["window_id": 16, "direction": "up", "amount": 6, "x": 120, "y": 140])
+        #expect(driver.lastTool == "scroll")
+        #expect(driver.inputs.last?["x"] == 120)
+        #expect(driver.inputs.last?["amount"] == 6)
+
+        _ = try await server.call(
+            "computer_click_point",
+            arguments: ["window_id": 16, "x": 88, "y": 99, "button": "right", "count": 2, "modifiers": ["cmd"]])
+        _ = try await server.call(
+            "computer_drag",
+            arguments: ["window_id": 16, "from_x": 10, "from_y": 20, "to_x": 110, "to_y": 120, "button": "middle", "modifiers": ["shift"]])
+
+        #expect(approvals.map(\.verb) == ["Share", "Hover", "Choose", "Resize", "Scroll", "Click", "Drag"])
+        #expect(approvals[1].summary.contains("Capture"))
+        #expect(approvals[4].summary.contains("Capture"))
+        #expect(approvals[5].summary.contains("cmd+right-double-click (88, 99)"))
+        #expect(approvals[6].summary.contains("shift+middle-drag from (10, 20) to (110, 120)"))
+
+        // Huge finite coordinates are rejected cleanly without trapping Int(x).
+        for (name, args) in [
+            ("computer_click_point", JSONValue.object(["window_id": 16, "x": .number(1e30), "y": 10])),
+            ("computer_hover", JSONValue.object(["window_id": 16, "x": 10, "y": .number(1e30)])),
+            ("computer_scroll", JSONValue.object(["window_id": 16, "direction": "down", "x": .number(1e30), "y": 10])),
+            ("computer_zoom", JSONValue.object(["window_id": 16, "x1": 0, "y1": 0, "x2": .number(1e30), "y2": 100])),
+            ("computer_window_frame", JSONValue.object(["window_id": 16, "x": .number(1e30), "y": 0, "width": 500, "height": 500])),
+        ] {
+            await #expect(throws: ToolError.self) {
+                try await server.call(name, arguments: args)
+            }
+        }
+
+        // Protected apps remain strictly blocked on all new tools.
+        for (name, args) in [
+            ("computer_zoom", JSONValue.object(["window_id": 33, "x1": 0, "y1": 0, "x2": 100, "y2": 100])),
+            ("computer_hover", JSONValue.object(["window_id": 33, "x": 10, "y": 10])),
+            ("computer_menu", JSONValue.object(["window_id": 33, "path": ["File", "Close"]])),
+            ("computer_window_frame", JSONValue.object(["window_id": 33, "x": 0, "y": 0, "width": 500, "height": 500])),
+        ] {
+            await #expect(throws: ToolError.self) {
+                try await server.call(name, arguments: args)
+            }
+        }
+
+        // Every ComputerMCP tool activity label maps back to the .computerUse channel.
+        for tool in ComputerMCP.Tool.allCases {
+            let label = ToolActivity.label(for: tool.rawValue)
+            #expect(ToolActivity.channel(forActivity: label) == .computerUse)
+        }
+    }
+
+    @Test func `protected focus, private turn lock, and foreground click retry strip capture_id`() async throws {
+        // 1. Read-only zoom enforces protected focus check even when allowInteraction is false.
+        let (roHost, roServer) = try session(interactive: false, autonomy: .autonomous) { _ in true }
+        defer { roHost.stop() }
+        roHost.canCapture = { _ in false }
+        roHost.beginTurn()
+        await #expect(throws: ToolError.self) {
+            try await roServer.call("computer_zoom", arguments: ["window_id": 16, "x1": 0, "y1": 0, "x2": 100, "y2": 100])
+        }
+        #expect(driver.captures == 0)
+
+        // 2. Post-batch visual skips capture if the final click_point focused a password field.
+        let (host, server) = try session(interactive: true, autonomy: .autonomous) { _ in true }
+        defer { host.stop() }
+        var blockNextCapture = false
+        host.canCapture = { _ in !blockNextCapture }
+        host.prepareInput = { _, _ in .foreground }
+        host.beginTurn()
+        driver.onClick = { blockNextCapture = true }
+        let guarded = try await server.call("computer_batch", arguments: [
+            "window_id": 16,
+            "steps": [["action": "click_point", "x": 50, "y": 50]],
+        ])
+        driver.onClick = nil
+        #expect(guarded?["completed"] == 1)
+        #expect(guarded?["_image"] == nil)
+
+        // 3. Turn started in Private Mode never attaches post-batch visuals even if Private Mode is turned off mid-turn.
+        blockNextCapture = false
+        host.beginTurn(privateMode: true)
+        let privateTurnBatch = try await server.call("computer_batch", arguments: [
+            "window_id": 16,
+            "steps": [["action": "drag", "from_x": 10, "from_y": 10, "to_x": 60, "to_y": 60]],
+        ])
+        #expect(privateTurnBatch?["completed"] == 1)
+        #expect(privateTurnBatch?["_image"] == nil)
+
+        // 4. Foreground retry on backgroundUnavailable strips consumed capture_id.
+        driver.inputs.removeAll()
+        host.prepareInput = { _, requirement in requirement == .window ? .background : .foreground }
+        host.beginTurn()
+        _ = try await server.result(for: "tools/call", params: ["name": "computer_screenshot", "arguments": ["window_id": 16]])
+        driver.failNextBackgroundClick = true
+        _ = try await server.call("computer_click_point", arguments: ["window_id": 16, "x": 140, "y": 220])
+        #expect(driver.inputs.count == 2)
+        #expect(driver.inputs[0]["delivery_mode"] == "background")
+        #expect(driver.inputs[0]["capture_id"] == "cap-1")
+        #expect(driver.inputs[1]["delivery_mode"] == "foreground")
+        #expect(driver.inputs[1]["capture_id"] == nil)
+
+        // 5. Post-batch canvas verification does NOT share a screenshot of a second app after focus switch.
+        let otherWin = ComputerWindow(id: 27, pid: 72, bundleID: "example.Notes", app: "Notes", title: "Scratch")
+        driver.expectedWindowID = nil
+        driver.draft = "Ready"
+        let (switchHost, switchServer) = try session(
+            interactive: true, autonomy: .autonomous,
+            listing: { [window, otherWin] in [window, otherWin] },
+            openApp: { _ in otherWin.bundleID }
+        ) { _ in true }
+        defer {
+            driver.expectedWindowID = 16
+            driver.draft = nil
+            switchHost.stop()
+        }
+        switchHost.prepareInput = { _, _ in .foreground }
+        switchHost.beginTurn()
+        let switched = try await switchServer.call("computer_batch", arguments: [
+            "window_id": 16,
+            "steps": [
+                ["action": "click_point", "x": 40, "y": 40],
+                ["action": "verify", "text": "Ready"],
+                ["action": "focus", "app": "Notes"],
+            ],
+        ])
+        #expect(switched?["completed"] == 3)
+        #expect(switched?["window"]?["window_id"] == 27)
+        #expect(switched?["_image"] == nil)
+    }
 }
 
 @MainActor private final class TestDriver: WindowDriver {
     var beforeRead: (() async -> Void)?
     var onHotkey: (() -> Void)?
+    var onClick: (() -> Void)?
+    var failNextBackgroundClick = false
     var failNextTypeFocus = false
     var typeError: ToolError?
     var typeReply: JSONValue?
@@ -935,6 +1174,22 @@ import Testing
             }
             lastTool = tool
             inputs.append(.object(arguments))
+            if tool == "click", failNextBackgroundClick, arguments["delivery_mode"] == "background" {
+                failNextBackgroundClick = false
+                return try CuaDriver.checkedResult([
+                    "isError": true,
+                    "structuredContent": ["effect": "refused", "code": "background_unavailable", "message": "needs foreground"],
+                ], tool: tool)
+            }
+            if tool == "click" { onClick?() }
+            if tool == "zoom" {
+                return [
+                    "structuredContent": [
+                        "pid": .number(Double(activeWindow.pid)), "window_id": .number(Double(activeWindow.id)),
+                    ],
+                    "content": [["type": "image", "mimeType": "image/jpeg", "data": .string(String(repeating: "Z", count: 8_192))]],
+                ]
+            }
             if tool == "hotkey" { onHotkey?() }
             return ["structuredContent": ["effect": "confirmed"]]
         }

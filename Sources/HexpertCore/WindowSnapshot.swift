@@ -456,9 +456,18 @@ struct WindowSnapshot {
             guard let direction = arguments["direction"]?.stringValue, ["up", "down", "left", "right"].contains(direction) else {
                 throw ToolError("Choose up, down, left or right.")
             }
+            let amount: Int
+            if let raw = arguments["amount"] {
+                guard case .number(let n) = raw, let i = Int(exactly: n), (1...50).contains(i) else {
+                    throw ToolError("Pass an integer scroll amount from 1 to 50.")
+                }
+                amount = i
+            } else {
+                amount = 5
+            }
             return Action(
                 tool: "scroll", element: element, query: query, approval: ApprovalRequest(summary: "Scroll \(direction) in \(target)?", verb: "Scroll"),
-                parameters: ["direction": .string(direction), "amount": 5])
+                parameters: ["direction": .string(direction), "amount": .number(Double(amount))])
         default: throw Self.stale
         }
     }
