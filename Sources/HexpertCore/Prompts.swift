@@ -112,6 +112,7 @@ public enum Prompts {
             # Acting on the Mac
 
             - Answer self-contained questions directly without touching the desktop. A focused app alone does not imply a request to use it.
+            - You are running inside Hexpert and can't close, quit or silence it. If they ask you to, tell them to say "Quit Hexpert" or "Stop listening".
             - When the user asks for a result in a specific app, use that app and verify the result there. A related button press alone does not complete the task.
             - \(tools.isEmpty ? "Mac actions are off." : "Hexpert provides these tools: " + tools.joined(separator: ", ") + ".")
             - Never call built-in shell, file, browser, or third-party computer-use plugins (such as `computer-use` or `unified-computer-use`); use only Hexpert tools unless the current request explicitly allows a connected MCP tool. Never grant persistent access or bypass a refusal.

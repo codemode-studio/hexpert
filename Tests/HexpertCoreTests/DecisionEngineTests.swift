@@ -898,6 +898,17 @@ struct DecisionEngineTests {
         #expect(duplicateNames.interpret(reply: "Excalidraw") == .unrelated)
     }
 
+    @Test func `saying type this while listening starts dictation, and done ends it after the last words`() async throws {
+        let engine = try makeDecisionEngine()
+        let start = await engine.decide(
+            text: "Now type this.", apps: [], computerUseAllowed: true, recordingActive: false, meetingsEnabled: false, continuousMode: true)
+        #expect(start.decision == .dictate(appID: nil, appName: nil))
+        #expect(await engine.dictation("The next part", previous: "It was").text == " the next part")
+        let last = await engine.dictation("Faster as well. Done.", previous: "It is")
+        await engine.stop()
+        #expect(last.text == " Faster as well." && last.finish && !last.route)
+    }
+
     @Test func `quitting Hexpert always asks and only a clear yes confirms it`() {
         guard case .confirmApp(let quit) = DecisionResult.parse(["action": "quit_hexpert", "source": "systemone"]).decision else {
             Issue.record("Quitting must ask first")
@@ -919,6 +930,7 @@ struct DecisionEngineTests {
             ("Option 1.", 0), ("Option one", 0), ("One.", 0), ("The first one, please.", 0), ("Opção um", 0),
             ("Option 2", 1), ("Um, option two.", 1), ("I'll take the second one", 1), ("Option to", 1), ("A segunda", 1),
             ("Number three", 2), ("Option tree.", 2), ("The last one", 2), ("anker $40.99", 1),
+            ("Open the second one", 1), ("Open Anker $40.99", 1), ("Optium one.", 0),
         ] {
             #expect(question.choice(for: reply) == question.choices[index], "\(reply)")
         }

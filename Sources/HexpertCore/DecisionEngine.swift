@@ -125,8 +125,24 @@ public enum LocalDecision: Sendable, Equatable {
     case stopRecording
     case stopAction
     case stopListening
+    /// Type what the speaker says next into the focused text box, after switching to the app when one is named.
+    case dictate(appID: String?, appName: String?)
     case ignore
     case delegate
+}
+
+/// What to do with one phrase heard while dictating.
+public struct DictationCommand: Sendable, Equatable {
+    /// The phrase joined to what came before, ready to insert.
+    public let text: String
+    public let finish: Bool
+    /// The phrase was a command for Hexpert, to run once dictation ends.
+    public let route: Bool
+
+    /// The phrase as words to type, for when the helper can't read it.
+    public static func plain(_ text: String, after previous: String?) -> Self {
+        Self(text: previous?.isEmpty == false ? " " + text : text, finish: false, route: false)
+    }
 }
 
 public struct ControlPickResult: Sendable, Equatable {
@@ -307,6 +323,7 @@ public struct DecisionResult: Sendable, Equatable {
             case "stop_recording": .stopRecording
             case "stop_action": .stopAction
             case "stop_listening": .stopListening
+            case "dictate": .dictate(appID: result["appId"]?.stringValue, appName: result["appName"]?.stringValue)
             case "quit_hexpert": .confirmApp(.quitHexpert)
             case "ignore": .ignore
             default: .delegate
@@ -442,6 +459,16 @@ public actor DecisionEngine {
         } catch {
             return .none
         }
+    }
+
+    /// Without the helper every phrase is plain text, and dictation ends only by the stop gesture or a pause.
+    public func dictation(_ text: String, previous: String?) async -> DictationCommand {
+        var params: [String: JSONValue] = ["text": .string(text)]
+        if let previous { params["previous"] = .string(previous) }
+        guard !stopped, let result = try? await request("dictation", .object(params), timeout: .milliseconds(500)),
+            let joined = result["text"]?.stringValue
+        else { return .plain(text, after: previous) }
+        return DictationCommand(text: joined, finish: result["finish"] == true, route: result["route"] == true)
     }
 
     public func speculate(

@@ -213,7 +213,7 @@ import Testing
             case .delegate:
                 cloudDelegations += 1
                 assistantBusy = turn.startsCloudWork
-            case .startRecording, .stopRecording:
+            case .startRecording, .stopRecording, .dictate:
                 break
             }
         }

@@ -6,9 +6,14 @@ import HexpertCore
 enum DictationTarget {
     /// Pastes `text` into the frontmost app via clipboard + ⌘V when Accessibility is granted and the focused control
     /// accepts text, falling back to copying `text` to the clipboard. Returns true when pasted, false when copied only.
-    static func deliver(_ text: String, clipboard: NSPasteboard) async throws -> Bool {
+    /// With `pid`, it pastes only into a text field of that app.
+    static func deliver(_ text: String, clipboard: NSPasteboard, into pid: pid_t? = nil) async throws -> Bool {
         try Task.checkCancellation()
         let app = NSWorkspace.shared.frontmostApplication
+        if let pid, app?.processIdentifier != pid {
+            try copy(text, to: clipboard)
+            return false
+        }
         let accessibility = ComputerAccess.accessibility.granted
         let focused = accessibility ? app.flatMap(focusedElement(in:)) : nil
         let decision = DictationDelivery.decide(
@@ -18,7 +23,8 @@ enum DictationTarget {
             role: focused?.string(kAXRoleAttribute),
             subrole: focused?.string(kAXSubroleAttribute),
             editable: focused?.attribute("AXEditable") as? Bool == true,
-            enabled: focused?.attribute(kAXEnabledAttribute) as? Bool != false
+            enabled: focused?.attribute(kAXEnabledAttribute) as? Bool != false,
+            requiresTextField: pid != nil
         )
 
         guard case .paste(let restoreClipboard) = decision else {

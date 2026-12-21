@@ -203,6 +203,15 @@ enum ProbeResult: Equatable {
     @ObservationIgnored private var localID = UUID()
     private(set) var localActionID: UUID?
     private(set) var localActivity: String?
+    private struct VoiceDictation {
+        let id = UUID()
+        let pid: pid_t
+        let app: String
+        var previous: String?
+    }
+    private var dictation: VoiceDictation?
+    var dictatingInto: String? { dictation?.app }
+    @ObservationIgnored private var dictationTimeout: Task<Void, Never>?
     var stoppableRequestID: UUID? { assistantRequest?.id ?? localActionID }
     private struct CapturedFocus {
         let window: Task<ComputerWindow?, Never>?
@@ -1170,18 +1179,21 @@ enum ProbeResult: Equatable {
                 } else if let question, pendingQuestion == question {
                     switch outcome.decision {
                     case .ignore: return
-                    case .stopAction: dismissQuestion()
+                    case .stopAction:
+                        dismissQuestion()
+                        return
+                    case _ where pendingConfirmation != nil:
+                        if resolveLocalConfirmation(text, voice: voice, clearOnUnrelated: true) { return }
+                        askAssistant(
+                            text, focused: focused, voice: voice, continuousMode: continuousMode,
+                            preparedApps: preparedApps, speechSpan: speechSpan)
+                        return
+                    case .openApp, .dictate:
+                        dismissQuestion()
                     default:
-                        if pendingConfirmation != nil {
-                            if resolveLocalConfirmation(text, voice: voice, clearOnUnrelated: true) { return }
-                            askAssistant(
-                                text, focused: focused, voice: voice, continuousMode: continuousMode,
-                                preparedApps: preparedApps, speechSpan: speechSpan)
-                            return
-                        }
                         replyToQuestion(question, text: text, focused: focused, voice: voice)
+                        return
                     }
-                    return
                 }
                 if outcome.afterCurrent, let predecessor {
                     conversation.enqueue(text, voice: voice, after: predecessor)
@@ -1337,6 +1349,27 @@ enum ProbeResult: Equatable {
             return true
         case .stopListening:
             stopContinuousAssistant()
+            return true
+        case .dictate(let appID, let appName):
+            guard assistantListening else { return false }
+            if let appID, NSWorkspace.shared.frontmostApplication?.bundleIdentifier != appID {
+                working("Opening \(appName ?? "the app")…")
+                do {
+                    try await MacApps.open(bundleID: appID)
+                    for _ in 0..<20 where NSWorkspace.shared.frontmostApplication?.bundleIdentifier != appID {
+                        try await Task.sleep(for: .milliseconds(100))
+                    }
+                } catch {
+                    return stopLocal(error)
+                }
+            }
+            guard let app = NSWorkspace.shared.frontmostApplication, appID == nil || app.bundleIdentifier == appID else {
+                showLocal(.failed("\(appName ?? "The app") didn’t come to the front, so dictation didn’t start."), reply: "")
+                return true
+            }
+            dictationTimeout?.cancel()
+            dictation = VoiceDictation(pid: app.processIdentifier, app: app.localizedName ?? appName ?? "this app")
+            endDictationWhenQuiet()
             return true
         case .integration(let action):
             guard makeRoom(usesScreen: false) else { return false }
@@ -1994,6 +2027,55 @@ enum ProbeResult: Equatable {
         }
     }
 
+    /// Types one heard phrase. Returns false when the phrase ended dictation and still needs routing.
+    private func dictate(_ spoken: String) async -> Bool {
+        guard let session = dictation else { return false }
+        let command = await decider?.dictation(spoken, previous: session.previous) ?? .plain(spoken, after: session.previous)
+        guard dictation?.id == session.id else { return true }
+        if !command.text.isEmpty {
+            do {
+                guard try await DictationTarget.deliver(command.text, clipboard: .general, into: session.pid) else {
+                    endDictation()
+                    let reason = NSWorkspace.shared.frontmostApplication?.processIdentifier == session.pid
+                        ? "no text box is selected in \(session.app)" : "\(session.app) isn’t in front"
+                    speechIssue = SpeechIssue(message: "Stopped dictating because \(reason). The last words are on the clipboard.")
+                    return true
+                }
+            } catch is CancellationError {
+                return true
+            } catch {
+                endDictation()
+                speechIssue = SpeechIssue(message: error.localizedDescription, text: command.text)
+                return true
+            }
+            guard dictation?.id == session.id else { return true }
+            dictation?.previous = command.text
+        }
+        guard command.finish else {
+            endDictationWhenQuiet()
+            return true
+        }
+        endDictation()
+        return !command.route
+    }
+
+    private func endDictationWhenQuiet() {
+        dictationTimeout?.cancel()
+        guard let id = dictation?.id else { return }
+        dictationTimeout = Task {
+            repeat {
+                do { try await Task.sleep(for: .seconds(30)) } catch { return }
+            } while continuousVoice == .speaking || continuousVoice == .transcribing
+            if dictation?.id == id { endDictation() }
+        }
+    }
+
+    private func endDictation() {
+        dictationTimeout?.cancel()
+        dictationTimeout = nil
+        dictation = nil
+    }
+
     private func showQuestion(_ question: UserQuestion) -> Bool {
         guard let owner = assistantRequest, conversation.authorizeTool(question.requestID) else { return false }
         pendingConfirmation = nil
@@ -2296,6 +2378,7 @@ enum ProbeResult: Equatable {
                     }
                     while !pendingDispatches.isEmpty, !Task.isCancelled, self.assistantListening {
                         let next = pendingDispatches.removeFirst()
+                        if self.dictation != nil, await self.dictate(next.text) { continue }
                         self.askAssistant(
                             next.text, focused: next.focused, voice: next.voice,
                             continuousMode: true, preparedApps: next.apps, speechSpan: next.speechSpan)
@@ -2511,7 +2594,7 @@ enum ProbeResult: Equatable {
                 }
 
                 // Speculative pre-warming while speaking (optional low-priority transcription never queues behind final utterances).
-                if segmenter.isSpeaking, config.localRouting, recordingPhase == .idle, meeting == nil,
+                if segmenter.isSpeaking, dictation == nil, config.localRouting, recordingPhase == .idle, meeting == nil,
                     let engine, let decider, speculationTask == nil,
                     ContinuousClock.now - lastSpeculation >= .milliseconds(500)
                 {
@@ -2560,6 +2643,7 @@ enum ProbeResult: Equatable {
     }
 
     func stopContinuousAssistant() {
+        endDictation()
         guard assistantListening || assistantListeningTask != nil else { return }
         conversation.clearQueue()
         cancelLocalTurn()

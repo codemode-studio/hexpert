@@ -1,4 +1,5 @@
 mod compose;
+mod dictation;
 mod integrations;
 mod json;
 mod rules;
@@ -116,6 +117,18 @@ fn handle_line(line: &str, engine: &mut SystemOneEngine, workflows: &mut workflo
             let rules_only = params.get("rulesOnly").and_then(Value::as_bool).unwrap_or(false);
             let decision = run_pick_control(&pick_req, engine, rules_only);
             ok_reply(id, decision.to_json())
+        }
+        "dictation" => {
+            let Some(text) = params.and_then(|p| p.get("text")).and_then(Value::as_str) else {
+                return error_reply(id, -32602, "missing text");
+            };
+            let previous = params.and_then(|p| p.get("previous")).and_then(Value::as_str);
+            let command = dictation::command(text, previous);
+            ok_reply(id, obj([
+                ("text", Value::String(command.text)),
+                ("finish", Value::Bool(command.finish)),
+                ("route", Value::Bool(command.route)),
+            ]))
         }
         "resolve_app" => {
             let Some(params) = params else {
@@ -799,6 +812,9 @@ mod tests {
             assert_eq!(rules::decide(&spoken(text)), Some(Action::QuitHexpert), "{text}");
         }
         assert_eq!(rules::decide(&spoken("Stop yourself.")), Some(Action::StopListening));
+        for text in ["Close yourself.", "Um close yourself.", "Turn yourself off"] {
+            assert_eq!(rules::decide(&req(text)), Some(Action::QuitHexpert), "{text}");
+        }
         assert_eq!(rules::decide(&req("Stop listening")), None);
         assert_eq!(rules::decide(&spoken("Don't quit Hexpert")), None);
         let mut answering = spoken("Quit Hexpert");
@@ -1539,6 +1555,11 @@ mod tests {
             assert_eq!(run_decide(&answering(reply), &mut SystemOneEngine::new()).action, Action::Delegate, "answer: {reply}");
         }
         assert_eq!(rules::decide(&answering("never mind")), Some(Action::StopAction));
+        // Opening an app is no answer, so it stays instant. Only an exact app name counts.
+        assert!(matches!(
+            rules::decide(&answering("Open to three code.")), Some(Action::OpenApp { app_name, .. }) if app_name == "T3 Code (Nightly)"
+        ));
+        assert_eq!(rules::decide(&answering("Open the second one")), None);
     }
 
     #[test]

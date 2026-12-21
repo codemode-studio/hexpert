@@ -57,4 +57,16 @@ struct DictationEditTests {
             accessibilityGranted: true, bundleID: "dev.zed.Zed", isSelf: false, role: nil, subrole: nil
         ) == .paste(restoreClipboard: false))
     }
+
+    @Test func `voice dictation pastes only into a confirmed text field and otherwise leaves the words on the clipboard`() {
+        for role in [nil, "AXGroup", "AXWindow"] as [String?] {
+            #expect(DictationDelivery.decide(
+                accessibilityGranted: true, bundleID: "com.t3tools.t3code", isSelf: false, role: role, subrole: nil, requiresTextField: true
+            ) == .copyOnly)
+        }
+        #expect(DictationDelivery.decide(
+            accessibilityGranted: true, bundleID: "com.t3tools.t3code", isSelf: false, role: "AXGroup", subrole: nil, editable: true,
+            requiresTextField: true
+        ) == .paste(restoreClipboard: true))
+    }
 }

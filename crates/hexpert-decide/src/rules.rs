@@ -19,12 +19,15 @@ pub fn decide(req: &DecideRequest) -> Option<Action> {
         return Some(action);
     }
 
+    if let Some(action) = crate::dictation::start(req, &norm) {
+        return Some(action);
+    }
+
     if req.awaiting_answer {
-        return if is_stop_action_command(&norm) {
-            Some(Action::StopAction)
-        } else {
-            trails_off(&norm).then_some(Action::Ignore)
-        };
+        if is_stop_action_command(&norm) {
+            return Some(Action::StopAction);
+        }
+        return open_app(req, &norm).or_else(|| trails_off(&norm).then_some(Action::Ignore));
     }
 
     // Mid-action stop/cancel commands ("stop", "stop doing that", "hold on", "never mind")
@@ -93,6 +96,18 @@ pub fn decide(req: &DecideRequest) -> Option<Action> {
     None
 }
 
+/// Opens or switches to an app named clearly enough to need no confirmation.
+fn open_app(req: &DecideRequest, norm: &str) -> Option<Action> {
+    if not_a_command(norm) || requires_message_tool(norm) || opens_new_document(norm) || is_compound_or_compose_request(norm) {
+        return None;
+    }
+    let app = resolve_app(&extract_open_target(norm)?, &req.apps, false)?;
+    Some(Action::OpenApp {
+        app_id: app.id.clone(),
+        app_name: app.name.clone(),
+    })
+}
+
 fn decide_command(req: &DecideRequest, raw: &str, norm: &str) -> Option<Action> {
     if not_a_command(norm) {
         return None;
@@ -153,15 +168,10 @@ fn decide_command(req: &DecideRequest, raw: &str, norm: &str) -> Option<Action> 
     }
 
     // App open / switch / bring-to-front commands (running or installed apps).
-    let open_query = extract_open_target(norm);
-    if let Some(ref query) = open_query {
-        if let Some(app) = resolve_app(query, &req.apps, false) {
-            return Some(Action::OpenApp {
-                app_id: app.id.clone(),
-                app_name: app.name.clone(),
-            });
-        }
+    if let Some(action) = open_app(req, norm) {
+        return Some(action);
     }
+    let open_query = extract_open_target(norm);
 
     // Open an app and navigate to a named control/thread/channel/tab inside it.
     if let Some((app, target)) = extract_open_in_app(norm, &req.apps) {
@@ -491,17 +501,38 @@ fn match_recording(norm: &str, recording_active: bool) -> Option<Action> {
 
 /// The names of Hexpert's own Stop Listening and Quit commands. d1 recognizes every other way to ask.
 fn control_hexpert(req: &DecideRequest, norm: &str) -> Option<Action> {
+    hexpert_command(norm).filter(|action| *action == Action::QuitHexpert || req.continuous_mode)
+}
+
+pub(crate) fn hexpert_command(norm: &str) -> Option<Action> {
     if not_a_command(norm) {
         return None;
     }
-    if req.continuous_mode && matches!(strip_leading_polite(norm), "stop listening" | "stop yourself") {
+    let command = strip_leading_fillers(norm);
+    if matches!(command, "stop listening" | "stop yourself") {
         return Some(Action::StopListening);
     }
-    let (name, _) = extract_quit_target(norm)?;
-    matches!(name.as_str(), "hexpert" | "expert" | "hex pert").then_some(Action::QuitHexpert)
+    if matches!(command, "shut yourself down" | "shut yourself off" | "turn yourself off" | "turn off yourself") {
+        return Some(Action::QuitHexpert);
+    }
+    let (name, _) = extract_quit_target(command)?;
+    matches!(name.as_str(), "hexpert" | "expert" | "hex pert" | "yourself").then_some(Action::QuitHexpert)
 }
 
-fn is_stop_action_command(norm: &str) -> bool {
+/// Drops the polite openers and spoken filler before a command ("um, okay, now type this").
+pub(crate) fn strip_leading_fillers(mut s: &str) -> &str {
+    const FILLERS: &[&str] = &["uh", "um", "ok", "okay", "now", "so", "no", "yeah", "yes", "alright", "and", "just", "agora", "ta", "beleza"];
+    loop {
+        let polite = strip_leading_polite(s);
+        let next = FILLERS.iter().find_map(|word| polite.strip_prefix(word)?.strip_prefix(' ')).unwrap_or(polite);
+        if next.len() == s.len() {
+            return s;
+        }
+        s = next;
+    }
+}
+
+pub(crate) fn is_stop_action_command(norm: &str) -> bool {
     const EXACT: &[&str] = &[
         "stop",
         "stop it",

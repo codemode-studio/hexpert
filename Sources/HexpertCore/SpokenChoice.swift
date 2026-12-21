@@ -6,7 +6,8 @@ extension UserQuestion {
 
     package func choiceIndex(for reply: String) -> Int? {
         let spoken = AppConfirmation.normalize(reply)
-        let labeled = choices.indices.filter { AppConfirmation.normalize(choices[$0]) == spoken }
+        let named = ["open ", "abre ", "abrir "].lazy.compactMap { spoken.hasPrefix($0) ? String(spoken.dropFirst($0.count)) : nil }.first
+        let labeled = choices.indices.filter { [spoken, named].contains(AppConfirmation.normalize(choices[$0])) }
         if labeled.count == 1 { return labeled[0] }
 
         var words = spoken.split(separator: " ").map(String.init).filter { !Self.fillers.contains($0) }
@@ -21,10 +22,10 @@ extension UserQuestion {
         return number.flatMap { choices.indices.contains($0) ? $0 : nil }
     }
 
-    private static let optionWords: Set<String> = ["option", "opcao", "number", "numero", "choice"]
+    private static let optionWords: Set<String> = ["option", "optium", "opcao", "number", "numero", "choice"]
     private static let fillers: Set<String> = [
         "the", "a", "o", "uh", "yes", "yeah", "ok", "okay", "please", "sim", "por", "favor",
-        "i", "ll", "want", "take", "pick", "choose", "select", "go", "with", "quero", "escolho",
+        "i", "ll", "want", "take", "pick", "choose", "select", "go", "with", "open", "abre", "abrir", "quero", "escolho",
     ]
     private static let numbers: [Set<String>] = [
         ["1", "one", "first", "um", "uma", "primeiro", "primeira"],

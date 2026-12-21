@@ -834,6 +834,19 @@ func testWindowJPEG(mark: CGRect = .zero) throws -> Data {
         #expect(host.issue(usedTools: false) == nil)
         try await click("North Star Archive")
         #expect(driver.inputs.count == 3)
+
+        host.beginTurn(focused: Task { window }, desktopRequest: request)
+        await #expect(throws: ToolError.self) { try await click("North Star Archive") }
+        #expect(host.needsRecovery)
+        _ = try await server.call("computer_read", arguments: [:])
+        #expect(!host.needsRecovery)
+        try await click("North Star")
+        #expect(host.issue(usedTools: true) == .noDraft)
+        driver.draft = "hi"
+        _ = try await server.call("computer_batch", arguments: ["steps": [
+            ["action": "keys", "keys": ["h", "i"]], ["action": "verify", "text": "hi", "query": "Message"],
+        ]])
+        #expect(host.issue(usedTools: true) == nil)
     }
 
     @Test func `a blocked new window never sends text to the previous document`() async throws {

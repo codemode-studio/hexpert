@@ -261,6 +261,10 @@ pub enum Action {
     StopAction,
     StopListening,
     QuitHexpert,
+    /// Start voice dictation, in the named app (id, name) or wherever the speaker is typing.
+    Dictate {
+        app: Option<(String, String)>,
+    },
     Ignore,
     Delegate,
 }
@@ -497,6 +501,13 @@ impl Decision {
             }
             Action::QuitHexpert => {
                 map.insert("action".into(), Value::String("quit_hexpert".into()));
+            }
+            Action::Dictate { app } => {
+                map.insert("action".into(), Value::String("dictate".into()));
+                if let Some((id, name)) = app {
+                    map.insert("appId".into(), Value::String(id.clone()));
+                    map.insert("appName".into(), Value::String(name.clone()));
+                }
             }
             Action::Ignore => {
                 map.insert("action".into(), Value::String("ignore".into()));

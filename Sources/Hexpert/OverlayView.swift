@@ -96,6 +96,7 @@ struct OverlayView: View {
             return .result(card, agent: entry.key, answer: entry.value)
         }
         guard !speaking else { return nil }
+        if let app = coordinator.dictatingInto { return .local("Dictating into \(app). Say “Done” to finish.") }
         let request = coordinator.assistantRequest
         let last = coordinator.cards.last
         if let request, last?.id == request.id { return .working(request) }

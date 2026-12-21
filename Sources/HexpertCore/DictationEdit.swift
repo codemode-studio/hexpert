@@ -44,10 +44,12 @@ public enum DictationDelivery: Equatable, Sendable {
         role: String?,
         subrole: String?,
         editable: Bool = false,
-        enabled: Bool = true
+        enabled: Bool = true,
+        requiresTextField: Bool = false
     ) -> Self {
         guard accessibilityGranted, enabled, subrole != "AXSecureTextField" else { return .copyOnly }
         let isText = editable || role.map(textRoles.contains) == true
+        if requiresTextField && !isText { return .copyOnly }
         if isSelf && !isText { return .copyOnly }
         if bundleID == "com.apple.finder" && !isText { return .copyOnly }
         if !isText, let role, nonEditableRoles.contains(role) { return .copyOnly }

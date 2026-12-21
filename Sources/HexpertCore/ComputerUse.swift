@@ -442,6 +442,8 @@ package struct ComputerWindow: Equatable, Sendable {
         let result = try await perform(tool, arguments: arguments, workflow: workflow, turn: turn)
         if self.turn == turn, !ComputerMCP.Tool.inspection.contains(tool), result["status"] != "preparing" {
             needsRecovery = result["status"] == "needs_recovery"
+        } else if self.turn == turn, tool == .read || tool == .screenshot {
+            needsRecovery = false
         }
         return result
     }
@@ -893,6 +895,7 @@ package struct ComputerWindow: Equatable, Sendable {
             var switchedApp = false
             var canvasWindow: (id: UInt32, pid: Int32, bundleID: String)?
             var typedField: JSONValue?
+            var keyedText = false
             var windowMayHaveChanged = false
             var newWindowExpected = false
             var preNewWindowIDs: Set<UInt32> = []
@@ -1021,6 +1024,7 @@ package struct ComputerWindow: Equatable, Sendable {
                             let state = try await read(window, query: nil)
                             try await checkInput()
                             if state.hasOutput(expected, named: step["query"]?.stringValue, field: typedField) {
+                                if keyedText { activity = .textEntry }
                                 verified.append(.number(Double(stepIndex)))
                                 currentSnapshot = state
                                 matched = true
@@ -1231,6 +1235,7 @@ package struct ComputerWindow: Equatable, Sendable {
                             let currentSameApp = try await allowedWindows(turn: turn).windows.filter { $0.pid == window.pid }
                             preNewWindowIDs = Set(currentSameApp.map(\.id))
                         }
+                        if modifiers.isEmpty, key.count == 1 { keyedText = true }
                         let driverTool = modifiers.isEmpty ? "press_key" : "hotkey"
                         var input = window.target
                         input["post_action_wait"] = "none"
