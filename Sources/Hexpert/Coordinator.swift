@@ -1202,10 +1202,7 @@ enum ProbeResult: Equatable {
                 }
                 var continuing: String?
                 if let wait = outcome.wait, !Task.isCancelled {
-                    if let earlier = explanation, .now < earlier.until {
-                        continuing = earlier.text
-                        explanation?.until = .now + .seconds(20)
-                    }
+                    if let explanation, .now < explanation.until { continuing = explanation.text }
                     // Speaking again cancels this turn and joins the new words to these.
                     if text.count >= 60 { localActivity = "Listening for the rest…" }
                     do { try await Task.sleep(for: wait) } catch { return }
@@ -2539,6 +2536,10 @@ enum ProbeResult: Equatable {
                 let speaking = segmenter.isSpeaking
                 let completed = segmenter.ingest(chunk, speechConfidence: confidence)
                 continuousSpeaking = segmenter.isSpeaking
+                // Only silence counts toward the end of an explanation, however long the next part takes to say.
+                if segmenter.isSpeaking, let explanation, .now < explanation.until {
+                    self.explanation?.until = .now + .seconds(20)
+                }
                 if !speaking, segmenter.isSpeaking {
                     currentSpeechStart = .now
                     // Never drop an in-flight local routing decision when the user pauses briefly and keeps speaking:
