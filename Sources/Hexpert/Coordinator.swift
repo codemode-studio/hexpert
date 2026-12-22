@@ -1723,7 +1723,7 @@ enum ProbeResult: Equatable {
         requestWithdrawn = false
         dismissHighlight()
         if integrationTurn != nil, let active = assistantRequest { stopAssistantRequest(active.id) }
-        if retrying == nil, startupFailure != nil, config.assistant == nil {
+        if retrying == nil, startupFailure != nil {
             limitedProviders.removeAll()
             connectAssistant()
         }
