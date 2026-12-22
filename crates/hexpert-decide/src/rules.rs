@@ -15,6 +15,11 @@ pub fn decide(req: &DecideRequest) -> Option<Action> {
         return Some(Action::Ignore);
     }
 
+    // Comes first so a command at the end of the words to type ends dictation instead of dropping them.
+    if let Some(action) = crate::dictation::start(req, &norm) {
+        return Some(action);
+    }
+
     if let Some(action) = control_hexpert(req, &norm) {
         return Some(action);
     }
@@ -29,10 +34,6 @@ pub fn decide(req: &DecideRequest) -> Option<Action> {
     // An abandoned start like "open the" isn't a request, however sure d1 is that it was meant for Hexpert.
     if req.settled && norm.split_whitespace().count() < 5 {
         return Some(Action::Ignore);
-    }
-
-    if let Some(action) = crate::dictation::start(req, &norm) {
-        return Some(action);
     }
 
     if req.awaiting_answer {
@@ -521,21 +522,24 @@ fn match_recording(norm: &str, recording_active: bool) -> Option<Action> {
 /// The names of Hexpert's own Stop Listening and Quit commands. d1 recognizes every other way to ask.
 pub(crate) fn control_hexpert(req: &DecideRequest, norm: &str) -> Option<Action> {
     let bare = || matches!(strip_leading_fillers(norm), "quit" | "exit").then_some(Action::QuitHexpert);
-    // Speech recognition hears a word that isn't there before a short command: "Bows, stop listening."
-    let after_noise = || {
-        let (head, tail) = req.text.rsplit_once(',')?;
-        (head.split_whitespace().count() <= 2 && !not_a_command(norm)).then(|| hexpert_command(&normalize(tail))).flatten()
-    };
-    let last_sentence = || last_sentence(&req.text).and_then(|(_, tail)| hexpert_command(&normalize(tail)));
-    hexpert_command(norm).or_else(bare).or_else(last_sentence).or_else(after_noise)
+    let last_clause = || last_clause(&req.text).and_then(|(_, tail)| hexpert_command(&normalize(tail)));
+    hexpert_command(norm).or_else(bare).or_else(last_clause)
         .filter(|action| *action == Action::QuitHexpert || req.continuous_mode)
 }
 
-/// Splits speech before its last sentence.
-pub(crate) fn last_sentence(text: &str) -> Option<(&str, &str)> {
+/// Splits speech before its last clause. A command said right after other words often follows only a comma.
+pub(crate) fn last_clause(text: &str) -> Option<(&str, &str)> {
     let body = text.trim_end_matches(|c: char| !c.is_alphanumeric());
-    let cut = body.rfind(['.', '!', '?'])? + 1;
-    Some((text[..cut].trim(), text[cut..].trim()))
+    let before = |end: usize| body[..end].rfind(['.', '!', '?', ',']).map_or(0, |mark| mark + 1);
+    let mut cut = before(body.len());
+    // "…, Hexpert, stop listening" calls Hexpert by name first.
+    if cut > 0 && matches!(normalize(&body[before(cut - 1)..cut]).as_str(), "hexpert" | "expert" | "hey hexpert") {
+        cut = before(cut - 1);
+    }
+    if cut == 0 {
+        return None;
+    }
+    Some((text[..cut].trim_end_matches([',', ' ']), text[cut..].trim()))
 }
 
 pub(crate) fn hexpert_command(norm: &str) -> Option<Action> {
@@ -566,7 +570,9 @@ pub(crate) fn hexpert_command(norm: &str) -> Option<Action> {
 
 /// Drops the polite openers and spoken filler before a command ("um, okay, now type this").
 pub(crate) fn strip_leading_fillers(mut s: &str) -> &str {
-    const FILLERS: &[&str] = &["uh", "um", "ok", "okay", "now", "so", "no", "yeah", "yes", "alright", "and", "just", "agora", "ta", "beleza"];
+    const FILLERS: &[&str] = &[
+        "uh", "um", "ok", "okay", "now", "so", "no", "yeah", "yes", "alright", "and", "just", "agora", "ta", "beleza", "expert",
+    ];
     loop {
         let polite = strip_leading_polite(s);
         let next = FILLERS.iter().find_map(|word| polite.strip_prefix(word)?.strip_prefix(' ')).unwrap_or(polite);

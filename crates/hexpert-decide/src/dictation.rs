@@ -48,10 +48,22 @@ pub fn start(req: &DecideRequest, norm: &str) -> Option<Action> {
     if let Some(app) = opener(norm) {
         return Some(Action::Dictate { app, rest: None });
     }
-    // Said in one breath, the words to type follow the opener: "Type this. My appointment is tomorrow."
-    let cut = [". ", ": "].iter().filter_map(|mark| req.text.find(mark)).min()?;
-    let app = opener(&normalize(&req.text[..cut]))?;
-    Some(Action::Dictate { app, rest: Some(req.text[cut + 1..].trim().to_string()) })
+    // Said in one breath, the words to type follow the opener: "Type this, my appointment is tomorrow."
+    req.text.match_indices(['.', ':', ',']).find_map(|(cut, mark)| {
+        let (head, rest) = (normalize(&req.text[..cut]), req.text[cut + 1..].strip_prefix(' ')?.trim());
+        if mark == "," && !takes_words(&head, rest) {
+            return None;
+        }
+        opener(&head).map(|app| Action::Dictate { app, rest: Some(rest.to_string()) })
+    })
+}
+
+/// "Write this, then send it" and "Write it, but shorter" go on about the task, not the words to type.
+fn takes_words(opener: &str, rest: &str) -> bool {
+    let rest = normalize(rest);
+    let next = rest.split(' ').next().unwrap_or_default();
+    opener.contains(' ') && !opener.ends_with(" it") && !opener.ends_with(" that")
+        && !matches!(next, "and" | "then" | "but" | "or" | "so" | "please" | "e" | "depois" | "mas" | "ou")
 }
 
 /// What to do with one phrase heard while dictating.
@@ -84,7 +96,7 @@ pub fn command(spoken: &str, previous: Option<&str>) -> Command {
     if ends(strip_leading_fillers(&whole)) || rules::is_stop_action_command(&whole) {
         return Command { text: String::new(), finish: true, route: None, scratch: None };
     }
-    if let Some((head, order)) = rules::last_sentence(spoken).filter(|(_, tail)| rules::hexpert_command(&normalize(tail)).is_some()) {
+    if let Some((head, order)) = rules::last_clause(spoken).filter(|(_, tail)| rules::hexpert_command(&normalize(tail)).is_some()) {
         return Command { text: join(head, previous), finish: true, route: Some(order.into()), scratch: None };
     }
     let body = spoken.trim_end_matches(['.', '!', '?', ',', ' ']);
@@ -179,7 +191,12 @@ mod tests {
             (None, Some("My appointment is tomorrow. At three.".into()))
         );
         assert_eq!(spoken_on("Write this in T3 Code: fix the failing tests"), (Some("T3 Code (Nightly)".into()), Some("fix the failing tests".into())));
-        for text in ["Write this, then send it to John", "Write a poem. Make it short"] {
+        assert_eq!(spoken_on("Expert, type this, my appointment is tomorrow at 3."), (None, Some("my appointment is tomorrow at 3.".into())));
+        assert_eq!(
+            spoken_on("Write this in T3 Code, fix the failing tests, stop listening."),
+            (Some("T3 Code (Nightly)".into()), Some("fix the failing tests, stop listening.".into()))
+        );
+        for text in ["Write this, then send it to John", "Write a poem. Make it short", "Write it, but shorter"] {
             assert_eq!(start(&listening(text), &normalize(text)), None, "{text}");
         }
         let held = DecideRequest { continuous_mode: false, ..listening("Type this") };
@@ -216,6 +233,7 @@ mod tests {
         for (text, words, order) in [
             ("I am writing. Stop listening.", "I am writing.", "Stop listening."),
             ("Please make a note. Hexpert, quit Hexpert", "Please make a note.", "Hexpert, quit Hexpert"),
+            ("I am writing, stop listening.", "I am writing", "stop listening."),
         ] {
             let heard = insert(text, None);
             assert_eq!((heard.text.as_str(), heard.finish, heard.route.as_deref()), (words, true, Some(order)), "{text}");

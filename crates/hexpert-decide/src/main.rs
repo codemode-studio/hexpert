@@ -860,11 +860,17 @@ mod tests {
         for text in ["Stop hastening.", "Bows, stop hastening.", "Stop listening to me", "Pare de escutar."] {
             assert_eq!(rules::decide(&spoken(text)), Some(Action::StopListening), "{text}");
         }
-        for text in ["Hexpert, take a look at the tests. Stop listening.", "I don't like that one. Hexpert, stop listening."] {
+        // The speech model writes a comma, not a full stop, for a short pause.
+        for text in [
+            "Hexpert, take a look at the tests. Stop listening.", "I don't like that one. Hexpert, stop listening.",
+            "That looks great to me, thank you, stop listening.", "I am writing, stop listening.",
+        ] {
             assert_eq!(rules::decide(&spoken(text)), Some(Action::StopListening), "{text}");
         }
-        assert_eq!(rules::decide(&spoken("That looks great to me, thank you. Close yourself.")), Some(Action::QuitHexpert));
-        for text in ["Tell him the music has to end, stop listening", "Take a look. Don't stop listening.", "Kids, stop fighting", "Stop testing", "Take care of yourself", "Close the window", "Never stop listening"] {
+        for text in ["That looks great to me, thank you. Close yourself.", "I am done now, close yourself."] {
+            assert_eq!(rules::decide(&spoken(text)), Some(Action::QuitHexpert), "{text}");
+        }
+        for text in ["He said stop listening to them", "Take a look, but don't stop listening", "Take a look. Don't stop listening.", "Kids, stop fighting", "Stop testing", "Take care of yourself", "Close the window", "Never stop listening"] {
             assert!(!matches!(rules::decide(&spoken(text)), Some(Action::QuitHexpert | Action::StopListening)), "{text}");
         }
         let joined = |text: &str, latest: &str| {
