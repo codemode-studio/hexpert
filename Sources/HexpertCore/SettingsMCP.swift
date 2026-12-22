@@ -116,7 +116,7 @@ public struct SettingsMCP: MCPStdioServer {
                                 "enabled": flag("Allow the assistant to read windows of the selected apps."),
                                 "autonomy": [
                                     "type": "string", "enum": ["supervised", "autonomous"],
-                                    "description": "supervised uses allowedApps with per-action approval; autonomous drives any non-protected app hands-free with mouse takeover and Esc Esc stop.",
+                                    "description": "supervised uses allowedApps with per-action approval; autonomous drives any non-protected app hands-free, asking once per request before terminal commands or System Settings changes, with mouse takeover and Esc Esc stop.",
                                 ],
                                 "allowedApps": [
                                     "type": "array", "items": ["type": "string"],

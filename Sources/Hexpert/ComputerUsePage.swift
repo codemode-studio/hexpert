@@ -93,7 +93,7 @@ struct ComputerUsePage: View {
                 }
             } footer: {
                 if settings.autonomy == .autonomous {
-                    Text("Hexpert works in the background when possible. \(Self.stopHint) Password fields and security apps stay off-limits.")
+                    Text("Hexpert works in the background when possible. \(Self.stopHint) Password fields, Passwords and Keychain Access stay off limits.")
                 } else if settings.allowInteraction {
                     Text("Your assistant provider can read text in allowed apps. Hexpert asks before each click, text entry, scroll or screenshot.")
                 } else {
@@ -166,7 +166,7 @@ struct ComputerUsePage: View {
                     RowLabel(
                         "All Non-Protected Apps",
                         symbol: "macwindow.on.rectangle",
-                        detail: "Password managers, Terminal, and System Settings are always excluded.")
+                        detail: "Passwords and Keychain Access are always excluded.")
                 }
                 .disabled(!settings.enabled)
             }
@@ -226,7 +226,7 @@ struct ComputerUsePage: View {
                 guard let id = Bundle(url: url)?.bundleIdentifier, id != Bundle.main.bundleIdentifier,
                     ComputerUseSettings.canAdd(id)
                 else {
-                    issue = "Protected security and system apps can’t be added."
+                    issue = "Passwords, Keychain Access and other protected apps can’t be added."
                     continue
                 }
                 if !config.computerUse.allowedApps.contains(id) { config.computerUse.allowedApps.append(id) }

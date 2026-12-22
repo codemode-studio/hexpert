@@ -43,9 +43,8 @@ public struct ComputerUseSettings: Codable, Equatable, Sendable {
     public static func canAdd(_ id: String) -> Bool {
         guard id.utf8.count <= 255, id.wholeMatch(of: /[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+/) != nil else { return false }
         let protected = [
-            "dev.donnes.hexpert", "com.apple.systempreferences", "com.apple.securityagent",
-            "com.apple.passwords", "com.apple.keychainaccess", "com.apple.terminal", "com.apple.scripteditor2",
-            "com.trycua.driver",
+            "dev.donnes.hexpert", "com.apple.securityagent", "com.apple.passwords", "com.apple.keychainaccess",
+            "com.apple.scripteditor2", "com.trycua.driver",
         ]
         return !protected.contains(id.lowercased())
     }
@@ -75,7 +74,7 @@ public struct ComputerUseSettings: Codable, Equatable, Sendable {
                 var ids: [String] = []
                 for app in apps {
                     guard let id = app.stringValue, Self.canAdd(id) else {
-                        throw ToolError("Use exact app bundle IDs. Protected security and system apps are unavailable.")
+                        throw ToolError("Use exact app bundle IDs. Passwords, Keychain Access and other protected apps are unavailable.")
                     }
                     if !ids.contains(id) { ids.append(id) }
                 }

@@ -36,6 +36,7 @@ enum MacApps {
         let roots = [
             URL(fileURLWithPath: "/Applications"),
             URL(fileURLWithPath: "/System/Applications"),
+            URL(fileURLWithPath: "/System/Applications/Utilities"),
             FileManager.default.homeDirectoryForCurrentUser.appending(path: "Applications"),
         ]
         for root in roots {

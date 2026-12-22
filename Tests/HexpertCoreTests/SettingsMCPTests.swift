@@ -71,7 +71,7 @@ final class SettingsMCPTests {
                 "privateMode": true, "facts": "Notice period: 30 days", "preset": "engineering-interview", "autoSuggest": false, "assistant": "codex",
                 "preferredAssistant": "claude",
                 "macIntegrations": ["mail": false],
-                "computerUse": ["enabled": true, "allowedApps": ["com.apple.TextEdit"], "allowInteraction": false],
+                "computerUse": ["enabled": true, "allowedApps": ["com.apple.Terminal", "com.apple.systempreferences"], "allowInteraction": false],
                 "meetingsEnabled": false, "meetingReminders": true, "followHexMeetings": true,
                 "talkKey": ["key": "f5", "modifiers": []], "dictationKey": ["key": "D", "modifiers": ["option", "control"]],
                 "talkMode": "toggle", "speechModel": "parakeet_v3", "routingLog": true, "routingAudio": true,
@@ -91,7 +91,7 @@ final class SettingsMCPTests {
         expected.speechModel = "parakeet_v3"
         expected.macIntegrations[.mail] = false
         expected.computerUse.enabled = true
-        expected.computerUse.allowedApps = ["com.apple.TextEdit"]
+        expected.computerUse.allowedApps = ["com.apple.Terminal", "com.apple.systempreferences"]
         expected.computerUse.allowInteraction = false
         expected.meetingsEnabled = false
         expected.meetingReminders = true
@@ -109,7 +109,7 @@ final class SettingsMCPTests {
         #expect(saved["macIntegrations"]?["contacts"] == false)
         #expect(saved["macIntegrations"]?["messages"] == true)
         #expect(saved["computerUse"] == [
-            "enabled": true, "autonomy": "supervised", "allowedApps": ["com.apple.TextEdit"], "allowInteraction": false, "showCursor": false,
+            "enabled": true, "autonomy": "supervised", "allowedApps": ["com.apple.Terminal", "com.apple.systempreferences"], "allowInteraction": false, "showCursor": false,
             "model": .null, "effort": .null, "fastMode": true,
         ])
         #expect(saved["meetingReminders"] == true)

@@ -701,6 +701,97 @@ func testWindowJPEG(mark: CGRect = .zero) throws -> Data {
         #expect(driver.inputs.first?["text"] == "Draft")
     }
 
+    @Test func `a terminal runs a command after earlier output, but is neither read nor typed into at a password prompt`() async throws {
+        let terminal = ComputerWindow(id: 16, pid: 72, bundleID: "com.apple.Terminal", app: "Terminal", title: "zsh")
+        let (host, server) = try session(autonomy: .autonomous, listing: { [terminal] }) { _ in true }
+        defer { host.stop() }
+        host.beginTurn(focused: Task { terminal })
+        driver.session = "% echo hi\nhi\n% "
+        _ = try await server.call("computer_type", arguments: ["text": "echo hi", "submit": true])
+        #expect(driver.session == "% echo hi\nhi\n% echo hi\n% ")
+
+        let batch = try await server.call("computer_batch", arguments: ["steps": [
+            ["action": "type", "text": "git status"], ["action": "verify"], ["action": "key", "key": "return"],
+        ]])
+        #expect(batch?["completed"] == 3)
+        #expect(driver.inputs.compactMap { $0["text"] ?? $0["key"] } == ["echo hi", "return", "git status", "return"])
+
+        host.canCapture = { _ in false }
+        await #expect(throws: ToolError.self) { try await server.call("computer_read", arguments: [:]) }
+        await #expect(throws: ToolError.self) { try await server.call("computer_type", arguments: ["text": "secret"]) }
+        #expect(driver.inputs.count == 4)
+    }
+
+    @Test func `autonomous mode asks once per request before running commands or changing System Settings`() async throws {
+        let terminal = ComputerWindow(id: 16, pid: 72, bundleID: "com.apple.Terminal", app: "Terminal", title: "zsh")
+        let preferences = ComputerWindow(id: 16, pid: 72, bundleID: "com.apple.systempreferences", app: "System Settings", title: "Appearance")
+        var open = terminal
+        var requests: [String] = []
+        var answer = false
+        let (host, server) = try session(autonomy: .autonomous, listing: { [open] }) { requests.append($0.summary); return answer }
+        defer { host.stop() }
+        driver.session = "% "
+
+        host.beginTurn(focused: Task { terminal })
+        await #expect(throws: ToolError.self) {
+            try await server.call("computer_type", arguments: ["text": "git status", "submit": true])
+        }
+        #expect(driver.inputs.isEmpty)
+
+        answer = true
+        requests = []
+        host.beginTurn(focused: Task { terminal })
+        _ = try await server.call("computer_key", arguments: ["window_id": 16, "key": "c", "modifiers": ["ctrl"]])
+        _ = try await server.call("computer_type", arguments: ["text": "git status", "submit": true])
+        _ = try await server.call("computer_type", arguments: ["text": "git log", "submit": true])
+        let command = "Type “git status” in Terminal? Hexpert can then run commands there for the rest of this request."
+        #expect(requests == ["Press ctrl+c in Terminal?", command])
+
+        host.beginTurn(focused: Task { terminal })
+        _ = try await server.call("computer_type", arguments: ["text": "git status", "submit": true])
+        #expect(requests.count == 3 && requests.last == command)
+
+        open = preferences
+        requests = []
+        host.beginTurn(focused: Task { preferences })
+        for _ in 0..<2 {
+            _ = try await server.call("computer_batch", arguments: ["steps": [["action": "click", "query": "Save"]]])
+        }
+        #expect(requests == ["Let Hexpert change System Settings for this request?"])
+    }
+
+    @Test func `a long terminal session keeps its newest output`() throws {
+        let terminal = ComputerWindow(id: 16, pid: 72, bundleID: "com.apple.Terminal", app: "Terminal", title: "zsh")
+        let output = "- [1] AXTextArea = \"" + String(repeating: "old line\n", count: 4_000) + "Build complete\""
+        let state: JSONValue = ["pid": 72, "window_id": 16, "tree_markdown": .string(output), "elements": []]
+        let snapshot = try WindowSnapshot(window: terminal, query: nil, state: state)
+        #expect(snapshot.diffTree.hasPrefix("- [1] AXTextArea") && snapshot.diffTree.hasSuffix("Build complete\""))
+        #expect(snapshot.diffTree.count < 15_100 && snapshot.truncated)
+    }
+
+    @Test(arguments: [
+        ("% sudo ls\nPassword:\n\n\n", true), ("[sudo] password for don: ", true), ("don@host's password: ", true),
+        ("Enter passphrase for key '/Users/don/.ssh/id_ed25519': ", true), ("Senha: ****", true),
+        ("Password:\nWelcome\n% ", false), ("% echo password", false), ("shipping:", false), ("", false),
+    ])
+    func `only a secret prompt on the last line of a session counts as one`(screen: String, asks: Bool) {
+        #expect(TerminalApp.asksForSecret(screen) == asks)
+    }
+
+    @Test(arguments: [("-echo", true), ("raw -echo", false), ("echo", false)])
+    func `a hidden line prompt is told apart from a shell and a full-screen program`(mode: String, asks: Bool) throws {
+        let process = Process()
+        let output = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/script")
+        process.arguments = ["-q", "/dev/null", "/bin/sh", "-c", "stty \(mode); echo ready; exec cat"]
+        process.standardInput = Pipe()
+        process.standardOutput = output
+        try process.run()
+        defer { process.terminate() }
+        #expect(!output.fileHandleForReading.availableData.isEmpty)
+        #expect(TerminalApp.awaitsSecret(pid: process.processIdentifier) == asks)
+    }
+
     @Test func `only a refused background route can ask for a foreground action`() async throws {
         let native = ComputerWindow(id: 16, pid: 72, bundleID: "example.Editor", app: "Editor", title: "Outline")
         let (host, server) = try session(autonomy: .autonomous, listing: { [native] }) { _ in false }
@@ -1183,8 +1274,11 @@ func testWindowJPEG(mark: CGRect = .zero) throws -> Data {
     @Test func `computer_batch follows newly opened window after Cmd+N and Messages is allowed in Computer Use`() async throws {
         #expect(ComputerUseSettings.canAdd("com.apple.MobileSMS"))
         #expect(ComputerUseSettings.canAdd("com.apple.mail"))
+        #expect(ComputerUseSettings.canAdd("com.apple.Terminal"))
+        #expect(ComputerUseSettings.canAdd("com.apple.systempreferences"))
         #expect(!ComputerUseSettings.canAdd("com.apple.passwords"))
         #expect(!ComputerUseSettings.canAdd("com.apple.keychainaccess"))
+        #expect(!ComputerUseSettings.canAdd("com.apple.SecurityAgent"))
 
         let oldDoc = ComputerWindow(id: 401, pid: 72, bundleID: "com.apple.TextEdit", app: "TextEdit", title: "Old Doc.rtf")
         let newDoc = ComputerWindow(id: 402, pid: 72, bundleID: "com.apple.TextEdit", app: "TextEdit", title: "Untitled")
@@ -1686,6 +1780,7 @@ func testWindowJPEG(mark: CGRect = .zero) throws -> Data {
     var destination = "https://example.org/doc"
     var drafts: [UInt32: String] = [:]
     var draft: String?
+    var session: String?
     var lastTool: String?
     var cursor: Bool?
     var inputs: [JSONValue] = []
@@ -1732,6 +1827,8 @@ func testWindowJPEG(mark: CGRect = .zero) throws -> Data {
             }
             lastTool = tool
             inputs.append(.object(arguments))
+            if tool == "type_text" { session?.append(arguments["text"]?.stringValue ?? "") }
+            if tool == "press_key" { session?.append("\n% ") }
             if tool == "click", failNextBackgroundClick, arguments["delivery_mode"] == "background" {
                 failNextBackgroundClick = false
                 return try CuaDriver.checkedResult([
@@ -1779,7 +1876,7 @@ func testWindowJPEG(mark: CGRect = .zero) throws -> Data {
             "element_index": 8, "role": "AXTextArea", "in_web_content": true, "description": "Message",
             "placeholder": "Write a message", "element_token": allowedInputs.isEmpty ? "old:8" : "fresh:8",
         ]
-        editor["value"] = (drafts[activeWindow.id] ?? draft).map(JSONValue.string)
+        editor["value"] = (session ?? drafts[activeWindow.id] ?? draft).map(JSONValue.string)
         if lastTool == "type_text", editor["value"] == nil { editor["value"] = inputs.last?["text"] }
         if lastTool == "click" || lastTool == "type_text" { editor["focused"] = true }
         var note: [String: JSONValue] = [

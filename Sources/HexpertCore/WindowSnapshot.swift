@@ -18,7 +18,8 @@ struct WindowSnapshot {
         else { throw ToolError("Couldn't read that window. Check Accessibility in Settings › Computer Use.") }
         self.window = window
         self.query = query
-        self.tree = String(tree.prefix(15_000))
+        self.tree = window.isTerminal && tree.count > 15_000
+            ? "\(tree.prefix(1_000))\n… earlier output omitted …\n\(tree.suffix(14_000))" : String(tree.prefix(15_000))
         if state["elements_complete"] == false, let previous, previous.window == window {
             // `since: "latest"` returns only diff rows and a new snapshot_id; rebase unchanged elements so tokens stay valid.
             let snapshotID = state["snapshot_id"]?.stringValue
@@ -45,6 +46,7 @@ struct WindowSnapshot {
     var diffTree: String { tree }
 
     func hasOutput(_ expected: String, named label: String?, field: JSONValue?) -> Bool {
+        if window.isTerminal { return field.map { showsInsertion(expected, in: $0) } ?? false }
         let roles = ["AXStaticText", "AXTextArea", "AXTextField", "AXComboBox"]
         return (elements + observations).contains { item in
             guard let role = item["role"]?.stringValue, roles.contains(role),
@@ -87,7 +89,18 @@ struct WindowSnapshot {
         return value != before && value.ranges(of: text).count > before.ranges(of: text).count
     }
 
+    /// Whether the focused field holds exactly this draft. A terminal keeps the session before it, so there the text must be new.
+    func holds(_ draft: JSONValue?, in field: JSONValue) -> Bool {
+        guard let current = editor(matching: field), current["focused"] == true else { return false }
+        if current["value"] == draft { return true }
+        guard window.isTerminal, draft != field["value"], let text = draft?.stringValue else { return false }
+        return showsInsertion(text, in: field)
+    }
+
     func showsSubmission(_ text: String, in field: JSONValue, since before: WindowSnapshot) -> Bool {
+        if window.isTerminal, let current = editor(matching: field) {
+            return current["value"] != before.editor(matching: field)?["value"]
+        }
         guard editor(matching: field)?["value"] == "", !truncated, !before.truncated else { return false }
         func occurrences(_ snapshot: WindowSnapshot) -> Int {
             (snapshot.elements + snapshot.observations).count { item in
@@ -475,7 +488,7 @@ struct WindowSnapshot {
                     : "Choose a text field and pass one line of up to 240 characters.")
             }
             let field = label.flatMap { $0 == element["value"]?.stringValue ? nil : " into “\($0.prefix(60))”" } ?? ""
-            let approval = ApprovalRequest(summary: "Type “\(text.prefix(120))”\(field) in \(target)?", verb: "Type")
+            let approval = ApprovalRequest(summary: "Type “\(text)”\(field) in \(target)?", verb: "Type")
             if !autonomous, window.isElectron, element["in_web_content"] == true {
                 // Cua refuses background typing in Electron. set_value replaces the whole field.
                 let placeholderOnly = element["value"] == nil && element["placeholder"]?.stringValue?.isEmpty == false

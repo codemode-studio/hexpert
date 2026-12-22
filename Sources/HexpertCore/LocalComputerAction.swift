@@ -330,7 +330,7 @@ package enum LocalTaskOutcome: Sendable, Equatable {
         ) async throws -> (before: WindowSnapshot, result: JSONValue)? {
             let tools = submit ? [action.tool, "press_key"] : [action.tool]
             let approved = try await workflow.authorize(
-                window: window, target: action.workflowTarget, empty: action.element["value"] == "",
+                window: window, target: action.workflowTarget, empty: action.element["value"] == "" || window.isTerminal,
                 destination: submit, current: { try await current(window) },
                 review: {
                     driver.stop()
@@ -444,18 +444,18 @@ package enum LocalTaskOutcome: Sendable, Equatable {
                     .type, arguments: ["element": .number(Double(field)), "text": .string(text)], autonomous: autonomous)
                 let editor = action.element
                 if submit {
-                    guard editor["value"] == "", snapshot.showsDestination(destination, editor: editor),
-                        !text.contains(where: \.isNewline) else { return try await partial() }
+                    guard editor["value"] == "" || window.isTerminal, snapshot.showsDestination(destination, editor: editor)
+                    else { return try await partial() }
                 }
+                if submit || window.isTerminal, text.contains(where: \.isNewline) { return try await partial() }
                 let destinationName = destination.map { " to “\($0)”" } ?? ""
-                let verb = submit ? "Send" : "Type"
+                let verb = !submit ? "Type" : window.isTerminal ? "Run" : "Send"
                 let approval = ApprovalRequest(summary: "\(verb) “\(text)”\(destinationName) in \(window.displayName)?", verb: verb)
                 guard try await perform(action, in: window, approval: approval, submit: submit) != nil else { return .declined }
                 let changes = observe(window)
                 let draft = try await observeChange(driver: driver, window: window, changes: changes) { snapshot in
                     if !submit { return snapshot.showsInsertion(text, in: editor) }
-                    guard let updated = snapshot.editor(matching: editor) else { return false }
-                    return updated["value"] == .string(text) && updated["focused"] == true
+                    return snapshot.holds(.string(text), in: editor)
                 }
                 if submit {
                     var key = window.target
@@ -468,7 +468,8 @@ package enum LocalTaskOutcome: Sendable, Equatable {
                             let state = try await driver.read(window, query: nil)
                             let updated = state.editor(matching: editor)
                             let visible = updated.map { state.showsDestination(destination, editor: $0) } ?? false
-                            try await workflow.readback(value: updated?["value"]?.stringValue, focused: updated?["focused"] == true,
+                            let value = state.holds(.string(text), in: editor) ? text : updated?["value"]?.stringValue
+                            try await workflow.readback(value: value, focused: updated?["focused"] == true,
                                 allowed: try await current(window) && visible)
                             beforeReturn = state
                         }

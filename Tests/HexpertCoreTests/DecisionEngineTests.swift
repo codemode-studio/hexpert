@@ -680,6 +680,21 @@ struct DecisionEngineTests {
         #expect(draftOutcome == .partial(window: oldDoc, completedSteps: ["Opened TextEdit"]))
         #expect(!draftDriver.calls.contains { ["type_text", "press_key"].contains($0.tool) })
 
+        let terminal = ComputerWindow(id: 505, pid: 90, bundleID: "com.apple.Terminal", app: "Terminal", title: "zsh")
+        let shell = FakePlanDriver(currentWindow: { terminal }, textValue: { "% " }, onHotkey: {})
+        var reviews: [ApprovalRequest] = []
+        let command = try await LocalComputerAction.runTask(
+            engine: engine, steps: [.typeText(target: nil, text: "git status", submit: true)],
+            initialWindow: terminal, settings: settings, hideFromSharing: true, driver: shell,
+            openApp: { _ in nil }, pick: { _, _ in .none }, windows: { _ in [terminal] },
+            approve: { reviews.append($0); return true })
+        #expect(reviews.map(\.summary) == ["Run “git status” in “zsh” (Terminal)?"])
+        #expect(shell.calls.map(\.tool).filter { $0 != "get_window_state" } == ["type_text", "press_key"])
+        guard case .completed = command else {
+            Issue.record("The command should finish")
+            return
+        }
+
         let unchanged = FakePlanDriver(currentWindow: { oldDoc }, textValue: { "Unrelated notes" }, onHotkey: {})
         unchanged.acceptsTyping = false
         await #expect(throws: ToolError.self) {

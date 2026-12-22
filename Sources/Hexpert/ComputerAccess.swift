@@ -566,7 +566,23 @@ extension ComputerAccess {
         return true
     }
 
+    /// The end of a text area, where a terminal shows its prompt.
+    nonisolated private static func tail(of element: AXUIElement) -> String {
+        let length = 2_000
+        var text: CFTypeRef?
+        if let count = attribute(element, kAXNumberOfCharactersAttribute) as? Int, count > 0 {
+            var range = CFRange(location: max(0, count - length), length: min(count, length))
+            if let value = AXValueCreate(.cfRange, &range), AXUIElementCopyParameterizedAttributeValue(
+                element, kAXStringForRangeParameterizedAttribute as CFString, value, &text) == .success, let text = text as? String {
+                return text
+            }
+        }
+        return String((attribute(element, kAXValueAttribute) as? String ?? "").suffix(length))
+    }
+
     nonisolated static func focusBlockSync(_ pid: Int32) -> DesktopBlock? {
+        let isTerminal = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier.map(TerminalApp.contains) ?? false
+        if isTerminal, TerminalApp.awaitsSecret(pid: pid) { return .password }
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.12)
         var value: CFTypeRef?
@@ -580,7 +596,7 @@ extension ComputerAccess {
             if role as? String == kAXSecureTextFieldSubrole { return .password }
             if result == .cannotComplete { return .changed }
         }
-        return nil
+        return isTerminal && TerminalApp.asksForSecret(tail(of: element)) ? .password : nil
     }
 
     @concurrent static func focusBlock(_ pid: Int32) async -> DesktopBlock? {

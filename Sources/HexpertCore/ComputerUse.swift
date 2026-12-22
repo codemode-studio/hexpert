@@ -106,6 +106,7 @@ package struct ComputerWindow: Equatable, Sendable {
     private enum Activity { case inspection, interaction, textEntry }
     private var activity: Activity?
     private var destinationMismatch = false
+    private var approvedApps: Set<String> = []
     private var focused: Task<ComputerWindow?, Never>?
     private var activeTool: ComputerMCP.Tool?
     package private(set) var needsRecovery = false
@@ -250,6 +251,7 @@ package struct ComputerWindow: Equatable, Sendable {
         requestID = nil
         desktopRequest = nil
         destinationMismatch = false
+        approvedApps = []
         activity = nil
         focused?.cancel()
         focused = nil
@@ -401,6 +403,37 @@ package struct ComputerWindow: Equatable, Sendable {
     private func confirm(_ request: ApprovalRequest) async throws -> Bool {
         if isAutonomous { return true }
         return try await approve(request)
+    }
+
+    /// Autonomous mode still asks once per request before it runs commands in a terminal or changes System Settings.
+    private func confirmSensitive(
+        _ tool: String, _ input: [String: JSONValue], on role: JSONValue? = nil, in window: ComputerWindow, turn: UUID
+    ) async throws {
+        let isSettings = window.bundleID.caseInsensitiveCompare("com.apple.systempreferences") == .orderedSame
+        guard isAutonomous, isSettings || window.isTerminal, !approvedApps.contains(window.bundleID),
+            !["scroll", "move_cursor", "set_window_frame"].contains(tool) else { return }
+        let summary: String
+        if isSettings {
+            summary = "Let Hexpert change System Settings for this request?"
+        } else if tool == "type_text", let text = input["text"]?.stringValue {
+            summary = "Type “\(text)” in \(window.app)? Hexpert can then run commands there for the rest of this request."
+        } else {
+            let keys = input["keys"]?.arrayValue?.compactMap(\.stringValue) ?? [input["key"]?.stringValue].compactMap { $0 }
+            let selectsText = tool == "click" && input["modifier"] == nil && (input["button"] ?? "left") == "left"
+                && (role == nil || role == "AXTextArea")
+            if selectsText || keys == ["cmd", "n"] || keys == ["cmd", "t"] { return }
+            summary = switch tool {
+            case "press_key", "hotkey": "Press \(keys.joined(separator: "+")) in \(window.app)?"
+            case "invoke_menu":
+                "Choose \((input["path"]?.arrayValue ?? []).compactMap(\.stringValue).joined(separator: " › ")) in \(window.app)?"
+            default: "Let Hexpert click or drag in \(window.app)?"
+            }
+        }
+        guard try await approve(ApprovalRequest(summary: summary, verb: "Allow", requestID: requestID)) else {
+            throw ToolError("Action declined. Stop here.")
+        }
+        try await check(turn)
+        if isSettings || tool == "type_text" { approvedApps.insert(window.bundleID) }
     }
 
     private func startReader(_ window: ComputerWindow, turn: UUID) async throws {
@@ -1239,7 +1272,7 @@ package struct ComputerWindow: Equatable, Sendable {
                     let action = try snap.action(
                         .type, arguments: ["element": .number(Double(elemIndex)), "text": .string(text)], autonomous: true)
                     let next = steps.dropFirst(stepIndex + 1).first
-                    let wholeField = localPlan == nil && step["submit"] != true && next?["action"] == "verify"
+                    let wholeField = localPlan == nil && !window.isTerminal && step["submit"] != true && next?["action"] == "verify"
                         && next?["text"]?.stringValue == text.trimmingCharacters(in: .whitespacesAndNewlines)
                     let current = wholeField && step["element"] != nil ? try await read(window, query: snap.query) : snap
                     let input = try await checkedInput(for: action, in: current, turn: turn)
@@ -1253,7 +1286,7 @@ package struct ComputerWindow: Equatable, Sendable {
                         currentSnapshot = nil
                         break
                     }
-                    if wholeField || switchedApp || localPlan != nil {
+                    if wholeField || localPlan != nil || (switchedApp && !window.isTerminal) {
                         let empty: Bool
                         if let value = action.element["value"] {
                             empty = value == ""
@@ -1616,6 +1649,7 @@ package struct ComputerWindow: Equatable, Sendable {
                 throw ToolError("A continuous drag needs a current window screenshot and pointer support.")
             }
             let samples = try gesture.samples(in: size)
+            try await confirmSensitive("drag", [:], in: window, turn: turn)
             guard try await prepareInput(window, .foreground) == .foreground else { throw DesktopBlock.needsForeground }
             try await validateCapture(window, turn: turn)
             try await validateDelivery(window, turn: turn)
@@ -1789,6 +1823,7 @@ package struct ComputerWindow: Equatable, Sendable {
             try await check(turn)
             try validateDestination(in: state, turn: turn)
         }
+        try await confirmSensitive(tool, arguments, on: action?.element["role"], in: window, turn: turn)
         let result = try await driver.send(tool, arguments: arguments, to: window, matching: action, prepare: prepareInput) {
             try await validateDelivery(window, turn: turn)
         }
@@ -1807,7 +1842,7 @@ package struct ComputerWindow: Equatable, Sendable {
     ) async throws {
         try await validateInput(window, turn: turn)
         let state = try await read(window, query: action.query)
-        guard let draft = state.editor(matching: action.element), draft["focused"] == true, draft["value"] == expected else {
+        guard state.holds(expected, in: action.element) else {
             throw ToolError("Couldn’t verify the draft in the same focused field. No further input was sent.")
         }
         try await validateDelivery(window, turn: turn)
@@ -1853,6 +1888,7 @@ package struct ComputerWindow: Equatable, Sendable {
     private func read(
         _ window: ComputerWindow, query: String?, since: String? = nil, previous: WindowSnapshot? = nil
     ) async throws -> WindowSnapshot {
+        if window.isTerminal, try await !canCapture(window) { throw DesktopBlock.password }
         let prior = (previous ?? snapshot).flatMap { $0.window == window ? $0 : nil }
         return try await driver.read(window, query: query, maxElements: 150, since: since, previous: prior)
     }
