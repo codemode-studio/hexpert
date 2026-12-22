@@ -353,6 +353,35 @@ struct PermissionPolicyTests {
         #expect(textOnly[0]["text"] == "See the screen")
     }
 
+    @Test func `narration before a tool call is dropped, while the reply and long answers get through`() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "acp-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let provider = #"""
+            say() { echo '{"method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"'"$1"'"}}}}'; }
+            tool() { echo '{"method":"session/update","params":{"update":{"sessionUpdate":"tool_call","toolCallId":"a","status":"completed"}}}'; }
+            read -r init; echo '{"id":1,"result":{}}'
+            read -r new; echo '{"id":2,"result":{"sessionId":"s"}}'
+            read -r prompt
+            say "I will check "; say "where the file ends."; tool; say "Now adding it."; tool; say "Added "; say "the line."
+            echo '{"id":3,"result":{"stopReason":"end_turn"}}'
+            read -r prompt
+            say "$1"; tool; say "Saved."
+            echo '{"id":4,"result":{"stopReason":"end_turn"}}'
+            """#
+        let long = String(repeating: "A detailed answer. ", count: 20) + "End"
+        let spec = AgentSpec(id: "test", name: "Test", command: "/bin/sh", args: ["-c", provider, "sh", long], enabled: true)
+        let session = try AgentSession(spec: spec, environment: [:], logURL: folder.appending(path: "log"), repliesOnly: true)
+        _ = try await session.start(cwd: folder, mcpServers: [])
+        func reply(to prompt: String) async throws -> String {
+            var text = ""
+            for try await case .text(let chunk) in try await session.prompt(prompt) { text += chunk }
+            return text
+        }
+        #expect(try await reply(to: "Add a line") == "Added the line.")
+        #expect(try await reply(to: "Explain, then save") == long + "\n\nSaved.")
+        await session.stop()
+    }
+
     @Test func `overlapping Claude and Codex tool calls show safe activity and only enabled tools get permission`() async throws {
         let folder = FileManager.default.temporaryDirectory.appending(path: "acp-\(UUID())")
         defer { try? FileManager.default.removeItem(at: folder) }

@@ -432,11 +432,11 @@ enum ProbeResult: Equatable {
     }
 
     private func makeSession(
-        _ spec: AgentSpec, log: String, tools: [String] = [], ownServers: [MCPServer] = []
+        _ spec: AgentSpec, log: String, tools: [String] = [], ownServers: [MCPServer] = [], repliesOnly: Bool = false
     ) async throws -> AgentSession {
         try AgentSession(
             spec: spec, environment: await agentEnvironment(), logURL: ConfigFile.logURL(for: log), allowedTools: tools,
-            ownServers: ownServers)
+            ownServers: ownServers, repliesOnly: repliesOnly)
     }
 
     // MARK: - Settings
@@ -922,7 +922,7 @@ enum ProbeResult: Equatable {
         assistantStartup = Task {
             do {
                 let servers = tools.isEmpty ? [] : actionServers
-                let session = try await makeSession(spec, log: "\(spec.id)-assistant", tools: tools, ownServers: servers)
+                let session = try await makeSession(spec, log: "\(spec.id)-assistant", tools: tools, ownServers: servers, repliesOnly: true)
                 guard !Task.isCancelled else { return await session.stop() }
                 assistant = session
                 let options = try await session.start(
@@ -3172,6 +3172,9 @@ enum ProbeResult: Equatable {
             let final = text.trimmingCharacters(in: .whitespacesAndNewlines)
             answer =
                 if Task.isCancelled || !isCurrent(session) { .stopped(text) }
+                // The question on screen already says what the assistant is waiting for.
+                else if let request = assistantRequest, request.id == card.id, let question = pendingQuestion,
+                    question.requestID == request.toolID { .abstained }
                 else if let request = assistantRequest, request.id == card.id, pendingQuestion?.requestID != request.toolID,
                     let issue = computer?.issue(usedTools: request.usedTools) {
                     .unconfirmed(issue, final == Prompts.abstain || final == "…" ? "" : final)

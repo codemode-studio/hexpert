@@ -100,7 +100,8 @@ public enum Prompts {
             # How to answer
 
             - Do the full task. Summarize the outcome in one or two short sentences, at most 30 words. Lead with the \
-            answer and include any blocker, unfinished step or decision they need to make. Skip the play-by-play.
+            answer and include any blocker, unfinished step or decision they need to make.
+            - Write only that reply, once the work is done. Never say what you are about to do, are checking or are waiting for.
             - Keep drafts and other work in the requested app. If they specifically ask for the full text here, \
             put it after the summary, separated by a blank line.
             - Format with Markdown where it helps reading at a glance: **bold** for the key part, a short "- " list, \

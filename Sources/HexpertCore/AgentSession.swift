@@ -164,8 +164,18 @@ public actor AgentSession {
     private enum ReplyPosition { case start, text, afterTool }
     private var replyPosition = ReplyPosition.start
     private var turn: AsyncThrowingStream<Update, any Error>.Continuation? {
-        didSet { replyPosition = .start }
+        didSet {
+            replyPosition = .start
+            unsettledText = ""
+            replying = false
+        }
     }
+    private let repliesOnly: Bool
+    /// Text that is narration if a tool call follows it, and the reply if the turn ends.
+    private var unsettledText = ""
+    private var replying = false
+    /// Agents narrate in a line or two, so longer text is a reply worth showing while it's written.
+    private static let longestNarration = 280
     private var idleWaiters: [CheckedContinuation<Void, Never>] = []
     private var cancellationTimeout: Task<Void, Never>?
     private var exitError: AgentError?
@@ -177,11 +187,13 @@ public actor AgentSession {
 
     /// The agent may use the listed Hexpert tools without an ACP permission prompt.
     /// Hexpert enforces its own limits and approvals on `ownServers`, so an agent that supports it skips its own review of them.
+    /// With `repliesOnly`, what the agent says about its next step is dropped and only its reply is delivered.
     public init(
         spec: AgentSpec, environment: [String: String], logURL: URL, allowedTools: [String] = PermissionPolicy.hexTools,
-        ownServers: [MCPServer] = []
+        ownServers: [MCPServer] = [], repliesOnly: Bool = false
     ) throws {
         self.spec = spec
+        self.repliesOnly = repliesOnly
         let codexConfig = spec.args.contains { $0.contains("codex-acp") }
             ? try Self.codexConfig(approving: ownServers, extending: environment["CODEX_CONFIG"]) : nil
         preconfiguredServers = codexConfig == nil ? [] : Set(ownServers.map(\.name))
@@ -624,13 +636,17 @@ public actor AgentSession {
         case "agent_message_chunk":
             producedOutput = true
             if update["content"]?["type"] == "text", let text = update["content"]?["text"]?.stringValue, !text.isEmpty {
-                let separate = replyPosition == .afterTool && text.first?.isWhitespace == false
-                turn?.yield(.text(separate ? "\n\n" + text : text))
-                replyPosition = text.last?.isWhitespace == true ? .start : .text
+                guard repliesOnly, !replying else { return deliver(text) }
+                unsettledText += text
+                if unsettledText.count > Self.longestNarration { deliverUnsettledText() }
             }
         case "tool_call", "tool_call_update":
             producedOutput = true
             guard let id = update["toolCallId"]?.stringValue else { return }
+            if update["sessionUpdate"] == "tool_call" {
+                unsettledText = ""
+                replying = false
+            }
             if replyPosition == .text, update["sessionUpdate"] == "tool_call" { replyPosition = .afterTool }
             let previous = activity.current
             let status = update["status"]?.stringValue
@@ -666,6 +682,19 @@ public actor AgentSession {
             if activity.current != previous { turn?.yield(.activity(activity.current)) }
         default: break
         }
+    }
+
+    private func deliver(_ text: String) {
+        let separate = replyPosition == .afterTool && text.first?.isWhitespace == false
+        turn?.yield(.text(separate ? "\n\n" + text : text))
+        replyPosition = text.last?.isWhitespace == true ? .start : .text
+    }
+
+    private func deliverUnsettledText() {
+        guard !unsettledText.isEmpty else { return }
+        replying = true
+        deliver(unsettledText)
+        unsettledText = ""
     }
 
     private static func isUsageLimit(_ reason: String) -> Bool {
@@ -713,6 +742,7 @@ public actor AgentSession {
         cancellationTimeout = nil
         mcpCalls.removeAll()
         activity = ToolActivity()
+        if error == nil { deliverUnsettledText() }
         turn?.finish(throwing: error)
         turn = nil
         turnRequestID = nil
