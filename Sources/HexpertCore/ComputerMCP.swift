@@ -114,14 +114,14 @@ public struct ComputerMCP: MCPStdioServer {
                     "app": ["type": "string", "description": "Optional app name to launch or bring to the front when no window_id is given."],
                     "url": ["type": "string", "description": "A complete HTTP or HTTPS URL. Omit window_id. Never repeat a navigation that may already have opened."],
                     "prepare": ["type": "boolean", "description": "Autonomous visual work on an existing window_id. Get its screenshot while Hexpert brings it forward. Plan the next batch now. The next call waits for focus."],
-                    "query": ["type": "string", "description": "Optional case-insensitive filter (supports a|b) to return matching controls immediately."],
+                    "query": ["type": "string", "description": "Optional case-insensitive filter matching role, label, value or id (supports a|b) to return matching controls immediately."],
                 ]
                 requiredOverride = []
             case .read:
                 description = "Read a listed window_id. With no ID, read the matched starting window or the window the user was in if none was named. Pass since:\"latest\" after acting for a fast diff."
                 fields = [
                     "window_id": window,
-                    "query": ["type": "string", "description": "Optional case-insensitive filter (supports a|b) to keep the tree small and fast."],
+                    "query": ["type": "string", "description": "Optional case-insensitive filter matching role, label, value or id (supports a|b). Searches the whole window even when an unfiltered read is truncated."],
                     "since": ["type": "string", "description": "Pass \"latest\" to return only what changed since the previous read."],
                 ]
                 requiredOverride = []

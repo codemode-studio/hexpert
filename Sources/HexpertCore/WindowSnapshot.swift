@@ -4,6 +4,9 @@ struct WindowSnapshot {
     /// Terminal reports its session as display text with no token, so input for it goes to the window instead of an element.
     private static let sessionToken = "session"
     private static let sessionIndex = 1000
+    /// Role query that walks past large sidebars and panels in cua-driver to find text inputs anywhere in a window.
+    static let textInputQuery = "AXTextArea|AXTextField|AXComboBox"
+    static let maxTreeCharacters = 30_000
 
     static let stale = ToolError("The control changed or expired. Read the window again.")
     let id = String(UUID().uuidString.prefix(12))
@@ -32,8 +35,17 @@ struct WindowSnapshot {
                 if let row = tree.range(of: "- AXTextArea") { tree.replaceSubrange(row, with: "- [\(Self.sessionIndex)] AXTextArea") }
             }
         }
-        self.tree = window.isTerminal && tree.count > 8_000
-            ? "\(tree.prefix(1_000))\n… earlier output omitted …\n\(tree.suffix(7_000))" : String(tree.prefix(15_000))
+        let clippedTree: Bool
+        if window.isTerminal && tree.count > 8_000 {
+            self.tree = "\(tree.prefix(1_000))\n… earlier output omitted …\n\(tree.suffix(7_000))"
+            clippedTree = true
+        } else if tree.count > Self.maxTreeCharacters {
+            self.tree = "\(tree.prefix(Self.maxTreeCharacters))\n… tree truncated; pass query (supports a|b, matching role or label) to search the whole window."
+            clippedTree = true
+        } else {
+            self.tree = tree
+            clippedTree = false
+        }
         if state["elements_complete"] == false, let previous, previous.window == window {
             // `since: "latest"` returns only diff rows and a new snapshot_id; rebase unchanged elements so tokens stay valid.
             let snapshotID = state["snapshot_id"]?.stringValue
@@ -54,7 +66,7 @@ struct WindowSnapshot {
         }
         observations = state["observations"]?.arrayValue ?? []
         revision = state["ui_tree_revision"]
-        truncated = state["truncated"] == true || tree.count > self.tree.count
+        truncated = state["truncated"] == true || clippedTree
     }
 
     var diffTree: String { tree }
@@ -77,6 +89,11 @@ struct WindowSnapshot {
 
     var hasTextArea: Bool {
         elements.contains { $0["role"]?.stringValue == "AXTextArea" && $0["enabled"] != false }
+    }
+
+    func isPrimaryTextInput(at index: Int) -> Bool {
+        guard let element = elements.first(where: { $0["element_index"] == .number(Double(index)) }) else { return false }
+        return element["focused"] == true || element["role"]?.stringValue == "AXTextArea"
     }
 
     func editor(matching original: JSONValue) -> JSONValue? {

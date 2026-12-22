@@ -339,7 +339,7 @@ package enum LocalTaskOutcome: Sendable, Equatable {
                     return true
                 })
             guard approved else { return nil }
-            let before = try await driver.read(window, query: nil)
+            let before = try await driver.read(window, query: action.query)
             let input = try action.input(in: before)
             if submit, !before.showsDestination(destination, editor: action.element) { throw LocalWorkflow.stopped }
             let result = try await driver.send(action.tool, arguments: input, to: window, matching: action, prepare: prepareInput) {
@@ -436,10 +436,20 @@ package enum LocalTaskOutcome: Sendable, Equatable {
 
             case .typeText(let target, let text, let submit):
                 try await bind(window, tools: autonomous && !submit ? ["type_text"] : [])
-                let snapshot = try await driver.read(window, query: nil)
-                guard let field = snapshot.findElementIndex(matching: target, textInputOnly: true) else {
+                var snapshot = try await driver.read(window, query: nil)
+                var field = snapshot.findElementIndex(matching: target, textInputOnly: true)
+                let needsBroader = field.map { target == nil && !snapshot.isPrimaryTextInput(at: $0) } ?? true
+                if snapshot.truncated, needsBroader {
+                    let inputs = try await driver.read(window, query: WindowSnapshot.textInputQuery)
+                    if let broader = inputs.findElementIndex(matching: target, textInputOnly: true) {
+                        snapshot = inputs
+                        field = broader
+                    }
+                }
+                guard let field else {
                     return try await partial()
                 }
+                let snapshotQuery = snapshot.query
                 let action = try snapshot.action(
                     .type, arguments: ["element": .number(Double(field)), "text": .string(text)], autonomous: autonomous)
                 let editor = action.element
@@ -453,7 +463,7 @@ package enum LocalTaskOutcome: Sendable, Equatable {
                 let approval = ApprovalRequest(summary: "\(verb) “\(text)”\(destinationName) in \(window.displayName)?", verb: verb)
                 guard try await perform(action, in: window, approval: approval, submit: submit) != nil else { return .declined }
                 let changes = observe(window)
-                let draft = try await observeChange(driver: driver, window: window, changes: changes) { snapshot in
+                let draft = try await observeChange(driver: driver, window: window, query: snapshotQuery, changes: changes) { snapshot in
                     if !submit { return snapshot.showsInsertion(text, in: editor) }
                     return snapshot.holds(.string(text), in: editor)
                 }
@@ -465,7 +475,7 @@ package enum LocalTaskOutcome: Sendable, Equatable {
                     do {
                         _ = try await driver.send("press_key", arguments: key, to: window, prepare: prepareInput) {
                             try await validate(window)
-                            let state = try await driver.read(window, query: nil)
+                            let state = try await driver.read(window, query: snapshotQuery)
                             let updated = state.editor(matching: editor)
                             let visible = updated.map { state.showsDestination(destination, editor: $0) } ?? false
                             let value = state.holds(.string(text), in: editor) ? text : updated?["value"]?.stringValue
@@ -532,12 +542,12 @@ package enum LocalTaskOutcome: Sendable, Equatable {
     }
 
     private static func observeChange(
-        driver: any WindowDriver, window: ComputerWindow, changes: WindowChanges?, matches: (WindowSnapshot) -> Bool
+        driver: any WindowDriver, window: ComputerWindow, query: String? = nil, changes: WindowChanges?, matches: (WindowSnapshot) -> Bool
     ) async throws -> WindowSnapshot {
         for delay in [60, 120, 240, 0] {
             try Task.checkCancellation()
             let revision = changes?.revision
-            let snapshot = try await driver.read(window, query: nil)
+            let snapshot = try await driver.read(window, query: query)
             guard !matches(snapshot), delay > 0, let changes, let revision else { return snapshot }
             try await changes.wait(after: revision, timeout: .milliseconds(delay))
         }

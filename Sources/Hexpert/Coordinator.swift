@@ -2663,6 +2663,11 @@ enum ProbeResult: Equatable {
                                         }
                                     }
                                     guard !Task.isCancelled, !text.isEmpty, self.assistantListening else { continue }
+                                    if self.continuousMerger.dropLeftover(text, startedAt: item.startedAt, endedAt: item.capturedAt) {
+                                        self.logger.info("Dropped leftover speech fragment after earlier transcription failure")
+                                        continue
+                                    }
+                                    self.speechIssue = nil
                                     self.logRouting {
                                         try $0.speech(item.samples, heard: text, model: model, language: language, config: self.config)
                                     }
@@ -2683,7 +2688,7 @@ enum ProbeResult: Equatable {
                                     }
                                     let priorFocus = self.bufferedContinuousFocus
                                     self.bufferedContinuousFocus = nil
-                                    let ready = self.continuousMerger.take(next: text, startedAt: item.startedAt)
+                                    let ready = self.continuousMerger.take(next: text, startedAt: item.startedAt, endedAt: item.capturedAt)
                                     let isUrgent = ready.count == 1 && ContinuousUtteranceMerger.isUrgentStop(ready[0])
                                     let items = ready.enumerated().map { index, phrase in
                                         let isLast = index == ready.count - 1
@@ -2705,6 +2710,9 @@ enum ProbeResult: Equatable {
                                         }
                                     }
                                     if !Task.isCancelled, self.assistantListening {
+                                        self.continuousMerger.noteMissed(endedAt: item.capturedAt)
+                                        self.bufferedContinuousFocus = nil
+                                        self.speechIssue = SpeechIssue(message: "Missed part of what you said — please repeat. \(error.localizedDescription)")
                                         self.logger.error("Continuous transcription failed: \(error.localizedDescription, privacy: .public)")
                                     }
                                 }
@@ -2749,7 +2757,7 @@ enum ProbeResult: Equatable {
 
                 // Speculative pre-warming while speaking (optional low-priority transcription never queues behind final utterances).
                 if segmenter.isSpeaking, dictation == nil, config.localRouting, recordingPhase == .idle, meeting == nil,
-                    let engine, let decider, speculationTask == nil,
+                    let engine, let decider, speculationTask == nil, activeTranscription == nil, pendingAudio.isEmpty,
                     ContinuousClock.now - lastSpeculation >= .milliseconds(500)
                 {
                     let partialSamples = segmenter.currentUtterance

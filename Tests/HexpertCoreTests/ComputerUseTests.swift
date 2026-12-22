@@ -1787,6 +1787,63 @@ func testWindowJPEG(mark: CGRect = .zero) throws -> Data {
         #expect(switched?["window"]?["window_id"] == 27)
         #expect(switched?["_image"] == nil)
     }
+
+    @Test func `large windows read up to 400 elements and find editors past truncated sidebars`() async throws {
+        // 1. WindowSnapshot preserves up to 30,000 characters and appends a query hint when clipped.
+        let mediumTree = String(repeating: "a", count: 22_000)
+        let medium = try WindowSnapshot(
+            window: window, query: nil,
+            state: ["pid": 72, "window_id": 16, "tree_markdown": .string(mediumTree), "elements": []])
+        #expect(!medium.truncated && medium.diffTree.count == 22_000)
+        let hugeTree = String(repeating: "b", count: 35_000)
+        let huge = try WindowSnapshot(
+            window: window, query: nil,
+            state: ["pid": 72, "window_id": 16, "tree_markdown": .string(hugeTree), "elements": []])
+        #expect(huge.truncated && huge.diffTree.contains("pass query"))
+
+        // 2. computer_read and computer_focus use max_elements: 400 for non-System-Settings windows and report truncated.
+        driver.truncatedSidebar = true
+        driver.draft = ""
+        defer {
+            driver.truncatedSidebar = false
+            driver.draft = nil
+            driver.lastMaxElements = nil
+            driver.readQueries.removeAll()
+        }
+        let (host, server) = try session(autonomy: .autonomous) { _ in true }
+        defer { host.stop() }
+        host.prepareInput = { _, _ in .foreground }
+        host.beginTurn(focused: Task { window })
+
+        let focused = try await server.call("computer_focus", arguments: ["window_id": 16])
+        #expect(driver.lastMaxElements == 400)
+        #expect(focused?["truncated"] == true)
+
+        // 3. computer_type without element falls back to role query past a truncated sidebar (even with a sidebar text field).
+        driver.failNextTypeFocus = true
+        let typed = try await server.call("computer_type", arguments: ["window_id": 16, "text": "Switch to night mode"])
+        #expect(typed?["effect"] == "confirmed")
+        #expect(driver.readQueries.contains(WindowSnapshot.textInputQuery))
+        #expect(driver.inputs.contains { $0["element_token"] == "fresh:8" })
+
+        // 4. computer_batch type + verify also finds and verifies the editor past the truncated sidebar.
+        driver.draft = nil
+        driver.lastTool = nil
+        driver.inputs.removeAll()
+        driver.readQueries.removeAll()
+        host.emptyEditor = { _, _ in true }
+        let batch = try await server.call("computer_batch", arguments: [
+            "window_id": 16,
+            "steps": [
+                ["action": "type", "text": "Run the tests"],
+                ["action": "verify", "text": "Run the tests"],
+            ],
+        ])
+        #expect(batch?["completed"] == 2)
+        #expect(batch?["verified"] == [1])
+        #expect(driver.readQueries.contains(WindowSnapshot.textInputQuery))
+        #expect(driver.inputs.last?["text"] == "Run the tests")
+    }
 }
 
 @MainActor private final class TestDriver: WindowDriver {
@@ -1813,6 +1870,9 @@ func testWindowJPEG(mark: CGRect = .zero) throws -> Data {
     var inputs: [JSONValue] = []
     var captures = 0
     var jpeg: Data?
+    var truncatedSidebar = false
+    var lastMaxElements: Int?
+    var readQueries: [String?] = []
     private var allowedInputs: Set<String> = []
 
     func start(window: ComputerWindow, inputs: [String], showCursor: Bool) {
@@ -1886,6 +1946,8 @@ func testWindowJPEG(mark: CGRect = .zero) throws -> Data {
             ]
         }
         #expect(arguments["include_screenshot"] == false)
+        if case .number(let n) = arguments["max_elements"] { lastMaxElements = Int(n) }
+        readQueries.append(arguments["query"]?.stringValue)
         if arguments["since"] != nil {
             return [
                 "structuredContent": [
@@ -1902,6 +1964,7 @@ func testWindowJPEG(mark: CGRect = .zero) throws -> Data {
         var editor: [String: JSONValue] = [
             "element_index": 8, "role": "AXTextArea", "in_web_content": true, "description": "Message",
             "placeholder": "Write a message", "element_token": allowedInputs.isEmpty ? "old:8" : "fresh:8",
+            "frame": ["x": 40, "y": 520, "w": 420, "h": 80],
         ]
         editor["value"] = (drafts[activeWindow.id] ?? draft).map(JSONValue.string)
         if lastTool == "type_text", editor["value"] == nil { editor["value"] = inputs.last?["text"] }
@@ -1914,6 +1977,23 @@ func testWindowJPEG(mark: CGRect = .zero) throws -> Data {
         let headings: [JSONValue] = if let heading, arguments["query"] == nil {
             [["element_index": 9, "role": "AXHeading", "label": .string(heading)]]
         } else { [] }
+        if truncatedSidebar, arguments["query"] == nil {
+            return [
+                "structuredContent": [
+                    "pid": .number(Double(activeWindow.pid)), "window_id": .number(Double(activeWindow.id)),
+                    "tree_markdown": "- [4] Save\n- [6] AXTextField \"Filter threads\"",
+                    "truncated": true,
+                    "elements": .array([
+                        [
+                            "element_index": 4, "role": "AXButton", "label": .string(label), "element_token": allowedInputs.isEmpty ? "old:4" : "fresh:4",
+                            "frame": ["x": -90, "y": 84, "w": 72, "h": 24],
+                        ],
+                        .object(note),
+                    ]),
+                    "observations": [],
+                ]
+            ]
+        }
         return [
             "structuredContent": [
                 "pid": .number(Double(activeWindow.pid)), "window_id": .number(Double(activeWindow.id)), "tree_markdown": "- [4] Save",

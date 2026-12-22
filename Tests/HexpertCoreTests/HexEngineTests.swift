@@ -106,4 +106,142 @@ struct HexEngineTests {
         let breathBlip = [Float](repeating: 0.05, count: WAV.sampleRate / 20) // 50ms single-frame blip
         #expect(VoiceEndpointDetector.evaluate(samples: roomFloor + loudSpeech + roomFloor + breathBlip + roomFloor) == .ended)
     }
+
+    @Test func `engine keeps retrying queue-full for real speech, skips optional retries, and never overlaps a cancelled request`() async throws {
+        let wav = WAV.encode([0, 0.2, -0.2, 0])
+        let url = URL(string: "http://127.0.0.1:1/transcriptions")!
+        let reply: @Sendable (Int, String) -> (Data, URLResponse) = { status, json in
+            (Data(json.utf8), HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)!)
+        }
+
+        // 1. Retries queue-full past the old 2-attempt cap until the engine frees up, and throws when exhausted.
+        actor RetryCounter {
+            var calls = 0
+            var sleeps = 0
+            let reply: @Sendable (Int, String) -> (Data, URLResponse)
+            init(reply: @escaping @Sendable (Int, String) -> (Data, URLResponse)) { self.reply = reply }
+            func next(failCount: Int) -> (Data, URLResponse) {
+                calls += 1
+                if calls <= failCount { return reply(503, #"{"code":"queue-full"}"#) }
+                return reply(200, #"{"transcript":"Open T3 Code"}"#)
+            }
+            func recordSleep() { sleeps += 1 }
+        }
+        let counter = RetryCounter(reply: reply)
+        let retrying = HexEngine(
+            queueRetryTimeout: .seconds(5), queueRetryBaseDelay: .milliseconds(10), maxQueueRetries: 6,
+            sleep: { _ in await counter.recordSleep() },
+            transport: { _, _ in await counter.next(failCount: 5) }
+        )
+        #expect(try await retrying.transcribe(wav) == "Open T3 Code")
+        #expect(await counter.calls == 6)
+        #expect(await counter.sleeps == 5)
+
+        let exhausted = HexEngine(
+            queueRetryTimeout: .seconds(5), queueRetryBaseDelay: .zero, maxQueueRetries: 3,
+            sleep: { _ in },
+            transport: { _, _ in reply(503, #"{"code":"queue-full"}"#) }
+        )
+        #expect(try await exhausted.transcribe(wav, optional: true) == "")
+        await #expect(throws: HexEngineError(message: "Hex's engine refused the request: queue-full.")) {
+            _ = try await exhausted.transcribe(wav)
+        }
+
+        // 2. Cancelling a speculative call mid-flight exits the caller immediately without sending a second
+        //    request to the backend before the first finishes.
+        actor OverlapGuard {
+            var active = 0
+            var maxConcurrent = 0
+            var startedCount = 0
+            private var released = false
+            private var firstStarted: CheckedContinuation<Void, Never>?
+            private var releaseFirst: CheckedContinuation<Void, Never>?
+            let reply: @Sendable (Int, String) -> (Data, URLResponse)
+            init(reply: @escaping @Sendable (Int, String) -> (Data, URLResponse)) { self.reply = reply }
+
+            func waitForFirstStart() async {
+                if startedCount > 0 { return }
+                await withCheckedContinuation { firstStarted = $0 }
+            }
+
+            func finishFirst() {
+                released = true
+                releaseFirst?.resume()
+                releaseFirst = nil
+            }
+
+            func handle() async -> (Data, URLResponse) {
+                startedCount += 1
+                let index = startedCount
+                active += 1
+                maxConcurrent = max(maxConcurrent, active)
+                if index == 1 {
+                    firstStarted?.resume()
+                    firstStarted = nil
+                    if !released {
+                        await withCheckedContinuation { releaseFirst = $0 }
+                    }
+                }
+                active -= 1
+                return reply(200, index == 1 ? #"{"transcript":"partial"}"# : #"{"transcript":"full sentence"}"#)
+            }
+        }
+        let guardServer = OverlapGuard(reply: reply)
+        let serialized = HexEngine(queueRetryBaseDelay: .zero, sleep: { _ in }) { _, _ in
+            await guardServer.handle()
+        }
+        let speculative = Task { try await serialized.transcribe(wav, optional: true) }
+        await guardServer.waitForFirstStart()
+        speculative.cancel()
+        await #expect(throws: CancellationError.self) { _ = try await speculative.value }
+        // Optional calls still see the engine as busy while the cancelled upload finishes on the backend.
+        #expect(try await serialized.transcribe(wav, optional: true) == "")
+        let real = Task { try await serialized.transcribe(wav, optional: false) }
+        await guardServer.finishFirst()
+        #expect(try await real.value == "full sentence")
+        #expect(await guardServer.maxConcurrent == 1)
+
+        // 3. Cancelling a queued waiter must not stall another waiter queued behind it.
+        actor Gate {
+            var count = 0
+            private var unlocked = false
+            private var firstEntered: CheckedContinuation<Void, Never>?
+            private var releaseFirst: CheckedContinuation<Void, Never>?
+            let reply: @Sendable (Int, String) -> (Data, URLResponse)
+            init(reply: @escaping @Sendable (Int, String) -> (Data, URLResponse)) { self.reply = reply }
+
+            func waitFirst() async {
+                if count > 0 { return }
+                await withCheckedContinuation { firstEntered = $0 }
+            }
+            func unlockFirst() {
+                unlocked = true
+                releaseFirst?.resume()
+                releaseFirst = nil
+            }
+            func call() async -> (Data, URLResponse) {
+                count += 1
+                let n = count
+                if n == 1 {
+                    firstEntered?.resume()
+                    firstEntered = nil
+                    if !unlocked {
+                        await withCheckedContinuation { releaseFirst = $0 }
+                    }
+                }
+                return reply(200, #"{"transcript":"ok \#(n)"}"#)
+            }
+        }
+        let gate = Gate(reply: reply)
+        let queued = HexEngine(queueRetryBaseDelay: .zero, sleep: { _ in }) { _, _ in await gate.call() }
+        let first = Task { try await queued.transcribe(wav) }
+        await gate.waitFirst()
+        let cancelledWaiter = Task { try await queued.transcribe(wav) }
+        let secondWaiter = Task { try await queued.transcribe(wav) }
+        cancelledWaiter.cancel()
+        await #expect(throws: CancellationError.self) { _ = try await cancelledWaiter.value }
+        await gate.unlockFirst()
+        #expect(try await first.value == "ok 1")
+        #expect(try await secondWaiter.value == "ok 2")
+    }
 }

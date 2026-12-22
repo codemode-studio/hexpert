@@ -733,10 +733,7 @@ package struct ComputerWindow: Equatable, Sendable {
         } else if tool == .type, isAutonomous, arguments["element"] == nil {
             let window = try await target(arguments["window_id"], turn: turn, screenshot: false)
             try await startReader(window, turn: turn)
-            let state = try await read(window, query: nil)
-            guard let idx = state.findElementIndex(matching: nil, textInputOnly: true) else {
-                throw ToolError("Couldn't find an editable text field in \(window.displayName).")
-            }
+            let (state, idx) = try await findEditableField(in: window, matching: nil)
             activeSnapshot = state
             if case .object(var dict) = arguments {
                 dict["element"] = .number(Double(idx))
@@ -989,6 +986,7 @@ package struct ComputerWindow: Equatable, Sendable {
         var switchedApp = false
         var canvasWindow: (id: UInt32, pid: Int32, bundleID: String)?
         var typedField: JSONValue?
+        var typedQuery: String?
         var keyedText = false
         var windowMayHaveChanged = false
         var newWindowExpected = false
@@ -1064,6 +1062,7 @@ package struct ComputerWindow: Equatable, Sendable {
                 outputBytes += full.diffTree.utf8.count
                 payload["snapshot"] = .string(full.id)
                 payload["tree"] = .string(full.diffTree)
+                if full.truncated { payload["truncated"] = true }
             }
             if dialog || steps[failedStep]["action"] == "drag" {
                 payload["_image"] = await postBatchVisual(for: window, turn: turn)
@@ -1084,7 +1083,10 @@ package struct ComputerWindow: Equatable, Sendable {
         for (stepIndex, step) in steps.enumerated() {
             try await check(turn)
             guard let kind = step["action"]?.stringValue else { throw ToolError("Each batch step requires an action.") }
-            if kind != "verify" { typedField = nil }
+            if kind != "verify" {
+                typedField = nil
+                typedQuery = nil
+            }
             if kind != "wait", await hasDialog(window) {
                 return try await dialogRecovery(at: stepIndex)
             }
@@ -1115,7 +1117,7 @@ package struct ComputerWindow: Equatable, Sendable {
                     for delay in [60, 120, 240, 0] {
                         let revision = changes?.revision
                         try await checkInput()
-                        let state = try await read(window, query: nil)
+                        let state = try await read(window, query: typedField != nil ? typedQuery : nil)
                         try await checkInput()
                         if state.hasOutput(expected, named: step["query"]?.stringValue, field: typedField) {
                             if keyedText { activity = .textEntry }
@@ -1261,21 +1263,7 @@ package struct ComputerWindow: Equatable, Sendable {
                         snap = existing
                         elemIndex = idx
                     } else {
-                        let q = step["query"]?.stringValue
-                        let fresh = try await read(window, query: q)
-                        if let idx = fresh.findElementIndex(matching: q, textInputOnly: true) {
-                            snap = fresh
-                            elemIndex = idx
-                        } else if let q {
-                            let full = try await read(window, query: nil)
-                            guard let idx = full.findElementIndex(matching: q, textInputOnly: true) else {
-                                throw ToolError("Couldn't find an editable text field matching “\(q)” in \(window.displayName).")
-                            }
-                            snap = full
-                            elemIndex = idx
-                        } else {
-                            throw ToolError("Couldn't find an editable text field in \(window.displayName).")
-                        }
+                        (snap, elemIndex) = try await findEditableField(in: window, matching: step["query"]?.stringValue)
                     }
                     let action = try snap.action(
                         .type, arguments: ["element": .number(Double(elemIndex)), "text": .string(text)], autonomous: true)
@@ -1291,6 +1279,7 @@ package struct ComputerWindow: Equatable, Sendable {
                     if wholeField, action.element["value"] == .string(text) {
                         if action.element["subrole"] != "AXSearchField" { activity = .textEntry }
                         typedField = action.element
+                        typedQuery = snap.query
                         currentSnapshot = nil
                         break
                     }
@@ -1315,6 +1304,7 @@ package struct ComputerWindow: Equatable, Sendable {
                         _ = try await send(action.tool, input, matching: action, to: window, turn: turn)
                     }
                     typedField = step["submit"] == true ? nil : action.element
+                    typedQuery = step["submit"] == true ? nil : snap.query
                     if step["submit"] == true {
                         try await submit(action, in: window, turn: turn)
                     }
@@ -1493,7 +1483,7 @@ package struct ComputerWindow: Equatable, Sendable {
         snapshot = state
         outputBytes += state.diffTree.utf8.count
         var payload: [String: JSONValue] = [
-            "focused": window.summary, "snapshot": .string(state.id), "tree": .string(state.diffTree),
+            "focused": window.summary, "snapshot": .string(state.id), "tree": .string(state.diffTree), "truncated": .bool(state.truncated),
         ]
         if includeWindows { payload["windows"] = .array(listed.map(\.summary)) }
         let isOpenPanel = !state.hasTextArea && state.findElementIndex(matching: "new document", textInputOnly: false) != nil
@@ -1874,7 +1864,7 @@ package struct ComputerWindow: Equatable, Sendable {
             return try await send("type_text", input, matching: action, to: window, turn: turn)
         } catch let error as InputRefusal {
             guard isAutonomous, case .keyboardFocus = error, let text = input["text"] else { throw error }
-            let state = try await read(window, query: nil)
+            let state = try await read(window, query: action.query)
             var click = try action.input(in: state)
             click["text"] = nil
             click["literal"] = nil
@@ -1893,13 +1883,43 @@ package struct ComputerWindow: Equatable, Sendable {
         }
     }
 
+    private func findEditableField(in window: ComputerWindow, matching query: String?) async throws -> (WindowSnapshot, Int) {
+        let initial = try await read(window, query: query)
+        let initialMatch = initial.findElementIndex(matching: query, textInputOnly: true)
+        if let idx = initialMatch, !(query == nil && initial.truncated && !initial.isPrimaryTextInput(at: idx)) {
+            return (initial, idx)
+        }
+        if let query {
+            let full = try await read(window, query: nil)
+            if let idx = full.findElementIndex(matching: query, textInputOnly: true) {
+                return (full, idx)
+            }
+            if full.truncated {
+                let inputs = try await read(window, query: WindowSnapshot.textInputQuery)
+                if let idx = inputs.findElementIndex(matching: query, textInputOnly: true) {
+                    return (inputs, idx)
+                }
+            }
+            throw ToolError("Couldn't find an editable text field matching “\(query)” in \(window.displayName).")
+        }
+        if initial.truncated {
+            let inputs = try await read(window, query: WindowSnapshot.textInputQuery)
+            if let idx = inputs.findElementIndex(matching: nil, textInputOnly: true) {
+                return (inputs, idx)
+            }
+        }
+        if let idx = initialMatch {
+            return (initial, idx)
+        }
+        throw ToolError("Couldn't find an editable text field in \(window.displayName).")
+    }
+
     private func read(
         _ window: ComputerWindow, query: String?, since: String? = nil, previous: WindowSnapshot? = nil
     ) async throws -> WindowSnapshot {
         if window.isTerminal, try await !canCapture(window) { throw DesktopBlock.password }
         let prior = (previous ?? snapshot).flatMap { $0.window == window ? $0 : nil }
-        // The sidebar of System Settings alone takes half of the usual limit.
-        return try await driver.read(window, query: query, maxElements: window.isSystemSettings ? 400 : 150, since: window.isTerminal ? nil : since, previous: prior)
+        return try await driver.read(window, query: query, maxElements: 400, since: window.isTerminal ? nil : since, previous: prior)
     }
 
     private func screenshot(of window: ComputerWindow) async throws -> JSONValue {

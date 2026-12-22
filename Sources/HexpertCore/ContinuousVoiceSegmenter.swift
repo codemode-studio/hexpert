@@ -227,11 +227,14 @@ public struct ContinuousVoiceSegmenter: Sendable {
 /// merging adjacent clauses by speech-segment pause without ever silently dropping a clause.
 public struct ContinuousUtteranceMerger: Sendable {
     private var buffered: (text: String, latest: String, endedAt: ContinuousClock.Instant)?
+    private var missed: (endedAt: ContinuousClock.Instant, reportedAt: ContinuousClock.Instant)?
     private let maxGap: Duration
+    private let missedGrace: Duration
     private let maxCharacters: Int
 
-    public init(maxGap: Duration = .seconds(8), maxCharacters: Int = 20_000) {
+    public init(maxGap: Duration = .seconds(8), missedGrace: Duration = .seconds(1.5), maxCharacters: Int = 20_000) {
         self.maxGap = maxGap
+        self.missedGrace = missedGrace
         self.maxCharacters = maxCharacters
     }
 
@@ -242,6 +245,35 @@ public struct ContinuousUtteranceMerger: Sendable {
 
     public mutating func clear() {
         buffered = nil
+        missed = nil
+    }
+
+    /// Discards any held half-sentence and suppresses leftover continuations from the same burst.
+    public mutating func noteMissed(endedAt: ContinuousClock.Instant, reportedAt: ContinuousClock.Instant = .now) {
+        buffered = nil
+        if let existing = missed {
+            missed = (max(existing.endedAt, endedAt), max(existing.reportedAt, reportedAt))
+        } else {
+            missed = (endedAt, reportedAt)
+        }
+    }
+
+    /// Returns true when `text` is a leftover continuation of a failed utterance and drops it rather than acting on a fragment.
+    public mutating func dropLeftover(
+        _ text: String, startedAt: ContinuousClock.Instant, endedAt: ContinuousClock.Instant = .now
+    ) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let active = missed else { return false }
+        if Self.isUrgentStop(trimmed) {
+            missed = nil
+            return false
+        }
+        if startedAt - active.endedAt <= maxGap, startedAt <= active.reportedAt + missedGrace {
+            missed = (max(active.endedAt, endedAt), active.reportedAt)
+            return true
+        }
+        missed = nil
+        return false
     }
 
     /// Holds `text` (whose speech ended at `endedAt`), merging with an earlier held clause if `startedAt - existing.endedAt <= maxGap`.
@@ -253,6 +285,7 @@ public struct ContinuousUtteranceMerger: Sendable {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         let resume = startedAt ?? endedAt
+        if dropLeftover(trimmed, startedAt: resume, endedAt: endedAt) { return nil }
         let latest = latest ?? trimmed
         if let existing = buffered {
             if resume - existing.endedAt <= maxGap, existing.text.count + trimmed.count + 1 <= maxCharacters {
@@ -268,8 +301,11 @@ public struct ContinuousUtteranceMerger: Sendable {
 
     /// Combines a newly completed clause with any held clause if the inter-speech pause (`startedAt - existing.endedAt`) is within `maxGap`.
     /// Urgent stop phrases drop buffered speech; otherwise if gap or length prevents merging, both clauses are returned in order.
-    public mutating func take(next: String, startedAt: ContinuousClock.Instant = .now) -> [String] {
+    public mutating func take(
+        next: String, startedAt: ContinuousClock.Instant = .now, endedAt: ContinuousClock.Instant? = nil
+    ) -> [String] {
         let trimmed = next.trimmingCharacters(in: .whitespacesAndNewlines)
+        if dropLeftover(trimmed, startedAt: startedAt, endedAt: endedAt ?? startedAt) { return [] }
         guard let existing = buffered else { return trimmed.isEmpty ? [] : [trimmed] }
         buffered = nil
         guard !trimmed.isEmpty else { return [existing.text] }

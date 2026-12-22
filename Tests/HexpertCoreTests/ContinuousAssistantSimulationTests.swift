@@ -280,6 +280,24 @@ import Testing
         var tight = ContinuousUtteranceMerger(maxGap: .seconds(3.5), maxCharacters: 20)
         #expect(tight.hold("First clause here", startedAt: start, endedAt: start + .seconds(1)) == nil)
         #expect(tight.hold("Second clause here", startedAt: start + .seconds(2), endedAt: start + .seconds(3)) == "First clause here")
+
+        // When a clause fails to transcribe, discard buffered half-sentences and leftover continuations,
+        // while still allowing urgent stops and a fresh repeat after the grace window.
+        var broken = ContinuousUtteranceMerger(maxGap: .seconds(8), missedGrace: .seconds(1.5))
+        broken.hold("Hexpert, do this in T3 Code", startedAt: start, endedAt: start + .seconds(2))
+        broken.noteMissed(endedAt: start + .seconds(5), reportedAt: start + .seconds(10))
+        #expect(!broken.hasBuffered)
+        #expect(broken.flushIfSettled(speaking: false, pendingTranscriptions: 0) == nil)
+        // Leftover second half spoken before the error was reported is dropped instead of acting alone.
+        #expect(broken.take(next: "make the download button match", startedAt: start + .seconds(6), endedAt: start + .seconds(8)) == [])
+        // Another fragment spoken right after the error (within missedGrace) is also dropped in hold().
+        #expect(broken.hold("and ship it", startedAt: start + .seconds(11), endedAt: start + .seconds(11.5)) == nil)
+        #expect(!broken.hasBuffered)
+        // A fresh repeated command after missedGrace runs normally.
+        #expect(broken.take(next: "Hexpert, do this in T3 Code", startedAt: start + .seconds(13), endedAt: start + .seconds(15)) == ["Hexpert, do this in T3 Code"])
+        // Urgent stops are never suppressed even immediately after a missed clause.
+        broken.noteMissed(endedAt: start + .seconds(20), reportedAt: start + .seconds(21))
+        #expect(broken.take(next: "Stop", startedAt: start + .seconds(21.2), endedAt: start + .seconds(21.5)) == ["Stop"])
     }
 
     private func builtDecisionHelper() throws -> URL {

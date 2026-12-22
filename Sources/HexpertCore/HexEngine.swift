@@ -53,11 +53,18 @@ public actor HexEngine {
     /// What to offer for a model that takes any language, which the engine lists as "*".
     static let anyLanguage = ["en", "pt", "es", "fr", "de", "it", "nl", "pl", "uk", "ru", "ja", "ko", "zh", "hi", "ar"]
 
-    private let lease: FileHandle
+    private let lease: FileHandle?
     private let endpoint: Endpoint
-    private let session = URLSession(configuration: .ephemeral)
+    private let session: URLSession
+    private let transport: @Sendable (URLRequest, Data) async throws -> (Data, URLResponse)
+    private let sleep: @Sendable (Duration) async throws -> Void
+    private let queueRetryTimeout: Duration
+    private let queueRetryBaseDelay: Duration
+    private let maxQueueRetries: Int
     private var transcribing = false
-    private var transcriptionWaiters: [CheckedContinuation<Void, Never>] = []
+    private var waiting: [(id: UUID, continuation: CheckedContinuation<Void, Never>)] = []
+    private var inFlight: (id: UUID, transfer: Task<(Data, URLResponse), any Error>)?
+    private var uploadWaiters: [UUID: CheckedContinuation<(Data, URLResponse), any Error>] = [:]
 
     /// Starts the engine with its models and logs in `supportFolder`, and waits for its handshake.
     public init(executable: URL, supportFolder: URL, logURL: URL) async throws {
@@ -85,8 +92,33 @@ public actor HexEngine {
             process.terminate()
             throw HexEngineError(message: "Hex's engine reported a different process.")
         }
+        let session = URLSession(configuration: .ephemeral)
         self.lease = stdin.fileHandleForWriting
         self.endpoint = endpoint
+        self.session = session
+        self.transport = { request, body in try await session.upload(for: request, from: body) }
+        self.sleep = { try await Task.sleep(for: $0) }
+        self.queueRetryTimeout = .seconds(30)
+        self.queueRetryBaseDelay = .milliseconds(100)
+        self.maxQueueRetries = 120
+    }
+
+    package init(
+        endpoint: Endpoint = Endpoint(url: URL(string: "http://127.0.0.1:1")!, token: "test", pid: 1),
+        queueRetryTimeout: Duration = .seconds(30),
+        queueRetryBaseDelay: Duration = .milliseconds(100),
+        maxQueueRetries: Int = 120,
+        sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+        transport: @escaping @Sendable (URLRequest, Data) async throws -> (Data, URLResponse)
+    ) {
+        self.lease = nil
+        self.endpoint = endpoint
+        self.session = URLSession(configuration: .ephemeral)
+        self.queueRetryTimeout = queueRetryTimeout
+        self.queueRetryBaseDelay = queueRetryBaseDelay
+        self.maxQueueRetries = maxQueueRetries
+        self.sleep = sleep
+        self.transport = transport
     }
 
     /// Downloads the model if needed and loads it, reporting progress on the way.
@@ -127,43 +159,131 @@ public actor HexEngine {
     public func transcribe(
         _ wav: Data, model: String = defaultModel, language: String = "en", timeout: TimeInterval = 600, optional: Bool = false
     ) async throws -> String {
-        if optional, transcribing { return "" }
-        while transcribing {
+        if optional {
+            if transcribing || inFlight != nil { return "" }
             try Task.checkCancellation()
-            await withCheckedContinuation { continuation in
-                transcriptionWaiters.append(continuation)
-            }
+            transcribing = true
+        } else {
+            try await acquireTurn()
         }
-        try Task.checkCancellation()
-        transcribing = true
-        defer {
-            transcribing = false
-            if !transcriptionWaiters.isEmpty {
-                transcriptionWaiters.removeFirst().resume()
-            }
-        }
+        defer { releaseTurn() }
 
-        var attempt = 0
+        let requestTimeout = optional ? min(timeout, 15) : timeout
+        let queueDeadline = ContinuousClock.now + min(queueRetryTimeout, .seconds(max(0, timeout)))
+        var networkRetries = 0
+        var queueRetries = 0
         while true {
-            var request = request("/transcriptions?model=\(model)&language=\(language)", method: "POST")
-            request.timeoutInterval = timeout
-            request.setValue("audio/wav", forHTTPHeaderField: "Content-Type")
             let data: Data, response: URLResponse
             do {
-                (data, response) = try await session.upload(for: request, from: wav)
-            } catch let error as URLError where error.code == .networkConnectionLost && attempt < 2 {
+                (data, response) = try await performUpload(wav, model: model, language: language, timeout: requestTimeout)
+            } catch let error as URLError where error.code == .networkConnectionLost && networkRetries < 2 {
                 // URLSession can reuse a keep-alive connection the engine just closed. Transcribing again is harmless.
-                attempt += 1
+                networkRetries += 1
                 continue
             }
             do {
                 try await Self.check(response, body: { data })
                 return try Self.transcript(from: data)
-            } catch let error as HexEngineError where error.message.localizedCaseInsensitiveContains("queue-full") && attempt < 2 {
-                attempt += 1
-                try await Task.sleep(for: .milliseconds(120 * attempt))
+            } catch let error as HexEngineError where error.message.localizedCaseInsensitiveContains("queue-full") {
+                if optional { return "" }
+                guard queueRetries < maxQueueRetries, ContinuousClock.now < queueDeadline else { throw error }
+                queueRetries += 1
+                let delay = Self.retryDelay(base: queueRetryBaseDelay, attempt: queueRetries)
+                if delay > .zero {
+                    try await sleep(delay)
+                }
             }
         }
+    }
+
+    private static func retryDelay(base: Duration, attempt: Int) -> Duration {
+        guard base > .zero else { return .zero }
+        let cap = (base * 5) / 2
+        let scaled = base + (base / 2) * max(0, attempt - 1)
+        return min(scaled, cap)
+    }
+
+    private func acquireTurn() async throws {
+        while transcribing || inFlight != nil {
+            try Task.checkCancellation()
+            let id = UUID()
+            await withTaskCancellationHandler {
+                await withCheckedContinuation { continuation in
+                    if Task.isCancelled || (!transcribing && inFlight == nil) {
+                        continuation.resume()
+                    } else {
+                        waiting.append((id, continuation))
+                    }
+                }
+            } onCancel: {
+                Task { await self.cancelWaiter(id) }
+            }
+        }
+        if Task.isCancelled {
+            wakeNextWaiter()
+            throw CancellationError()
+        }
+        transcribing = true
+    }
+
+    private func cancelWaiter(_ id: UUID) {
+        if let index = waiting.firstIndex(where: { $0.id == id }) {
+            waiting.remove(at: index).continuation.resume()
+        }
+    }
+
+    private func releaseTurn() {
+        transcribing = false
+        wakeNextWaiter()
+    }
+
+    private func wakeNextWaiter() {
+        guard !transcribing, inFlight == nil, !waiting.isEmpty else { return }
+        waiting.removeFirst().continuation.resume()
+    }
+
+    /// Runs the HTTP upload independently so cancelling a speculative caller returns immediately
+    /// while keeping Hex's single-worker slot reserved until the embedded engine finishes.
+    private func performUpload(_ wav: Data, model: String, language: String, timeout: TimeInterval) async throws -> (Data, URLResponse) {
+        try Task.checkCancellation()
+        var req = request("/transcriptions?model=\(model)&language=\(language)", method: "POST")
+        req.timeoutInterval = timeout
+        req.setValue("audio/wav", forHTTPHeaderField: "Content-Type")
+        let uploadRequest = req
+        let transport = self.transport
+        let flightID = UUID()
+        let waiterID = UUID()
+        let transfer = Task<(Data, URLResponse), any Error> {
+            try await transport(uploadRequest, wav)
+        }
+        inFlight = (flightID, transfer)
+        Task {
+            let result = await transfer.result
+            self.finishUpload(flightID: flightID, waiterID: waiterID, result: result)
+        }
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                if Task.isCancelled {
+                    continuation.resume(throwing: CancellationError())
+                } else {
+                    uploadWaiters[waiterID] = continuation
+                }
+            }
+        } onCancel: {
+            Task { await self.cancelUpload(waiterID: waiterID) }
+        }
+    }
+
+    private func finishUpload(flightID: UUID, waiterID: UUID, result: Result<(Data, URLResponse), any Error>) {
+        if inFlight?.id == flightID {
+            inFlight = nil
+            wakeNextWaiter()
+        }
+        uploadWaiters.removeValue(forKey: waiterID)?.resume(with: result)
+    }
+
+    private func cancelUpload(waiterID: UUID) {
+        uploadWaiters.removeValue(forKey: waiterID)?.resume(throwing: CancellationError())
     }
 
     /// Returns the first line, then keeps reading so the engine never blocks on a full pipe.
@@ -185,7 +305,8 @@ public actor HexEngine {
     }
 
     public func stop() {
-        try? lease.close()
+        try? lease?.close()
+        inFlight?.transfer.cancel()
     }
 
     private func request(_ path: String, method: String) -> URLRequest {
