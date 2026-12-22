@@ -127,6 +127,8 @@ public enum LocalDecision: Sendable, Equatable {
     case stopListening
     /// Type what the speaker says next into the focused text box, after switching to the app when one is named.
     case dictate(appID: String?, appName: String?)
+    /// Drop what the speaker asked, then carry out `rest` when they asked for something else instead.
+    case scratch(rest: String?)
     case ignore
     case delegate
 }
@@ -138,6 +140,9 @@ public struct DictationCommand: Sendable, Equatable {
     public let finish: Bool
     /// The phrase was a command for Hexpert, to run once dictation ends.
     public let route: Bool
+    package enum Scratch: String, Sendable { case last, all }
+    /// Dictated text to erase first. `text` then holds the words that follow, not yet joined.
+    package var scratch: Scratch?
 
     /// The phrase as words to type, for when the helper can't read it.
     public static func plain(_ text: String, after previous: String?) -> Self {
@@ -332,6 +337,7 @@ public struct DecisionResult: Sendable, Equatable {
             case "stop_action": .stopAction
             case "stop_listening": .stopListening
             case "dictate": .dictate(appID: result["appId"]?.stringValue, appName: result["appName"]?.stringValue)
+            case "scratch": .scratch(rest: result["rest"]?.stringValue)
             case "quit_hexpert": .confirmApp(.quitHexpert)
             case "ignore": .ignore
             default: .delegate
@@ -480,7 +486,9 @@ public actor DecisionEngine {
         guard !stopped, let result = try? await request("dictation", .object(params), timeout: .milliseconds(500)),
             let joined = result["text"]?.stringValue
         else { return .plain(text, after: previous) }
-        return DictationCommand(text: joined, finish: result["finish"] == true, route: result["route"] == true)
+        return DictationCommand(
+            text: joined, finish: result["finish"] == true, route: result["route"] == true,
+            scratch: result["scratch"]?.stringValue.flatMap(DictationCommand.Scratch.init))
     }
 
     public func speculate(

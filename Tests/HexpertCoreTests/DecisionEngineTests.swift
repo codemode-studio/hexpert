@@ -598,6 +598,7 @@ struct DecisionEngineTests {
         #expect(!withoutPrep.contains("already completed"))
         let continued = Prompts.task("It should also save right away", at: .now, continuing: "Plan a settings page, without opening any app")
         #expect(continued.contains("without opening any app") && continued.contains("Then they kept talking: It should also save right away"))
+        #expect(Prompts.task("Make a list", at: .now, withdrawn: true).contains("took back their previous request"))
         let withLocal = Prompts.task("Reply", at: .now, localSince: ["“Open T3 Code” → Opened T3 Code."])
         #expect(withLocal.contains("Since your last turn, Hexpert did this on its own: “Open T3 Code” → Opened T3 Code."))
         #expect(!withoutPrep.contains("Since your last turn"))
@@ -907,6 +908,12 @@ struct DecisionEngineTests {
         #expect(start.decision == .dictate(appID: nil, appName: nil))
         #expect(await engine.dictation("The next part", previous: "It was").text == " the next part")
         let last = await engine.dictation("Faster as well. Done.", previous: "It is")
+        let scratched = await engine.dictation("Scratch that, use a switch.", previous: "Use a toggle.")
+        #expect(scratched.scratch == .last && scratched.text == "use a switch." && !scratched.finish)
+        let withdrawn = await engine.decide(
+            text: "Scratch everything I just said and start over.", apps: [], recordingActive: false, meetingsEnabled: false,
+            continuousMode: true, assistantBusy: true)
+        #expect(withdrawn.decision == .scratch(rest: nil))
         await engine.stop()
         #expect(last.text == " Faster as well." && last.finish && !last.route)
     }

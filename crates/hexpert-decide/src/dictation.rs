@@ -1,6 +1,7 @@
 //! Voice dictation: starting it by voice, finishing it, and joining spoken phrases into one text.
 
 use crate::rules::{self, normalize, not_a_command, resolve_app, strip_leading_fillers};
+use crate::scratch::{self, Scope};
 use crate::types::{Action, DecideRequest};
 
 /// "Type this", "write what I'm going to say in T3 Code". Only while listening continuously, so the words can follow.
@@ -49,28 +50,36 @@ pub struct Command {
     pub finish: bool,
     /// The phrase was a command for Hexpert, to run once dictation ends.
     pub route: bool,
+    /// Dictated text to erase first. `text` then holds the words that follow as they were spoken.
+    pub scratch: Option<Scope>,
 }
 
 pub fn command(spoken: &str, previous: Option<&str>) -> Command {
     let spoken = rules::strip_leading_filler(spoken.trim()).trim_start_matches([',', ' ']);
     let whole = normalize(spoken);
     if whole.is_empty() {
-        return Command { text: String::new(), finish: false, route: false };
+        return Command { text: String::new(), finish: false, route: false, scratch: None };
     }
     if rules::hexpert_command(&whole).is_some() {
-        return Command { text: String::new(), finish: true, route: true };
+        return Command { text: String::new(), finish: true, route: true, scratch: None };
+    }
+    if let Some(found) = scratch::find(spoken, true) {
+        if found.scope == Scope::Last && !found.before.is_empty() {
+            return command(found.rest, previous);
+        }
+        return Command { text: found.rest.into(), finish: false, route: false, scratch: Some(found.scope) };
     }
     if ends(strip_leading_fillers(&whole)) || rules::is_stop_action_command(&whole) {
-        return Command { text: String::new(), finish: true, route: false };
+        return Command { text: String::new(), finish: true, route: false, scratch: None };
     }
     let body = spoken.trim_end_matches(['.', '!', '?', ',', ' ']);
     if let Some(cut) = body.rfind(['.', '!', '?', ',', ';']) {
         if ends(strip_leading_fillers(&normalize(&body[cut + 1..]))) {
             let head = spoken[..=cut].trim_end_matches([',', ';']);
-            return Command { text: join(head, previous), finish: true, route: false };
+            return Command { text: join(head, previous), finish: true, route: false, scratch: None };
         }
     }
-    Command { text: join(spoken, previous), finish: false, route: false }
+    Command { text: join(spoken, previous), finish: false, route: false, scratch: None }
 }
 
 fn ends(norm: &str) -> bool {
@@ -158,18 +167,27 @@ mod tests {
         assert_eq!(insert("Donald said so.", Some("I talked to")).text, " Donald said so.");
         assert_eq!(insert("The next one.", Some("First sentence.")).text, " The next one.");
         assert_eq!(insert("Uh, anything at all", None).text, "anything at all");
-        assert_eq!(insert("We're done here.", None), Command { text: "We're done here.".into(), finish: false, route: false });
+        assert_eq!(insert("We're done here.", None), Command { text: "We're done here.".into(), finish: false, route: false, scratch: None });
 
         assert_eq!(
             insert("I think it's faster and more reliable as well. Done.", Some("Use it instead.")),
-            Command { text: " I think it's faster and more reliable as well.".into(), finish: true, route: false }
+            Command { text: " I think it's faster and more reliable as well.".into(), finish: true, route: false, scratch: None }
         );
         assert_eq!(insert("more reliable, that's it", Some("It is")).text, " more reliable");
         for text in ["Done.", "Okay, I'm done", "Stop dictating", "Stop.", "Cancel that", "Terminei", "That is it."] {
-            assert_eq!(insert(text, Some("Some text")), Command { text: String::new(), finish: true, route: false }, "{text}");
+            assert_eq!(insert(text, Some("Some text")), Command { text: String::new(), finish: true, route: false, scratch: None }, "{text}");
         }
+        for (text, scope, rest) in [
+            ("Scratch that.", Scope::Last, ""),
+            ("Scratch everything I just said and start over.", Scope::All, ""),
+            ("Scratch that, use a switch.", Scope::Last, "use a switch."),
+        ] {
+            assert_eq!(insert(text, Some("a toggle")), Command { text: rest.into(), finish: false, route: false, scratch: Some(scope) }, "{text}");
+        }
+        assert_eq!(insert("I want a toggle, scratch that, I want a switch.", None).text, "I want a switch.");
+        assert_eq!(insert("We need to scratch that itch.", None).scratch, None);
         for text in ["Stop listening.", "Quit Hexpert", "Close yourself"] {
-            assert_eq!(insert(text, None), Command { text: String::new(), finish: true, route: true }, "{text}");
+            assert_eq!(insert(text, None), Command { text: String::new(), finish: true, route: true, scratch: None }, "{text}");
         }
     }
 }

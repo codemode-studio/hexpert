@@ -69,4 +69,15 @@ struct DictationEditTests {
             requiresTextField: true
         ) == .paste(restoreClipboard: true))
     }
+
+    @Test func `only words Hexpert dictated, still right before the cursor, can be erased`() {
+        let value = "Note: use a toggle.\u{a0}Save right away. 👍 Later"
+        let dictated = "Save right away. 👍"
+        let end = ("Note: use a toggle.\u{a0}" + dictated).utf16.count
+        let range = DictationEdit.range(of: " " + dictated, before: NSRange(location: end, length: 0), in: value)
+        #expect(range == NSRange(location: 19, length: end - 19))
+        #expect(DictationEdit.range(of: dictated, before: NSRange(location: value.utf16.count, length: 0), in: value) == nil)
+        #expect(DictationEdit.range(of: dictated, before: NSRange(location: end, length: 2), in: value) == nil)
+        #expect(DictationEdit.range(of: dictated, before: NSRange(location: 3, length: 0), in: value) == nil)
+    }
 }

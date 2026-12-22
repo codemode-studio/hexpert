@@ -4,6 +4,7 @@ mod integrations;
 mod json;
 mod long_speech;
 mod rules;
+mod scratch;
 mod search;
 mod planner;
 mod systemone;
@@ -146,6 +147,9 @@ fn handle_line(line: &str, engine: &mut SystemOneEngine, workflows: &mut workflo
                 ("text", Value::String(command.text)),
                 ("finish", Value::Bool(command.finish)),
                 ("route", Value::Bool(command.route)),
+                ("scratch", command.scratch.map_or(Value::Null, |scope| {
+                    Value::String(if scope == scratch::Scope::All { "all" } else { "last" }.into())
+                })),
             ]))
         }
         "resolve_app" => {
@@ -208,8 +212,10 @@ fn latest_command(req: &DecideRequest, whole: Option<&Decision>) -> Option<(Deci
     if latest.text == req.text {
         return None;
     }
-    let action = rules::control_hexpert(&latest, &rules::normalize(&latest.text)).or_else(|| {
-        whole.is_some_and(|whole| whole.action == Action::Ignore).then(|| rules::decide(&latest)).flatten().filter(|action| *action != Action::Ignore)
+    let ignored = whole.is_some_and(|whole| whole.action == Action::Ignore);
+    let taken_back = || (req.assistant_busy || ignored).then(|| rules::taken_back(&latest.text)).flatten().map(|(action, _)| action);
+    let action = rules::control_hexpert(&latest, &rules::normalize(&latest.text)).or_else(taken_back).or_else(|| {
+        ignored.then(|| rules::decide(&latest)).flatten().filter(|action| *action != Action::Ignore)
     })?;
     let latency_ms = whole.map_or(0.0, |whole| whole.latency_ms);
     Some((latest, Decision { action, source: "rules", confidence: 1.0, latency_ms }))
@@ -864,6 +870,15 @@ mod tests {
         assert_eq!(joined("So I was going to the Exit yourself.", "Exit yourself."), Some(Action::QuitHexpert));
         assert!(matches!(joined("Here's a comparison of Open T3 Code.", "Open T3 Code."), Some(Action::OpenApp { .. })));
         assert_eq!(joined("Here's a comparison of the two calls", "the two calls"), None);
+
+        // Taking a request back stops whatever provider is working on it, and room talk can't.
+        let long = "In the settings page I want a new section. Scratch everything I just said and start over.";
+        let busy = DecideRequest { assistant_busy: true, latest: Some("Scratch everything I just said and start over.".into()), ..spoken(long) };
+        assert_eq!(latest_command(&busy, None).map(|(_, d)| d.action), Some(Action::Scratch { rest: None }));
+        assert!(latest_command(&DecideRequest { assistant_busy: false, ..busy.clone() }, None).is_none());
+        let working = DecideRequest { assistant_busy: true, ..spoken("Scratch that, make it blue instead.") };
+        assert_eq!(rules::decide(&working), Some(Action::Scratch { rest: Some("make it blue instead.".into()) }));
+        assert!(!matches!(rules::decide(&spoken("Scratch that.")), Some(Action::Scratch { .. })));
         assert_eq!(rules::decide(&req("Stop listening")), None);
         assert_eq!(rules::decide(&spoken("Don't quit Hexpert")), None);
         let mut answering = spoken("Quit Hexpert");

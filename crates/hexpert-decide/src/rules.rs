@@ -19,6 +19,13 @@ pub fn decide(req: &DecideRequest) -> Option<Action> {
         return Some(action);
     }
 
+    // Talk in the room can say "scratch that" too, so without a request to take back it has to name the speaker's own words.
+    if let Some((action, explicit)) = taken_back(&req.text) {
+        if explicit || req.assistant_busy || req.recent_assistant_reply || req.awaiting_answer || !req.continuous_mode {
+            return Some(action);
+        }
+    }
+
     // An abandoned start like "open the" isn't a request, however sure d1 is that it was meant for Hexpert.
     if req.settled && norm.split_whitespace().count() < 5 {
         return Some(Action::Ignore);
@@ -99,6 +106,13 @@ pub fn decide(req: &DecideRequest) -> Option<Action> {
     }
 
     None
+}
+
+/// The request the speaker takes back when that's all they say, besides what they want instead.
+pub(crate) fn taken_back(text: &str) -> Option<(Action, bool)> {
+    let found = crate::scratch::find(text, false).filter(|found| found.before.split_whitespace().count() <= 2)?;
+    let rest = (!found.rest.is_empty()).then(|| found.rest.to_string());
+    Some((Action::Scratch { rest }, found.explicit))
 }
 
 /// Opens or switches to an app named clearly enough to need no confirmation.

@@ -207,7 +207,8 @@ enum ProbeResult: Equatable {
         let id = UUID()
         let pid: pid_t
         let app: String
-        var previous: String?
+        /// What went into the text box, in order, so it can be taken back.
+        var inserted: [String] = []
     }
     private var dictation: VoiceDictation?
     var dictatingInto: String? { dictation?.app }
@@ -253,6 +254,8 @@ enum ProbeResult: Equatable {
     }
     @ObservationIgnored private var heldSpeech: HeldSpeech?
     /// While someone is still explaining a long request Hexpert already started, unsure speech belongs to it.
+    /// The provider still remembers a request the user took back, so the next one says to disregard it.
+    @ObservationIgnored private var requestWithdrawn = false
     @ObservationIgnored private var explanation: (text: String, until: ContinuousClock.Instant)?
     /// Takes what continuous listening heard but hasn't acted on yet.
     @ObservationIgnored private var takeUnfinishedSpeech: (() -> (text: [String], audio: [[Float]]))?
@@ -1196,7 +1199,7 @@ enum ProbeResult: Equatable {
                 }
                 var (outcome, routingID) = await decide(settled: false)
                 if outcome.latestOnly, let latest, !Task.isCancelled {
-                    if text.hasSuffix(latest) { keep([String(text.dropLast(latest.count))], audio: []) }
+                    if case .scratch = outcome.decision {} else if text.hasSuffix(latest) { keep([String(text.dropLast(latest.count))], audio: []) }
                     askAssistant(latest, focused: focused, voice: voice, continuousMode: continuousMode, preparedApps: apps)
                     return
                 }
@@ -1234,6 +1237,8 @@ enum ProbeResult: Equatable {
                     case .stopAction:
                         dismissQuestion()
                         return
+                    case .scratch:
+                        dismissQuestion()
                     case _ where pendingConfirmation != nil:
                         if resolveLocalConfirmation(text, voice: voice, clearOnUnrelated: true) { return }
                         askAssistant(
@@ -1400,6 +1405,19 @@ enum ProbeResult: Equatable {
             return true
         case .stopAction:
             stopAgent()
+            return true
+        case .scratch(let rest):
+            requestWithdrawn = lastRequestAt != nil
+            conversation.clearQueue()
+            explanation = nil
+            stopAgent()
+            if let rest {
+                let long = rest.split(separator: " ").count >= 20
+                askAssistant(rest, focused: focused, voice: voice, continuousMode: assistantListening && long)
+            } else {
+                let reply = "Scratched. Start over when you’re ready."
+                showLocal(.done(reply), reply: reply)
+            }
             return true
         case .stopListening:
             stopContinuousAssistant()
@@ -1698,6 +1716,8 @@ enum ProbeResult: Equatable {
         navigates: Bool = false
     ) {
         lastRequestAt = .now
+        let withdrawn = requestWithdrawn
+        requestWithdrawn = false
         dismissHighlight()
         if integrationTurn != nil, let active = assistantRequest { stopAssistantRequest(active.id) }
         if retrying == nil, startupFailure != nil, config.assistant == nil {
@@ -1796,7 +1816,7 @@ enum ProbeResult: Equatable {
             }
             var prompt = Prompts.task(
                 text, at: date, requestID: requestID, interrupted: recovering ? request.lastSubmitted : nil,
-                localPrep: retrying == nil ? localPrep : nil, answering: answering, continuing: continuing, localSince: since,
+                localPrep: retrying == nil ? localPrep : nil, answering: answering, continuing: continuing, withdrawn: withdrawn, localSince: since,
                 privateMode: config.privateMode || card.privateMode, connector: connector)
             await previous?.value
             if assistantState == .starting { await assistantStartup?.value }
@@ -1824,7 +1844,7 @@ enum ProbeResult: Equatable {
                     let allowVisualsNow = canUseVisualGrounding()
                     prompt = Prompts.task(
                         text, at: date, requestID: requestID, interrupted: recovering ? request.lastSubmitted : nil,
-                        localPrep: retrying == nil ? localPrep : nil, answering: answering, continuing: continuing,
+                        localPrep: retrying == nil ? localPrep : nil, answering: answering, continuing: continuing, withdrawn: withdrawn,
                         localSince: isPrivateNow ? [] : since,
                         screenContext: allowVisualsNow ? visuals.screenContext : nil,
                         openWindows: allowVisualsNow ? visuals.openWindows : [],
@@ -1844,7 +1864,7 @@ enum ProbeResult: Equatable {
                     let retryAllowVisuals = canUseVisualGrounding()
                     prompt = Prompts.task(
                         text, at: date, requestID: requestID, interrupted: request.lastSubmitted,
-                        localPrep: retrying == nil ? localPrep : nil, continuing: continuing,
+                        localPrep: retrying == nil ? localPrep : nil, continuing: continuing, withdrawn: withdrawn,
                         localSince: retryPrivate ? [] : since,
                         screenContext: retryAllowVisuals ? retryVisuals.screenContext : nil,
                         openWindows: retryAllowVisuals ? retryVisuals.openWindows : [],
@@ -2085,17 +2105,23 @@ enum ProbeResult: Equatable {
     /// Types one heard phrase. Returns false when the phrase ended dictation and still needs routing.
     private func dictate(_ spoken: String) async -> Bool {
         guard let session = dictation else { return false }
-        let command = await decider?.dictation(spoken, previous: session.previous) ?? .plain(spoken, after: session.previous)
+        let previous = session.inserted.last
+        let command = await decider?.dictation(spoken, previous: previous) ?? .plain(spoken, after: previous)
         guard dictation?.id == session.id else { return true }
+        if let scratch = command.scratch {
+            guard await scratchDictation(scratch, in: session) else { return true }
+            return command.text.isEmpty ? true : await dictate(command.text)
+        }
         if !command.text.isEmpty {
             do {
-                guard try await DictationTarget.deliver(command.text, clipboard: .general, into: session.pid) else {
+                guard let inserted = try await DictationTarget.deliver(command.text, clipboard: .general, into: session.pid) else {
                     endDictation()
                     let reason = NSWorkspace.shared.frontmostApplication?.processIdentifier == session.pid
                         ? "no text box is selected in \(session.app)" : "\(session.app) isn’t in front"
                     speechIssue = SpeechIssue(message: "Stopped dictating because \(reason). The last words are on the clipboard.")
                     return true
                 }
+                if dictation?.id == session.id { dictation?.inserted.append(inserted) }
             } catch is CancellationError {
                 return true
             } catch {
@@ -2104,7 +2130,6 @@ enum ProbeResult: Equatable {
                 return true
             }
             guard dictation?.id == session.id else { return true }
-            dictation?.previous = command.text
         }
         guard command.finish else {
             endDictationWhenQuiet()
@@ -2112,6 +2137,22 @@ enum ProbeResult: Equatable {
         }
         endDictation()
         return !command.route
+    }
+
+    private func scratchDictation(_ scope: DictationCommand.Scratch, in session: VoiceDictation) async -> Bool {
+        endDictationWhenQuiet()
+        let kept = scope == .all ? [] : Array(session.inserted.dropLast())
+        let text = session.inserted.dropFirst(kept.count).joined()
+        guard !text.isEmpty else { return true }
+        let erased = (try? await DictationTarget.erase(text, in: session.pid)) == true
+        guard dictation?.id == session.id else { return false }
+        guard erased else {
+            speechIssue = SpeechIssue(message: "Nothing was erased, because the text in \(session.app) changed after you dictated it.")
+            return false
+        }
+        speechIssue = nil
+        dictation?.inserted = kept
+        return true
     }
 
     private func endDictationWhenQuiet() {
@@ -2998,7 +3039,7 @@ enum ProbeResult: Equatable {
                 case .dictation:
                     do {
                         let inserted = try await DictationTarget.deliver(text, clipboard: .general)
-                        if !inserted {
+                        if inserted == nil {
                             speechIssue = SpeechIssue(message: "Copied to clipboard", copied: true)
                         }
                     } catch {

@@ -20,6 +20,16 @@ public struct DictationEdit: Sendable {
         caret = selection.location + words.utf16.count
     }
 
+    /// Where `text` sits right before the caret, or nil when the field no longer has exactly that text there.
+    package static func range(of text: String, before selection: NSRange, in value: String) -> NSRange? {
+        func plain(_ text: String) -> String { text.replacing("\u{a0}", with: " ") }
+        let range = NSRange(location: selection.location - text.utf16.count, length: text.utf16.count)
+        guard !text.isEmpty, selection.length == 0, range.location >= 0, let found = Range(range, in: value),
+            plain(String(value[found])) == plain(text)
+        else { return nil }
+        return range
+    }
+
     private static func needsSpace(_ left: Character?, _ right: Character?) -> Bool {
         guard let left, let right, right.isLetter || right.isNumber else { return false }
         return left.isLetter || left.isNumber || ".,?!:;)".contains(left)

@@ -274,6 +274,8 @@ pub enum Action {
     Dictate {
         app: Option<(String, String)>,
     },
+    /// The speaker takes back what they asked, and may ask for something else instead.
+    Scratch { rest: Option<String> },
     Ignore,
     Delegate,
 }
@@ -516,6 +518,12 @@ impl Decision {
                 if let Some((id, name)) = app {
                     map.insert("appId".into(), Value::String(id.clone()));
                     map.insert("appName".into(), Value::String(name.clone()));
+                }
+            }
+            Action::Scratch { rest } => {
+                map.insert("action".into(), Value::String("scratch".into()));
+                if let Some(rest) = rest {
+                    map.insert("rest".into(), Value::String(rest.clone()));
                 }
             }
             Action::Ignore => {

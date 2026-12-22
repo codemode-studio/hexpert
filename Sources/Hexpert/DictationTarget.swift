@@ -5,14 +5,14 @@ import HexpertCore
 
 enum DictationTarget {
     /// Pastes `text` into the frontmost app via clipboard + ⌘V when Accessibility is granted and the focused control
-    /// accepts text, falling back to copying `text` to the clipboard. Returns true when pasted, false when copied only.
+    /// accepts text, falling back to copying `text` to the clipboard. Returns what it pasted, or nil when it only copied.
     /// With `pid`, it pastes only into a text field of that app.
-    static func deliver(_ text: String, clipboard: NSPasteboard, into pid: pid_t? = nil) async throws -> Bool {
+    static func deliver(_ text: String, clipboard: NSPasteboard, into pid: pid_t? = nil) async throws -> String? {
         try Task.checkCancellation()
         let app = NSWorkspace.shared.frontmostApplication
         if let pid, app?.processIdentifier != pid {
             try copy(text.trimmingCharacters(in: .whitespaces), to: clipboard)
-            return false
+            return nil
         }
         let accessibility = ComputerAccess.accessibility.granted
         let focused = accessibility ? app.flatMap(focusedElement(in:)) : nil
@@ -29,7 +29,7 @@ enum DictationTarget {
 
         guard case .paste(let restoreClipboard) = decision else {
             try copy(text.trimmingCharacters(in: .whitespaces), to: clipboard)
-            return false
+            return nil
         }
 
         let insertion = spacingAdjusted(text, for: focused)
@@ -39,10 +39,10 @@ enum DictationTarget {
         try await Task.sleep(for: .milliseconds(30))
         try Task.checkCancellation()
 
-        guard postPaste() else {
+        guard post(kVK_ANSI_V, .maskCommand) else {
             // Leave the clean text on the clipboard if synthetic paste fails.
             if insertion != text { try? copy(text, to: clipboard) }
-            return false
+            return nil
         }
 
         if let saved {
@@ -51,7 +51,28 @@ enum DictationTarget {
                 saved.restore(to: clipboard, ifUnchangedFrom: writtenChangeCount)
             }
         }
-        return true
+        return insertion
+    }
+
+    /// Erases `text` when it's still exactly what sits before the cursor in the focused field of `pid`.
+    static func erase(_ text: String, in pid: pid_t) async throws -> Bool {
+        guard let app = NSWorkspace.shared.frontmostApplication, app.processIdentifier == pid, let element = focusedElement(in: app),
+            let value = element.string(kAXValueAttribute), let caret = element.selection,
+            let range = DictationEdit.range(of: text, before: caret, in: value)
+        else { return false }
+        element.select(range)
+        try await Task.sleep(for: .milliseconds(60))
+        // Some editors ignore the selection, and then each character needs its own Delete.
+        let selected = element.selection == range
+        guard selected || element.selection == caret else { return false }
+        for _ in 0..<(selected ? 1 : text.count) {
+            guard post(kVK_Delete) else { return false }
+        }
+        for _ in 0..<20 {
+            try await Task.sleep(for: .milliseconds(50))
+            if element.selection?.location == range.location { return true }
+        }
+        return false
     }
 
     private static func copy(_ text: String, to clipboard: NSPasteboard) throws {
@@ -79,14 +100,14 @@ enum DictationTarget {
         return element
     }
 
-    private static func postPaste() -> Bool {
-        // Use a private event source so any modifier still physically held from the dictation shortcut cannot alter ⌘V.
+    private static func post(_ key: Int, _ flags: CGEventFlags = []) -> Bool {
+        // Use a private event source so any modifier still physically held from the dictation shortcut cannot alter the key.
         guard let source = CGEventSource(stateID: .privateState),
-            let down = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: true),
-            let up = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: false)
+            let down = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(key), keyDown: true),
+            let up = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(key), keyDown: false)
         else { return false }
-        down.flags = .maskCommand
-        up.flags = .maskCommand
+        down.flags = flags
+        up.flags = flags
         down.post(tap: .cghidEventTap)
         up.post(tap: .cghidEventTap)
         return true
@@ -127,6 +148,12 @@ private extension AXUIElement {
     }
 
     func string(_ name: String) -> String? { attribute(name) as? String }
+
+    func select(_ range: NSRange) {
+        var selection = CFRange(location: range.location, length: range.length)
+        guard let value = AXValueCreate(.cfRange, &selection) else { return }
+        AXUIElementSetAttributeValue(self, kAXSelectedTextRangeAttribute as CFString, value)
+    }
 
     var selection: NSRange? {
         guard let value = attribute(kAXSelectedTextRangeAttribute), CFGetTypeID(value) == AXValueGetTypeID() else { return nil }

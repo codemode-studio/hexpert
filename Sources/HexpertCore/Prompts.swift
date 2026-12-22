@@ -182,7 +182,7 @@ public enum Prompts {
     /// A spoken or typed request for the assistant session, with the time so "today" and "tomorrow" resolve.
     public static func task(
         _ text: String, at date: Date, requestID: String? = nil, interrupted: String? = nil, localPrep: String? = nil,
-        answering: String? = nil, continuing: String? = nil, localSince: [String] = [], screenContext: String? = nil, openWindows: [String] = [],
+        answering: String? = nil, continuing: String? = nil, withdrawn: Bool = false, localSince: [String] = [], screenContext: String? = nil, openWindows: [String] = [],
         requestedWindow: String? = nil, privateMode: Bool = false, connector: Bool = false
     ) -> String {
         let text = answering.map { "You asked: “\($0)”\nTheir answer: \(text)" }
@@ -217,9 +217,12 @@ public enum Prompts {
             : ""
         let header = "It's \(date.formatted(.dateTime.weekday(.wide).day().month(.wide).year().hour().minute())).\(scope)\(since)"
             + (privateMode ? "\n\n\(privateReply)" : "")
-        let prep = localPrep.flatMap {
+        let takenBack = withdrawn
+            ? "\n\nThey took back their previous request and what they explained about it. Never resume, finish or mention it, and don't use its details here."
+            : ""
+        let prep = takenBack + (localPrep.flatMap {
             $0.isEmpty ? nil : "\n\nHexpert already completed \($0). Do not repeat those steps. Work only on the remaining instruction. Never use shell or osascript."
-        } ?? ""
+        } ?? "")
         guard let interrupted else { return "\(header)\(screen)\(windows)\(prep)\n\n\(text)" }
         let quote = interrupted.prefix(4_000).split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
             .map { "> \($0)" }.joined(separator: "\n")
