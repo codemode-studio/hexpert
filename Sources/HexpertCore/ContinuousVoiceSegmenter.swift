@@ -230,12 +230,13 @@ public struct ContinuousUtteranceMerger: Sendable {
     private let maxGap: Duration
     private let maxCharacters: Int
 
-    public init(maxGap: Duration = .seconds(3.5), maxCharacters: Int = 600) {
+    public init(maxGap: Duration = .seconds(8), maxCharacters: Int = 20_000) {
         self.maxGap = maxGap
         self.maxCharacters = maxCharacters
     }
 
     public var hasBuffered: Bool { buffered != nil }
+    package var text: String? { buffered?.text }
 
     public mutating func clear() {
         buffered = nil

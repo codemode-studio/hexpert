@@ -51,6 +51,8 @@ pub struct DecideRequest {
     pub assistant_busy: bool,
     pub recent_assistant_reply: bool,
     pub awaiting_answer: bool,
+    /// The speaker stopped after trailing off, so what they said is all there is.
+    pub settled: bool,
 }
 
 impl DecideRequest {
@@ -59,7 +61,9 @@ impl DecideRequest {
             .get("text")
             .and_then(Value::as_str)
             .ok_or("missing text")?;
-        let text = crate::rules::strip_leading_filler(text).to_string();
+        let settled = v.get("settled").and_then(Value::as_bool).unwrap_or(false);
+        let text = crate::rules::strip_leading_filler(text);
+        let text = if settled { crate::rules::strip_trailing_off(text) } else { text }.to_string();
         let apps = v
             .get("apps")
             .and_then(Value::as_array)
@@ -125,6 +129,7 @@ impl DecideRequest {
             assistant_busy,
             recent_assistant_reply,
             awaiting_answer,
+            settled,
         })
     }
 }

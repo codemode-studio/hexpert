@@ -19,6 +19,11 @@ pub fn decide(req: &DecideRequest) -> Option<Action> {
         return Some(action);
     }
 
+    // An abandoned start like "open the" isn't a request, however sure d1 is that it was meant for Hexpert.
+    if req.settled && norm.split_whitespace().count() < 5 {
+        return Some(Action::Ignore);
+    }
+
     if let Some(action) = crate::dictation::start(req, &norm) {
         return Some(action);
     }
@@ -701,11 +706,23 @@ pub fn names_hexpert(text: &str) -> bool {
 
 /// A sentence abandoned mid-way ("um yeah i'll be the record and"). Whether finished speech is meant for
 /// Hexpert is d1's call.
-fn trails_off(norm: &str) -> bool {
-    matches!(
-        norm.split_whitespace().last(),
-        Some("and" | "or" | "the" | "a" | "an" | "to" | "of" | "um" | "uh" | "but" | "so" | "because")
-    )
+pub(crate) fn trails_off(norm: &str) -> bool {
+    norm.split_whitespace().last().is_some_and(leaves_open)
+}
+
+fn leaves_open(word: &str) -> bool {
+    matches!(word, "and" | "or" | "the" | "a" | "an" | "to" | "of" | "um" | "uh" | "but" | "so" | "because")
+}
+
+pub(crate) fn strip_trailing_off(mut text: &str) -> &str {
+    loop {
+        text = text.trim_end();
+        let (head, last) = text.rsplit_once(char::is_whitespace).unwrap_or(("", text));
+        if text.is_empty() || !leaves_open(&normalize(last)) {
+            return text;
+        }
+        text = head;
+    }
 }
 
 pub(crate) fn strip_leading_filler(mut text: &str) -> &str {

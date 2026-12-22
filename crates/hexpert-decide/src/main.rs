@@ -2,6 +2,7 @@ mod compose;
 mod dictation;
 mod integrations;
 mod json;
+mod long_speech;
 mod rules;
 mod search;
 mod planner;
@@ -79,6 +80,11 @@ fn handle_line(line: &str, engine: &mut SystemOneEngine, workflows: &mut workflo
             let mut reply = decision.to_json();
             if let Value::Object(map) = &mut reply {
                 map.insert("interrupts".into(), Value::Bool(rules::interrupts(&decide_req)));
+                match long_speech::review(&decide_req, &decision, || engine.route(&decide_req)) {
+                    Some(long_speech::Next::Wait(seconds)) => map.insert("waitSeconds".into(), Value::Number(seconds)),
+                    Some(long_speech::Next::Ask) => map.insert("ask".into(), Value::Bool(true)),
+                    None => None,
+                };
                 if !matches!(decision.action, Action::Ignore | Action::StopAction) && rules::after_current(&decide_req) {
                     map.insert("afterCurrent".into(), Value::Bool(true));
                 }
@@ -1506,7 +1512,7 @@ mod tests {
             })
         );
 
-        // 3. Abandoned sentences are dropped; finished speech goes to d1, which judges side conversations,
+        // 3. Abandoned sentences aren't acted on; finished speech goes to d1, which judges side conversations,
         // so real requests in any language are never thrown away by a word list.
         for fragment in ["Um yeah, I'll be the record and", "Um", "So I was going to the"] {
             assert_eq!(rules::decide(&cont(fragment, false, false)), Some(Action::Ignore), "fragment: {fragment}");

@@ -258,6 +258,15 @@ import Testing
         merger.hold("Old thought", startedAt: start, endedAt: start + .seconds(1))
         #expect(merger.take(next: "Open Safari", startedAt: start + .seconds(6)) == ["Old thought", "Open Safari"])
 
+        // A long explanation stays whole across many pauses, including the five seconds an unfinished phrase waits.
+        var long = ContinuousUtteranceMerger()
+        let clause = "and it should also refresh the token without asking anyone to sign in again"
+        for index in 0..<30 {
+            let at = start + .seconds(index * 10)
+            #expect(long.hold(clause, startedAt: at, endedAt: at + .seconds(4)) == nil)
+        }
+        #expect(long.take(next: "Done.", startedAt: start + .seconds(300)) == [Array(repeating: clause, count: 30).joined(separator: " ") + " Done."])
+
         // Displaced clause from hold() overflow is returned rather than dropped.
         var tight = ContinuousUtteranceMerger(maxGap: .seconds(3.5), maxCharacters: 20)
         #expect(tight.hold("First clause here", startedAt: start, endedAt: start + .seconds(1)) == nil)

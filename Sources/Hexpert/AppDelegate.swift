@@ -242,7 +242,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 mode: { [coordinator] in coordinator.config.talkMode },
                 press: { [coordinator] in
                     if action == .assistant && coordinator.assistantListening {
-                        coordinator.stopContinuousAssistant()
+                        coordinator.stopContinuousAssistant(keepingSpeech: true)
                     } else if coordinator.config.talkMode == .toggle {
                         coordinator.toggleSpeech(action)
                     } else {

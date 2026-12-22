@@ -85,7 +85,8 @@ fn split_compose_clauses(norm: &str) -> Vec<&str> {
 
 /// Asks the extractor whether the request dictates text to send or draft, and turns it into a local plan.
 pub fn extract(server: &Server, req: &DecideRequest) -> Option<Action> {
-    if !might_dictate(req) {
+    // The extractor answers in at most 128 tokens, so it can't repeat a long message word for word.
+    if req.text.split_whitespace().count() > 90 || !might_dictate(req) {
         return None;
     }
     plan(&complete(server, &request(req))?, req)

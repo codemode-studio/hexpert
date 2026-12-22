@@ -196,6 +196,12 @@ public struct DecisionResult: Sendable, Equatable {
     /// The request drops the running task ("wait, never mind, open Safari") instead of adding to it.
     public let interrupts: Bool
     package let connector: Bool
+    /// Silence to wait for before acting, because the speaker trailed off or is explaining something long.
+    package var wait: Duration? {
+        if case .number(let seconds) = raw["waitSeconds"] { .seconds(seconds) } else { nil }
+    }
+    /// A long request that may not be for Hexpert, worth asking about instead of dropping.
+    package var asks: Bool { raw["ask"] == true }
     package var afterCurrent: Bool { !interrupts && raw["afterCurrent"] == true }
     package var windowTarget: String? { decision == .delegate && !connector && !interrupts ? raw["windowTarget"]?.stringValue : nil }
     package struct DesktopRequest: Equatable, Sendable {
@@ -383,10 +389,11 @@ public actor DecisionEngine {
         assistantBusy: Bool = false,
         recentAssistantReply: Bool = false,
         awaitingAnswer: Bool = false,
+        settled: Bool = false,
         macIntegrations: [MacIntegration: Bool] = [:],
-        matchesWindow: (@Sendable (String) async -> Bool)? = nil,
-        timeout: Duration = .seconds(3)
+        matchesWindow: (@Sendable (String) async -> Bool)? = nil
     ) async -> DecisionResult {
+        let timeout: Duration = text.count > 2_000 ? .seconds(8) : .seconds(3)
         guard !stopped else { return .delegateFallback }
         var paramsDict: [String: JSONValue] = [
             "text": .string(text),
@@ -402,6 +409,7 @@ public actor DecisionEngine {
             "awaitingAnswer": .bool(awaitingAnswer),
             "macIntegrations": .array(MacIntegration.allCases.filter { macIntegrations[$0] == true }.map { .string($0.rawValue) }),
         ]
+        if settled { paramsDict["settled"] = true }
         if let windowTitle, !windowTitle.isEmpty {
             paramsDict["windowTitle"] = .string(String(windowTitle.prefix(160)))
         }

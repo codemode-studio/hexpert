@@ -411,6 +411,13 @@ public struct AppConfirmation: Sendable, Equatable {
         return .unrelated
     }
 
+    /// Whether a reply is only a yes or a no, or nil when it says more.
+    package static func plainAnswer(_ reply: String) -> Bool? {
+        let norm = normalize(reply)
+        if confirmPhrases.contains(norm) { return true }
+        return declinePhrases.contains(norm) ? false : nil
+    }
+
     private static func containsPhrase(_ haystack: String, _ needle: String) -> Bool {
         " \(haystack) ".contains(" \(needle) ")
     }

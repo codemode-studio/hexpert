@@ -347,9 +347,18 @@ pub fn build_payload(req: &DecideRequest, selected: &[usize]) -> Value {
     };
     let replied = if req.recent_assistant_reply { "\nThe assistant just replied to the speaker." } else { "" };
     let asked = if req.awaiting_answer { "\nThe assistant just asked the speaker a question." } else { "" };
+    // A long explanation says what it wants at the start or the end, and d1's context is small.
+    const MAX_CHARS: usize = 1600;
+    let length = req.text.chars().count();
+    let transcript = if length > MAX_CHARS {
+        let head: String = req.text.chars().take(MAX_CHARS / 2).collect();
+        let tail: String = req.text.chars().skip(length - MAX_CHARS / 2).collect();
+        format!("{head} … {tail}")
+    } else {
+        req.text.clone()
+    };
     let state = format!(
-        "Voice transcript: {}{focused_line}{window_line}{screen_line}\nMeetings enabled: {}\nRecording active: {}{replied}{asked}",
-        req.text,
+        "Voice transcript: {transcript}{focused_line}{window_line}{screen_line}\nMeetings enabled: {}\nRecording active: {}{replied}{asked}",
         if req.meetings_enabled { "yes" } else { "no" },
         if req.recording_active { "yes" } else { "no" }
     );

@@ -238,8 +238,22 @@ enum ProbeResult: Equatable {
     @ObservationIgnored private let questionSound = NSSound(named: "question")
     @ObservationIgnored private var lastRequestAt: ContinuousClock.Instant?
     private(set) var pendingQuestion: UserQuestion? {
-        didSet { if pendingQuestion == nil { desktopQuestion = nil } }
+        didSet {
+            if pendingQuestion == nil { desktopQuestion = nil }
+            if pendingQuestion != heldSpeech?.question { heldSpeech = nil }
+        }
     }
+    /// A long explanation Hexpert kept to ask about, because it wasn't clearly a request.
+    private struct HeldSpeech {
+        static let doIt = "Do it"
+        static let copyIt = "Copy it"
+        let text: String
+        let focused: Task<ComputerWindow?, Never>?
+        let question: UserQuestion
+    }
+    @ObservationIgnored private var heldSpeech: HeldSpeech?
+    /// Takes what continuous listening heard but hasn't acted on yet.
+    @ObservationIgnored private var takeUnfinishedSpeech: (() -> (text: [String], audio: [[Float]]))?
     private struct DesktopQuestion {
         let usedScreen: Bool
         let request: DecisionResult.DesktopRequest?
@@ -1162,25 +1176,44 @@ enum ProbeResult: Equatable {
                 } else {
                     matchesWindow = nil
                 }
-                let outcome = await decider.decide(
-                    text: text, apps: apps, focusedApp: focusedApp,
-                    windowTitle: focusedWin?.title, screenText: screenCtx?.visibleText,
-                    computerUseAllowed: computerUseAllowed,
-                    allowLocalBatch: config.computerUse.autonomy == .autonomous,
-                    recordingActive: recordingActive, meetingsEnabled: meetingsEnabled,
-                    continuousMode: continuousMode, assistantBusy: busy, recentAssistantReply: recentReply,
-                    awaitingAnswer: question != nil, macIntegrations: config.macIntegrations, matchesWindow: matchesWindow)
-                if localID == id { inFlightContinuousDecision = nil }
-                let routingID = UUID()
                 let mode: RoutingLog.Mode = continuousMode ? .continuous : voice == nil ? .typed : .held
-                logRouting { try $0.decision(outcome, id: routingID, mode: mode, config: self.config) }
+                @MainActor func decide(settled: Bool) async -> (DecisionResult, UUID) {
+                    let outcome = await decider.decide(
+                        text: text, apps: apps, focusedApp: focusedApp,
+                        windowTitle: focusedWin?.title, screenText: screenCtx?.visibleText,
+                        computerUseAllowed: computerUseAllowed,
+                        allowLocalBatch: config.computerUse.autonomy == .autonomous,
+                        recordingActive: recordingActive, meetingsEnabled: meetingsEnabled,
+                        continuousMode: continuousMode, assistantBusy: busy, recentAssistantReply: recentReply,
+                        awaitingAnswer: question != nil, settled: settled, macIntegrations: config.macIntegrations,
+                        matchesWindow: matchesWindow)
+                    let routingID = UUID()
+                    logRouting { try $0.decision(outcome, id: routingID, mode: mode, config: self.config) }
+                    return (outcome, routingID)
+                }
+                var (outcome, routingID) = await decide(settled: false)
+                if let wait = outcome.wait, !Task.isCancelled {
+                    // Speaking again cancels this turn and joins the new words to these.
+                    if text.count >= 60 { localActivity = "Listening for the rest…" }
+                    do { try await Task.sleep(for: wait) } catch { return }
+                    localActivity = nil
+                    if outcome.decision == .ignore { (outcome, routingID) = await decide(settled: true) }
+                }
+                if localID == id { inFlightContinuousDecision = nil }
                 guard !Task.isCancelled else { return }
                 if case .ignore = outcome.decision {} else if localActivity == nil { localActivity = "Thinking…" }
                 if question != nil, outcome.decision == .stopListening || outcome.decision == .confirmApp(.quitHexpert) {
                     dismissQuestion()
                 } else if let question, pendingQuestion == question {
                     switch outcome.decision {
-                    case .ignore: return
+                    case .ignore:
+                        guard outcome.asks else { return }
+                        if let heldSpeech {
+                            askAboutSpeech("\(heldSpeech.text) \(text)", focused: heldSpeech.focused)
+                        } else {
+                            replyToQuestion(question, text: text, focused: focused, voice: voice)
+                        }
+                        return
                     case .stopAction:
                         dismissQuestion()
                         return
@@ -1191,7 +1224,7 @@ enum ProbeResult: Equatable {
                             preparedApps: preparedApps, speechSpan: speechSpan)
                         return
                     case .openApp, .dictate:
-                        dismissQuestion()
+                        if heldSpeech == nil { dismissQuestion() }
                     default:
                         replyToQuestion(question, text: text, focused: focused, voice: voice)
                         return
@@ -1345,6 +1378,7 @@ enum ProbeResult: Equatable {
                 return stopLocal(error)
             }
         case .ignore:
+            if outcome.asks { askAboutSpeech(text, focused: focused) }
             return true
         case .stopAction:
             stopAgent()
@@ -2119,6 +2153,7 @@ enum ProbeResult: Equatable {
     private func replyToQuestion(
         _ question: UserQuestion, text: String, focused: Task<ComputerWindow?, Never>?, voice: HistoryEvent.Attempt.Speech?
     ) {
+        if let heldSpeech { return answerHeldSpeech(heldSpeech, reply: text, voice: voice) }
         reply(text, to: question, context: desktopQuestion, focused: focused, voice: voice)
         pendingQuestion = nil
     }
@@ -2129,6 +2164,34 @@ enum ProbeResult: Equatable {
     ) {
         dispatchToAssistant(text, focused: focused, voice: voice, answering: question.question,
                             desktopHint: context?.usedScreen == true, desktopRequest: context?.request)
+    }
+
+    private func askAboutSpeech(_ text: String, focused: Task<ComputerWindow?, Never>?) {
+        let shown = text.count > 160 ? "\(text.prefix(160))…" : text
+        let question = UserQuestion(
+            question: config.privateMode ? "Should I do this?" : "Should I do this? “\(shown)”",
+            choices: [HeldSpeech.doIt, HeldSpeech.copyIt])
+        pendingConfirmation = nil
+        heldSpeech = HeldSpeech(text: text, focused: focused, question: question)
+        pendingQuestion = question
+        showOverlay()
+    }
+
+    private func answerHeldSpeech(_ held: HeldSpeech, reply: String, voice: HistoryEvent.Attempt.Speech?) {
+        pendingQuestion = nil
+        let answer = AppConfirmation.plainAnswer(reply)
+        if reply == HeldSpeech.copyIt {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(held.text, forType: .string)
+            speechIssue = SpeechIssue(message: "Copied to clipboard", copied: true)
+        } else if answer != false {
+            let text = reply == HeldSpeech.doIt || answer == true ? held.text : "\(held.text)\n\n\(reply)"
+            Task {
+                let desktop = await decider?.speculate(
+                    text: text, apps: decisionApps(), computerUseAllowed: config.computerUse.hasAccess && config.computerUse.allowInteraction)
+                dispatchToAssistant(text, focused: held.focused, voice: voice, desktopHint: desktop?.needsDesktop == true)
+            }
+        }
     }
 
     func dismissQuestion() {
@@ -2285,7 +2348,7 @@ enum ProbeResult: Equatable {
         switch action {
         case .assistant:
             if assistantListening {
-                stopContinuousAssistant()
+                stopContinuousAssistant(keepingSpeech: true)
             } else if speech == .idle {
                 startContinuousAssistant()
             } else {
@@ -2359,6 +2422,7 @@ enum ProbeResult: Equatable {
             var pendingAudio: [QueuedAudio] = []
             var pendingDispatches: [PendingDispatch] = []
             var activeTranscription: UUID?
+            var transcribing: [Float]?
             var autoSleepWasEnabled = config.autoSleepListening
             var preSwitchedDesktop = false
             var cachedApps: [DecisionApp]?
@@ -2392,6 +2456,11 @@ enum ProbeResult: Equatable {
                         }
                     }
                 }
+            }
+            takeUnfinishedSpeech = {
+                let text = [self.inFlightContinuousDecision?.text] + pendingDispatches.map(\.text) + [self.continuousMerger.text]
+                let audio = [transcribing].compactMap(\.self) + pendingAudio.map(\.samples) + [segmenter.flush()].compactMap(\.self)
+                return (text.compactMap(\.self), audio)
             }
             defer {
                 speculationTask?.cancel()
@@ -2439,7 +2508,7 @@ enum ProbeResult: Equatable {
                     chunk = try microphone.drain()
                 } catch {
                     speechIssue = SpeechIssue(message: error.localizedDescription)
-                    stopContinuousAssistant()
+                    stopContinuousAssistant(keepingSpeech: true)
                     break
                 }
                 let confidence: Float? = if let classifier, !chunk.isEmpty { await classifier.ingest(chunk) } else { nil }
@@ -2503,6 +2572,8 @@ enum ProbeResult: Equatable {
                                 let language = self.config.speechLanguage
                                 let transcriptionID = UUID()
                                 activeTranscription = transcriptionID
+                                transcribing = item.samples
+                                defer { transcribing = nil }
                                 self.continuousVoice = .transcribing
                                 do {
                                     let text = try await engine.transcribe(samples: item.samples, model: model, language: language, optional: false)
@@ -2644,9 +2715,13 @@ enum ProbeResult: Equatable {
         }
     }
 
-    func stopContinuousAssistant() {
+    /// With `keepingSpeech`, asks about a long explanation that was cut off instead of dropping it.
+    func stopContinuousAssistant(keepingSpeech: Bool = false) {
+        let unfinished = keepingSpeech && dictation == nil ? takeUnfinishedSpeech?() : nil
+        takeUnfinishedSpeech = nil
         endDictation()
         guard assistantListening || assistantListeningTask != nil else { return }
+        defer { if let unfinished { keep(unfinished.text, audio: unfinished.audio) } }
         conversation.clearQueue()
         cancelLocalTurn()
         continuousSpeaking = false
@@ -2662,6 +2737,21 @@ enum ProbeResult: Equatable {
             liveWindowBuffer.stop()
         }
         if speech == .idle { stopSpeechCapture() }
+    }
+
+    private func keep(_ heard: [String], audio: [[Float]]) {
+        guard !heard.isEmpty || !audio.isEmpty, let engine else { return }
+        let focused = focusedWindow()
+        Task {
+            var parts = heard
+            for samples in audio {
+                let text = try? await engine.transcribe(samples: samples, model: config.speechModel, language: config.speechLanguage)
+                parts.append(text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "")
+            }
+            let text = parts.filter { !$0.isEmpty }.joined(separator: " ")
+            guard text.split(separator: " ").count >= 20, pendingQuestion == nil else { return }
+            askAboutSpeech(text, focused: focused)
+        }
     }
 
     private func startSpeechCapture(since pressed: ContinuousClock.Instant) throws {
@@ -2701,7 +2791,7 @@ enum ProbeResult: Equatable {
                 guard attempts > 0 else {
                     logger.error("Microphone didn't restart: \(error.localizedDescription, privacy: .public)")
                     guard microphone.isRunning else { return microphone.stopStandby() }
-                    if assistantListening { stopContinuousAssistant() }
+                    if assistantListening { stopContinuousAssistant(keepingSpeech: true) }
                     speechIssue = SpeechIssue(message: "The microphone stopped. \(error.localizedDescription)")
                     return
                 }

@@ -909,6 +909,23 @@ struct DecisionEngineTests {
         #expect(last.text == " Faster as well." && last.finish && !last.route)
     }
 
+    @Test func `a long explanation that trails off waits for the rest, then goes through once the speaker is done`() async throws {
+        let engine = try makeDecisionEngine()
+        let start = "Hexpert, look into the login screen on the mobile app, it breaks when the token expires, and"
+        func decide(_ text: String, settled: Bool = false) async -> DecisionResult {
+            await engine.decide(text: text, apps: [], recordingActive: false, meetingsEnabled: false, continuousMode: true, settled: settled)
+        }
+        let paused = await decide(start)
+        let whole = await decide(start + " it should refresh the token silently, then add a test for it")
+        let settled = await decide(start, settled: true)
+        let short = await decide("Hexpert, what time is it in Tokyo?")
+        await engine.stop()
+        #expect(paused.decision == .ignore && paused.wait == .seconds(5))
+        #expect(whole.decision == .delegate && whole.wait == .seconds(2))
+        #expect(settled.decision == .delegate && settled.wait == nil)
+        #expect(short.decision == .delegate && short.wait == nil)
+    }
+
     @Test func `quitting Hexpert always asks and only a clear yes confirms it`() {
         guard case .confirmApp(let quit) = DecisionResult.parse(["action": "quit_hexpert", "source": "systemone"]).decision else {
             Issue.record("Quitting must ask first")
