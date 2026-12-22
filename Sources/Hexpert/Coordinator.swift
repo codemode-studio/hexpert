@@ -252,6 +252,8 @@ enum ProbeResult: Equatable {
         let question: UserQuestion
     }
     @ObservationIgnored private var heldSpeech: HeldSpeech?
+    /// While someone is still explaining a long request Hexpert already started, unsure speech belongs to it.
+    @ObservationIgnored private var explainingUntil: ContinuousClock.Instant?
     /// Takes what continuous listening heard but hasn't acted on yet.
     @ObservationIgnored private var takeUnfinishedSpeech: (() -> (text: [String], audio: [[Float]]))?
     private struct DesktopQuestion {
@@ -1193,11 +1195,18 @@ enum ProbeResult: Equatable {
                 }
                 var (outcome, routingID) = await decide(settled: false)
                 if let wait = outcome.wait, !Task.isCancelled {
+                    let explaining = explainingUntil.map { .now < $0 } ?? false
+                    if explaining { explainingUntil = .now + .seconds(20) }
                     // Speaking again cancels this turn and joins the new words to these.
                     if text.count >= 60 { localActivity = "Listening for the rest…" }
                     do { try await Task.sleep(for: wait) } catch { return }
                     localActivity = nil
                     if outcome.decision == .ignore { (outcome, routingID) = await decide(settled: true) }
+                    guard !Task.isCancelled else { return }
+                    if explaining, outcome.asks {
+                        outcome = DecisionResult(decision: .delegate, source: "continued", confidence: 1, latencyMs: outcome.latencyMs)
+                    }
+                    if outcome.decision == .delegate { explainingUntil = .now + .seconds(20) }
                 }
                 if localID == id { inFlightContinuousDecision = nil }
                 guard !Task.isCancelled else { return }
@@ -2719,6 +2728,7 @@ enum ProbeResult: Equatable {
     func stopContinuousAssistant(keepingSpeech: Bool = false) {
         let unfinished = keepingSpeech && dictation == nil ? takeUnfinishedSpeech?() : nil
         takeUnfinishedSpeech = nil
+        explainingUntil = nil
         endDictation()
         guard assistantListening || assistantListeningTask != nil else { return }
         defer { if let unfinished { keep(unfinished.text, audio: unfinished.audio) } }

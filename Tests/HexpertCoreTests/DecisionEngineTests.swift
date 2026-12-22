@@ -921,7 +921,7 @@ struct DecisionEngineTests {
         let short = await decide("Hexpert, what time is it in Tokyo?")
         await engine.stop()
         #expect(paused.decision == .ignore && paused.wait == .seconds(5))
-        #expect(whole.decision == .delegate && whole.wait == .seconds(2))
+        #expect(whole.decision == .delegate && whole.wait == .seconds(3))
         #expect(settled.decision == .delegate && settled.wait == nil)
         #expect(short.decision == .delegate && short.wait == nil)
     }

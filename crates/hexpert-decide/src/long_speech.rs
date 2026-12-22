@@ -6,7 +6,7 @@ use crate::types::{Action, DecideRequest, Decision};
 
 const LONG_WORDS: usize = 20;
 const UNFINISHED_SECONDS: f64 = 5.0;
-const LONG_SECONDS: f64 = 2.0;
+const LONG_SECONDS: f64 = 3.0;
 /// How sure d1 must be that speech is for Hexpert to wait for more of it, or to ask about it. People talking nearby
 /// score below 0.45.
 const MIN_WAIT: f64 = 0.35;
