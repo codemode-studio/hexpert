@@ -36,6 +36,30 @@ public struct HistoryLog: Sendable {
         return files.filter { $0.pathExtension == "jsonl" }.compactMap(Self.meeting(at:)).sorted { $0.startedAt > $1.startedAt }
     }
 
+    /// The day's file for assistant requests.
+    package static func assistantID(for date: Date) -> String {
+        "\(assistantPrefix)\(date.formatted(.iso8601.year().month().day()))"
+    }
+
+    private static let assistantPrefix = "assistant-"
+
+    /// The assistant's latest requests, oldest first, back to the last time the user asked Hexpert to forget them.
+    /// Requests made in Private Mode are left out.
+    @concurrent package func assistantRequests(limit: Int) async -> [MeetingHistory.Entry] {
+        let files = ((try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? [])
+            .filter { $0.pathExtension == "jsonl" && $0.lastPathComponent.hasPrefix(Self.assistantPrefix) }
+            .sorted { $0.lastPathComponent > $1.lastPathComponent }
+        var entries: [MeetingHistory.Entry] = []
+        for file in files where entries.count < limit {
+            guard let day = Self.meeting(at: file) else { continue }
+            let kept = day.requests.dropFirst(day.forgottenRequests ?? 0)
+                .filter { $0.request != .task(HistoryEvent.privateRequest) }
+            entries.insert(contentsOf: kept, at: 0)
+            if day.forgottenRequests != nil { break }
+        }
+        return entries.suffix(limit)
+    }
+
     private static func meeting(at url: URL) -> MeetingHistory? {
         guard let data = try? Data(contentsOf: url) else { return nil }
         let decoder = JSONDecoder()
@@ -51,6 +75,8 @@ public struct HistoryLog: Sendable {
                 meeting.startedAt = started.startedAt
             case .session:
                 break
+            case .forgotten:
+                meeting.forgottenRequests = meeting.requests.count
             case .request(let asked):
                 guard let request = asked.request else { continue }
                 meeting.requests.append(.init(id: asked.id, at: line.at, request: request))
@@ -91,6 +117,8 @@ public struct MeetingHistory: Identifiable, Sendable {
     public var title: String
     public var startedAt: Date
     public var requests: [Entry] = []
+    /// How many of the first requests came before the user asked Hexpert to forget them.
+    fileprivate var forgottenRequests: Int?
 
     public struct Entry: Identifiable, Sendable {
         public let id: UUID
@@ -106,6 +134,10 @@ public enum HistoryEvent: Sendable, Codable {
     case session(Session)
     case request(Asked)
     case attempt(Attempt)
+    /// The assistant no longer carries earlier requests into new sessions.
+    case forgotten
+
+    package static let privateRequest = "Private request"
 
     public struct Meeting: Sendable, Codable {
         public fileprivate(set) var title: String
@@ -235,12 +267,14 @@ public enum HistoryEvent: Sendable, Codable {
             meeting.title = PrivateText(meeting.title).masked
             meeting.transcript = ""
             return .meeting(meeting)
+        case .forgotten:
+            return self
         case .session(var session):
             session.command = ""
             session.primer = ""
             return .session(session)
         case .request(var request):
-            request.text = request.text.map { _ in "Private request" }
+            request.text = request.text.map { _ in Self.privateRequest }
             request.reasons = nil
             return .request(request)
         case .attempt(var attempt):
@@ -267,6 +301,8 @@ public enum HistoryEvent: Sendable, Codable {
         case .attempt(let attempt):
             try container.encode("attempt", forKey: .type)
             try attempt.encode(to: encoder)
+        case .forgotten:
+            try container.encode("forgotten", forKey: .type)
         }
     }
 
@@ -278,6 +314,7 @@ public enum HistoryEvent: Sendable, Codable {
         case "session": self = .session(try Session(from: decoder))
         case "request": self = .request(try Asked(from: decoder))
         case "attempt": self = .attempt(try Attempt(from: decoder))
+        case "forgotten": self = .forgotten
         default:
             throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "Unknown event \(type)")
         }

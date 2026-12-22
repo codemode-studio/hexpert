@@ -223,6 +223,29 @@ public struct ContinuousVoiceSegmenter: Sendable {
     }
 }
 
+/// Recognizes speech that picks a request up again right after it was sent, when the speaker only paused for breath.
+package struct ResumedSpeech: Sendable {
+    private var sent: (text: String, endedAt: ContinuousClock.Instant)?
+    /// The request the words being heard continue.
+    package private(set) var request: String?
+
+    /// On top of the silence that ended the phrase, so a pause of about three seconds still counts.
+    private static let maxGap = Duration.seconds(2)
+
+    package init() {}
+
+    /// `joinsPending` is true when earlier words are still waiting for these, which then share their request.
+    package mutating func speechStarted(at now: ContinuousClock.Instant, joinsPending: Bool) {
+        guard !joinsPending else { return }
+        request = sent.flatMap { now - $0.endedAt <= Self.maxGap ? $0.text : nil }
+    }
+
+    package mutating func requestSent(_ text: String, endedAt: ContinuousClock.Instant) {
+        sent = ([request, text].compactMap(\.self).joined(separator: " "), endedAt)
+        request = nil
+    }
+}
+
 /// Holds an unfinished continuous-voice phrase when the speaker resumes talking mid-thought,
 /// merging adjacent clauses by speech-segment pause without ever silently dropping a clause.
 public struct ContinuousUtteranceMerger: Sendable {

@@ -65,7 +65,7 @@ enum SettingsPage: Identifiable {
         case .speech: "dictation dictate text talk voice microphone model parakeet whisper language auto keyboard shortcuts hotkey push to talk hold accessibility idle sleep silence continuous noise"
         case .providers: "claude codex grok gemini antigravity copilot cursor acp registry harness model effort test agent"
         case .presets: (["instructions"] + InstructionPreset.all.map(\.name)).joined(separator: " ")
-        case .knowledge: "memories files folders facts context resume notes"
+        case .knowledge: "memory memories remember forget files folders facts context resume notes"
         case .history: "meetings calls questions answers past previous transcript"
         }
     }
@@ -260,7 +260,7 @@ private struct AssistantPage: View {
             } footer: {
                 if isAutomatic, enabledAgents.count > 1 {
                     let first = coordinator.config.preferredAssistantAgent?.name ?? enabledAgents[0].name
-                    Text("If \(first) fails or reaches its usage limit, Automatic can switch to another enabled provider and share your request, profile and knowledge.")
+                    Text("If \(first) fails or reaches its usage limit, Automatic can switch to another enabled provider and share your request, profile, knowledge and earlier work.")
                 }
             }
             if isAutomatic, enabledAgents.count > 1 {
@@ -1062,6 +1062,7 @@ struct PresetIcon: View {
 private struct KnowledgePage: View {
     let coordinator: Coordinator
     @State private var dropping = false
+    @State private var forgotten = false
 
     static let budget = 120_000
     static let palette: [Color] = [
@@ -1093,6 +1094,20 @@ private struct KnowledgePage: View {
                     Spacer()
                     Button("Add Files", systemImage: "doc") { choose(folders: false) }
                     Button("Add Folder", systemImage: "folder") { choose(folders: true) }
+                }
+            }
+            Section("Earlier work") {
+                Toggle(isOn: coordinator.binding(\.rememberWork)) {
+                    RowLabel(
+                        "Remember Between Sessions", symbol: "clock.arrow.circlepath",
+                        detail: "Shares your recent requests and results from History with your assistant provider.")
+                }
+                if coordinator.config.rememberWork {
+                    Button("Forget Earlier Work", role: .destructive) {
+                        coordinator.forgetEarlierWork()
+                        forgotten = true
+                    }
+                    .disabled(forgotten)
                 }
             }
             Section("Quick facts") {

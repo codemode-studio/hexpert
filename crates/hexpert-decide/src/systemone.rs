@@ -345,7 +345,7 @@ pub fn build_payload(req: &DecideRequest, selected: &[usize]) -> Value {
         }
         None => String::new(),
     };
-    let replied = if req.recent_assistant_reply { "\nThe assistant just replied to the speaker." } else { "" };
+    let replied = if req.recent_assistant_reply || req.in_conversation || req.assistant_busy { "\nThe assistant just replied to the speaker." } else { "" };
     let asked = if req.awaiting_answer { "\nThe assistant just asked the speaker a question." } else { "" };
     // A long explanation says what it wants at the start or the end, and d1's context is small.
     const MAX_CHARS: usize = 1600;

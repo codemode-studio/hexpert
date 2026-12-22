@@ -101,6 +101,9 @@ fn handle_line(line: &str, engine: &mut SystemOneEngine, workflows: &mut workflo
                 if !matches!(decision.action, Action::Ignore | Action::StopAction) && rules::after_current(&decide_req) {
                     map.insert("afterCurrent".into(), Value::Bool(true));
                 }
+                if matches!(decision.action, Action::Delegate) && rules::asks_to_repeat(&rules::normalize(&decide_req.text)) {
+                    map.insert("repeats".into(), Value::Bool(true));
+                }
                 if matches!(decision.action, Action::Delegate) && rules::requests_connector(&decide_req.text) {
                     map.insert("connector".into(), Value::Bool(true));
                 } else if matches!(decision.action, Action::Delegate) {
@@ -1638,6 +1641,16 @@ mod tests {
             rules::decide(&answering("Open to three code.")), Some(Action::OpenApp { app_name, .. }) if app_name == "T3 Code (Nightly)"
         ));
         assert_eq!(rules::decide(&answering("Open the second one")), None);
+
+        // 6. "Again" repeats the last thing during a conversation. Out of the blue, or with more words, it's d1's call.
+        let conversing = |text: &str| DecideRequest { in_conversation: true, ..cont(text, false, false) };
+        for text in ["Again.", "Okay, again please.", "Hexpert, one more time.", "De novo.", "Otra vez."] {
+            assert_eq!(rules::decide(&conversing(text)), Some(Action::Delegate), "{text}");
+            assert_eq!(rules::decide(&cont(text, true, false)), Some(Action::Delegate), "busy: {text}");
+            assert_eq!(rules::decide(&answering(text)), Some(Action::Delegate), "answer: {text}");
+            assert_eq!(rules::decide(&cont(text, false, false)), None, "idle: {text}");
+        }
+        assert_eq!(rules::decide(&conversing("She called again.")), None);
     }
 
     #[test]

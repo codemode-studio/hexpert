@@ -210,6 +210,18 @@ public struct DecisionResult: Sendable, Equatable {
     package var asks: Bool { raw["ask"] == true }
     /// The decision is about the newest phrase alone, not the earlier speech it was joined to.
     package var latestOnly: Bool { raw["latestOnly"] == true }
+    /// The speaker only said "again".
+    package var repeats: Bool { raw["repeats"] == true }
+    /// Running it twice does nothing the user would need to undo.
+    package var isRepeatable: Bool {
+        guard let (steps, cloudTask) = decision.workflow, cloudTask == nil else { return false }
+        return steps.contains { if case .scroll = $0 { true } else { false } } && steps.allSatisfy {
+            switch $0 {
+            case .scroll, .openApp: true
+            default: false
+            }
+        }
+    }
     package var afterCurrent: Bool { !interrupts && raw["afterCurrent"] == true }
     package var windowTarget: String? { decision == .delegate && !connector && !interrupts ? raw["windowTarget"]?.stringValue : nil }
     package struct DesktopRequest: Equatable, Sendable {
@@ -398,6 +410,7 @@ public actor DecisionEngine {
         continuousMode: Bool = false,
         assistantBusy: Bool = false,
         recentAssistantReply: Bool = false,
+        inConversation: Bool = false,
         awaitingAnswer: Bool = false,
         latest: String? = nil,
         settled: Bool = false,
@@ -417,6 +430,7 @@ public actor DecisionEngine {
             "continuousMode": .bool(continuousMode),
             "assistantBusy": .bool(assistantBusy),
             "recentAssistantReply": .bool(recentAssistantReply),
+            "inConversation": .bool(inConversation),
             "awaitingAnswer": .bool(awaitingAnswer),
             "macIntegrations": .array(MacIntegration.allCases.filter { macIntegrations[$0] == true }.map { .string($0.rawValue) }),
         ]

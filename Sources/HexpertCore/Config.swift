@@ -131,6 +131,8 @@ public struct OverlayConfig: Codable, Sendable, Equatable {
     public var meetingReminders: Bool
     public var followHexMeetings: Bool
     public var searchMeetings: Bool
+    /// Give each new assistant session the recent requests saved in History, so it can pick up earlier work.
+    public var rememberWork: Bool
     public var autoSuggest: Bool
     public var privateMode: Bool
     public var hideFromSharing: Bool
@@ -194,6 +196,7 @@ public struct OverlayConfig: Codable, Sendable, Equatable {
             meetingReminders: false,
             followHexMeetings: false,
             searchMeetings: true,
+            rememberWork: true,
             autoSuggest: true,
             privateMode: false,
             hideFromSharing: true,
@@ -284,6 +287,7 @@ extension OverlayConfig {
         meetingReminders = try value(.meetingReminders, defaults.meetingReminders)
         followHexMeetings = try value(.followHexMeetings, container.contains(.hexPath))
         searchMeetings = try value(.searchMeetings, defaults.searchMeetings)
+        rememberWork = try value(.rememberWork, defaults.rememberWork)
         autoSuggest = try value(.autoSuggest, defaults.autoSuggest)
         privateMode = try value(.privateMode, defaults.privateMode)
         hideFromSharing = try value(.hideFromSharing, defaults.hideFromSharing)

@@ -609,6 +609,64 @@ struct PermissionPolicyTests {
     }
 }
 
+struct ResumedSpeechTests {
+    @Test func `words after a breath join the request that was already sent`() {
+        let start = ContinuousClock.now
+        var speech = ResumedSpeech()
+        speech.speechStarted(at: start, joinsPending: false)
+        #expect(speech.request == nil)
+        speech.requestSent("Say these back. Blue, green", endedAt: start + .seconds(3))
+        speech.speechStarted(at: start + .milliseconds(3_600), joinsPending: false)
+        #expect(speech.request == "Say these back. Blue, green")
+        speech.speechStarted(at: start + .seconds(6), joinsPending: true)
+        #expect(speech.request == "Say these back. Blue, green")
+        speech.requestSent("yellow, orange", endedAt: start + .seconds(7))
+        speech.speechStarted(at: start + .seconds(8), joinsPending: false)
+        #expect(speech.request == "Say these back. Blue, green yellow, orange")
+        speech.speechStarted(at: start + .seconds(10), joinsPending: false)
+        #expect(speech.request == nil)
+    }
+}
+
+struct VoiceIndicatorTests {
+    private struct Moment {
+        var speaking = false, transcribing = false, deciding = false, acting = false
+    }
+
+    private func phases(_ moments: [(Moment, Duration)]) -> [VoiceIndicator.Phase] {
+        var indicator = VoiceIndicator()
+        var now = ContinuousClock.now
+        var shown: [VoiceIndicator.Phase] = []
+        for (moment, length) in moments {
+            let end = now + length
+            while now < end {
+                indicator.update(
+                    speaking: moment.speaking, transcribing: moment.transcribing, deciding: moment.deciding, acting: moment.acting, at: now)
+                if shown.last != indicator.phase { shown.append(indicator.phase) }
+                now += .milliseconds(60)
+            }
+        }
+        return shown
+    }
+
+    @Test func `pausing inside a request never changes what the island shows`() {
+        let speaking = (Moment(speaking: true), Duration.seconds(1))
+        let pause = [
+            (Moment(transcribing: true), Duration.milliseconds(320)), (Moment(deciding: true), .milliseconds(280)),
+            (Moment(), .milliseconds(280)),
+        ]
+        #expect(phases([speaking] + pause + [speaking] + pause + [speaking]) == [.listening])
+        #expect(phases([speaking, (Moment(deciding: true), .seconds(5)), speaking]) == [.listening])
+    }
+
+    @Test func `slow transcription is named, results show at once and ignored speech clears`() {
+        let speaking = (Moment(speaking: true), Duration.seconds(1))
+        #expect(phases([(Moment(), .seconds(1)), speaking, (Moment(transcribing: true), .seconds(2)), (Moment(acting: true), .milliseconds(60))])
+            == [.hidden, .listening, .transcribing, .hidden])
+        #expect(phases([speaking, (Moment(transcribing: true), .milliseconds(300)), (Moment(), .seconds(1))]) == [.listening, .hidden])
+    }
+}
+
 struct AssistantConversationTests {
     @Test func `explicit follow-ons wait for completion in order and stopping drops the rest`() async throws {
         let engine = try makeDecisionEngine()
@@ -671,6 +729,24 @@ struct AssistantConversationTests {
         let authorized = conversation.authorizeTool(backup.toolID)
         #expect(authorized)
         #expect(conversation.current?.usedTools == true)
+    }
+
+    @Test func `a correction keeps queued work and names what was running, and stopping reports what won't start`() {
+        var conversation = AssistantConversation()
+        let launch = conversation.begin(UUID(), agent: "test", text: "Plan the launch")
+        conversation.start(launch.id)
+        conversation.enqueue("Then book the train", voice: nil, after: launch.id)
+        let dropped = conversation.finish(launch.id, at: .now, replaced: true)
+        let aside = conversation.begin(UUID(), agent: "test", text: "What time is it in Tokyo?", replacing: launch)
+        let third = conversation.begin(UUID(), agent: "test", text: "And in Lisbon?", replacing: aside)
+        conversation.start(third.id)
+        #expect(dropped.isEmpty)
+        #expect(conversation.queuedCount == 1)
+        #expect(third.unfinished == ["Plan the launch", "What time is it in Tokyo?"])
+        let prompt = Prompts.task("And in Lisbon?", at: .now, during: third.unfinished)
+        #expect(prompt.contains("“Plan the launch” and then “What time is it in Tokyo?”\nThen they said: And in Lisbon?"))
+        #expect(!Prompts.task("And in Lisbon?", at: .now, during: third.unfinished, withdrawn: true).contains("Plan the launch"))
+        #expect(conversation.finish(third.id, at: .now) == ["Then book the train"])
     }
 
     @Test func `steering immediately retires old actions and only idle conversations refresh`() {
@@ -885,6 +961,7 @@ struct OverlayConfigTests {
         #expect(config.agents.map(\.id) == ["agy"])
         #expect(config.position == .topCenter)
         #expect(config.autoSuggest)
+        #expect(config.rememberWork)
         #expect(config.assistant == nil)
         #expect(config.preferredAssistant == nil)
         #expect(config.assistantAgent?.id == "agy")

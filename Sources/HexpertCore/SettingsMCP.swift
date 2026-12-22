@@ -162,6 +162,7 @@ public struct SettingsMCP: MCPStdioServer {
                         "meetingReminders": flag("Show upcoming video calls in the overlay one minute before they start. Requires Calendar access."),
                         "followHexMeetings": flag("Follow meetings started in the separate Hex app when available."),
                         "searchMeetings": flag("Let meeting providers search earlier meeting transcripts."),
+                        "rememberWork": flag("Give each new assistant session the user's recent assistant requests and results from History, so it can continue earlier work after a restart. Not shared in private mode."),
                         "autoSuggest": flag("Suggest an answer whenever the other side asks a question."),
                         "privateMode": flag("Mask sensitive details in the overlay and History."),
                         "hideFromSharing": flag("Keep the overlay out of screen shares and recordings."),
@@ -356,6 +357,7 @@ public struct SettingsMCP: MCPStdioServer {
         case "meetingReminders": config.meetingReminders = try flag()
         case "followHexMeetings": config.followHexMeetings = try flag()
         case "searchMeetings": config.searchMeetings = try flag()
+        case "rememberWork": config.rememberWork = try flag()
         case "autoSuggest": config.autoSuggest = try flag()
         case "privateMode": config.privateMode = try flag()
         case "hideFromSharing": config.hideFromSharing = try flag()
@@ -446,6 +448,7 @@ public struct SettingsMCP: MCPStdioServer {
             "meetingReminders": .bool(config.meetingReminders),
             "followHexMeetings": .bool(config.followHexMeetings),
             "searchMeetings": .bool(config.searchMeetings),
+            "rememberWork": .bool(config.rememberWork),
             "autoSuggest": .bool(config.autoSuggest),
             "privateMode": .bool(config.privateMode),
             "hideFromSharing": .bool(config.hideFromSharing),

@@ -40,7 +40,7 @@ Drag the bubble anywhere. Drop it near a corner or the top center of the screen 
 
 ## Keep listening
 
-Click the bubble to start continuous listening and click again to stop. While quiet or when only background noise is present, the bubble keeps a soft red glow without showing **Listening…**, and only pops up **Listening…** / **Transcribing…** when actual speech is detected. Optionally enable **Stop listening when idle** in **Settings → Speech** to automatically stop continuous listening after a chosen period of silence.
+Click the bubble to start continuous listening and click again to stop. While quiet or when only background noise is present, the bubble keeps a soft red glow without showing **Listening…**, and shows **Listening…** only when it hears speech. The label stays put while you pause mid-sentence, until Hexpert has understood the request. Optionally enable **Stop listening when idle** in **Settings → Speech** to automatically stop continuous listening after a chosen period of silence.
 
 While listening, you can keep talking as Hexpert works: a request Hexpert can do itself runs right away, or waits until the assistant stops using the screen, and when the assistant asks you something, your next reply answers it. When the question lists choices, say its number, like “Option 2” or “the second one”, or its label. Opening an app by name, like “Open T3 Code”, still happens right away instead of answering. If you only asked to open something and your choice is on screen, Hexpert clicks it without waiting for the provider.
 
@@ -48,7 +48,7 @@ While listening, you can keep talking as Hexpert works: a request Hexpert can do
 
 Direct commands like **Open Safari** work offline. For other speech during continuous listening, d1 estimates whether you’re addressing Hexpert. It can also open, switch to or quit an app when you phrase it your own way, like “Can you put Calculator in front of me?”, and asks **Did you mean…?** when the app’s name is unclear. When it recognizes a request but can’t choose a local action, it can pass the request to the assistant.
 
-For 20 seconds after Hexpert replies or acts, a follow-up that d1 finds only likely to be for Hexpert also goes to the assistant, and never clicks, types or opens anything on its own. Without d1, say “Hexpert” to address the assistant.
+While Hexpert is working and for three minutes afterward, d1 also knows a conversation is under way, which helps it recognize short follow-ups like “Make it darker”. For 20 seconds after Hexpert replies or acts, a follow-up that d1 finds only likely to be for Hexpert also goes to the assistant, and never clicks, types or opens anything on its own. Without d1, say “Hexpert” to address the assistant.
 
 ## Change your mind or add more
 
@@ -58,7 +58,11 @@ For 20 seconds after Hexpert replies or acts, a follow-up that d1 finds only lik
 
 **To take a request back**, say “Scratch that” or “Scratch everything I just said and start over”. Hexpert stops the provider and tells it to disregard that request. Say what you want instead right away, like “Scratch that, make it blue”, or start again when you’re ready. It can’t undo what was already done in an app.
 
-**To add work while Hexpert is busy**, start a typed or continuously spoken request with “After that…” or “Then…”. With local routing enabled, the island shows how many requests are queued. Hexpert starts each one after the previous reply finishes. A clarification pauses the queue. Stopping, replacing or failing a request clears the remaining work.
+**To add work while Hexpert is busy**, start a typed or continuously spoken request with “After that…” or “Then…”. With local routing enabled, the island shows how many requests are queued. Hexpert starts each one after the previous reply finishes. Correcting the running request keeps the queue. A clarification pauses it. Stopping or failing a request clears the remaining work and marks it Stopped in **History**.
+
+**To ask something else mid-task**, just ask. If it isn’t a correction, Hexpert answers it and then finishes what it was doing.
+
+**To do something again**, say “Again” or “One more time” within three minutes. Hexpert repeats a scroll right away. For other requests it asks before sending, posting, buying or deleting anything twice.
 
 **To turn Hexpert off by voice**, say “Go to sleep” or “Stop listening” to end continuous listening, which also stops the current request. Click the bubble to start again. Say “Quit Hexpert” or “Close yourself” to close it. Hexpert asks before quitting, and you can answer by voice. **Quit Hexpert** is also in the bubble’s right-click controls and the menu bar.
 
@@ -68,7 +72,13 @@ For 20 seconds after Hexpert replies or acts, a follow-up that d1 finds only lik
 - Clicking outside a reply hides it while work continues. Right-click the bubble and choose **Show Answer** to reopen it.
 - Choose **Stop Recording** in the menu bar to end a meeting recording separately.
 
-Your assistant remembers recent requests. After five idle minutes, Hexpert starts a fresh session if the assistant has handled 32 requests or read at least 4 MB of window data. You can still find earlier replies in **History**.
+## Pick up where you left off
+
+Hexpert remembers what you were working on after you quit, update or switch providers. Ask “What were we working on?”, “Back to the launch page” or “What did we decide about the deadline?”. Each new session starts with your recent requests from **History** and what came of them, including corrections and anything that was stopped or failed. That covers roughly your last 50 requests in detail and older ones in brief. If something is further back, Hexpert says it doesn’t have it.
+
+After five idle minutes, Hexpert starts a fresh session if the assistant has handled 32 requests or read at least 4 MB of window data. Your earlier work carries over.
+
+To start clean, choose **Forget Earlier Work** in **Settings → Knowledge Base**. Your requests stay in History. Turn off **Remember Between Sessions** there to keep sessions separate. Private Mode requests are never carried over.
 
 ## Dictate text
 

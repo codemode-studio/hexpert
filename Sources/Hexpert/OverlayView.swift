@@ -48,7 +48,7 @@ struct OverlayView: View {
     @State private var tipWidth: CGFloat = 0
 
     private var speaking: Bool {
-        coordinator.speech != .idle || coordinator.continuousVoice == .speaking || coordinator.continuousVoice == .transcribing
+        coordinator.speech != .idle || coordinator.voicePhase != .hidden
     }
     private var meeting: Bool { coordinator.meeting != nil || coordinator.recordingPhase != .idle }
 
@@ -543,7 +543,7 @@ private struct SpeechStatus: View {
         case .listening(.dictation): "Dictating…"
         case .listening(.assistant): "Listening…"
         case .idle:
-            coordinator.continuousVoice == .transcribing ? "Transcribing…" : "Listening…"
+            coordinator.voicePhase == .transcribing ? "Transcribing…" : "Listening…"
         }
         Text(label)
             .lineLimit(1)
@@ -558,7 +558,7 @@ private struct StatusRow: View {
     let tray: Bool
 
     private var speaking: Bool {
-        coordinator.speech != .idle || coordinator.continuousVoice == .speaking || coordinator.continuousVoice == .transcribing
+        coordinator.speech != .idle || coordinator.voicePhase != .hidden
     }
     private var meeting: Bool { coordinator.meeting != nil || coordinator.recordingPhase != .idle }
 
@@ -659,13 +659,13 @@ struct Halo: View {
         switch coordinator.speech {
         case .listening: true
         case .transcribing: false
-        case .idle: coordinator.continuousVoice == .speaking
+        case .idle: coordinator.voicePhase == .listening
         }
     }
 
     private var transcribing: Bool {
         if case .transcribing = coordinator.speech { return true }
-        return coordinator.continuousVoice == .transcribing
+        return coordinator.voicePhase == .transcribing
     }
 
     private var actionName: String {

@@ -31,6 +31,11 @@ pub fn decide(req: &DecideRequest) -> Option<Action> {
         }
     }
 
+    // d1 hears a lone "again" as talk in the room.
+    if (req.in_conversation || req.assistant_busy || req.awaiting_answer) && asks_to_repeat(&norm) {
+        return Some(Action::Delegate);
+    }
+
     // An abandoned start like "open the" isn't a request, however sure d1 is that it was meant for Hexpert.
     if req.settled && norm.split_whitespace().count() < 5 {
         return Some(Action::Ignore);
@@ -107,6 +112,17 @@ pub fn decide(req: &DecideRequest) -> Option<Action> {
     }
 
     None
+}
+
+pub(crate) fn asks_to_repeat(norm: &str) -> bool {
+    let command = strip_leading_fillers(norm);
+    let command = command.strip_prefix("hexpert ").unwrap_or(command);
+    matches!(
+        command.strip_suffix(" please").unwrap_or(command),
+        "again" | "once more" | "one more time" | "same again" | "do it again" | "do that again" | "repeat that"
+            | "de novo" | "mais uma vez" | "outra vez" | "faz de novo" | "faz isso de novo" | "otra vez" | "una vez mas"
+            | "de nuevo" | "hazlo otra vez" | "hazlo de nuevo"
+    )
 }
 
 /// The request the speaker takes back when that's all they say, besides what they want instead.

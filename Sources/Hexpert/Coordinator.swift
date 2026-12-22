@@ -224,6 +224,10 @@ enum ProbeResult: Equatable {
         text: String, latest: String?, startedAt: ContinuousClock.Instant, endedAt: ContinuousClock.Instant, focused: Task<ComputerWindow?, Never>?
     )?
     @ObservationIgnored private var continuousSpeaking = false
+    @ObservationIgnored private var resumedSpeech = ResumedSpeech()
+    @ObservationIgnored private var voiceIndicator = VoiceIndicator()
+    /// What the island says about continuous listening. `continuousVoice` follows the engine's own steps instead.
+    private(set) var voicePhase = VoiceIndicator.Phase.hidden
     @ObservationIgnored private var localComputer: ComputerUse?
     @ObservationIgnored private let localBuffer = LiveWindowBuffer()
     @ObservationIgnored private let liveWindowBuffer = LiveWindowBuffer()
@@ -266,6 +270,8 @@ enum ProbeResult: Equatable {
     @ObservationIgnored private var desktopQuestion: DesktopQuestion?
     @ObservationIgnored private var pendingConfirmation: (confirmation: AppConfirmation, voice: HistoryEvent.Attempt.Speech?)?
     @ObservationIgnored private var learnedAliases: [LearnedAppAlias] = ConfigFile.vocabularyStore.loadAliases()
+    /// The last local action, when "again" can simply run it once more.
+    @ObservationIgnored private var repeatable: DecisionResult?
     @ObservationIgnored private var localSince: [(at: ContinuousClock.Instant, text: String)] = []
     @ObservationIgnored private var speechTask: Task<Void, Never>?
     @ObservationIgnored private var assistantListeningTask: Task<Void, Never>?
@@ -468,9 +474,11 @@ enum ProbeResult: Equatable {
         if changed.computerUse != old.computerUse || changed.hideFromSharing != old.hideFromSharing
             || changed.localRouting != old.localRouting || changed.setupComplete != old.setupComplete
             || changed.privateMode != old.privateMode {
-            conversation.clearQueue()
+            clearQueue()
             cancelLocalTurn()
             liveWindowBuffer.stop()
+            resumedSpeech = ResumedSpeech()
+            explanation = nil
         }
         if changed.hideFromSharing != old.hideFromSharing {
             if let owner = control.owner { stopAssistantRequest(owner) }
@@ -515,7 +523,7 @@ enum ProbeResult: Equatable {
         }
         if config.setupComplete,
             !old.setupComplete || assistantAgent != oldAgent || changed.assistant != old.assistant || config.name != old.name || config.about != old.about
-                || config.facts != old.facts || config.macIntegrations != old.macIntegrations || config.meetingsEnabled != old.meetingsEnabled
+                || config.facts != old.facts || config.rememberWork != old.rememberWork || config.macIntegrations != old.macIntegrations || config.meetingsEnabled != old.meetingsEnabled
                 || config.computerUse != old.computerUse || config.knowledge != old.knowledge
         {
             if !old.setupComplete { startEngine() }
@@ -820,7 +828,7 @@ enum ProbeResult: Equatable {
 
     /// Starts the provider that carries out spoken requests and primes it, so a request costs one prompt.
     private func startAssistant() {
-        conversation.clearQueue()
+        clearQueue()
         if let request = assistantRequest { stopAssistantRequest(request.id) }
         assistantTurn = nil
         connectAssistant()
@@ -932,10 +940,13 @@ enum ProbeResult: Equatable {
                 await knowledgeLoad?.value
                 guard !Task.isCancelled, assistant === session else { return }
                 let knowledge = config.knowledge.filter(\.enabled).flatMap { knowledgeDocuments[$0.id] ?? [] }
+                let earlierWork = await earlierWork()
+                guard !Task.isCancelled, assistant === session else { return }
                 let primer = Prompts.assistantPrimer(
                     name: config.name, about: config.about, knowledge: knowledge, facts: config.facts, tools: tools,
                     terminal: MacApps.defaultTerminal,
-                    autonomous: config.computerUse.enabled && config.computerUse.autonomy == .autonomous)
+                    autonomous: config.computerUse.enabled && config.computerUse.autonomy == .autonomous,
+                    earlierWork: earlierWork)
                 try await session.prime(primer)
                 guard assistant === session else { return }
                 assistantState = .ready
@@ -952,6 +963,36 @@ enum ProbeResult: Equatable {
                 }
                 assistantState = .failed(error.localizedDescription)
             }
+        }
+    }
+
+    private func earlierWork() async -> String? {
+        guard config.rememberWork, !config.privateMode else { return nil }
+        let waiting = assistantRequest?.id
+        let requests = await history.assistantRequests(limit: EarlierWork.maxRequests).filter { $0.id != waiting }
+        return EarlierWork.section(name: config.name, requests: requests)
+    }
+
+    /// Starts the assistant over without what it did before. History keeps the requests.
+    func forgetEarlierWork() {
+        clearQueue()
+        record(.forgotten, meeting: assistantLog())
+        localSince = []
+        startAssistant()
+    }
+
+    private func clearQueue() { noteDropped(conversation.clearQueue()) }
+
+    /// Saves queued requests that won't start, so asking what was left finds them.
+    private func noteDropped(_ requests: [String]) {
+        for text in requests {
+            let id = UUID()
+            let agent = assistantAgent?.id ?? "assistant"
+            let log = assistantLog()
+            record(.request(.init(id: id, request: .task(text), reasons: [], agents: [agent])), meeting: log)
+            record(.attempt(.init(
+                request: id, agent: agent, options: [:], prompt: "", outcome: .stopped, text: "", error: nil, firstWords: nil,
+                duration: .zero)), meeting: log)
         }
     }
 
@@ -1023,7 +1064,7 @@ enum ProbeResult: Equatable {
     }
 
     private func cancelLocalTurn(stopped: Bool = false) {
-        if stopped { conversation.clearQueue() }
+        if stopped { clearQueue() }
         if let id = localActionID {
             control.finish(id)
             if stopped { localStop?() }
@@ -1129,7 +1170,9 @@ enum ProbeResult: Equatable {
             let computerUseAllowed = config.computerUse.hasAccess && config.computerUse.allowInteraction
             let recordingActive = recordingPhase == .recording
             let meetingsEnabled = config.meetingsEnabled
-            let recentReply = lastAssistantReplyAt.map { ContinuousClock.now - $0 < .seconds(20) } ?? false
+            let sinceReply = lastAssistantReplyAt.map { ContinuousClock.now - $0 }
+            let recentReply = sinceReply.map { $0 < .seconds(20) } ?? false
+            let inConversation = busy || sinceReply.map { $0 < .seconds(180) } ?? false
             if !continuousMode { localActivity = "Thinking…" }
             if continuousMode, !ContinuousUtteranceMerger.isUrgentStop(text) {
                 let now = ContinuousClock.now
@@ -1190,6 +1233,7 @@ enum ProbeResult: Equatable {
                         allowLocalBatch: config.computerUse.autonomy == .autonomous,
                         recordingActive: recordingActive, meetingsEnabled: meetingsEnabled,
                         continuousMode: continuousMode, assistantBusy: busy, recentAssistantReply: recentReply,
+                        inConversation: inConversation,
                         awaitingAnswer: question != nil, latest: settled ? nil : latest, settled: settled, macIntegrations: config.macIntegrations,
                         matchesWindow: matchesWindow)
                     let routingID = UUID()
@@ -1202,16 +1246,19 @@ enum ProbeResult: Equatable {
                     askAssistant(latest, focused: focused, voice: voice, continuousMode: continuousMode, preparedApps: apps)
                     return
                 }
-                var continuing: String?
+                let resumed = continuousMode && question == nil && !outcome.afterCurrent ? resumedSpeech.request : nil
+                // The rules only set aside fragments and commands. d1 can't tell that a few loose words finish a sentence.
+                if resumed != nil, outcome.decision == .ignore, outcome.source != "rules" {
+                    outcome = DecisionResult(decision: .delegate, source: "continued", confidence: 1, latencyMs: outcome.latencyMs)
+                }
+                var continuing = resumed
                 if let wait = outcome.wait, !Task.isCancelled {
                     if let explanation, .now < explanation.until { continuing = explanation.text }
                     // Speaking again cancels this turn and joins the new words to these.
-                    if text.count >= 60 { localActivity = "Listening for the rest…" }
                     do { try await Task.sleep(for: wait) } catch { return }
-                    localActivity = nil
                     if outcome.decision == .ignore { (outcome, routingID) = await decide(settled: true) }
                     guard !Task.isCancelled else { return }
-                    if continuing != nil, outcome.asks {
+                    if resumed != nil && outcome.decision == .ignore || continuing != nil && outcome.asks {
                         outcome = DecisionResult(decision: .delegate, source: "continued", confidence: 1, latencyMs: outcome.latencyMs)
                     }
                     if outcome.decision == .delegate {
@@ -1220,6 +1267,7 @@ enum ProbeResult: Equatable {
                 }
                 if localID == id { inFlightContinuousDecision = nil }
                 guard !Task.isCancelled else { return }
+                if outcome.repeats, let repeatable { outcome = repeatable }
                 if case .ignore = outcome.decision {} else if localActivity == nil { localActivity = "Thinking…" }
                 if question != nil, outcome.decision == .stopListening || outcome.decision == .confirmApp(.quitHexpert) {
                     dismissQuestion()
@@ -1276,6 +1324,7 @@ enum ProbeResult: Equatable {
                             targetFocused = Task { resolved }
                         }
                     }
+                    if continuousMode { resumedSpeech.requestSent(text, endedAt: speechSpan?.endedAt ?? .now) }
                     dispatchToAssistant(text, focused: targetFocused, voice: voice, apps: apps,
                                         continuing: continuing, connector: outcome.connector, desktopHint: desktopHint,
                                         desktopRequest: outcome.desktopRequest,
@@ -1316,6 +1365,7 @@ enum ProbeResult: Equatable {
             if case .done(let summary) = answer, !config.privateMode {
                 localSince = Array((localSince + [(.now, "“\(text)” → \(summary)")]).suffix(5))
             }
+            repeatable = answer.completed && outcome.isRepeatable ? outcome : nil
             lastAssistantReplyAt = .now
             let latency = ContinuousClock.now - started
             var card = Card(meeting: assistantLog(), request: .task(text), answers: ["local": answer], voice: voice)
@@ -1329,7 +1379,7 @@ enum ProbeResult: Equatable {
             case .stopped: .stopped
             default: .answered
             }
-            if !answer.completed { conversation.clearQueue() }
+            if !answer.completed { clearQueue() }
             let errText: String? = if case .failed(let msg) = answer { msg } else { nil }
             record(.attempt(.init(
                 request: card.id, agent: "local", options: ["source": source], prompt: text,
@@ -1407,7 +1457,7 @@ enum ProbeResult: Equatable {
             return true
         case .scratch(let rest):
             requestWithdrawn = lastRequestAt != nil
-            conversation.clearQueue()
+            clearQueue()
             explanation = nil
             stopAgent()
             if let rest {
@@ -1539,7 +1589,7 @@ enum ProbeResult: Equatable {
                     guard let cloudTask, !cloudTask.isEmpty else { return true }
                     let nextFocused: Task<ComputerWindow?, Never>? = win.map { w in Task { w } } ?? focused
                     dispatchToAssistant(cloudTask, focused: nextFocused, voice: voice, localPrep: summary)
-                case .declined: conversation.clearQueue()
+                case .declined: clearQueue()
                 case .notAllowed:
                     showLocal(.failed("Computer Use isn’t allowed for this request."), reply: "")
                 case .partial(let window, let completed):
@@ -1599,7 +1649,7 @@ enum ProbeResult: Equatable {
                     showLocal(.done(reply), reply: reply, source: source)
                     return true
                 case .declined, .notAllowed:
-                    conversation.clearQueue()
+                    clearQueue()
                     return true
                 case .noMatch: return false
                 }
@@ -1719,6 +1769,7 @@ enum ProbeResult: Equatable {
         navigates: Bool = false
     ) {
         lastRequestAt = .now
+        repeatable = nil
         let withdrawn = requestWithdrawn
         requestWithdrawn = false
         dismissHighlight()
@@ -1742,7 +1793,7 @@ enum ProbeResult: Equatable {
                 if !config.agents.contains(where: \.enabled) { "No provider is turned on." }
                 else if case .failed(let message) = assistantState { message }
                 else { "Turn on a provider in Settings to use the assistant." }
-            conversation.clearQueue()
+            clearQueue()
             return setAnswer(.failed(reason), card: card.id, agent: id)
         }
         let asked = ContinuousClock.now
@@ -1750,9 +1801,9 @@ enum ProbeResult: Equatable {
         let prior = assistantRequest
         if let prior {
             previous?.cancel()
-            endAssistantRequest(prior.id, completed: pendingQuestion?.requestID == prior.toolID)
+            endAssistantRequest(prior.id, completed: pendingQuestion?.requestID == prior.toolID, replaced: true)
         }
-        let request = conversation.begin(card.id, agent: id, replacing: prior)
+        let request = conversation.begin(card.id, agent: id, text: card.privateMode ? "" : text, replacing: prior)
         let since = config.privateMode ? [] : localSince.filter { ContinuousClock.now - $0.at < .seconds(600) }.map(\.text)
         localSince = []
         let date = Date.now
@@ -1819,7 +1870,7 @@ enum ProbeResult: Equatable {
             }
             var prompt = Prompts.task(
                 text, at: date, requestID: requestID, interrupted: recovering ? request.lastSubmitted : nil,
-                localPrep: retrying == nil ? localPrep : nil, answering: answering, continuing: continuing, withdrawn: withdrawn, localSince: since,
+                localPrep: retrying == nil ? localPrep : nil, answering: answering, continuing: continuing, during: request.unfinished, withdrawn: withdrawn, localSince: since,
                 privateMode: config.privateMode || card.privateMode, connector: connector)
             await previous?.value
             if assistantState == .starting { await assistantStartup?.value }
@@ -1847,7 +1898,7 @@ enum ProbeResult: Equatable {
                     let allowVisualsNow = canUseVisualGrounding()
                     prompt = Prompts.task(
                         text, at: date, requestID: requestID, interrupted: recovering ? request.lastSubmitted : nil,
-                        localPrep: retrying == nil ? localPrep : nil, answering: answering, continuing: continuing, withdrawn: withdrawn,
+                        localPrep: retrying == nil ? localPrep : nil, answering: answering, continuing: continuing, during: request.unfinished, withdrawn: withdrawn,
                         localSince: isPrivateNow ? [] : since,
                         screenContext: allowVisualsNow ? visuals.screenContext : nil,
                         openWindows: allowVisualsNow ? visuals.openWindows : [],
@@ -2044,12 +2095,14 @@ enum ProbeResult: Equatable {
         control.dismissHighlight()
     }
 
-    private func endAssistantRequest(_ id: UUID, completed: Bool = false) {
+    private func endAssistantRequest(_ id: UUID, completed: Bool = false, replaced: Bool = false) {
         guard let request = assistantRequest, request.id == id else { return }
         let blocked = computer?.needsRecovery == true && pendingQuestion?.requestID != request.toolID
         lastAssistantReplyAt = .now
         suspendAssistantTools()
-        conversation.finish(id, at: .now, completed: completed && !blocked && !request.suspended && !Task.isCancelled)
+        noteDropped(conversation.finish(
+            id, at: .now, completed: completed && !blocked && !request.suspended && !Task.isCancelled, replaced: replaced))
+        guard !replaced else { return }
         startNextQueuedRequest()
     }
 
@@ -2066,7 +2119,9 @@ enum ProbeResult: Equatable {
         control.finish(id)
         computer?.endTurn()
         if !assistantListening || config.privateMode { liveWindowBuffer.stop() }
-        for approval in approvals where approval.assistantRequest == id && !approval.deferred { answer(approval.id, approved: false) }
+        for approval in approvals where approval.assistantRequest == id && !approval.deferred {
+            answer(approval.id, approved: false, keepsQueue: true)
+        }
     }
 
     /// The local MCP servers available to the assistant.
@@ -2259,7 +2314,7 @@ enum ProbeResult: Equatable {
     }
 
     func dismissQuestion() {
-        if pendingQuestion != nil { conversation.clearQueue() }
+        if pendingQuestion != nil { clearQueue() }
         pendingQuestion = nil
         pendingConfirmation = nil
     }
@@ -2375,9 +2430,9 @@ enum ProbeResult: Equatable {
         reply.resume(returning: nil)
     }
 
-    func answer(_ id: UUID, approved: Bool) {
+    func answer(_ id: UUID, approved: Bool, keepsQueue: Bool = false) {
         let approval = approvals.first { $0.id == id }
-        if approval != nil, !approved { conversation.clearQueue() }
+        if approval != nil, !approved, !keepsQueue { clearQueue() }
         approvals.removeAll { $0.id == id }
         if let reply = approvalReplies.removeValue(forKey: id) {
             reply.resume(returning: approved)
@@ -2390,7 +2445,7 @@ enum ProbeResult: Equatable {
 
     /// The history file for today's assistant requests, written with its title the first time.
     private func assistantLog() -> String {
-        let id = "assistant-\(Date.now.formatted(.iso8601.year().month().day()))"
+        let id = HistoryLog.assistantID(for: .now)
         if !FileManager.default.fileExists(atPath: history.url(forMeeting: id).path) {
             record(.meeting(.init(title: "Assistant", startedAt: Calendar.current.startOfDay(for: .now))), meeting: id)
         }
@@ -2592,6 +2647,9 @@ enum ProbeResult: Equatable {
                 }
                 if !speaking, segmenter.isSpeaking {
                     currentSpeechStart = .now
+                    resumedSpeech.speechStarted(
+                        at: .now,
+                        joinsPending: inFlightContinuousDecision != nil || continuousMerger.hasBuffered || activeTranscription != nil || !pendingAudio.isEmpty)
                     // Never drop an in-flight local routing decision when the user pauses briefly and keeps speaking:
                     // cancel the superseded decision first, then hold its text so it merges with the continuation clause.
                     if localTurn != nil, localActionID == nil, let pendingDecision = inFlightContinuousDecision {
@@ -2730,6 +2788,8 @@ enum ProbeResult: Equatable {
                     continuousVoice = .idle
                 }
 
+                updateVoicePhase(speaking: segmenter.isSpeaking, transcribing: continuousVoice == .transcribing)
+
                 if !autoSleepWasEnabled, config.autoSleepListening {
                     segmenter.resetIdle()
                 }
@@ -2801,6 +2861,14 @@ enum ProbeResult: Equatable {
         }
     }
 
+    private func updateVoicePhase(speaking: Bool, transcribing: Bool) {
+        voiceIndicator.update(
+            speaking: speaking, transcribing: transcribing,
+            deciding: continuousMerger.hasBuffered || inFlightContinuousDecision != nil,
+            acting: localActionID != nil || dictation != nil)
+        if voicePhase != voiceIndicator.phase { voicePhase = voiceIndicator.phase }
+    }
+
     /// With `keepingSpeech`, asks about a long explanation that was cut off instead of dropping it.
     func stopContinuousAssistant(keepingSpeech: Bool = false) {
         let unfinished = keepingSpeech && dictation == nil ? takeUnfinishedSpeech?() : nil
@@ -2809,7 +2877,7 @@ enum ProbeResult: Equatable {
         endDictation()
         guard assistantListening || assistantListeningTask != nil else { return }
         defer { if let unfinished { keep(unfinished.text, audio: unfinished.audio) } }
-        conversation.clearQueue()
+        clearQueue()
         cancelLocalTurn()
         continuousSpeaking = false
         continuousMerger.clear()
@@ -2818,6 +2886,9 @@ enum ProbeResult: Equatable {
         assistantListeningTask?.cancel()
         assistantListeningTask = nil
         continuousVoice = .off
+        resumedSpeech = ResumedSpeech()
+        voiceIndicator = VoiceIndicator()
+        voicePhase = .hidden
         if let active = assistantRequest {
             stopAssistantRequest(active.id)
         } else {
@@ -3243,7 +3314,11 @@ enum ProbeResult: Equatable {
             failure = error
             answer = Task.isCancelled || !isCurrent(session) ? .stopped(text) : .failed(error.localizedDescription)
         }
-        finish(answer, card: card, agent: agent, prompt: prompt, options: options, text: text, firstWords: firstWords, asked: asked, firstActivity: firstActivity)
+        let question = answer == .abstained && assistantRequest?.id == card.id && pendingQuestion?.requestID == assistantRequest?.toolID
+            ? pendingQuestion?.question : nil
+        finish(
+            answer, card: card, agent: agent, prompt: prompt, options: options, text: question ?? text, firstWords: firstWords,
+            asked: asked, firstActivity: firstActivity)
         return StreamOutcome(error: failure, producedOutput: firstWords != nil || firstActivity != nil, answer: answer)
     }
 

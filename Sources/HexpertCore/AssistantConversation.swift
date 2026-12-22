@@ -4,6 +4,9 @@ package struct AssistantConversation {
     package struct Request {
         package let id: UUID
         package let agent: String
+        /// What the user asked, and the requests this one arrived on top of, which the provider hasn't finished.
+        fileprivate let text: String
+        package let unfinished: [String]
         package fileprivate(set) var started = false
         package fileprivate(set) var suspended = false
         package fileprivate(set) var activity: String?
@@ -39,13 +42,16 @@ package struct AssistantConversation {
         return waiting.removeFirst()
     }
 
-    package mutating func clearQueue() {
+    /// Returns the requests that were waiting and now won't start.
+    @discardableResult package mutating func clearQueue() -> [String] {
+        defer { waiting.removeAll() }
         lastCompleted = nil
-        waiting.removeAll()
+        return waiting.map(\.text)
     }
 
-    package mutating func begin(_ id: UUID, agent: String, replacing prior: Request? = nil) -> Request {
-        let request = Request(id: id, agent: agent, lastSubmitted: prior?.agent == agent ? prior?.lastSubmitted : nil)
+    package mutating func begin(_ id: UUID, agent: String, text: String = "", replacing prior: Request? = nil) -> Request {
+        let unfinished = prior.map { ($0.unfinished + [$0.text]).filter { !$0.isEmpty }.suffix(4) } ?? []
+        let request = Request(id: id, agent: agent, text: text, unfinished: Array(unfinished), lastSubmitted: prior?.agent == agent ? prior?.lastSubmitted : nil)
         current = request
         return request
     }
@@ -90,14 +96,20 @@ package struct AssistantConversation {
         return current.started && !current.suspended && current.toolID == id
     }
 
-    package mutating func finish(_ id: UUID, at time: ContinuousClock.Instant, completed: Bool = false) {
-        guard let current, current.id == id else { return }
-        if completed { lastCompleted = id } else { clearQueue() }
+    /// Requests queued behind this one stay queued when it completed or a correction replaced it. Otherwise they
+    /// are dropped and returned.
+    @discardableResult package mutating func finish(
+        _ id: UUID, at time: ContinuousClock.Instant, completed: Bool = false, replaced: Bool = false
+    ) -> [String] {
+        guard let current, current.id == id else { return [] }
+        var dropped: [String] = []
+        if completed { lastCompleted = id } else if !replaced { dropped = clearQueue() }
         if current.started {
             turns += 1
             lastTurn = time
         }
         self.current = nil
+        return dropped
     }
 
     package func needsRefresh(at now: ContinuousClock.Instant, computerBytes: Int) -> Bool {

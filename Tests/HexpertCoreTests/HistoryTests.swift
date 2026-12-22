@@ -100,3 +100,67 @@ extension HistoryTests {
         #expect(entry.attempts.first?.seconds == 1)
     }
 }
+
+extension HistoryTests {
+    @Test func `a new session gets earlier work back until the user forgets it, without private requests`() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "history-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let log = HistoryLog(folder: folder)
+        let monday = Date(timeIntervalSince1970: 1_800_000_000)
+        func ask(_ text: String, _ outcome: HistoryEvent.Attempt.Outcome?, _ reply: String = "", agent: String = "codex", at date: Date, privately: Bool = false) throws {
+            let id = UUID()
+            let day = HistoryLog.assistantID(for: date)
+            try log.append(.request(.init(id: id, request: .task(text), reasons: [], agents: [agent])), meeting: day, at: date, privateMode: privately)
+            guard let outcome else { return }
+            try log.append(
+                .attempt(.init(
+                    request: id, agent: agent, options: [:], prompt: "PROMPT", outcome: outcome, text: reply, error: nil,
+                    firstWords: nil, duration: .seconds(1))),
+                meeting: day, at: date, privateMode: privately)
+        }
+        try ask("The bike is a Silver Comet with a blue frame", .answered, "Noted.", at: monday)
+        try ask("Order 12 bagels for Tuesday", .answered, "Drafted the order.", at: monday + 60)
+        try ask("Text my landlord", .answered, "Sent it to them", at: monday + 90, privately: true)
+        try ask("Actually make the frame green", .answered, "Green it is.", at: monday + 86_400)
+        try ask("Which city should I book?", .abstained, "Boston or Austin?", at: monday + 86_460)
+        try ask("Run the tests", .stopped, at: monday + 86_520)
+        try ask("Open Mail", .answered, "Opened Mail.", agent: "local", at: monday + 86_580)
+        try ask("Rename the file", nil, at: monday + 86_640)
+        try log.append(.request(.init(id: UUID(), request: .task("From a meeting"), reasons: [], agents: ["codex"])), meeting: "standup", at: monday)
+
+        let requests = await log.assistantRequests(limit: 100)
+        let section = try #require(EarlierWork.section(name: "Sam", requests: requests))
+        let expected = [
+            "“The bike is a Silver Comet with a blue frame”\n  You replied: Noted.", "12 bagels for Tuesday",
+            "“Actually make the frame green”", "You asked: Boston or Austin?", "“Run the tests”\n  Stopped or replaced before it finished.",
+            "“Rename the file”\n  No result was recorded.",
+        ]
+        let positions = try expected.map { try #require(section.range(of: $0)?.lowerBound, "\($0)") }
+        #expect(positions == positions.sorted())
+        for hidden in ["Private request", "landlord", "Sent it", "PROMPT", "From a meeting", "Open Mail"] { #expect(!section.contains(hidden)) }
+
+        try log.append(.forgotten, meeting: HistoryLog.assistantID(for: monday + 86_700), at: monday + 86_700)
+        #expect(EarlierWork.section(name: "Sam", requests: await log.assistantRequests(limit: 100)) == nil)
+        try ask("Start the newsletter", .answered, "Started.", at: monday + 86_760)
+        #expect(await log.assistantRequests(limit: 100).map(\.request) == [.task("Start the newsletter")])
+        #expect(await log.meetings().flatMap(\.requests).count == 10)
+    }
+
+    @Test func `a long day keeps recent replies and older requests within the budget`() throws {
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        let requests = (0..<400).map { index in
+            let id = UUID()
+            return MeetingHistory.Entry(
+                id: id, at: start + Double(index) * 60, request: .task("Request number \(index) with some detail about the work"),
+                attempts: [.init(
+                    request: id, agent: "codex", options: [:], prompt: "", outcome: .answered, text: "Reply \(index). " + String(repeating: "Done. ", count: 30),
+                    error: nil, firstWords: nil, duration: .seconds(1))])
+        }
+        let section = try #require(EarlierWork.section(name: "Sam", requests: requests))
+        #expect(section.count < 26_000)
+        #expect(section.contains("Reply 399."))
+        let oldest = try #require(requests.indices.first { section.contains("Request number \($0) ") })
+        #expect((200..<330).contains(oldest))
+        #expect(!section.contains("Reply \(oldest)."))
+    }
+}

@@ -90,7 +90,7 @@ public enum Prompts {
     /// The first prompt of the assistant session, which carries out what the user asks outside of calls.
     public static func assistantPrimer(
         name: String, about: String, knowledge: [KnowledgeDocument], facts: String, tools: [String], terminal: String,
-        autonomous: Bool = false
+        autonomous: Bool = false, earlierWork: String? = nil
     ) -> String {
         var sections = [
             """
@@ -124,6 +124,10 @@ public enum Prompts {
             Ask about provider preference when needed. Guide the user through sign-in and installation without requesting secrets. \
             A saved setting alone never proves access. Verify with a read-only check before proposing any changes.
             - If a tool asks for approval, let Hexpert ask. If the user declines, stop and say so in a few words.
+            - Short follow-ups such as "again", "bigger" or "the other one" continue the latest request they fit. If two pieces of work fit equally well, ask which one. \
+            Confirm before repeating anything that sends, posts, buys, deletes or runs a command.
+            - When they tell you something to keep in mind, confirm it in a few words. Never ask where to save it.
+            - When they ask about earlier work, use only what was said here or is listed under Earlier work. If it's in neither, say you don't have it. Never piece it together from window titles.
             - Confirm what you did in one short line. Only report actions that succeeded. Omit recipients, message contents and credentials from confirmations.
             """
         ]
@@ -181,6 +185,7 @@ public enum Prompts {
             let documents = knowledge.map { "## \($0.title)\n\n\($0.text)" }.joined(separator: "\n\n")
             sections.append("# What \(name) gave you to know\n\n\(documents)")
         }
+        if let earlierWork { sections.append(earlierWork) }
         sections.append("Reply to this message with exactly \"ready\".")
         return sections.joined(separator: "\n\n")
     }
@@ -188,7 +193,7 @@ public enum Prompts {
     /// A spoken or typed request for the assistant session, with the time so "today" and "tomorrow" resolve.
     public static func task(
         _ text: String, at date: Date, requestID: String? = nil, interrupted: String? = nil, localPrep: String? = nil,
-        answering: String? = nil, continuing: String? = nil, withdrawn: Bool = false, localSince: [String] = [], screenContext: String? = nil, openWindows: [String] = [],
+        answering: String? = nil, continuing: String? = nil, during: [String] = [], withdrawn: Bool = false, localSince: [String] = [], screenContext: String? = nil, openWindows: [String] = [],
         requestedWindow: String? = nil, privateMode: Bool = false, connector: Bool = false
     ) -> String {
         let text = answering.map { "You asked: “\($0)”\nTheir answer: \(text)" }
@@ -196,8 +201,16 @@ public enum Prompts {
                 A moment ago they explained: “\($0)”
                 Then they kept talking: \(text)
                 If that continues the same explanation, treat both as one request, keep every limit they set and update what you \
-                already did or answered. Otherwise act only on the new words.
-                """ } ?? text
+                already did or answered. If it's plainly talk with someone else, leave it and carry on. Otherwise do the new \
+                request first, then finish the earlier one if it isn't done.
+                """ }
+            ?? (interrupted == nil && !withdrawn && !connector && !during.isEmpty ? """
+                You were still working on: \(during.map { "“\($0)”" }.joined(separator: " and then "))
+                Then they said: \(text)
+                If that corrects, replaces or stops the earlier request, follow the new words. If it's a separate request, do it \
+                first, then finish the earlier one from where it stopped and cover both in your reply. Check what is already done \
+                and never repeat a step whose outcome is uncertain.
+                """ : text)
         let scope = connector ? """
              Use only the requested, already connected MCP service for this turn. Ask through ACP for one-time approval with \
             the complete arguments before each call. Do not use the desktop, open any app, run shell commands or change settings. \
