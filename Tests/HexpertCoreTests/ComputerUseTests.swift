@@ -711,6 +711,7 @@ func testWindowJPEG(mark: CGRect = .zero) throws -> Data {
         driver.session = "% echo hi\nhi\n% "
         _ = try await server.call("computer_type", arguments: ["text": "echo hi", "submit": true])
         #expect(driver.session == "% echo hi\nhi\n% echo hi\n% ")
+        #expect(driver.inputs.allSatisfy { $0["element_token"] == nil && $0["window_id"] == 16 })
 
         let batch = try await server.call("computer_batch", arguments: ["steps": [
             ["action": "type", "text": "git status"], ["action": "verify"], ["action": "key", "key": "return"],
@@ -769,7 +770,7 @@ func testWindowJPEG(mark: CGRect = .zero) throws -> Data {
         let state: JSONValue = ["pid": 72, "window_id": 16, "tree_markdown": .string(output), "elements": []]
         let snapshot = try WindowSnapshot(window: terminal, query: nil, state: state)
         #expect(snapshot.diffTree.hasPrefix("- [1] AXTextArea") && snapshot.diffTree.hasSuffix("Build complete\""))
-        #expect(snapshot.diffTree.count < 15_100 && snapshot.truncated)
+        #expect(snapshot.diffTree.count < 8_100 && snapshot.truncated)
     }
 
     @Test(arguments: [
@@ -1879,7 +1880,7 @@ func testWindowJPEG(mark: CGRect = .zero) throws -> Data {
             "element_index": 8, "role": "AXTextArea", "in_web_content": true, "description": "Message",
             "placeholder": "Write a message", "element_token": allowedInputs.isEmpty ? "old:8" : "fresh:8",
         ]
-        editor["value"] = (session ?? drafts[activeWindow.id] ?? draft).map(JSONValue.string)
+        editor["value"] = (drafts[activeWindow.id] ?? draft).map(JSONValue.string)
         if lastTool == "type_text", editor["value"] == nil { editor["value"] = inputs.last?["text"] }
         if lastTool == "click" || lastTool == "type_text" { editor["focused"] = true }
         var note: [String: JSONValue] = [
@@ -1901,8 +1902,8 @@ func testWindowJPEG(mark: CGRect = .zero) throws -> Data {
                     ["element_index": 5, "role": "AXTextField", "subrole": "AXSecureTextField"],
                     .object(note),
                     ["element_index": 7, "role": "AXLink", "label": "Read", "url": .string(destination), "element_token": "link:7"],
-                    .object(editor),
-                ] + headings),
+                ] + (session == nil ? [.object(editor)] : []) + headings),
+                "observations": .array(session.map { [["role": "AXTextArea", "depth": 2, "label": "shell", "value": .string($0)]] } ?? []),
             ]
         ]
     }

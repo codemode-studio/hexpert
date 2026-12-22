@@ -58,4 +58,5 @@ package enum TerminalApp {
 
 extension ComputerWindow {
     var isTerminal: Bool { TerminalApp.contains(bundleID) }
+    var isSystemSettings: Bool { bundleID.caseInsensitiveCompare("com.apple.systempreferences") == .orderedSame }
 }

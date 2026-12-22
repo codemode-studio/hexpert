@@ -1,6 +1,10 @@
 import Foundation
 
 struct WindowSnapshot {
+    /// Terminal reports its session as display text with no token, so input for it goes to the window instead of an element.
+    private static let sessionToken = "session"
+    private static let sessionIndex = 1000
+
     static let stale = ToolError("The control changed or expired. Read the window again.")
     let id = String(UUID().uuidString.prefix(12))
     let window: ComputerWindow
@@ -13,13 +17,23 @@ struct WindowSnapshot {
 
     init(window: ComputerWindow, query: String?, state: JSONValue?, previous: WindowSnapshot? = nil) throws {
         guard let state, state["pid"] == window.target["pid"], state["window_id"] == window.target["window_id"],
-            let tree = state["tree_markdown"]?.stringValue ?? state["tree_diff"]?.stringValue,
-            let rawElements = state["elements"]?.arrayValue
+            var tree = state["tree_markdown"]?.stringValue ?? state["tree_diff"]?.stringValue,
+            var rawElements = state["elements"]?.arrayValue
         else { throw ToolError("Couldn't read that window. Check Accessibility in Settings › Computer Use.") }
         self.window = window
         self.query = query
-        self.tree = window.isTerminal && tree.count > 15_000
-            ? "\(tree.prefix(1_000))\n… earlier output omitted …\n\(tree.suffix(14_000))" : String(tree.prefix(15_000))
+        if window.isTerminal, !rawElements.contains(where: { $0["role"] == "AXTextArea" }) {
+            let sessions = (state["observations"]?.arrayValue ?? []).filter { $0["role"] == "AXTextArea" }
+            if sessions.count == 1, let session = sessions.first {
+                rawElements.append([
+                    "element_index": .number(Double(Self.sessionIndex)), "role": "AXTextArea", "element_token": .string(Self.sessionToken),
+                    "label": session["label"] ?? .null, "value": session["value"] ?? "", "focused": true,
+                ])
+                if let row = tree.range(of: "- AXTextArea") { tree.replaceSubrange(row, with: "- [\(Self.sessionIndex)] AXTextArea") }
+            }
+        }
+        self.tree = window.isTerminal && tree.count > 8_000
+            ? "\(tree.prefix(1_000))\n… earlier output omitted …\n\(tree.suffix(7_000))" : String(tree.prefix(15_000))
         if state["elements_complete"] == false, let previous, previous.window == window {
             // `since: "latest"` returns only diff rows and a new snapshot_id; rebase unchanged elements so tokens stay valid.
             let snapshotID = state["snapshot_id"]?.stringValue
@@ -458,7 +472,7 @@ struct WindowSnapshot {
         let target = window.displayName
         switch tool {
         case .click:
-            guard role != "AXWindow" else {
+            guard role != "AXWindow", element["element_token"] != .string(Self.sessionToken) else {
                 throw ToolError("Choose a control inside the window.")
             }
             let display: String
@@ -535,8 +549,10 @@ struct WindowSnapshot {
         func input(in fresh: WindowSnapshot) throws -> [String: JSONValue] {
             let token = try fresh.token(for: element)
             var input = fresh.window.target
-            input["element_token"] = .string(token)
-            input["ui_tree_revision"] = fresh.revision
+            if token != WindowSnapshot.sessionToken {
+                input["element_token"] = .string(token)
+                input["ui_tree_revision"] = fresh.revision
+            }
             input["post_action_wait"] = "none"
             input.merge(parameters) { current, _ in current }
             return input

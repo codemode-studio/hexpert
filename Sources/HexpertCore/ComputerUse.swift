@@ -414,11 +414,10 @@ package struct ComputerWindow: Equatable, Sendable {
     private func confirmSensitive(
         _ tool: String, _ input: [String: JSONValue], on role: JSONValue? = nil, in window: ComputerWindow, turn: UUID
     ) async throws {
-        let isSettings = window.bundleID.caseInsensitiveCompare("com.apple.systempreferences") == .orderedSame
-        guard isAutonomous, isSettings || window.isTerminal, !approvedApps.contains(window.bundleID),
+        guard isAutonomous, window.isSystemSettings || window.isTerminal, !approvedApps.contains(window.bundleID),
             !["scroll", "move_cursor", "set_window_frame"].contains(tool) else { return }
         let summary: String
-        if isSettings {
+        if window.isSystemSettings {
             summary = "Let Hexpert change System Settings for this request?"
         } else if tool == "type_text", let text = input["text"]?.stringValue {
             summary = "Type “\(text)” in \(window.app)? Hexpert can then run commands there for the rest of this request."
@@ -438,7 +437,7 @@ package struct ComputerWindow: Equatable, Sendable {
             throw ToolError("Action declined. Stop here.")
         }
         try await check(turn)
-        if isSettings || tool == "type_text" { approvedApps.insert(window.bundleID) }
+        if window.isSystemSettings || tool == "type_text" { approvedApps.insert(window.bundleID) }
     }
 
     private func startReader(_ window: ComputerWindow, turn: UUID) async throws {
@@ -1895,7 +1894,8 @@ package struct ComputerWindow: Equatable, Sendable {
     ) async throws -> WindowSnapshot {
         if window.isTerminal, try await !canCapture(window) { throw DesktopBlock.password }
         let prior = (previous ?? snapshot).flatMap { $0.window == window ? $0 : nil }
-        return try await driver.read(window, query: query, maxElements: 150, since: since, previous: prior)
+        // The sidebar of System Settings alone takes half of the usual limit.
+        return try await driver.read(window, query: query, maxElements: window.isSystemSettings ? 400 : 150, since: window.isTerminal ? nil : since, previous: prior)
     }
 
     private func screenshot(of window: ComputerWindow) async throws -> JSONValue {
