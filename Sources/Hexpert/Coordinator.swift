@@ -230,7 +230,9 @@ enum ProbeResult: Equatable {
     @ObservationIgnored private(set) lazy var control = AssistantControl { [weak self] owner in
         if let owner { self?.stopAssistantRequest(owner) } else { self?.interrupt() }
     }
-    @ObservationIgnored private let microphone = Microphone()
+    @ObservationIgnored private lazy var microphone = Microphone { [weak self] in
+        Task { @MainActor in await self?.restartMicrophone() }
+    }
     @ObservationIgnored private let micOn = NSSound(named: "minimal-on")
     @ObservationIgnored private let micOff = NSSound(named: "minimal-off")
     @ObservationIgnored private let questionSound = NSSound(named: "question")
@@ -2687,6 +2689,25 @@ enum ProbeResult: Equatable {
             AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
         else { return }
         microphone.warmStandby(deviceID: config.microphone)
+    }
+
+    private func restartMicrophone() async {
+        var attempts = 5
+        while true {
+            do {
+                return try microphone.restartIfNeeded()
+            } catch {
+                attempts -= 1
+                guard attempts > 0 else {
+                    logger.error("Microphone didn't restart: \(error.localizedDescription, privacy: .public)")
+                    guard microphone.isRunning else { return microphone.stopStandby() }
+                    if assistantListening { stopContinuousAssistant() }
+                    speechIssue = SpeechIssue(message: "The microphone stopped. \(error.localizedDescription)")
+                    return
+                }
+            }
+            do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
+        }
     }
 
     func startSpeech(_ action: SpeechAction, autoSubmit: Bool = false) {

@@ -7,7 +7,6 @@ actor MeetingCapture {
     private let mic = Microphone()
     private let output = SystemAudioTap()
     private var inputID: String?
-    private var inputDevice: AudioDeviceID?
     private var outputDevice: AudioDeviceID?
     private var origin = DispatchTime.now()
     private var receivedMicrophoneFrames = false
@@ -16,7 +15,6 @@ actor MeetingCapture {
 
     func start(microphone: String?) throws -> MeetingRecorder.Input {
         inputID = microphone
-        inputDevice = selectedInput
         outputDevice = AudioInput.defaultDevice(kAudioHardwarePropertyDefaultOutputDevice)
         try output.start()
         do {
@@ -53,10 +51,6 @@ actor MeetingCapture {
             continuation.finish(throwing: error)
         }
         self.continuation = nil
-    }
-
-    private var selectedInput: AudioDeviceID? {
-        inputID.flatMap(AudioInput.device(withID:)) ?? AudioInput.defaultDevice()
     }
 
     private var elapsed: Int {
@@ -103,12 +97,10 @@ actor MeetingCapture {
                 }
                 guard now >= nextCheck else { continue }
                 nextCheck = now + WAV.sampleRate
-                let input = selectedInput
-                if input != inputDevice || now - lastMic > 3 * WAV.sampleRate {
+                if mic.needsRestart || now - lastMic > 3 * WAV.sampleRate {
                     guard micRestarts < 2 else { throw HexEngineError(message: "The microphone stopped delivering audio.") }
                     try submit(.microphone, mic.stop())
                     try mic.start(deviceID: inputID)
-                    inputDevice = input
                     lastMic = now
                     micRestarts += 1
                 }

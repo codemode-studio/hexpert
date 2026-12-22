@@ -16,6 +16,24 @@ nonisolated struct AudioInput: Identifiable, Hashable {
         devices().first { input($0)?.id == id }
     }
 
+    /// The input with `id`, or the system's default input when it's nil or gone.
+    static func device(preferring id: String?) -> AudioDeviceID? {
+        id.flatMap(device(withID:)) ?? defaultDevice()
+    }
+
+    /// The rate `device` records at, or nil when it's gone or has no audio Hexpert can read.
+    static func sampleRate(of device: AudioDeviceID) -> Double? {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyStreamFormat, mScope: kAudioObjectPropertyScopeInput, mElement: kAudioObjectPropertyElementMain)
+        var format = AudioStreamBasicDescription()
+        var size = UInt32(MemoryLayout.size(ofValue: format))
+        guard AudioObjectGetPropertyData(device, &address, 0, nil, &size, &format) == noErr,
+            format.mFormatID == kAudioFormatLinearPCM, format.mFormatFlags & kAudioFormatFlagIsFloat != 0,
+            format.mBitsPerChannel == 32, format.mSampleRate > 0
+        else { return nil }
+        return format.mSampleRate
+    }
+
     private static func input(_ device: AudioDeviceID) -> AudioInput? {
         guard hasInput(device), !isHidden(device), let id = string(device, kAudioDevicePropertyDeviceUID),
             !id.hasPrefix(SystemAudioTap.uidPrefix), let name = string(device, kAudioObjectPropertyName)
@@ -26,7 +44,7 @@ nonisolated struct AudioInput: Identifiable, Hashable {
     }
 
     static func observeChanges(_ onChange: @escaping @Sendable () -> Void) -> AudioDeviceObserver {
-        AudioDeviceObserver(onChange: onChange)
+        AudioDeviceObserver(kAudioHardwarePropertyDevices, onChange: onChange)
     }
 
     static func defaultDevice(_ selector: AudioObjectPropertySelector = kAudioHardwarePropertyDefaultInputDevice) -> AudioDeviceID? {
@@ -73,30 +91,57 @@ nonisolated struct AudioInput: Identifiable, Hashable {
     }
 }
 
-/// Watches Core Audio for microphones being connected or disconnected while Settings is open.
+/// Watches one Core Audio property, such as the list of connected devices, until it's released.
+/// Uses a function pointer because Core Audio never removes a Swift block: each call wraps it in a new one.
 nonisolated final class AudioDeviceObserver {
-    private let listener: AudioObjectPropertyListenerBlock
-    private var address = AudioObjectPropertyAddress(
-        mSelector: kAudioHardwarePropertyDevices, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+    private static let handlers = Mutex<[Int: @Sendable () -> Void]>([:])
+    private static let ids = Atomic(1)
+    private static let listener: AudioObjectPropertyListenerProc = { _, _, _, client in
+        handlers.withLock { $0[Int(bitPattern: client)] }?()
+        return noErr
+    }
+    private let id = ids.wrappingAdd(1, ordering: .relaxed).oldValue
+    private let object: AudioObjectID
+    private var address: AudioObjectPropertyAddress
 
-    init(onChange: @escaping @Sendable () -> Void) {
-        let block: AudioObjectPropertyListenerBlock = { _, _ in onChange() }
-        listener = block
-        AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, DispatchQueue.main, block)
+    /// Calls `onChange` on one of Core Audio's threads.
+    init(
+        _ selector: AudioObjectPropertySelector, of object: AudioObjectID = AudioObjectID(kAudioObjectSystemObject),
+        onChange: @escaping @Sendable () -> Void
+    ) {
+        self.object = object
+        address = AudioObjectPropertyAddress(
+            mSelector: selector, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        Self.handlers.withLock { $0[id] = onChange }
+        AudioObjectAddPropertyListener(object, &address, Self.listener, UnsafeMutableRawPointer(bitPattern: id))
     }
 
     deinit {
-        AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, DispatchQueue.main, listener)
+        AudioObjectRemovePropertyListener(object, &address, Self.listener, UnsafeMutableRawPointer(bitPattern: id))
+        Self.handlers.withLock { $0[id] = nil }
     }
 }
 
 /// Records the microphone as 16 kHz mono samples, the format Hex's engine reads.
 nonisolated final class Microphone {
-    private var active: (engine: AVAudioEngine, deviceID: String?, recording: Recording)?
+    private var active: (input: InputStream?, deviceID: String?, recording: Recording)?
+    private let onDeviceChange: (@Sendable () -> Void)?
+
+    /// Calls `onDeviceChange`, on any thread, when the open microphone may need `restartIfNeeded()`.
+    init(onDeviceChange: (@Sendable () -> Void)? = nil) {
+        self.onDeviceChange = onDeviceChange
+    }
 
     var isRunning: Bool {
         guard let active else { return false }
         return !active.recording.isStandby
+    }
+
+    /// Whether the open microphone is gone, changed its sample rate or is no longer the one to use.
+    var needsRestart: Bool {
+        guard let active else { return false }
+        guard let input = active.input else { return true }
+        return input.device != AudioInput.device(preferring: active.deviceID) || input.sampleRate != AudioInput.sampleRate(of: input.device)
     }
 
     var samples: [Float] { active?.recording.samples.withLock { $0 } ?? [] }
@@ -113,14 +158,14 @@ nonisolated final class Microphone {
         }
     }
 
-    /// Keeps the audio engine open with a 250 ms rolling pre-roll so dictation starts in 0 ms without clipping.
+    /// Keeps the microphone open with a 250 ms rolling pre-roll so dictation starts in 0 ms without clipping.
     func warmStandby(deviceID: String?) {
         if let active {
             if active.deviceID == deviceID { return }
             if !active.recording.isStandby { return }
             tearDown()
         }
-        try? startEngine(deviceID: deviceID, standby: true)
+        try? open(deviceID: deviceID, standby: true)
     }
 
     func stopStandby() {
@@ -130,37 +175,32 @@ nonisolated final class Microphone {
 
     /// Starts recording from the input with `deviceID`, or the system's default input when it's nil or gone.
     func start(deviceID: String?) throws {
-        if let active, active.recording.isStandby, active.deviceID == deviceID, active.engine.isRunning {
+        if let active, active.recording.isStandby, active.deviceID == deviceID, !needsRestart {
             active.recording.setStandby(false)
             return
         }
         tearDown()
-        try startEngine(deviceID: deviceID, standby: false)
+        try open(deviceID: deviceID, standby: false)
     }
 
-    private func startEngine(deviceID: String?, standby: Bool) throws {
-        let engine = AVAudioEngine()
-        let input = engine.inputNode
-        if var device = deviceID.flatMap(AudioInput.device(withID:)), device != AudioInput.defaultDevice(), let unit = input.audioUnit {
-            let status = AudioUnitSetProperty(
-                unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0,
-                &device, UInt32(MemoryLayout<AudioDeviceID>.size))
-            guard status == noErr else { throw HexEngineError(message: "Couldn't select the microphone (\(status)).") }
-        }
-        let format = input.inputFormat(forBus: 0)
-        guard format.sampleRate > 0, format.channelCount > 0 else {
+    /// Reopens the microphone after an audio device changed, keeping what it already heard.
+    func restartIfNeeded() throws {
+        guard let active, needsRestart else { return }
+        active.input?.close()
+        self.active?.input = nil
+        self.active?.input = try openInput(deviceID: active.deviceID, recording: active.recording)
+    }
+
+    private func open(deviceID: String?, standby: Bool) throws {
+        let recording = Recording(standby: standby)
+        active = (try openInput(deviceID: deviceID, recording: recording), deviceID, recording)
+    }
+
+    private func openInput(deviceID: String?, recording: Recording) throws -> InputStream {
+        guard let device = AudioInput.device(preferring: deviceID), let sampleRate = AudioInput.sampleRate(of: device) else {
             throw HexEngineError(message: "No microphone is available. Choose one in Speech.")
         }
-        let recording = try Recording(from: format, standby: standby)
-        input.installTap(onBus: 0, bufferSize: 1024, format: nil, block: recording.tap)
-        engine.prepare()
-        do {
-            try engine.start()
-        } catch {
-            input.removeTap(onBus: 0)
-            throw error
-        }
-        active = (engine, deviceID, recording)
+        return try InputStream(device: device, sampleRate: sampleRate, recording: recording, onChange: onDeviceChange)
     }
 
     /// Stops recording and returns everything recorded since `start()`.
@@ -171,7 +211,7 @@ nonisolated final class Microphone {
             $0 = []
             return out
         }
-        if keepWarm, active.engine.isRunning {
+        if keepWarm, !needsRestart {
             active.recording.setStandby(true)
             active.recording.meter.withLock { $0 = .silent }
             return captured
@@ -181,22 +221,64 @@ nonisolated final class Microphone {
     }
 
     private func tearDown() {
-        guard let active else { return }
-        active.engine.inputNode.removeTap(onBus: 0)
-        active.engine.stop()
-        self.active = nil
+        active?.input?.close()
+        active = nil
     }
 }
 
-/// Converts each buffer the input tap delivers on its audio thread and keeps the samples.
+/// One open microphone, read straight from Core Audio. AVAudioEngine ties the microphone to the speakers, so after a
+/// device changes it can keep running silently or at the speakers' sample rate.
+nonisolated private final class InputStream {
+    let device: AudioDeviceID
+    let sampleRate: Double
+    private var callback: AudioDeviceIOProcID?
+    private var observers: [AudioDeviceObserver] = []
+
+    init(device: AudioDeviceID, sampleRate: Double, recording: Recording, onChange: (@Sendable () -> Void)?) throws {
+        self.device = device
+        self.sampleRate = sampleRate
+        guard let format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 1) else {
+            throw HexEngineError(message: "Hexpert can't read this microphone's audio.")
+        }
+        var status = AudioDeviceCreateIOProcIDWithBlock(&callback, device, recording.queue) { _, input, _, _, _ in
+            recording.receive(input.pointee.mBuffers, format: format)
+        }
+        if status == noErr { status = AudioDeviceStart(device, callback) }
+        guard status == noErr else {
+            close()
+            throw HexEngineError(message: "Couldn't open the microphone (\(status)).")
+        }
+        if let onChange {
+            observers = [
+                AudioDeviceObserver(kAudioHardwarePropertyDefaultInputDevice, onChange: onChange),
+                AudioDeviceObserver(kAudioHardwarePropertyDevices, onChange: onChange),
+                AudioDeviceObserver(kAudioDevicePropertyNominalSampleRate, of: device, onChange: onChange),
+            ]
+        }
+    }
+
+    func close() {
+        observers = []
+        guard let callback else { return }
+        AudioDeviceStop(device, callback)
+        AudioDeviceDestroyIOProcID(device, callback)
+        self.callback = nil
+    }
+
+    deinit { close() }
+}
+
+/// Converts the audio a microphone delivers and keeps the samples, even when the microphone changes.
 nonisolated private final class Recording: @unchecked Sendable {
     private static let preRollSamples = WAV.sampleRate / 4 // 250 ms warm ring buffer
     let samples = Mutex<[Float]>([])
     let meter = Mutex<AudioMeter>(.silent)
     let issue = Mutex<String?>(nil)
     private let standby: Mutex<Bool>
-    // Only the tap's audio thread uses the converter.
-    private let resampler: AudioResampler
+    let queue = DispatchQueue(label: "dev.donnes.hexpert.microphone", qos: .userInteractive)
+    // Core Audio delivers a few milliseconds at a time on `queue`, the only place that uses these.
+    private var pending: [Float] = []
+    private var source: (format: AVAudioFormat, resampler: AudioResampler)?
 
     var isStandby: Bool { standby.withLock { $0 } }
 
@@ -204,29 +286,45 @@ nonisolated private final class Recording: @unchecked Sendable {
         standby.withLock { $0 = value }
     }
 
-    init(from format: AVAudioFormat, standby: Bool = false) throws {
-        resampler = try AudioResampler(from: format)
+    init(standby: Bool) {
         self.standby = Mutex(standby)
     }
 
-    var tap: AVAudioNodeTapBlock {
-        { [self] buffer, _ in
-            do {
-                let converted = try resampler.convert(buffer)
-                if standby.withLock({ $0 }) {
-                    samples.withLock { buf in
-                        buf.append(contentsOf: converted)
-                        if buf.count > Self.preRollSamples {
-                            buf.removeFirst(buf.count - Self.preRollSamples)
-                        }
-                    }
-                    return
-                }
-                samples.withLock { $0.append(contentsOf: converted) }
-                meter.withLock { $0.ingest(converted) }
-            } catch {
-                issue.withLock { $0 = error.localizedDescription }
+    func receive(_ audio: AudioBuffer, format: AVAudioFormat) {
+        guard let input = audio.mData?.assumingMemoryBound(to: Float.self), audio.mNumberChannels > 0 else { return }
+        do {
+            if source?.format != format {
+                source = (format, try AudioResampler(from: format))
+                pending = []
             }
+            let channels = Int(audio.mNumberChannels)
+            for frame in stride(from: 0, to: Int(audio.mDataByteSize) / MemoryLayout<Float>.size, by: channels) {
+                pending.append(channels == 1 ? input[frame] : (input[frame] + input[frame + 1]) / 2)
+            }
+            guard pending.count >= Int(format.sampleRate / 10) else { return }
+            guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(pending.count)),
+                let target = buffer.floatChannelData?[0], let resampler = source?.resampler
+            else { throw HexEngineError(message: "Couldn't allocate an audio buffer.") }
+            target.update(from: pending, count: pending.count)
+            buffer.frameLength = AVAudioFrameCount(pending.count)
+            pending.removeAll(keepingCapacity: true)
+            keep(try resampler.convert(buffer))
+        } catch {
+            issue.withLock { $0 = error.localizedDescription }
         }
+    }
+
+    private func keep(_ converted: [Float]) {
+        if isStandby {
+            samples.withLock { buf in
+                buf.append(contentsOf: converted)
+                if buf.count > Self.preRollSamples {
+                    buf.removeFirst(buf.count - Self.preRollSamples)
+                }
+            }
+            return
+        }
+        samples.withLock { $0.append(contentsOf: converted) }
+        meter.withLock { $0.ingest(converted) }
     }
 }
