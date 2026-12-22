@@ -350,16 +350,16 @@ enum ComputerAccess: String, CaseIterable, LocalizedError {
         guard !isBlockingDialog(element), !isSheet(element), await !hasDialog(window),
             !(attribute(element, kAXChildrenAttribute) as? [AXUIElement] ?? []).contains(where: isSheet)
         else { throw DesktopBlock.needsForeground }
-        if let block = focusBlockSync(window.pid) { throw block }
+        if let block = await focusBlock(window.pid) { throw block }
         try Task.checkCancellation()
         guard AXUIElementPerformAction(element, kAXRaiseAction as CFString) == .success else { throw DesktopBlock.changed }
         try Task.checkCancellation()
         if !app.isActive { activatePreservingFrontWindow(app) }
-        let deadline = ContinuousClock.now + .milliseconds(480)
+        let deadline = ContinuousClock.now + .milliseconds(1_500)
         while .now < deadline {
             try Task.checkCancellation()
             if app.isActive, let focused = focusedWindow(window.pid), CFEqual(focused, element) {
-                if let block = focusBlockSync(window.pid) { throw block }
+                if let block = await focusBlock(window.pid) { throw block }
                 return
             }
             try await Task.sleep(for: .milliseconds(16))
@@ -606,8 +606,14 @@ extension ComputerAccess {
         return isTerminal && TerminalApp.asksForSecret(tail(of: element)) ? .password : nil
     }
 
+    /// An app that was idle for a while answers late as it comes forward, so give it time before calling its window gone.
     @concurrent static func focusBlock(_ pid: Int32) async -> DesktopBlock? {
-        focusBlockSync(pid)
+        let deadline = ContinuousClock.now + .milliseconds(1_500)
+        while true {
+            let block = focusBlockSync(pid)
+            guard block == .changed, .now < deadline, !Task.isCancelled else { return block }
+            try? await Task.sleep(for: .milliseconds(30))
+        }
     }
 }
 
