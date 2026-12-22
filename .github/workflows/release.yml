@@ -37,16 +37,33 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  prepare:
-    name: Prepare
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+  check:
+    name: macOS
+    runs-on: blacksmith-6vcpu-macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust tests
+        run: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          command -v cargo >/dev/null || curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+          cargo test --workspace
+      - name: Build
+        run: swift build --build-tests -Xswiftc -warnings-as-errors
+      - name: Tests
+        run: swift test -Xswiftc -warnings-as-errors
+
+  build:
+    name: Build
+    runs-on: blacksmith-6vcpu-macos-26
     outputs:
       version: ${{ steps.plan.outputs.version }}
       previous_tag: ${{ steps.plan.outputs.previous_tag }}
     steps:
       - uses: actions/checkout@v4
         with:
+          # The version follows the last release tag.
           fetch-depth: 0
+          persist-credentials: false
       - id: plan
         env:
           CSC_LINK: ${{ secrets.CSC_LINK }}
@@ -80,31 +97,6 @@ jobs:
             echo "version=$version"
             echo "previous_tag=$latest"
           } >> "$GITHUB_OUTPUT"
-
-  check:
-    name: macOS
-    needs: prepare
-    runs-on: blacksmith-6vcpu-macos-26
-    steps:
-      - uses: actions/checkout@v4
-      - name: Rust tests
-        run: |
-          export PATH="$HOME/.cargo/bin:$PATH"
-          command -v cargo >/dev/null || curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
-          cargo test --workspace
-      - name: Build
-        run: swift build --build-tests -Xswiftc -warnings-as-errors
-      - name: Tests
-        run: swift test -Xswiftc -warnings-as-errors
-
-  build:
-    name: Build
-    needs: [prepare, check]
-    runs-on: blacksmith-6vcpu-macos-26
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
       # This job holds the signing key, so it runs no third-party action and
       # restores no cache.
       - name: Load the signing certificate
@@ -129,7 +121,7 @@ jobs:
             echo "APPLE_API_KEY_PATH=$RUNNER_TEMP/AuthKey.p8"
           } >> "$GITHUB_ENV"
       - env:
-          VERSION: ${{ needs.prepare.outputs.version }}
+          VERSION: ${{ steps.plan.outputs.version }}
           APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
         run: |
@@ -147,7 +139,7 @@ jobs:
   publish:
     name: Publish
     if: ${{ !inputs.test_build }}
-    needs: [prepare, build]
+    needs: [check, build]
     runs-on: blacksmith-2vcpu-ubuntu-2404
     permissions:
       contents: write
@@ -163,8 +155,8 @@ jobs:
         timeout-minutes: 5
         env:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
-          VERSION: ${{ needs.prepare.outputs.version }}
-          PREVIOUS_TAG: ${{ needs.prepare.outputs.previous_tag }}
+          VERSION: ${{ needs.build.outputs.version }}
+          PREVIOUS_TAG: ${{ needs.build.outputs.previous_tag }}
         run: scripts/release-notes "$VERSION" "$PREVIOUS_TAG" "$GITHUB_SHA" "$RUNNER_TEMP/notes.md"
       - uses: actions/download-artifact@v4
         with:
@@ -172,8 +164,8 @@ jobs:
           path: dist
       - env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ needs.prepare.outputs.version }}
-          PREVIOUS_TAG: ${{ needs.prepare.outputs.previous_tag }}
+          VERSION: ${{ needs.build.outputs.version }}
+          PREVIOUS_TAG: ${{ needs.build.outputs.previous_tag }}
         run: |
           notes=$RUNNER_TEMP/notes.md
           args=("v$VERSION" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Hexpert $VERSION" --latest)

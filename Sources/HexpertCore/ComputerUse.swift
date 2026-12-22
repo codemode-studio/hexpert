@@ -467,884 +467,936 @@ package struct ComputerWindow: Equatable, Sendable {
         try await check(turn)
         switch tool {
         case .windows:
-            if let pending = focused { _ = await pending.value }
-            listed = try await allowedWindows(turn: turn).windows
-            if let reader { keepReader = listed.contains(reader) }
-            return .array(listed.map(\.summary))
+            return try await listWindows(turn: turn, keepReader: &keepReader)
         case .focus:
-            if arguments["url"] != nil { leaveWindow() }
-            let query = arguments["query"]?.stringValue
-            guard (query?.count ?? 0) <= 256 else { throw ToolError("Use a shorter search query.") }
-            let preparing = arguments["prepare"] == true
-            if preparing {
-                guard isAutonomous, arguments["window_id"] != nil, arguments["app"] == nil, arguments["url"] == nil,
-                    !turnPrivateMode, try await !check(turn).privateMode
-                else { throw ToolError("Use prepare only for an existing window in Autonomous mode outside Private Mode.") }
+            return try await focus(arguments, turn: turn, keepReader: &keepReader)
+        case .read, .screenshot:
+            return try await inspect(tool, arguments: arguments, turn: turn, keepReader: &keepReader)
+        case .zoom:
+            return try await zoom(arguments, turn: turn, keepReader: &keepReader)
+        case .highlight:
+            return try await highlightControl(arguments, turn: turn, keepReader: &keepReader)
+        case .click, .type, .scroll:
+            return try await useControl(tool, arguments: arguments, turn: turn, keepReader: &keepReader)
+        case .clickPoint:
+            return try await clickPoint(arguments, turn: turn, keepReader: &keepReader)
+        case .hover:
+            return try await hover(arguments, turn: turn, keepReader: &keepReader)
+        case .key:
+            return try await pressKey(arguments, turn: turn, keepReader: &keepReader)
+        case .drag:
+            return try await dragPointer(arguments, turn: turn, keepReader: &keepReader)
+        case .menu:
+            return try await chooseMenu(arguments, turn: turn, keepReader: &keepReader)
+        case .windowFrame:
+            return try await setWindowFrame(arguments, turn: turn, keepReader: &keepReader)
+        case .batch:
+            return try await runBatch(arguments, workflow: workflow, turn: turn, keepReader: &keepReader)
+        }
+    }
+
+    private func listWindows(turn: UUID, keepReader: inout Bool) async throws -> JSONValue {
+        if let pending = focused { _ = await pending.value }
+        listed = try await allowedWindows(turn: turn).windows
+        if let reader { keepReader = listed.contains(reader) }
+        return .array(listed.map(\.summary))
+    }
+
+    private func focus(_ arguments: JSONValue, turn: UUID, keepReader: inout Bool) async throws -> JSONValue {
+        if arguments["url"] != nil { leaveWindow() }
+        let query = arguments["query"]?.stringValue
+        guard (query?.count ?? 0) <= 256 else { throw ToolError("Use a shorter search query.") }
+        let preparing = arguments["prepare"] == true
+        if preparing {
+            guard isAutonomous, arguments["window_id"] != nil, arguments["app"] == nil, arguments["url"] == nil,
+                !turnPrivateMode, try await !check(turn).privateMode
+            else { throw ToolError("Use prepare only for an existing window in Autonomous mode outside Private Mode.") }
+        }
+        if arguments["url"] != nil {
+            let window = try await navigate(arguments, turn: turn).window
+            guard isAutonomous else { return ["focused": window.summary] }
+            _ = track(window)
+            try await startReader(window, turn: turn)
+            let result = try await focusResult(window, query: query, turn: turn, visual: true)
+            keepReader = true
+            return result
+        }
+        if let appName = arguments["app"]?.stringValue, !appName.isEmpty, arguments["window_id"] == nil {
+            let request = ApprovalRequest(summary: "Open or focus \(appName)?", verb: "Open", requestID: requestID)
+            guard try await confirm(request) else { throw ToolError("Action declined. Stop here.") }
+            guard let matched = try await launchWindow(appName, turn: turn) else {
+                return ["status": "needs_recovery", "windows": .array(listed.map(\.summary)),
+                        "hint": "No matching window appeared. Inspect the listed windows before continuing."]
             }
-            if arguments["url"] != nil {
-                let window = try await navigate(arguments, turn: turn).window
-                guard isAutonomous else { return ["focused": window.summary] }
-                _ = track(window)
-                try await startReader(window, turn: turn)
-                let result = try await focusResult(window, query: query, turn: turn, visual: true)
+            if isAutonomous {
+                try await validateInput(matched, turn: turn)
+                _ = track(matched)
+                try await startReader(matched, turn: turn)
+                let result = try await focusResult(matched, query: query, turn: turn, includeWindows: true)
                 keepReader = true
                 return result
             }
-            if let appName = arguments["app"]?.stringValue, !appName.isEmpty, arguments["window_id"] == nil {
-                let request = ApprovalRequest(summary: "Open or focus \(appName)?", verb: "Open", requestID: requestID)
-                guard try await confirm(request) else { throw ToolError("Action declined. Stop here.") }
-                guard let matched = try await launchWindow(appName, turn: turn) else {
-                    return ["status": "needs_recovery", "windows": .array(listed.map(\.summary)),
-                            "hint": "No matching window appeared. Inspect the listed windows before continuing."]
-                }
-                if isAutonomous {
-                    try await validateInput(matched, turn: turn)
-                    _ = track(matched)
-                    try await startReader(matched, turn: turn)
-                    let result = try await focusResult(matched, query: query, turn: turn, includeWindows: true)
-                    keepReader = true
-                    return result
-                }
-                return ["focused": .string(appName), "windows": .array(listed.map(\.summary))]
-            }
-            let window = try await target(arguments["window_id"], turn: turn, screenshot: false)
-            let request = ApprovalRequest(summary: "Bring \(window.displayName) to the front?", verb: "Focus", requestID: requestID)
-            guard try await confirm(request) else { throw ToolError("Action declined. Stop here.") }
-            let config = try await validate(window, turn: turn)
-            snapshot = nil
-            focused = nil
-            try await startInputDriver(window, tool: "bring_to_front", config: config, turn: turn)
-            if preparing {
-                _ = track(window)
-                try await validateCapture(window, turn: turn)
-                let image = try await screenshot(of: window)
-                let latest = try await validateCapture(window, turn: turn)
-                guard !latest.privateMode, !turnPrivateMode else { throw CancellationError() }
-                keepReader = true
-                try await activate(window, turn: turn, preparing: true)
-                outputBytes += image["data"]?.stringValue?.utf8.count ?? 0
-                return ["status": "preparing", "window": window.summary, "_image": image]
-            }
-            try await activate(window, turn: turn)
-            keepReader = isAutonomous
-            if isAutonomous {
-                _ = track(window)
-                return try await focusResult(window, query: query, turn: turn)
-            }
-            return ["focused": window.summary]
-        case .read, .screenshot:
-            let window = try await target(arguments["window_id"], turn: turn, screenshot: tool == .screenshot, reading: true)
-            let previous = snapshot
-            snapshot = nil
-            if tool == .screenshot {
-                if !isAutonomous { stopDriver() }
-                let request = ApprovalRequest(
-                    summary: "Share a screenshot of \(window.displayName) with your assistant provider?", verb: "Share", requestID: requestID)
-                guard try await confirm(request) else { throw ToolError("Screenshot declined. Stop here.") }
-                try await validateCapture(window, turn: turn)
-                try await startReader(window, turn: turn)
-                try await validateCapture(window, turn: turn)
-                let image = try await screenshot(of: window)
-                try await validateCapture(window, turn: turn)
-                outputBytes += image["data"]?.stringValue?.utf8.count ?? 0
-                keepReader = isAutonomous
-                return image
-            }
-            let query = arguments["query"]?.stringValue
-            let since = arguments["since"]?.stringValue
-            guard (query?.count ?? 0) <= 256 else { throw ToolError("Use a shorter search query.") }
+            return ["focused": .string(appName), "windows": .array(listed.map(\.summary))]
+        }
+        let window = try await target(arguments["window_id"], turn: turn, screenshot: false)
+        let request = ApprovalRequest(summary: "Bring \(window.displayName) to the front?", verb: "Focus", requestID: requestID)
+        guard try await confirm(request) else { throw ToolError("Action declined. Stop here.") }
+        let config = try await validate(window, turn: turn)
+        snapshot = nil
+        focused = nil
+        try await startInputDriver(window, tool: "bring_to_front", config: config, turn: turn)
+        if preparing {
             _ = track(window)
-            try await startReader(window, turn: turn)
-            let state = try await read(window, query: query, since: since, previous: previous)
-            try await validate(window, turn: turn)
-            snapshot = state
+            try await validateCapture(window, turn: turn)
+            let image = try await screenshot(of: window)
+            let latest = try await validateCapture(window, turn: turn)
+            guard !latest.privateMode, !turnPrivateMode else { throw CancellationError() }
             keepReader = true
-            var result = state.result
-            outputBytes += result["tree"]?.stringValue?.utf8.count ?? 0
-            if isAutonomous, since == nil, window.isElectron || state.diffTree.count < 240,
-                case .object(var dict) = result, let img = await visualAttachment(for: window)
-            {
-                dict["_image"] = img
-                result = .object(dict)
-            }
-            return result
-        case .zoom:
-            let window = try await target(arguments["window_id"], turn: turn, screenshot: true)
-            guard let x1 = Self.parseCoordinate(arguments["x1"]), let y1 = Self.parseCoordinate(arguments["y1"]),
-                let x2 = Self.parseCoordinate(arguments["x2"]), let y2 = Self.parseCoordinate(arguments["y2"]),
-                x2 > x1, y2 > y1
-            else { throw ToolError("Pass valid non-negative zoom coordinates with x2 > x1 and y2 > y1.") }
-            snapshot = nil
+            try await activate(window, turn: turn, preparing: true)
+            outputBytes += image["data"]?.stringValue?.utf8.count ?? 0
+            return ["status": "preparing", "window": window.summary, "_image": image]
+        }
+        try await activate(window, turn: turn)
+        keepReader = isAutonomous
+        if isAutonomous {
+            _ = track(window)
+            return try await focusResult(window, query: query, turn: turn)
+        }
+        return ["focused": window.summary]
+    }
+
+    private func inspect(_ tool: ComputerMCP.Tool, arguments: JSONValue, turn: UUID, keepReader: inout Bool) async throws -> JSONValue {
+        let window = try await target(arguments["window_id"], turn: turn, screenshot: tool == .screenshot, reading: true)
+        let previous = snapshot
+        snapshot = nil
+        if tool == .screenshot {
             if !isAutonomous { stopDriver() }
             let request = ApprovalRequest(
-                summary: "Share a zoomed region of \(window.displayName) with your assistant provider?", verb: "Share", requestID: requestID)
+                summary: "Share a screenshot of \(window.displayName) with your assistant provider?", verb: "Share", requestID: requestID)
             guard try await confirm(request) else { throw ToolError("Screenshot declined. Stop here.") }
             try await validateCapture(window, turn: turn)
-            if isAutonomous, settings.allowInteraction {
-                try await startReader(window, turn: turn)
-            } else {
-                stopDriver()
-                try await driver.start(window: window, inputs: ["zoom"], showCursor: false)
-            }
-            try await validateCapture(window, turn: turn)
-            try await ensureCoordinateContext(for: window, turn: turn)
-            var input = window.target
-            input["x1"] = .number(x1)
-            input["y1"] = .number(y1)
-            input["x2"] = .number(x2)
-            input["y2"] = .number(y2)
-            let result = try await driver.call("zoom", arguments: input)
-            try await validateCapture(window, turn: turn)
-            guard let image = result["content"]?.arrayValue?.first(where: { $0["type"] == "image" }),
-                let mime = image["mimeType"]?.stringValue, ["image/jpeg", "image/png"].contains(mime),
-                let data = image["data"]?.stringValue, !data.isEmpty, data.utf8.count < 4_000_000
-            else { throw ToolError("Couldn't capture a zoomed region of that window.") }
-            outputBytes += data.utf8.count
-            keepReader = isAutonomous && settings.allowInteraction
-            return ["type": "image", "mimeType": .string(mime), "data": .string(data)]
-        case .highlight:
-            guard let highlight, let snapshot, arguments["snapshot"]?.stringValue == snapshot.id else { throw WindowSnapshot.stale }
-            self.snapshot = nil
-            try await validate(snapshot.window, turn: turn)
-            try await startReader(snapshot.window, turn: turn)
-            let fresh = try await read(snapshot.window, query: snapshot.query)
-            let frame = try snapshot.highlight(arguments, in: fresh)
-            try await validate(snapshot.window, turn: turn)
-            try highlight(snapshot.window, frame)
-            keepReader = true
-            return "Highlighted."
-        case .click, .type, .scroll:
-            if tool == .scroll, arguments["snapshot"] == nil, arguments["element"] == nil {
-                guard let direction = arguments["direction"]?.stringValue, ["up", "down", "left", "right"].contains(direction) else {
-                    throw ToolError("Choose up, down, left or right.")
-                }
-                guard let x = Self.parseCoordinate(arguments["x"]), let y = Self.parseCoordinate(arguments["y"]) else {
-                    throw ToolError("Pass snapshot + element or non-negative x and y coordinates to scroll.")
-                }
-                let amount = try Self.parseScrollAmount(arguments["amount"])
-                let window = try await target(arguments["window_id"], turn: turn, screenshot: !isAutonomous)
-                let request = ApprovalRequest(
-                    summary: "Capture \(window.displayName) locally and scroll \(direction) at (\(Int(x)), \(Int(y)))?", verb: "Scroll", requestID: requestID)
-                guard try await confirm(request) else { throw ToolError("Action declined. Stop here.") }
-                let config = try await validate(window, turn: turn)
-                try await validateInput(window, turn: turn)
-                try await startInputDriver(window, tool: "scroll", config: config, turn: turn)
-                try await ensureCoordinateContext(for: window, turn: turn)
-                var input = window.target
-                input["direction"] = .string(direction)
-                input["amount"] = .number(Double(amount))
-                input["x"] = .number(x)
-                input["y"] = .number(y)
-                input["post_action_wait"] = "none"
-                let result = try await send("scroll", input, to: window, turn: turn)
-                try await check(turn)
-                keepReader = isAutonomous
-                return ["effect": result["structuredContent"]?["effect"] ?? "unverifiable"]
-            }
-            if tool == .type, arguments["submit"] == true, !isAutonomous {
-                throw ToolError("In Supervised mode, omit submit. Request approval for Return separately with computer_key.")
-            }
-            if !isAutonomous { stopDriver() }
-            let activeSnapshot: WindowSnapshot
-            var effectiveArguments = arguments
-            if let existing = snapshot, arguments["snapshot"]?.stringValue == existing.id {
-                activeSnapshot = existing
-                self.snapshot = nil
-            } else if tool == .type, isAutonomous, arguments["element"] == nil {
-                let window = try await target(arguments["window_id"], turn: turn, screenshot: false)
-                try await startReader(window, turn: turn)
-                let state = try await read(window, query: nil)
-                guard let idx = state.findElementIndex(matching: nil, textInputOnly: true) else {
-                    throw ToolError("Couldn't find an editable text field in \(window.displayName).")
-                }
-                activeSnapshot = state
-                if case .object(var dict) = arguments {
-                    dict["element"] = .number(Double(idx))
-                    dict["snapshot"] = .string(state.id)
-                    effectiveArguments = .object(dict)
-                }
-            } else {
-                throw WindowSnapshot.stale
-            }
-            let action = try activeSnapshot.action(tool, arguments: effectiveArguments, autonomous: isAutonomous)
-            try await validate(activeSnapshot.window, turn: turn)
-            let request = ApprovalRequest(summary: action.approval.summary, verb: action.approval.verb, requestID: requestID)
-            guard try await confirm(request) else { throw ToolError("Action declined. Stop here.") }
-            try await check(turn)
-            let config = try await validate(activeSnapshot.window, turn: turn)
-            let reuseSnapshot = tool != .click && isAutonomous && reader == activeSnapshot.window && driver.isRunning && driverAutonomous
-            try await startInputDriver(activeSnapshot.window, tool: action.tool, config: config, turn: turn)
-            let fresh = reuseSnapshot ? activeSnapshot : try await read(activeSnapshot.window, query: activeSnapshot.query)
-            let input = try await checkedInput(for: action, in: fresh, turn: turn)
-            try await validate(activeSnapshot.window, turn: turn)
-            let result: JSONValue = if action.tool == "type_text" {
-                try await deliverTypeText(action, window: activeSnapshot.window, input: input, turn: turn)
-            } else {
-                try await send(action.tool, input, matching: action, to: activeSnapshot.window, turn: turn)
-            }
-            if tool == .type, arguments["submit"] == true {
-                try await submit(action, in: activeSnapshot.window, turn: turn)
-            }
-            try await check(turn)
-            keepReader = isAutonomous
-            if isAutonomous {
-                var out: [String: JSONValue] = [
-                    "effect": result["structuredContent"]?["effect"] ?? "unverifiable",
-                    "window": activeSnapshot.window.summary,
-                ]
-                if tool == .type || tool == .click, let diffState = try? await read(activeSnapshot.window, query: nil, since: "latest") {
-                    try await check(turn)
-                    snapshot = diffState
-                    outputBytes += diffState.diffTree.utf8.count
-                    out["snapshot"] = .string(diffState.id)
-                    out["diff"] = .string(diffState.diffTree)
-                }
-                return .object(out)
-            }
-            return [
-                "effect": result["structuredContent"]?["effect"] ?? "unverifiable",
-                "next": "Read the window again to verify the result. Do not blindly repeat an action.",
-            ]
-        case .clickPoint:
-            let window = try await target(arguments["window_id"], turn: turn, screenshot: !isAutonomous)
-            guard let x = Self.parseCoordinate(arguments["x"]), let y = Self.parseCoordinate(arguments["y"]) else {
-                throw ToolError("Pass non-negative x and y pixel coordinates from the window screenshot.")
-            }
-            let button = try Self.parseButton(arguments["button"])
-            let count = try Self.parseClickCount(arguments["count"])
-            let modifiers = try Self.parseModifiers(arguments["modifiers"])
-            let gesture = Self.describeClickGesture(button: button, count: count, modifiers: modifiers, x: x, y: y)
-            let request = ApprovalRequest(
-                summary: "Capture \(window.displayName) locally and \(gesture)?", verb: "Click", requestID: requestID)
-            guard try await confirm(request) else { throw ToolError("Action declined. Stop here.") }
-            let config = try await validate(window, turn: turn)
-            try await validateInput(window, turn: turn)
-            try await startInputDriver(window, tool: "click", config: config, turn: turn)
-            try await ensureCoordinateContext(for: window, turn: turn)
-            var input = window.target
-            input["x"] = .number(x)
-            input["y"] = .number(y)
-            input["button"] = .string(button)
-            input["count"] = .number(Double(count))
-            if !modifiers.isEmpty { input["modifier"] = .array(modifiers.map(JSONValue.string)) }
-            input["post_action_wait"] = "none"
-            if let captureID = lastCaptureID.removeValue(forKey: window.id) { input["capture_id"] = .string(captureID) }
-            let result = try await send("click", input, to: window, turn: turn)
-            try await check(turn)
-            keepReader = isAutonomous
-            return ["effect": result["structuredContent"]?["effect"] ?? "unverifiable"]
-        case .hover:
-            let window = try await target(arguments["window_id"], turn: turn, screenshot: !isAutonomous)
-            guard let x = Self.parseCoordinate(arguments["x"]), let y = Self.parseCoordinate(arguments["y"]) else {
-                throw ToolError("Pass non-negative x and y pixel coordinates from the window screenshot.")
-            }
-            let request = ApprovalRequest(
-                summary: "Capture \(window.displayName) locally and hover at (\(Int(x)), \(Int(y)))?", verb: "Hover", requestID: requestID)
-            guard try await confirm(request) else { throw ToolError("Action declined. Stop here.") }
-            let config = try await validate(window, turn: turn)
-            try await validateInput(window, turn: turn)
-            try await startInputDriver(window, tool: "move_cursor", config: config, turn: turn)
-            try await ensureCoordinateContext(for: window, turn: turn)
-            let input: [String: JSONValue] = [
-                "target": ["kind": "window", "pid": .number(Double(window.pid)), "window_id": .number(Double(window.id))],
-                "x": .number(x),
-                "y": .number(y),
-            ]
-            let result = try await send("move_cursor", input, to: window, turn: turn)
-            try await check(turn)
-            keepReader = isAutonomous
-            return ["effect": result["structuredContent"]?["effect"] ?? "unverifiable"]
-        case .key:
-            let window = try await target(arguments["window_id"], turn: turn, screenshot: false)
-            guard let key = arguments["key"]?.stringValue.map({ $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }),
-                !key.isEmpty, key.count <= 24
-            else { throw ToolError("Pass a key name such as return, escape, tab or a letter.") }
-            let modifiers = (arguments["modifiers"]?.arrayValue ?? []).compactMap(\.stringValue)
-            let summary = modifiers.isEmpty ? "Press \(key) in \(window.displayName)?" : "Press \((modifiers + [key]).joined(separator: "+")) in \(window.displayName)?"
-            let request = ApprovalRequest(summary: summary, verb: "Press", requestID: requestID)
-            guard try await confirm(request) else { throw ToolError("Action declined. Stop here.") }
-            let config = try await validate(window, turn: turn)
-            let driverTool = modifiers.isEmpty ? "press_key" : "hotkey"
-            try await startInputDriver(window, tool: driverTool, config: config, turn: turn)
-            var input = window.target
-            input["post_action_wait"] = "none"
-            if modifiers.isEmpty {
-                input["key"] = .string(key)
-            } else {
-                input["keys"] = .array((modifiers + [key]).map(JSONValue.string))
-            }
-            let result = try await send(driverTool, input, to: window, turn: turn)
-            try await check(turn)
-            var out: [String: JSONValue] = ["effect": result["structuredContent"]?["effect"] ?? "unverifiable"]
-            if !modifiers.isEmpty {
-                let refreshed = try await allowedWindows(turn: turn).windows
-                listed = refreshed
-                if let latest = refreshed.first(where: { $0.id == window.id && $0.pid == window.pid && $0.bundleID == window.bundleID }),
-                    latest != window {
-                    focused = Task { latest }
-                    out["focused"] = latest.summary
-                }
-            }
-            keepReader = isAutonomous
-            return .object(out)
-        case .drag:
-            let window = try await target(arguments["window_id"], turn: turn, screenshot: !isAutonomous)
-            let parsed = try Self.parseDragInput(arguments)
-            let gesture = Self.describeDragGesture(parsed)
-            let request = ApprovalRequest(
-                summary: "Capture \(window.displayName) locally and \(gesture)?", verb: "Drag", requestID: requestID)
-            guard try await confirm(request) else { throw ToolError("Action declined. Stop here.") }
-            let config = try await validate(window, turn: turn)
-            try await validateInput(window, turn: turn)
-            if parsed.via.isEmpty {
-                try await startInputDriver(window, tool: "drag", config: config, turn: turn)
-            } else {
-                try await startReader(window, turn: turn)
-            }
-            try await ensureCoordinateContext(for: window, turn: turn)
-            let effect = try await drag(parsed, in: window, turn: turn)
-            try await check(turn)
-            snapshot = nil
-            keepReader = isAutonomous
-            return ["effect": effect]
-        case .menu:
-            let window = try await target(arguments["window_id"], turn: turn, screenshot: false)
-            let path = try Self.parseMenuPath(arguments["path"])
-            let request = ApprovalRequest(
-                summary: "Choose \(path.joined(separator: " › ")) in \(window.displayName)?", verb: "Choose", requestID: requestID)
-            guard try await confirm(request) else { throw ToolError("Action declined. Stop here.") }
-            let config = try await validate(window, turn: turn)
-            try await startInputDriver(window, tool: "invoke_menu", config: config, turn: turn)
-            var input = window.target
-            input["path"] = .array(path.map(JSONValue.string))
-            let result = try await send("invoke_menu", input, to: window, turn: turn)
-            try await check(turn)
-            snapshot = nil
-            keepReader = isAutonomous
-            return ["effect": result["structuredContent"]?["effect"] ?? "unverifiable"]
-        case .windowFrame:
-            let window = try await target(arguments["window_id"], turn: turn, screenshot: false)
-            guard case .number(let x) = arguments["x"], case .number(let y) = arguments["y"],
-                case .number(let width) = arguments["width"], case .number(let height) = arguments["height"],
-                x.isFinite, y.isFinite, abs(x) <= Self.maxCoordinate, abs(y) <= Self.maxCoordinate,
-                width.isFinite, height.isFinite, (100...Self.maxCoordinate).contains(width), (100...Self.maxCoordinate).contains(height)
-            else { throw ToolError("Pass finite x, y, width (>= 100), and height (>= 100) coordinates.") }
-            let request = ApprovalRequest(summary: "Move or resize \(window.displayName)?", verb: "Resize", requestID: requestID)
-            guard try await confirm(request) else { throw ToolError("Action declined. Stop here.") }
-            let config = try await validate(window, turn: turn)
-            try await startInputDriver(window, tool: "set_window_frame", config: config, turn: turn)
-            var input = window.target
-            input["x"] = .number(x)
-            input["y"] = .number(y)
-            input["width"] = .number(width)
-            input["height"] = .number(height)
-            let result = try await send("set_window_frame", input, to: window, turn: turn)
-            try await check(turn)
-            snapshot = nil
-            lastCaptureID.removeValue(forKey: window.id)
-            captureSizes[window.id] = nil
-            keepReader = isAutonomous
-            return ["effect": result["structuredContent"]?["effect"] ?? "unverifiable"]
-        case .batch:
-            guard isAutonomous, let plan = arguments["steps"]?.arrayValue else {
-                throw ToolError("Pass the steps in Autonomous mode.")
-            }
-            let steps = try Self.batchSteps(plan, limit: localPlan == nil ? 30 : DesktopPlan.stepLimit)
-            if localPlan != nil, steps.contains(where: { $0["url"] != nil || $0["window_id"] != nil }) {
-                throw LocalWorkflow.stopped
-            }
-            func openWindow(_ appName: String) async throws -> ComputerWindow {
-                let preferred = await focused?.value
-                listed = try await allowedWindows(turn: turn).windows
-                if let current = matchWindow(for: appName, bundleID: localPlan == nil ? nil : appName, preferred: preferred) {
-                    try await validate(current, turn: turn)
-                    focused = Task { current }
-                    return current
-                }
-                guard let matched = try await launchWindow(appName, turn: turn) else {
-                    throw ToolError("Couldn't find an open window for \(appName).")
-                }
-                try await validateInput(matched, turn: turn)
-                return matched
-            }
-            var window: ComputerWindow
-            if let appName = arguments["app"]?.stringValue, !appName.isEmpty, arguments["window_id"] == nil {
-                if let workflow {
-                    try await workflow.start([["action": "open", "app": .string(appName)]] + steps)
-                    try await workflow.open(appName)
-                }
-                window = try await openWindow(appName)
-                try await workflow?.confirm(window)
-            } else {
-                window = try await target(arguments["window_id"], turn: turn, screenshot: false)
-            }
-            var changes = track(window)
             try await startReader(window, turn: turn)
-            if arguments["window_id"] != nil, let front = listed.first(where: { $0.pid == window.pid }),
-                front.id != window.id, await !hasDialog(window)
-            {
-                try await activate(window, turn: turn)
-            }
-            var currentSnapshot: WindowSnapshot? =
-                if let snap = snapshot, snap.window == window,
-                    arguments["snapshot"] == nil || arguments["snapshot"]?.stringValue == snap.id
-                { snap } else { nil }
-            snapshot = nil
-            var completed = 0
-            var verified: [JSONValue] = []
-            var switchedApp = false
-            var canvasWindow: (id: UInt32, pid: Int32, bundleID: String)?
-            var typedField: JSONValue?
-            var keyedText = false
-            var windowMayHaveChanged = false
-            var newWindowExpected = false
-            var preNewWindowIDs: Set<UInt32> = []
-            func checkInput() async throws {
-                try await validateInput(window, turn: turn)
-            }
-            func syncFrontWindowIfNeeded() async throws {
-                guard windowMayHaveChanged else { return }
-                windowMayHaveChanged = false
-                var refreshed = try await allowedWindows(turn: turn).windows
-                if !newWindowExpected, refreshed.first(where: { $0.pid == window.pid })?.id != window.id {
-                    refreshed = try await allowedWindows(turn: turn).windows
-                }
-                for delay in newWindowExpected ? [60, 120, 240, 400] : [] {
-                    guard !refreshed.contains(where: { $0.pid == window.pid && !preNewWindowIDs.contains($0.id) }) else { break }
-                    try await Task.sleep(for: .milliseconds(delay))
-                    refreshed = try await allowedWindows(turn: turn).windows
-                }
-                listed = refreshed
-                let sameApp = refreshed.filter { $0.pid == window.pid && $0.bundleID == window.bundleID }
-                let nextWindow = newWindowExpected
-                    ? sameApp.first(where: { !preNewWindowIDs.contains($0.id) })
-                    : sameApp.first
-                if !newWindowExpected, nextWindow?.id != window.id {
-                    throw ToolError("The active window changed. No further keys were pressed.")
-                }
-                if let latest = nextWindow, latest != window {
-                    newWindowExpected = false
-                    window = latest
-                    focused = Task { latest }
-                    changes = track(latest)
-                    currentSnapshot = nil
-                    try await startReader(window, turn: turn)
-                }
-            }
-            func findControl(_ query: String) async throws -> (WindowSnapshot, Int) {
-                for delay in [60, 120, 200, 0] {
-                    let revision = changes?.revision
-                    let state = try await read(window, query: query)
-                    try await validate(window, turn: turn)
-                    if let index = state.findElementIndex(matching: query, textInputOnly: false) {
-                        return (state, index)
-                    }
-                    guard delay > 0, let changes, let revision else { break }
-                    try await changes.wait(after: revision, timeout: .milliseconds(delay))
-                    try await validate(window, turn: turn)
-                }
-                throw ToolError("Couldn't find a unique match for “\(query)” in \(window.displayName).")
-            }
+            try await validateCapture(window, turn: turn)
+            let image = try await screenshot(of: window)
+            try await validateCapture(window, turn: turn)
+            outputBytes += image["data"]?.stringValue?.utf8.count ?? 0
+            keepReader = isAutonomous
+            return image
+        }
+        let query = arguments["query"]?.stringValue
+        let since = arguments["since"]?.stringValue
+        guard (query?.count ?? 0) <= 256 else { throw ToolError("Use a shorter search query.") }
+        _ = track(window)
+        try await startReader(window, turn: turn)
+        let state = try await read(window, query: query, since: since, previous: previous)
+        try await validate(window, turn: turn)
+        snapshot = state
+        keepReader = true
+        var result = state.result
+        outputBytes += result["tree"]?.stringValue?.utf8.count ?? 0
+        if isAutonomous, since == nil, window.isElectron || state.diffTree.count < 240,
+            case .object(var dict) = result, let img = await visualAttachment(for: window)
+        {
+            dict["_image"] = img
+            result = .object(dict)
+        }
+        return result
+    }
 
-            func recoveryPayload(failedStep: Int, message: String, dialog: Bool = false) async throws -> JSONValue {
-                if localPlan != nil { throw ToolError(message) }
-                var payload: [String: JSONValue] = [
-                    "status": "needs_recovery",
-                    "completed": .number(Double(completed)),
-                    "failed_step": .number(Double(failedStep)),
-                    "step_error": .string(message),
-                    "window": window.summary,
-                    "verified": .array(verified),
-                    "hint": "Inspect the live state. Do not repeat completed steps or any input whose effect is uncertain.",
-                ]
-                if dialog {
-                    payload["reason"] = "dialog"
-                    try await check(turn)
-                    guard (try? await canDrive(window)) == true else { return .object(payload) }
-                }
-                try await checkInput()
-                keepReader = true
-                if let full = try? await read(window, query: nil) {
-                    try await check(turn)
-                    snapshot = full
-                    outputBytes += full.diffTree.utf8.count
-                    payload["snapshot"] = .string(full.id)
-                    payload["tree"] = .string(full.diffTree)
-                }
-                if dialog || steps[failedStep]["action"] == "drag" {
-                    payload["_image"] = await postBatchVisual(for: window, turn: turn)
-                } else {
-                    payload["_image"] = await visualAttachment(for: window)
-                }
-                let finalConfig = try await check(turn)
-                if finalConfig.privateMode || turnPrivateMode {
-                    payload.removeValue(forKey: "_image")
-                }
-                return .object(payload)
-            }
-            func dialogRecovery(at index: Int) async throws -> JSONValue {
-                try await recoveryPayload(
-                    failedStep: index, message: BlockingDialog().localizedDescription, dialog: true)
-            }
+    private func zoom(_ arguments: JSONValue, turn: UUID, keepReader: inout Bool) async throws -> JSONValue {
+        let window = try await target(arguments["window_id"], turn: turn, screenshot: true)
+        guard let x1 = Self.parseCoordinate(arguments["x1"]), let y1 = Self.parseCoordinate(arguments["y1"]),
+            let x2 = Self.parseCoordinate(arguments["x2"]), let y2 = Self.parseCoordinate(arguments["y2"]),
+            x2 > x1, y2 > y1
+        else { throw ToolError("Pass valid non-negative zoom coordinates with x2 > x1 and y2 > y1.") }
+        snapshot = nil
+        if !isAutonomous { stopDriver() }
+        let request = ApprovalRequest(
+            summary: "Share a zoomed region of \(window.displayName) with your assistant provider?", verb: "Share", requestID: requestID)
+        guard try await confirm(request) else { throw ToolError("Screenshot declined. Stop here.") }
+        try await validateCapture(window, turn: turn)
+        if isAutonomous, settings.allowInteraction {
+            try await startReader(window, turn: turn)
+        } else {
+            stopDriver()
+            try await driver.start(window: window, inputs: ["zoom"], showCursor: false)
+        }
+        try await validateCapture(window, turn: turn)
+        try await ensureCoordinateContext(for: window, turn: turn)
+        var input = window.target
+        input["x1"] = .number(x1)
+        input["y1"] = .number(y1)
+        input["x2"] = .number(x2)
+        input["y2"] = .number(y2)
+        let result = try await driver.call("zoom", arguments: input)
+        try await validateCapture(window, turn: turn)
+        guard let image = result["content"]?.arrayValue?.first(where: { $0["type"] == "image" }),
+            let mime = image["mimeType"]?.stringValue, ["image/jpeg", "image/png"].contains(mime),
+            let data = image["data"]?.stringValue, !data.isEmpty, data.utf8.count < 4_000_000
+        else { throw ToolError("Couldn't capture a zoomed region of that window.") }
+        outputBytes += data.utf8.count
+        keepReader = isAutonomous && settings.allowInteraction
+        return ["type": "image", "mimeType": .string(mime), "data": .string(data)]
+    }
 
-            for (stepIndex, step) in steps.enumerated() {
-                try await check(turn)
-                guard let kind = step["action"]?.stringValue else { throw ToolError("Each batch step requires an action.") }
-                if kind != "verify" { typedField = nil }
-                if kind != "wait", await hasDialog(window) {
-                    return try await dialogRecovery(at: stepIndex)
-                }
-                if kind != "wait" { try await syncFrontWindowIfNeeded() }
-                if newWindowExpected && kind != "wait" {
-                    return try await recoveryPayload(failedStep: stepIndex, message: "No new window appeared. Stopped before continuing in the previous window.")
-                }
-                if let workflow {
-                    guard workflow.next == stepIndex + 1 else { throw LocalWorkflow.stopped }
-                    if kind == "focus", let app = step["app"]?.stringValue {
-                        try await workflow.open(app)
-                    } else {
-                        let allowed = try await workflow.authorize(
-                            window: window, target: step,
-                            current: {
-                                try await checkInput()
-                                return true
-                            }, review: { false })
-                        guard allowed else { throw LocalWorkflow.stopped }
-                    }
-                }
-                do {
-                    switch kind {
-                    case "verify":
-                        guard let expected = step["text"]?.stringValue
-                        else { throw ToolError("Missing expected value.") }
-                        var matched = false
-                        for delay in [60, 120, 240, 0] {
-                            let revision = changes?.revision
-                            try await checkInput()
-                            let state = try await read(window, query: nil)
-                            try await checkInput()
-                            if state.hasOutput(expected, named: step["query"]?.stringValue, field: typedField) {
-                                if keyedText { activity = .textEntry }
-                                verified.append(.number(Double(stepIndex)))
-                                currentSnapshot = state
-                                matched = true
-                                break
-                            }
-                            guard delay > 0, let changes, let revision else { break }
-                            try await changes.wait(after: revision, timeout: .milliseconds(delay))
-                        }
-                        if !matched {
-                            return try await recoveryPayload(failedStep: stepIndex, message: "Expected value not confirmed. No later steps ran.")
-                        }
-                    case "focus":
-                        try await checkInput()
-                        let next: ComputerWindow
-                        var redirected = false
-                        if step["url"] != nil {
-                            leaveWindow()
-                            let destination = try await navigate(step, turn: turn)
-                            next = destination.window
-                            redirected = destination.redirected
-                        } else if let id = step["window_id"] {
-                            next = try await target(id, turn: turn, screenshot: false)
-                            focused = nil
-                            try await startReader(next, turn: turn)
-                            try await activate(next, turn: turn)
-                        } else if let name = step["app"]?.stringValue {
-                            next = try await openWindow(name)
-                        } else {
-                            throw ToolError("Missing focus target.")
-                        }
-                        currentSnapshot = nil
-                        newWindowExpected = false
-                        window = next
-                        switchedApp = true
-                        canvasWindow = nil
-                        changes = track(next)
-                        try await startReader(next, turn: turn)
-                        if redirected && stepIndex + 1 < steps.count {
-                            completed += 1
-                            return try await recoveryPayload(
-                                failedStep: stepIndex + 1, message: "The site redirected to a new page. Inspect it before continuing. Do not open the link again.")
-                        }
-                    case "wait":
-                        let ms: Int = if case .number(let n) = step["ms"], let i = Int(exactly: n) { min(2000, max(50, i)) } else { 250 }
-                        try await Task.sleep(for: .milliseconds(ms))
-                        currentSnapshot = nil
-                    case "click":
-                        let snap: WindowSnapshot
-                        let elemIndex: Int
-                        if case .number(let n) = step["element"], let idx = Int(exactly: n) {
-                            guard let existing = currentSnapshot else { throw WindowSnapshot.stale }
-                            snap = existing
-                            elemIndex = idx
-                        } else if let q = step["query"]?.stringValue, !q.isEmpty {
-                            (snap, elemIndex) = try await findControl(q)
-                        } else {
-                            throw ToolError("Click step requires element (with a valid snapshot) or query.")
-                        }
-                        let action = try snap.action(.click, arguments: ["element": .number(Double(elemIndex))], autonomous: true)
-                        let fresh = try await read(window, query: snap.query)
-                        let input = try await checkedInput(for: action, in: fresh, turn: turn)
-                        try await checkInput()
-                        _ = try await send(action.tool, input, matching: action, to: window, turn: turn)
-                        currentSnapshot = nil
-                        windowMayHaveChanged = true
-                    case "click_point":
-                        guard let x = Self.parseCoordinate(step["x"]), let y = Self.parseCoordinate(step["y"]) else {
-                            throw ToolError("click_point step requires non-negative x and y.")
-                        }
-                        let button = try Self.parseButton(step["button"])
-                        let count = try Self.parseClickCount(step["count"])
-                        let modifiers = try Self.parseModifiers(step["modifiers"])
-                        try await checkInput()
-                        try await ensureCoordinateContext(for: window, turn: turn)
-                        var input = window.target
-                        input["x"] = .number(x)
-                        input["y"] = .number(y)
-                        input["button"] = .string(button)
-                        input["count"] = .number(Double(count))
-                        if !modifiers.isEmpty { input["modifier"] = .array(modifiers.map(JSONValue.string)) }
-                        input["post_action_wait"] = "none"
-                        if let cid = lastCaptureID.removeValue(forKey: window.id) { input["capture_id"] = .string(cid) }
-                        _ = try await send("click", input, to: window, turn: turn)
-                        currentSnapshot = nil
-                        canvasWindow = (window.id, window.pid, window.bundleID)
-                        windowMayHaveChanged = true
-                    case "drag":
-                        let gesture = try Self.parseDragInput(step)
-                        try await checkInput()
-                        try await ensureCoordinateContext(for: window, turn: turn)
-                        let config = try await check(turn)
-                        let watching = localPlan == nil && captureFrame != nil && !turnPrivateMode && !config.privateMode
-                        let before = watching ? await visualFrame(for: window) : nil
-                        if watching, before == nil {
-                            return try await recoveryPayload(failedStep: stepIndex, message: "No current frame. The drag did not run.")
-                        }
-                        let effect = try await drag(gesture, in: window, turn: turn)
-                        currentSnapshot = nil
-                        canvasWindow = (window.id, window.pid, window.bundleID)
-                        if let before {
-                            let changed = try await gestureChanged(gesture, in: window, before: before, changes: changes)
-                            try await checkInput()
-                            if !changed {
-                                return try await recoveryPayload(
-                                    failedStep: stepIndex,
-                                    message: "No change was confirmed in the drag area. Inspect the screenshot before continuing.")
-                            }
-                        } else if effect != "confirmed", stepIndex + 1 < steps.count {
-                            return try await recoveryPayload(failedStep: stepIndex, message: "The drag ran without visual confirmation. Check the result before continuing.")
-                        }
-                    case "hover":
-                        guard let x = Self.parseCoordinate(step["x"]), let y = Self.parseCoordinate(step["y"]) else {
-                            throw ToolError("hover step requires non-negative x and y.")
-                        }
-                        try await checkInput()
-                        try await ensureCoordinateContext(for: window, turn: turn)
-                        let input: [String: JSONValue] = [
-                            "target": ["kind": "window", "pid": .number(Double(window.pid)), "window_id": .number(Double(window.id))],
-                            "x": .number(x),
-                            "y": .number(y),
-                        ]
-                        _ = try await send("move_cursor", input, to: window, turn: turn)
-                        currentSnapshot = nil
-                    case "menu":
-                        let path = try Self.parseMenuPath(step["path"])
-                        var input = window.target
-                        input["path"] = .array(path.map(JSONValue.string))
-                        try await checkInput()
-                        _ = try await send("invoke_menu", input, to: window, turn: turn)
-                        currentSnapshot = nil
-                        windowMayHaveChanged = true
-                    case "type":
-                        guard let text = step["text"]?.stringValue, !text.isEmpty else {
-                            throw ToolError("type step requires non-empty text.")
-                        }
-                        let snap: WindowSnapshot
-                        let elemIndex: Int
-                        if case .number(let n) = step["element"], let idx = Int(exactly: n) {
-                            guard let existing = currentSnapshot else { throw WindowSnapshot.stale }
-                            snap = existing
-                            elemIndex = idx
-                        } else {
-                            let q = step["query"]?.stringValue
-                            let fresh = try await read(window, query: q)
-                            if let idx = fresh.findElementIndex(matching: q, textInputOnly: true) {
-                                snap = fresh
-                                elemIndex = idx
-                            } else if let q {
-                                let full = try await read(window, query: nil)
-                                guard let idx = full.findElementIndex(matching: q, textInputOnly: true) else {
-                                    throw ToolError("Couldn't find an editable text field matching “\(q)” in \(window.displayName).")
-                                }
-                                snap = full
-                                elemIndex = idx
-                            } else {
-                                throw ToolError("Couldn't find an editable text field in \(window.displayName).")
-                            }
-                        }
-                        let action = try snap.action(
-                            .type, arguments: ["element": .number(Double(elemIndex)), "text": .string(text)], autonomous: true)
-                        let next = steps.dropFirst(stepIndex + 1).first
-                        let wholeField = localPlan == nil && step["submit"] != true && next?["action"] == "verify"
-                            && next?["text"]?.stringValue == text.trimmingCharacters(in: .whitespacesAndNewlines)
-                        let current = wholeField && step["element"] != nil ? try await read(window, query: snap.query) : snap
-                        let input = try await checkedInput(for: action, in: current, turn: turn)
-                        try await checkInput()
-                        if localPlan != nil, action.element["role"] != "AXTextArea" {
-                            throw ToolError("Couldn’t confirm the document editor. No text was entered.")
-                        }
-                        if wholeField, action.element["value"] == .string(text) {
-                            if action.element["subrole"] != "AXSearchField" { activity = .textEntry }
-                            typedField = action.element
-                            currentSnapshot = nil
-                            break
-                        }
-                        if wholeField || switchedApp || localPlan != nil {
-                            let empty: Bool
-                            if let value = action.element["value"] {
-                                empty = value == ""
-                            } else if action.element["role"] == "AXTextArea" || action.element["role"] == "AXTextField" {
-                                let frame = try snap.highlight(["element": .number(Double(elemIndex))], in: snap)
-                                empty = await emptyEditor(window, frame)
-                                try await checkInput()
-                            } else {
-                                empty = false
-                            }
-                            guard empty else {
-                                return try await recoveryPayload(failedStep: stepIndex, message: "Couldn’t confirm an empty editor. No text was entered.")
-                            }
-                        }
-                        if action.tool == "type_text" {
-                            _ = try await deliverTypeText(action, window: window, input: input, turn: turn)
-                        } else {
-                            _ = try await send(action.tool, input, matching: action, to: window, turn: turn)
-                        }
-                        typedField = step["submit"] == true ? nil : action.element
-                        if step["submit"] == true {
-                            try await submit(action, in: window, turn: turn)
-                        }
-                        currentSnapshot = nil
-                    case "key":
-                        guard let key = step["key"]?.stringValue.map({ $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }),
-                            !key.isEmpty, key.count <= 24
-                        else { throw ToolError("key step requires a valid key name.") }
-                        let modifiers = (step["modifiers"]?.arrayValue ?? []).compactMap(\.stringValue)
-                        if modifiers == ["cmd"], key == "n" {
-                            newWindowExpected = true
-                            let currentSameApp = try await allowedWindows(turn: turn).windows.filter { $0.pid == window.pid }
-                            preNewWindowIDs = Set(currentSameApp.map(\.id))
-                        }
-                        if modifiers.isEmpty, key.count == 1 { keyedText = true }
-                        let driverTool = modifiers.isEmpty ? "press_key" : "hotkey"
-                        var input = window.target
-                        input["post_action_wait"] = "none"
-                        if modifiers.isEmpty { input["key"] = .string(key) }
-                        else { input["keys"] = .array((modifiers + [key]).map(JSONValue.string)) }
-                        try await checkInput()
-                        do {
-                            _ = try await send(driverTool, input, to: window, turn: turn)
-                        } catch let error as ToolError where modifiers.isEmpty && key.count == 1 &&
-                            error.localizedDescription.hasPrefix("Unknown key name:") {
-                            try await checkInput()
-                            input["key"] = nil
-                            input["text"] = .string(key)
-                            input["literal"] = true
-                            _ = try await send("type_text", input, to: window, turn: turn)
-                        }
-                        currentSnapshot = nil
-                        if !modifiers.isEmpty {
-                            windowMayHaveChanged = true
-                            let nextIsWait = stepIndex + 1 < steps.count && steps[stepIndex + 1]["action"]?.stringValue == "wait"
-                            if !nextIsWait {
-                                try await Task.sleep(for: .milliseconds(250))
-                            }
-                        }
-                    case "scroll":
-                        guard let direction = step["direction"]?.stringValue, ["up", "down", "left", "right"].contains(direction) else {
-                            throw ToolError("scroll step requires up, down, left, or right.")
-                        }
-                        let amount = try Self.parseScrollAmount(step["amount"])
-                        var input = window.target
-                        input["direction"] = .string(direction)
-                        input["amount"] = .number(Double(amount))
-                        input["post_action_wait"] = "none"
-                        try await checkInput()
-                        if step["x"] != nil || step["y"] != nil {
-                            guard let x = Self.parseCoordinate(step["x"]), let y = Self.parseCoordinate(step["y"]) else {
-                                throw ToolError("scroll step x and y must both be non-negative numbers.")
-                            }
-                            try await ensureCoordinateContext(for: window, turn: turn)
-                            input["x"] = .number(x)
-                            input["y"] = .number(y)
-                        }
-                        _ = try await send("scroll", input, to: window, turn: turn)
-                        currentSnapshot = nil
-                    default:
-                        throw ToolError("Unsupported batch action \(kind).")
-                    }
-                } catch is BlockingDialog {
-                    return try await dialogRecovery(at: stepIndex)
-                } catch let error as ToolError {
-                    // Only recover on UI lookup/focus misses; security refusals (passwords, denials, ended turns) must still throw.
-                    let msg = error.errorDescription ?? ""
-                    guard msg.contains("Couldn't find") || msg == WindowSnapshot.stale.errorDescription else { throw error }
-                    return try await recoveryPayload(failedStep: stepIndex, message: error.localizedDescription)
-                }
-                if let workflow {
-                    try await syncFrontWindowIfNeeded()
-                    try await checkInput()
-                    try await workflow.confirm(window)
-                }
-                completed += 1
+    private func highlightControl(_ arguments: JSONValue, turn: UUID, keepReader: inout Bool) async throws -> JSONValue {
+        guard let highlight, let snapshot, arguments["snapshot"]?.stringValue == snapshot.id else { throw WindowSnapshot.stale }
+        self.snapshot = nil
+        try await validate(snapshot.window, turn: turn)
+        try await startReader(snapshot.window, turn: turn)
+        let fresh = try await read(snapshot.window, query: snapshot.query)
+        let frame = try snapshot.highlight(arguments, in: fresh)
+        try await validate(snapshot.window, turn: turn)
+        try highlight(snapshot.window, frame)
+        keepReader = true
+        return "Highlighted."
+    }
+
+    private func useControl(_ tool: ComputerMCP.Tool, arguments: JSONValue, turn: UUID, keepReader: inout Bool) async throws -> JSONValue {
+        if tool == .scroll, arguments["snapshot"] == nil, arguments["element"] == nil {
+            guard let direction = arguments["direction"]?.stringValue, ["up", "down", "left", "right"].contains(direction) else {
+                throw ToolError("Choose up, down, left or right.")
             }
-            if await hasDialog(window) { return try await dialogRecovery(at: steps.count - 1) }
-            let previousTitle = window.title
-            if windowMayHaveChanged, !newWindowExpected, localPlan == nil, changes != nil {
-                try await waitForNavigation(from: window, turn: turn)
+            guard let x = Self.parseCoordinate(arguments["x"]), let y = Self.parseCoordinate(arguments["y"]) else {
+                throw ToolError("Pass snapshot + element or non-negative x and y coordinates to scroll.")
             }
-            try await syncFrontWindowIfNeeded()
-            if window.title != previousTitle { onNavigated(window) }
+            let amount = try Self.parseScrollAmount(arguments["amount"])
+            let window = try await target(arguments["window_id"], turn: turn, screenshot: !isAutonomous)
+            let request = ApprovalRequest(
+                summary: "Capture \(window.displayName) locally and scroll \(direction) at (\(Int(x)), \(Int(y)))?", verb: "Scroll", requestID: requestID)
+            guard try await confirm(request) else { throw ToolError("Action declined. Stop here.") }
+            let config = try await validate(window, turn: turn)
+            try await validateInput(window, turn: turn)
+            try await startInputDriver(window, tool: "scroll", config: config, turn: turn)
+            try await ensureCoordinateContext(for: window, turn: turn)
+            var input = window.target
+            input["direction"] = .string(direction)
+            input["amount"] = .number(Double(amount))
+            input["x"] = .number(x)
+            input["y"] = .number(y)
+            input["post_action_wait"] = "none"
+            let result = try await send("scroll", input, to: window, turn: turn)
             try await check(turn)
-            keepReader = true
-            let missedNewWindow = newWindowExpected
-            let diffState: WindowSnapshot? = if steps.last?["action"] == "verify" {
-                currentSnapshot
-            } else {
-                try? await read(window, query: nil, since: missedNewWindow || steps.last?["action"] == "focus" ? nil : "latest")
+            keepReader = isAutonomous
+            return ["effect": result["structuredContent"]?["effect"] ?? "unverifiable"]
+        }
+        if tool == .type, arguments["submit"] == true, !isAutonomous {
+            throw ToolError("In Supervised mode, omit submit. Request approval for Return separately with computer_key.")
+        }
+        if !isAutonomous { stopDriver() }
+        let activeSnapshot: WindowSnapshot
+        var effectiveArguments = arguments
+        if let existing = snapshot, arguments["snapshot"]?.stringValue == existing.id {
+            activeSnapshot = existing
+            self.snapshot = nil
+        } else if tool == .type, isAutonomous, arguments["element"] == nil {
+            let window = try await target(arguments["window_id"], turn: turn, screenshot: false)
+            try await startReader(window, turn: turn)
+            let state = try await read(window, query: nil)
+            guard let idx = state.findElementIndex(matching: nil, textInputOnly: true) else {
+                throw ToolError("Couldn't find an editable text field in \(window.displayName).")
             }
-            try await check(turn)
+            activeSnapshot = state
+            if case .object(var dict) = arguments {
+                dict["element"] = .number(Double(idx))
+                dict["snapshot"] = .string(state.id)
+                effectiveArguments = .object(dict)
+            }
+        } else {
+            throw WindowSnapshot.stale
+        }
+        let action = try activeSnapshot.action(tool, arguments: effectiveArguments, autonomous: isAutonomous)
+        try await validate(activeSnapshot.window, turn: turn)
+        let request = ApprovalRequest(summary: action.approval.summary, verb: action.approval.verb, requestID: requestID)
+        guard try await confirm(request) else { throw ToolError("Action declined. Stop here.") }
+        try await check(turn)
+        let config = try await validate(activeSnapshot.window, turn: turn)
+        let reuseSnapshot = tool != .click && isAutonomous && reader == activeSnapshot.window && driver.isRunning && driverAutonomous
+        try await startInputDriver(activeSnapshot.window, tool: action.tool, config: config, turn: turn)
+        let fresh = reuseSnapshot ? activeSnapshot : try await read(activeSnapshot.window, query: activeSnapshot.query)
+        let input = try await checkedInput(for: action, in: fresh, turn: turn)
+        try await validate(activeSnapshot.window, turn: turn)
+        let result: JSONValue = if action.tool == "type_text" {
+            try await deliverTypeText(action, window: activeSnapshot.window, input: input, turn: turn)
+        } else {
+            try await send(action.tool, input, matching: action, to: activeSnapshot.window, turn: turn)
+        }
+        if tool == .type, arguments["submit"] == true {
+            try await submit(action, in: activeSnapshot.window, turn: turn)
+        }
+        try await check(turn)
+        keepReader = isAutonomous
+        if isAutonomous {
             var out: [String: JSONValue] = [
-                "completed": .number(Double(completed)),
-                "window": window.summary,
+                "effect": result["structuredContent"]?["effect"] ?? "unverifiable",
+                "window": activeSnapshot.window.summary,
             ]
-            if !verified.isEmpty { out["verified"] = .array(verified) }
-            if let diffState {
+            if tool == .type || tool == .click, let diffState = try? await read(activeSnapshot.window, query: nil, since: "latest") {
+                try await check(turn)
                 snapshot = diffState
                 outputBytes += diffState.diffTree.utf8.count
                 out["snapshot"] = .string(diffState.id)
                 out["diff"] = .string(diffState.diffTree)
             }
-            let visualInput = canvasWindow.map { $0.id == window.id && $0.pid == window.pid && $0.bundleID == window.bundleID } ?? false
-            let navigation = ["key", "click", "menu", "scroll", "hover", "focus"].contains(steps.last?["action"]?.stringValue ?? "")
-            let sparse = window.isElectron || (diffState?.diffTree.count ?? 0) < 240
-            if missedNewWindow {
-                out["verification_warning"] = "No new window appeared after Cmd+N. Check the live screenshot/tree and retry if a dialog blocked it."
-                if let img = await visualAttachment(for: window) {
-                    out["_image"] = img
+            return .object(out)
+        }
+        return [
+            "effect": result["structuredContent"]?["effect"] ?? "unverifiable",
+            "next": "Read the window again to verify the result. Do not blindly repeat an action.",
+        ]
+    }
+
+    private func clickPoint(_ arguments: JSONValue, turn: UUID, keepReader: inout Bool) async throws -> JSONValue {
+        let window = try await target(arguments["window_id"], turn: turn, screenshot: !isAutonomous)
+        guard let x = Self.parseCoordinate(arguments["x"]), let y = Self.parseCoordinate(arguments["y"]) else {
+            throw ToolError("Pass non-negative x and y pixel coordinates from the window screenshot.")
+        }
+        let button = try Self.parseButton(arguments["button"])
+        let count = try Self.parseClickCount(arguments["count"])
+        let modifiers = try Self.parseModifiers(arguments["modifiers"])
+        let gesture = Self.describeClickGesture(button: button, count: count, modifiers: modifiers, x: x, y: y)
+        let request = ApprovalRequest(
+            summary: "Capture \(window.displayName) locally and \(gesture)?", verb: "Click", requestID: requestID)
+        guard try await confirm(request) else { throw ToolError("Action declined. Stop here.") }
+        let config = try await validate(window, turn: turn)
+        try await validateInput(window, turn: turn)
+        try await startInputDriver(window, tool: "click", config: config, turn: turn)
+        try await ensureCoordinateContext(for: window, turn: turn)
+        var input = window.target
+        input["x"] = .number(x)
+        input["y"] = .number(y)
+        input["button"] = .string(button)
+        input["count"] = .number(Double(count))
+        if !modifiers.isEmpty { input["modifier"] = .array(modifiers.map(JSONValue.string)) }
+        input["post_action_wait"] = "none"
+        if let captureID = lastCaptureID.removeValue(forKey: window.id) { input["capture_id"] = .string(captureID) }
+        let result = try await send("click", input, to: window, turn: turn)
+        try await check(turn)
+        keepReader = isAutonomous
+        return ["effect": result["structuredContent"]?["effect"] ?? "unverifiable"]
+    }
+
+    private func hover(_ arguments: JSONValue, turn: UUID, keepReader: inout Bool) async throws -> JSONValue {
+        let window = try await target(arguments["window_id"], turn: turn, screenshot: !isAutonomous)
+        guard let x = Self.parseCoordinate(arguments["x"]), let y = Self.parseCoordinate(arguments["y"]) else {
+            throw ToolError("Pass non-negative x and y pixel coordinates from the window screenshot.")
+        }
+        let request = ApprovalRequest(
+            summary: "Capture \(window.displayName) locally and hover at (\(Int(x)), \(Int(y)))?", verb: "Hover", requestID: requestID)
+        guard try await confirm(request) else { throw ToolError("Action declined. Stop here.") }
+        let config = try await validate(window, turn: turn)
+        try await validateInput(window, turn: turn)
+        try await startInputDriver(window, tool: "move_cursor", config: config, turn: turn)
+        try await ensureCoordinateContext(for: window, turn: turn)
+        let input: [String: JSONValue] = [
+            "target": ["kind": "window", "pid": .number(Double(window.pid)), "window_id": .number(Double(window.id))],
+            "x": .number(x),
+            "y": .number(y),
+        ]
+        let result = try await send("move_cursor", input, to: window, turn: turn)
+        try await check(turn)
+        keepReader = isAutonomous
+        return ["effect": result["structuredContent"]?["effect"] ?? "unverifiable"]
+    }
+
+    private func pressKey(_ arguments: JSONValue, turn: UUID, keepReader: inout Bool) async throws -> JSONValue {
+        let window = try await target(arguments["window_id"], turn: turn, screenshot: false)
+        guard let key = arguments["key"]?.stringValue.map({ $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }),
+            !key.isEmpty, key.count <= 24
+        else { throw ToolError("Pass a key name such as return, escape, tab or a letter.") }
+        let modifiers = (arguments["modifiers"]?.arrayValue ?? []).compactMap(\.stringValue)
+        let summary = modifiers.isEmpty ? "Press \(key) in \(window.displayName)?" : "Press \((modifiers + [key]).joined(separator: "+")) in \(window.displayName)?"
+        let request = ApprovalRequest(summary: summary, verb: "Press", requestID: requestID)
+        guard try await confirm(request) else { throw ToolError("Action declined. Stop here.") }
+        let config = try await validate(window, turn: turn)
+        let driverTool = modifiers.isEmpty ? "press_key" : "hotkey"
+        try await startInputDriver(window, tool: driverTool, config: config, turn: turn)
+        var input = window.target
+        input["post_action_wait"] = "none"
+        if modifiers.isEmpty {
+            input["key"] = .string(key)
+        } else {
+            input["keys"] = .array((modifiers + [key]).map(JSONValue.string))
+        }
+        let result = try await send(driverTool, input, to: window, turn: turn)
+        try await check(turn)
+        var out: [String: JSONValue] = ["effect": result["structuredContent"]?["effect"] ?? "unverifiable"]
+        if !modifiers.isEmpty {
+            let refreshed = try await allowedWindows(turn: turn).windows
+            listed = refreshed
+            if let latest = refreshed.first(where: { $0.id == window.id && $0.pid == window.pid && $0.bundleID == window.bundleID }),
+                latest != window {
+                focused = Task { latest }
+                out["focused"] = latest.summary
+            }
+        }
+        keepReader = isAutonomous
+        return .object(out)
+    }
+
+    private func dragPointer(_ arguments: JSONValue, turn: UUID, keepReader: inout Bool) async throws -> JSONValue {
+        let window = try await target(arguments["window_id"], turn: turn, screenshot: !isAutonomous)
+        let parsed = try Self.parseDragInput(arguments)
+        let gesture = Self.describeDragGesture(parsed)
+        let request = ApprovalRequest(
+            summary: "Capture \(window.displayName) locally and \(gesture)?", verb: "Drag", requestID: requestID)
+        guard try await confirm(request) else { throw ToolError("Action declined. Stop here.") }
+        let config = try await validate(window, turn: turn)
+        try await validateInput(window, turn: turn)
+        if parsed.via.isEmpty {
+            try await startInputDriver(window, tool: "drag", config: config, turn: turn)
+        } else {
+            try await startReader(window, turn: turn)
+        }
+        try await ensureCoordinateContext(for: window, turn: turn)
+        let effect = try await drag(parsed, in: window, turn: turn)
+        try await check(turn)
+        snapshot = nil
+        keepReader = isAutonomous
+        return ["effect": effect]
+    }
+
+    private func chooseMenu(_ arguments: JSONValue, turn: UUID, keepReader: inout Bool) async throws -> JSONValue {
+        let window = try await target(arguments["window_id"], turn: turn, screenshot: false)
+        let path = try Self.parseMenuPath(arguments["path"])
+        let request = ApprovalRequest(
+            summary: "Choose \(path.joined(separator: " › ")) in \(window.displayName)?", verb: "Choose", requestID: requestID)
+        guard try await confirm(request) else { throw ToolError("Action declined. Stop here.") }
+        let config = try await validate(window, turn: turn)
+        try await startInputDriver(window, tool: "invoke_menu", config: config, turn: turn)
+        var input = window.target
+        input["path"] = .array(path.map(JSONValue.string))
+        let result = try await send("invoke_menu", input, to: window, turn: turn)
+        try await check(turn)
+        snapshot = nil
+        keepReader = isAutonomous
+        return ["effect": result["structuredContent"]?["effect"] ?? "unverifiable"]
+    }
+
+    private func setWindowFrame(_ arguments: JSONValue, turn: UUID, keepReader: inout Bool) async throws -> JSONValue {
+        let window = try await target(arguments["window_id"], turn: turn, screenshot: false)
+        guard case .number(let x) = arguments["x"], case .number(let y) = arguments["y"],
+            case .number(let width) = arguments["width"], case .number(let height) = arguments["height"],
+            x.isFinite, y.isFinite, abs(x) <= Self.maxCoordinate, abs(y) <= Self.maxCoordinate,
+            width.isFinite, height.isFinite, (100...Self.maxCoordinate).contains(width), (100...Self.maxCoordinate).contains(height)
+        else { throw ToolError("Pass finite x, y, width (>= 100), and height (>= 100) coordinates.") }
+        let request = ApprovalRequest(summary: "Move or resize \(window.displayName)?", verb: "Resize", requestID: requestID)
+        guard try await confirm(request) else { throw ToolError("Action declined. Stop here.") }
+        let config = try await validate(window, turn: turn)
+        try await startInputDriver(window, tool: "set_window_frame", config: config, turn: turn)
+        var input = window.target
+        input["x"] = .number(x)
+        input["y"] = .number(y)
+        input["width"] = .number(width)
+        input["height"] = .number(height)
+        let result = try await send("set_window_frame", input, to: window, turn: turn)
+        try await check(turn)
+        snapshot = nil
+        lastCaptureID.removeValue(forKey: window.id)
+        captureSizes[window.id] = nil
+        keepReader = isAutonomous
+        return ["effect": result["structuredContent"]?["effect"] ?? "unverifiable"]
+    }
+
+    private func runBatch(_ arguments: JSONValue, workflow: LocalWorkflow?, turn: UUID, keepReader: inout Bool) async throws -> JSONValue {
+        guard isAutonomous, let plan = arguments["steps"]?.arrayValue else {
+            throw ToolError("Pass the steps in Autonomous mode.")
+        }
+        let steps = try Self.batchSteps(plan, limit: localPlan == nil ? 30 : DesktopPlan.stepLimit)
+        if localPlan != nil, steps.contains(where: { $0["url"] != nil || $0["window_id"] != nil }) {
+            throw LocalWorkflow.stopped
+        }
+        func openWindow(_ appName: String) async throws -> ComputerWindow {
+            let preferred = await focused?.value
+            listed = try await allowedWindows(turn: turn).windows
+            if let current = matchWindow(for: appName, bundleID: localPlan == nil ? nil : appName, preferred: preferred) {
+                try await validate(current, turn: turn)
+                focused = Task { current }
+                return current
+            }
+            guard let matched = try await launchWindow(appName, turn: turn) else {
+                throw ToolError("Couldn't find an open window for \(appName).")
+            }
+            try await validateInput(matched, turn: turn)
+            return matched
+        }
+        var window: ComputerWindow
+        if let appName = arguments["app"]?.stringValue, !appName.isEmpty, arguments["window_id"] == nil {
+            if let workflow {
+                try await workflow.start([["action": "open", "app": .string(appName)]] + steps)
+                try await workflow.open(appName)
+            }
+            window = try await openWindow(appName)
+            try await workflow?.confirm(window)
+        } else {
+            window = try await target(arguments["window_id"], turn: turn, screenshot: false)
+        }
+        var changes = track(window)
+        try await startReader(window, turn: turn)
+        if arguments["window_id"] != nil, let front = listed.first(where: { $0.pid == window.pid }),
+            front.id != window.id, await !hasDialog(window)
+        {
+            try await activate(window, turn: turn)
+        }
+        var currentSnapshot: WindowSnapshot? =
+            if let snap = snapshot, snap.window == window,
+                arguments["snapshot"] == nil || arguments["snapshot"]?.stringValue == snap.id
+            { snap } else { nil }
+        snapshot = nil
+        var completed = 0
+        var verified: [JSONValue] = []
+        var switchedApp = false
+        var canvasWindow: (id: UInt32, pid: Int32, bundleID: String)?
+        var typedField: JSONValue?
+        var keyedText = false
+        var windowMayHaveChanged = false
+        var newWindowExpected = false
+        var preNewWindowIDs: Set<UInt32> = []
+        func checkInput() async throws {
+            try await validateInput(window, turn: turn)
+        }
+        func syncFrontWindowIfNeeded() async throws {
+            guard windowMayHaveChanged else { return }
+            windowMayHaveChanged = false
+            var refreshed = try await allowedWindows(turn: turn).windows
+            if !newWindowExpected, refreshed.first(where: { $0.pid == window.pid })?.id != window.id {
+                refreshed = try await allowedWindows(turn: turn).windows
+            }
+            for delay in newWindowExpected ? [60, 120, 240, 400] : [] {
+                guard !refreshed.contains(where: { $0.pid == window.pid && !preNewWindowIDs.contains($0.id) }) else { break }
+                try await Task.sleep(for: .milliseconds(delay))
+                refreshed = try await allowedWindows(turn: turn).windows
+            }
+            listed = refreshed
+            let sameApp = refreshed.filter { $0.pid == window.pid && $0.bundleID == window.bundleID }
+            let nextWindow = newWindowExpected
+                ? sameApp.first(where: { !preNewWindowIDs.contains($0.id) })
+                : sameApp.first
+            if !newWindowExpected, nextWindow?.id != window.id {
+                throw ToolError("The active window changed. No further keys were pressed.")
+            }
+            if let latest = nextWindow, latest != window {
+                newWindowExpected = false
+                window = latest
+                focused = Task { latest }
+                changes = track(latest)
+                currentSnapshot = nil
+                try await startReader(window, turn: turn)
+            }
+        }
+        func findControl(_ query: String) async throws -> (WindowSnapshot, Int) {
+            for delay in [60, 120, 200, 0] {
+                let revision = changes?.revision
+                let state = try await read(window, query: query)
+                try await validate(window, turn: turn)
+                if let index = state.findElementIndex(matching: query, textInputOnly: false) {
+                    return (state, index)
                 }
-            } else if localPlan == nil, visualInput || (captureFrame != nil && navigation && sparse) {
-                if steps.last?["action"] != "drag", let changes {
-                    try await changes.wait(after: changes.revision, timeout: .milliseconds(120))
-                }
-                out["_image"] = await postBatchVisual(for: window, turn: turn)
+                guard delay > 0, let changes, let revision else { break }
+                try await changes.wait(after: revision, timeout: .milliseconds(delay))
+                try await validate(window, turn: turn)
+            }
+            throw ToolError("Couldn't find a unique match for “\(query)” in \(window.displayName).")
+        }
+
+        func recoveryPayload(failedStep: Int, message: String, dialog: Bool = false) async throws -> JSONValue {
+            if localPlan != nil { throw ToolError(message) }
+            var payload: [String: JSONValue] = [
+                "status": "needs_recovery",
+                "completed": .number(Double(completed)),
+                "failed_step": .number(Double(failedStep)),
+                "step_error": .string(message),
+                "window": window.summary,
+                "verified": .array(verified),
+                "hint": "Inspect the live state. Do not repeat completed steps or any input whose effect is uncertain.",
+            ]
+            if dialog {
+                payload["reason"] = "dialog"
+                try await check(turn)
+                guard (try? await canDrive(window)) == true else { return .object(payload) }
+            }
+            try await checkInput()
+            keepReader = true
+            if let full = try? await read(window, query: nil) {
+                try await check(turn)
+                snapshot = full
+                outputBytes += full.diffTree.utf8.count
+                payload["snapshot"] = .string(full.id)
+                payload["tree"] = .string(full.diffTree)
+            }
+            if dialog || steps[failedStep]["action"] == "drag" {
+                payload["_image"] = await postBatchVisual(for: window, turn: turn)
+            } else {
+                payload["_image"] = await visualAttachment(for: window)
             }
             let finalConfig = try await check(turn)
             if finalConfig.privateMode || turnPrivateMode {
-                out.removeValue(forKey: "_image")
+                payload.removeValue(forKey: "_image")
             }
-            return .object(out)
+            return .object(payload)
         }
+        func dialogRecovery(at index: Int) async throws -> JSONValue {
+            try await recoveryPayload(
+                failedStep: index, message: BlockingDialog().localizedDescription, dialog: true)
+        }
+
+        for (stepIndex, step) in steps.enumerated() {
+            try await check(turn)
+            guard let kind = step["action"]?.stringValue else { throw ToolError("Each batch step requires an action.") }
+            if kind != "verify" { typedField = nil }
+            if kind != "wait", await hasDialog(window) {
+                return try await dialogRecovery(at: stepIndex)
+            }
+            if kind != "wait" { try await syncFrontWindowIfNeeded() }
+            if newWindowExpected && kind != "wait" {
+                return try await recoveryPayload(failedStep: stepIndex, message: "No new window appeared. Stopped before continuing in the previous window.")
+            }
+            if let workflow {
+                guard workflow.next == stepIndex + 1 else { throw LocalWorkflow.stopped }
+                if kind == "focus", let app = step["app"]?.stringValue {
+                    try await workflow.open(app)
+                } else {
+                    let allowed = try await workflow.authorize(
+                        window: window, target: step,
+                        current: {
+                            try await checkInput()
+                            return true
+                        }, review: { false })
+                    guard allowed else { throw LocalWorkflow.stopped }
+                }
+            }
+            do {
+                switch kind {
+                case "verify":
+                    guard let expected = step["text"]?.stringValue
+                    else { throw ToolError("Missing expected value.") }
+                    var matched = false
+                    for delay in [60, 120, 240, 0] {
+                        let revision = changes?.revision
+                        try await checkInput()
+                        let state = try await read(window, query: nil)
+                        try await checkInput()
+                        if state.hasOutput(expected, named: step["query"]?.stringValue, field: typedField) {
+                            if keyedText { activity = .textEntry }
+                            verified.append(.number(Double(stepIndex)))
+                            currentSnapshot = state
+                            matched = true
+                            break
+                        }
+                        guard delay > 0, let changes, let revision else { break }
+                        try await changes.wait(after: revision, timeout: .milliseconds(delay))
+                    }
+                    if !matched {
+                        return try await recoveryPayload(failedStep: stepIndex, message: "Expected value not confirmed. No later steps ran.")
+                    }
+                case "focus":
+                    try await checkInput()
+                    let next: ComputerWindow
+                    var redirected = false
+                    if step["url"] != nil {
+                        leaveWindow()
+                        let destination = try await navigate(step, turn: turn)
+                        next = destination.window
+                        redirected = destination.redirected
+                    } else if let id = step["window_id"] {
+                        next = try await target(id, turn: turn, screenshot: false)
+                        focused = nil
+                        try await startReader(next, turn: turn)
+                        try await activate(next, turn: turn)
+                    } else if let name = step["app"]?.stringValue {
+                        next = try await openWindow(name)
+                    } else {
+                        throw ToolError("Missing focus target.")
+                    }
+                    currentSnapshot = nil
+                    newWindowExpected = false
+                    window = next
+                    switchedApp = true
+                    canvasWindow = nil
+                    changes = track(next)
+                    try await startReader(next, turn: turn)
+                    if redirected && stepIndex + 1 < steps.count {
+                        completed += 1
+                        return try await recoveryPayload(
+                            failedStep: stepIndex + 1, message: "The site redirected to a new page. Inspect it before continuing. Do not open the link again.")
+                    }
+                case "wait":
+                    let ms: Int = if case .number(let n) = step["ms"], let i = Int(exactly: n) { min(2000, max(50, i)) } else { 250 }
+                    try await Task.sleep(for: .milliseconds(ms))
+                    currentSnapshot = nil
+                case "click":
+                    let snap: WindowSnapshot
+                    let elemIndex: Int
+                    if case .number(let n) = step["element"], let idx = Int(exactly: n) {
+                        guard let existing = currentSnapshot else { throw WindowSnapshot.stale }
+                        snap = existing
+                        elemIndex = idx
+                    } else if let q = step["query"]?.stringValue, !q.isEmpty {
+                        (snap, elemIndex) = try await findControl(q)
+                    } else {
+                        throw ToolError("Click step requires element (with a valid snapshot) or query.")
+                    }
+                    let action = try snap.action(.click, arguments: ["element": .number(Double(elemIndex))], autonomous: true)
+                    let fresh = try await read(window, query: snap.query)
+                    let input = try await checkedInput(for: action, in: fresh, turn: turn)
+                    try await checkInput()
+                    _ = try await send(action.tool, input, matching: action, to: window, turn: turn)
+                    currentSnapshot = nil
+                    windowMayHaveChanged = true
+                case "click_point":
+                    guard let x = Self.parseCoordinate(step["x"]), let y = Self.parseCoordinate(step["y"]) else {
+                        throw ToolError("click_point step requires non-negative x and y.")
+                    }
+                    let button = try Self.parseButton(step["button"])
+                    let count = try Self.parseClickCount(step["count"])
+                    let modifiers = try Self.parseModifiers(step["modifiers"])
+                    try await checkInput()
+                    try await ensureCoordinateContext(for: window, turn: turn)
+                    var input = window.target
+                    input["x"] = .number(x)
+                    input["y"] = .number(y)
+                    input["button"] = .string(button)
+                    input["count"] = .number(Double(count))
+                    if !modifiers.isEmpty { input["modifier"] = .array(modifiers.map(JSONValue.string)) }
+                    input["post_action_wait"] = "none"
+                    if let cid = lastCaptureID.removeValue(forKey: window.id) { input["capture_id"] = .string(cid) }
+                    _ = try await send("click", input, to: window, turn: turn)
+                    currentSnapshot = nil
+                    canvasWindow = (window.id, window.pid, window.bundleID)
+                    windowMayHaveChanged = true
+                case "drag":
+                    let gesture = try Self.parseDragInput(step)
+                    try await checkInput()
+                    try await ensureCoordinateContext(for: window, turn: turn)
+                    let config = try await check(turn)
+                    let watching = localPlan == nil && captureFrame != nil && !turnPrivateMode && !config.privateMode
+                    let before = watching ? await visualFrame(for: window) : nil
+                    if watching, before == nil {
+                        return try await recoveryPayload(failedStep: stepIndex, message: "No current frame. The drag did not run.")
+                    }
+                    let effect = try await drag(gesture, in: window, turn: turn)
+                    currentSnapshot = nil
+                    canvasWindow = (window.id, window.pid, window.bundleID)
+                    if let before {
+                        let changed = try await gestureChanged(gesture, in: window, before: before, changes: changes)
+                        try await checkInput()
+                        if !changed {
+                            return try await recoveryPayload(
+                                failedStep: stepIndex,
+                                message: "No change was confirmed in the drag area. Inspect the screenshot before continuing.")
+                        }
+                    } else if effect != "confirmed", stepIndex + 1 < steps.count {
+                        return try await recoveryPayload(failedStep: stepIndex, message: "The drag ran without visual confirmation. Check the result before continuing.")
+                    }
+                case "hover":
+                    guard let x = Self.parseCoordinate(step["x"]), let y = Self.parseCoordinate(step["y"]) else {
+                        throw ToolError("hover step requires non-negative x and y.")
+                    }
+                    try await checkInput()
+                    try await ensureCoordinateContext(for: window, turn: turn)
+                    let input: [String: JSONValue] = [
+                        "target": ["kind": "window", "pid": .number(Double(window.pid)), "window_id": .number(Double(window.id))],
+                        "x": .number(x),
+                        "y": .number(y),
+                    ]
+                    _ = try await send("move_cursor", input, to: window, turn: turn)
+                    currentSnapshot = nil
+                case "menu":
+                    let path = try Self.parseMenuPath(step["path"])
+                    var input = window.target
+                    input["path"] = .array(path.map(JSONValue.string))
+                    try await checkInput()
+                    _ = try await send("invoke_menu", input, to: window, turn: turn)
+                    currentSnapshot = nil
+                    windowMayHaveChanged = true
+                case "type":
+                    guard let text = step["text"]?.stringValue, !text.isEmpty else {
+                        throw ToolError("type step requires non-empty text.")
+                    }
+                    let snap: WindowSnapshot
+                    let elemIndex: Int
+                    if case .number(let n) = step["element"], let idx = Int(exactly: n) {
+                        guard let existing = currentSnapshot else { throw WindowSnapshot.stale }
+                        snap = existing
+                        elemIndex = idx
+                    } else {
+                        let q = step["query"]?.stringValue
+                        let fresh = try await read(window, query: q)
+                        if let idx = fresh.findElementIndex(matching: q, textInputOnly: true) {
+                            snap = fresh
+                            elemIndex = idx
+                        } else if let q {
+                            let full = try await read(window, query: nil)
+                            guard let idx = full.findElementIndex(matching: q, textInputOnly: true) else {
+                                throw ToolError("Couldn't find an editable text field matching “\(q)” in \(window.displayName).")
+                            }
+                            snap = full
+                            elemIndex = idx
+                        } else {
+                            throw ToolError("Couldn't find an editable text field in \(window.displayName).")
+                        }
+                    }
+                    let action = try snap.action(
+                        .type, arguments: ["element": .number(Double(elemIndex)), "text": .string(text)], autonomous: true)
+                    let next = steps.dropFirst(stepIndex + 1).first
+                    let wholeField = localPlan == nil && step["submit"] != true && next?["action"] == "verify"
+                        && next?["text"]?.stringValue == text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let current = wholeField && step["element"] != nil ? try await read(window, query: snap.query) : snap
+                    let input = try await checkedInput(for: action, in: current, turn: turn)
+                    try await checkInput()
+                    if localPlan != nil, action.element["role"] != "AXTextArea" {
+                        throw ToolError("Couldn’t confirm the document editor. No text was entered.")
+                    }
+                    if wholeField, action.element["value"] == .string(text) {
+                        if action.element["subrole"] != "AXSearchField" { activity = .textEntry }
+                        typedField = action.element
+                        currentSnapshot = nil
+                        break
+                    }
+                    if wholeField || switchedApp || localPlan != nil {
+                        let empty: Bool
+                        if let value = action.element["value"] {
+                            empty = value == ""
+                        } else if action.element["role"] == "AXTextArea" || action.element["role"] == "AXTextField" {
+                            let frame = try snap.highlight(["element": .number(Double(elemIndex))], in: snap)
+                            empty = await emptyEditor(window, frame)
+                            try await checkInput()
+                        } else {
+                            empty = false
+                        }
+                        guard empty else {
+                            return try await recoveryPayload(failedStep: stepIndex, message: "Couldn’t confirm an empty editor. No text was entered.")
+                        }
+                    }
+                    if action.tool == "type_text" {
+                        _ = try await deliverTypeText(action, window: window, input: input, turn: turn)
+                    } else {
+                        _ = try await send(action.tool, input, matching: action, to: window, turn: turn)
+                    }
+                    typedField = step["submit"] == true ? nil : action.element
+                    if step["submit"] == true {
+                        try await submit(action, in: window, turn: turn)
+                    }
+                    currentSnapshot = nil
+                case "key":
+                    guard let key = step["key"]?.stringValue.map({ $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }),
+                        !key.isEmpty, key.count <= 24
+                    else { throw ToolError("key step requires a valid key name.") }
+                    let modifiers = (step["modifiers"]?.arrayValue ?? []).compactMap(\.stringValue)
+                    if modifiers == ["cmd"], key == "n" {
+                        newWindowExpected = true
+                        let currentSameApp = try await allowedWindows(turn: turn).windows.filter { $0.pid == window.pid }
+                        preNewWindowIDs = Set(currentSameApp.map(\.id))
+                    }
+                    if modifiers.isEmpty, key.count == 1 { keyedText = true }
+                    let driverTool = modifiers.isEmpty ? "press_key" : "hotkey"
+                    var input = window.target
+                    input["post_action_wait"] = "none"
+                    if modifiers.isEmpty { input["key"] = .string(key) }
+                    else { input["keys"] = .array((modifiers + [key]).map(JSONValue.string)) }
+                    try await checkInput()
+                    do {
+                        _ = try await send(driverTool, input, to: window, turn: turn)
+                    } catch let error as ToolError where modifiers.isEmpty && key.count == 1 &&
+                        error.localizedDescription.hasPrefix("Unknown key name:") {
+                        try await checkInput()
+                        input["key"] = nil
+                        input["text"] = .string(key)
+                        input["literal"] = true
+                        _ = try await send("type_text", input, to: window, turn: turn)
+                    }
+                    currentSnapshot = nil
+                    if !modifiers.isEmpty {
+                        windowMayHaveChanged = true
+                        let nextIsWait = stepIndex + 1 < steps.count && steps[stepIndex + 1]["action"]?.stringValue == "wait"
+                        if !nextIsWait {
+                            try await Task.sleep(for: .milliseconds(250))
+                        }
+                    }
+                case "scroll":
+                    guard let direction = step["direction"]?.stringValue, ["up", "down", "left", "right"].contains(direction) else {
+                        throw ToolError("scroll step requires up, down, left, or right.")
+                    }
+                    let amount = try Self.parseScrollAmount(step["amount"])
+                    var input = window.target
+                    input["direction"] = .string(direction)
+                    input["amount"] = .number(Double(amount))
+                    input["post_action_wait"] = "none"
+                    try await checkInput()
+                    if step["x"] != nil || step["y"] != nil {
+                        guard let x = Self.parseCoordinate(step["x"]), let y = Self.parseCoordinate(step["y"]) else {
+                            throw ToolError("scroll step x and y must both be non-negative numbers.")
+                        }
+                        try await ensureCoordinateContext(for: window, turn: turn)
+                        input["x"] = .number(x)
+                        input["y"] = .number(y)
+                    }
+                    _ = try await send("scroll", input, to: window, turn: turn)
+                    currentSnapshot = nil
+                default:
+                    throw ToolError("Unsupported batch action \(kind).")
+                }
+            } catch is BlockingDialog {
+                return try await dialogRecovery(at: stepIndex)
+            } catch let error as ToolError {
+                // Only recover on UI lookup/focus misses; security refusals (passwords, denials, ended turns) must still throw.
+                let msg = error.errorDescription ?? ""
+                guard msg.contains("Couldn't find") || msg == WindowSnapshot.stale.errorDescription else { throw error }
+                return try await recoveryPayload(failedStep: stepIndex, message: error.localizedDescription)
+            }
+            if let workflow {
+                try await syncFrontWindowIfNeeded()
+                try await checkInput()
+                try await workflow.confirm(window)
+            }
+            completed += 1
+        }
+        if await hasDialog(window) { return try await dialogRecovery(at: steps.count - 1) }
+        let previousTitle = window.title
+        if windowMayHaveChanged, !newWindowExpected, localPlan == nil, changes != nil {
+            try await waitForNavigation(from: window, turn: turn)
+        }
+        try await syncFrontWindowIfNeeded()
+        if window.title != previousTitle { onNavigated(window) }
+        try await check(turn)
+        keepReader = true
+        let missedNewWindow = newWindowExpected
+        let diffState: WindowSnapshot? = if steps.last?["action"] == "verify" {
+            currentSnapshot
+        } else {
+            try? await read(window, query: nil, since: missedNewWindow || steps.last?["action"] == "focus" ? nil : "latest")
+        }
+        try await check(turn)
+        var out: [String: JSONValue] = [
+            "completed": .number(Double(completed)),
+            "window": window.summary,
+        ]
+        if !verified.isEmpty { out["verified"] = .array(verified) }
+        if let diffState {
+            snapshot = diffState
+            outputBytes += diffState.diffTree.utf8.count
+            out["snapshot"] = .string(diffState.id)
+            out["diff"] = .string(diffState.diffTree)
+        }
+        let visualInput = canvasWindow.map { $0.id == window.id && $0.pid == window.pid && $0.bundleID == window.bundleID } ?? false
+        let navigation = ["key", "click", "menu", "scroll", "hover", "focus"].contains(steps.last?["action"]?.stringValue ?? "")
+        let sparse = window.isElectron || (diffState?.diffTree.count ?? 0) < 240
+        if missedNewWindow {
+            out["verification_warning"] = "No new window appeared after Cmd+N. Check the live screenshot/tree and retry if a dialog blocked it."
+            if let img = await visualAttachment(for: window) {
+                out["_image"] = img
+            }
+        } else if localPlan == nil, visualInput || (captureFrame != nil && navigation && sparse) {
+            if steps.last?["action"] != "drag", let changes {
+                try await changes.wait(after: changes.revision, timeout: .milliseconds(120))
+            }
+            out["_image"] = await postBatchVisual(for: window, turn: turn)
+        }
+        let finalConfig = try await check(turn)
+        if finalConfig.privateMode || turnPrivateMode {
+            out.removeValue(forKey: "_image")
+        }
+        return .object(out)
     }
 
     /// Apps rename a window a moment after the click that navigates it, so give the new title time to arrive.

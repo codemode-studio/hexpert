@@ -15,16 +15,18 @@ cua_version=0.77.0
 cua_sha256=dab1ffe7aceb198fe2c1b28093c1f29261f7b93dd02a984d0b5ba2b5c3663eac
 cua_team=YCK386LBJ7
 
-swift build -c "$config" --product Hexpert
-bin=$(swift build -c "$config" --show-bin-path)
-
 if [ "$config" = release ]; then
-  cargo build --release --bin hexpert-decide
+  cargo build --release --bin hexpert-decide &
   decide_bin=target/release/hexpert-decide
 else
-  cargo build --bin hexpert-decide
+  cargo build --bin hexpert-decide &
   decide_bin=target/debug/hexpert-decide
 fi
+decide_build=$!
+
+swift build -c "$config" --product Hexpert
+bin=$(swift build -c "$config" --show-bin-path)
+wait "$decide_build"
 
 cache=build/cache
 zip=$cache/hex-$hex_version-macos-arm64.zip
