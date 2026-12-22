@@ -52,7 +52,7 @@ final class OverlayController: NSObject {
         super.init()
         launcher.host(Halo(coordinator: coordinator) { [interaction] in
             interaction.controlsToggles += 1
-        }, size: CGSize(width: Halo.diameter, height: Halo.diameter))
+        }, size: BubbleWave.size)
         for panel in [status, response] {
             panel.host(OverlayView(coordinator: coordinator, openSettings: openSettings, interaction: interaction,
                                    attached: panel === status) { [weak self, weak panel] layout in
@@ -199,13 +199,13 @@ final class OverlayController: NSObject {
     }
 
     private static func center(at position: OverlayPosition, in bounds: CGRect) -> CGPoint {
-        let radius = Halo.diameter / 2
+        let area = bounds.insetBy(dx: BubbleWave.size.width / 2, dy: BubbleWave.size.height / 2)
         let x = switch position.column {
-        case .left: bounds.minX + radius
-        case .center: bounds.midX
-        case .right: bounds.maxX - radius
+        case .left: area.minX
+        case .center: area.midX
+        case .right: area.maxX
         }
-        return CGPoint(x: x, y: position.isTop ? bounds.maxY - radius : bounds.minY + radius)
+        return CGPoint(x: x, y: position.isTop ? area.maxY : area.minY)
     }
 }
 

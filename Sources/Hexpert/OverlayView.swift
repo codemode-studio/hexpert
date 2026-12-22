@@ -1,7 +1,7 @@
 import HexpertCore
 import SwiftUI
 
-private let recording = Color(red: 1, green: 0.41, blue: 0.38)
+private let recording = BubbleWave.recording
 private let gold = Color(red: 1, green: 0.81, blue: 0.42)
 private let primaryText = Color.white.opacity(0.94)
 private let secondaryText = Color.white.opacity(0.72)
@@ -622,7 +622,6 @@ private struct StatusRow: View {
 }
 
 struct Halo: View {
-    static let diameter: CGFloat = 38
     let coordinator: Coordinator
     let toggleControls: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -669,21 +668,13 @@ struct Halo: View {
     }
 
     var body: some View {
-        HaloWave(
-            level: activelySpeaking ? 1 : listening ? 0.45 : 0,
-            active: activelySpeaking ? 1 : 0,
-            shimmer: transcribing ? 1 : 0,
-            meter: activelySpeaking ? coordinator.audioMeter : { .silent },
+        BubbleWave(
+            listening: listening ? 1 : 0,
+            speaking: activelySpeaking ? 1 : 0,
+            transcribing: transcribing ? 1 : 0,
+            volume: activelySpeaking ? { Double(coordinator.audioMeter().level) } : { 0 },
             reduceMotion: reduceMotion
         )
-        .frame(width: Self.diameter, height: Self.diameter)
-        .background { Color.clear.overlaySurface(Circle()) }
-        .background {
-            VoiceGlow(
-                listening: listening,
-                active: activelySpeaking,
-                meter: activelySpeaking ? coordinator.audioMeter : { .silent })
-        }
         .scaleEffect(inside && !reduceMotion ? 1.04 : 1)
         .animation(.easeOut(duration: 0.14), value: inside)
         .animation(.smooth(duration: reduceMotion ? 0 : 0.22), value: listening)
@@ -705,50 +696,6 @@ struct Halo: View {
         .accessibilityAction { tap() }
         .accessibilityAction(named: "Dictate Text") { coordinator.toggleSpeech(.dictation) }
         .accessibilityAction(named: "Show Controls", toggleControls)
-    }
-}
-
-private struct HaloWave: View, Animatable {
-    var level: Double
-    var active: Double
-    var shimmer: Double
-    let meter: () -> AudioMeter
-    let reduceMotion: Bool
-
-    var animatableData: AnimatablePair<Double, AnimatablePair<Double, Double>> {
-        get { .init(level, .init(active, shimmer)) }
-        set { level = newValue.first; active = newValue.second.first; shimmer = newValue.second.second }
-    }
-
-    var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: active == 0 && (shimmer == 0 || reduceMotion))) { context in
-            let volume = active > 0 ? Double(meter().level) : 0
-            let time = context.date.timeIntervalSinceReferenceDate
-            Canvas { graphics, size in
-                let heights = [4.0, 9, 15, 7.5, 12, 4.5]
-                let sweep = time.truncatingRemainder(dividingBy: 0.86) / 0.86 * 1.8 - 0.32
-                for (index, height) in heights.enumerated() {
-                    let x = size.width / 2 + (Double(index) - 2.5) * 2.55
-                    let phase = time * 10 - Double(index)
-                    func bar(_ angle: Double) -> Path {
-                        let wave = sin(angle) * (0.11 + 0.4 * volume)
-                        let h = height + (reduceMotion ? 0 : active * (height * wave + volume * 1.9))
-                        let rect = CGRect(x: x - 0.71, y: (size.height - h) / 2, width: 1.42, height: h)
-                        return Path(roundedRect: rect, cornerRadius: 0.71)
-                    }
-                    let light = reduceMotion ? 0 : shimmer * max(0, 1 - abs(sweep - Double(index) / 5) / 0.38)
-                    let gray = 0.6 + light * 0.4
-                    let color = Color(
-                        red: gray + (1 - gray) * level,
-                        green: gray + (0.39 - gray) * level,
-                        blue: gray + (0.35 - gray) * level)
-                    if active > 0 && !reduceMotion {
-                        graphics.fill(bar(phase - 1.35), with: .color(recording.opacity(0.35 * active)))
-                    }
-                    graphics.fill(bar(phase), with: .color(color))
-                }
-            }
-        }
     }
 }
 
@@ -1503,26 +1450,6 @@ private struct OverlaySurface<S: InsettableShape>: ViewModifier {
             }
             .clipShape(shape)
             .shadow(color: .black.opacity(0.4), radius: OverlayShadow.radius, y: OverlayShadow.drop)
-    }
-}
-
-private struct VoiceGlow: View {
-    let listening: Bool
-    let active: Bool
-    let meter: () -> AudioMeter
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !active || reduceMotion)) { _ in
-            let voice = active && !reduceMotion ? Double(meter().level) : 0
-            let baseOpacity = active ? 0.32 + voice * 0.5 : listening ? 0.16 : 0
-            Circle().fill(recording)
-                .blur(radius: 7 + voice * 6)
-                .scaleEffect(1 + voice * 0.18)
-                .opacity(baseOpacity)
-        }
-        .animation(.easeOut(duration: 0.3), value: listening)
-        .animation(.easeOut(duration: 0.3), value: active)
     }
 }
 
