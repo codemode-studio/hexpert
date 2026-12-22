@@ -36,6 +36,8 @@ private struct OverlayPlacement: Codable {
 }
 
 final class OverlayController: NSObject {
+    private static let snapPositions: [OverlayPosition] = [.topLeft, .topCenter, .topRight, .bottomLeft, .bottomRight]
+
     private let launcher = OverlayPanel(.launcher)
     private let status = OverlayPanel(.status)
     private let response = OverlayPanel(.response)
@@ -124,15 +126,21 @@ final class OverlayController: NSObject {
     private func dropLauncher(on screen: NSScreen) {
         let bounds = Self.bounds(on: screen)
         let center = launcher.contentRect.clamped(to: bounds).center
-        let corner = OverlayPosition(column: center.x < bounds.midX ? .left : .right, top: center.y > bounds.midY)
-        let target = Self.center(at: corner, in: bounds)
-        let snap = hypot(center.x - target.x, center.y - target.y) <= 40
-        launcher.place(size: launcher.contentRect.size, center: snap ? target : center, in: bounds, animate: snap)
-        placement.presetScreenCenter = snap ? screen.frame.center : nil
-        placement.launcherCenter = snap ? nil : center
-        if snap {
-            placement.preset = corner
-            moved(corner)
+        let snapped = Self.snapPositions.first {
+            let target = Self.center(at: $0, in: bounds)
+            return hypot(center.x - target.x, center.y - target.y) <= 40
+        }
+        if let snapped {
+            launcher.place(
+                size: launcher.contentRect.size, center: Self.center(at: snapped, in: bounds), in: bounds, animate: true)
+            placement.preset = snapped
+            placement.presetScreenCenter = screen.frame.center
+            placement.launcherCenter = nil
+            moved(snapped)
+        } else {
+            launcher.place(size: launcher.contentRect.size, center: center, in: bounds)
+            placement.presetScreenCenter = nil
+            placement.launcherCenter = center
         }
         if response.isVisible, placement.responseAnchor == nil, let screen = response.screen {
             placement.responseAnchor = response.contentRect.anchor(in: screen.visibleFrame)
@@ -218,7 +226,7 @@ private extension CGRect {
 final class OverlayPanel: NSPanel {
     enum Role { case launcher, status, response }
 
-    private var padding: CGFloat { role == .launcher ? 32 : 44 }
+    private let padding = OverlayShadow.reach
     private let role: Role
     var layout = OverlayView.Layout()
     var beganDrag: () -> Void = {}

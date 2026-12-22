@@ -1480,6 +1480,12 @@ private struct Tray: View {
 
 // MARK: - Shared
 
+enum OverlayShadow {
+    static let radius: CGFloat = 18
+    static let drop: CGFloat = 12
+    static let reach = drop + 3 * radius
+}
+
 private struct OverlaySurface<S: InsettableShape>: ViewModifier {
     let shape: S
     let approval: Bool
@@ -1496,7 +1502,7 @@ private struct OverlaySurface<S: InsettableShape>: ViewModifier {
                 }
             }
             .clipShape(shape)
-            .shadow(color: .black.opacity(0.4), radius: 18, y: 12)
+            .shadow(color: .black.opacity(0.4), radius: OverlayShadow.radius, y: OverlayShadow.drop)
     }
 }
 

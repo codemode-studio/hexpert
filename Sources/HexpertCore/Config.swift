@@ -106,15 +106,6 @@ public enum OverlayPosition: String, Codable, Sendable, CaseIterable {
 
     public enum Column: Sendable { case left, center, right }
 
-    public init(column: Column, top: Bool) {
-        self =
-            switch column {
-            case .left: top ? .topLeft : .bottomLeft
-            case .center: top ? .topCenter : .bottomCenter
-            case .right: top ? .topRight : .bottomRight
-            }
-    }
-
     public var column: Column {
         switch self {
         case .topLeft, .bottomLeft: .left
