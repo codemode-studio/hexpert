@@ -719,10 +719,19 @@ func testWindowJPEG(mark: CGRect = .zero) throws -> Data {
         #expect(batch?["completed"] == 3)
         #expect(driver.inputs.compactMap { $0["text"] ?? $0["key"] } == ["echo hi", "return", "git status", "return"])
 
+        host.prepareInput = { [driver] _, _ in
+            driver.session?.append("still printing\n% ")
+            return .foreground
+        }
+        let printing = try await server.call("computer_batch", arguments: ["steps": [
+            ["action": "type", "text": "make", "submit": true], ["action": "type", "text": "make test", "submit": true],
+        ]])
+        #expect(printing?["completed"] == 2)
+
         host.canCapture = { _ in false }
         await #expect(throws: ToolError.self) { try await server.call("computer_read", arguments: [:]) }
         await #expect(throws: ToolError.self) { try await server.call("computer_type", arguments: ["text": "secret"]) }
-        #expect(driver.inputs.count == 4)
+        #expect(driver.inputs.count == 8)
     }
 
     @Test func `autonomous mode asks once per request before running commands or changing System Settings`() async throws {

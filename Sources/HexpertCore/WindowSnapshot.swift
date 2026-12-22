@@ -461,6 +461,8 @@ struct WindowSnapshot {
         else { throw Self.stale }
         // Cua issues a new token on each read. All other fields, including the URL and frame, must still match.
         expected["element_token"] = .string(token)
+        // A running command keeps printing into the session, so its text never settles.
+        if window.isTerminal { expected["value"] = current["value"] }
         guard current == .object(expected) else { throw Self.stale }
         return token
     }
