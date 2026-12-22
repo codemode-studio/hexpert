@@ -253,7 +253,7 @@ enum ProbeResult: Equatable {
     }
     @ObservationIgnored private var heldSpeech: HeldSpeech?
     /// While someone is still explaining a long request Hexpert already started, unsure speech belongs to it.
-    @ObservationIgnored private var explainingUntil: ContinuousClock.Instant?
+    @ObservationIgnored private var explanation: (text: String, until: ContinuousClock.Instant)?
     /// Takes what continuous listening heard but hasn't acted on yet.
     @ObservationIgnored private var takeUnfinishedSpeech: (() -> (text: [String], audio: [[Float]]))?
     private struct DesktopQuestion {
@@ -1200,19 +1200,24 @@ enum ProbeResult: Equatable {
                     askAssistant(latest, focused: focused, voice: voice, continuousMode: continuousMode, preparedApps: apps)
                     return
                 }
+                var continuing: String?
                 if let wait = outcome.wait, !Task.isCancelled {
-                    let explaining = explainingUntil.map { .now < $0 } ?? false
-                    if explaining { explainingUntil = .now + .seconds(20) }
+                    if let earlier = explanation, .now < earlier.until {
+                        continuing = earlier.text
+                        explanation?.until = .now + .seconds(20)
+                    }
                     // Speaking again cancels this turn and joins the new words to these.
                     if text.count >= 60 { localActivity = "Listening for the rest…" }
                     do { try await Task.sleep(for: wait) } catch { return }
                     localActivity = nil
                     if outcome.decision == .ignore { (outcome, routingID) = await decide(settled: true) }
                     guard !Task.isCancelled else { return }
-                    if explaining, outcome.asks {
+                    if continuing != nil, outcome.asks {
                         outcome = DecisionResult(decision: .delegate, source: "continued", confidence: 1, latencyMs: outcome.latencyMs)
                     }
-                    if outcome.decision == .delegate { explainingUntil = .now + .seconds(20) }
+                    if outcome.decision == .delegate {
+                        explanation = ([continuing, text].compactMap(\.self).joined(separator: " "), .now + .seconds(20))
+                    }
                 }
                 if localID == id { inFlightContinuousDecision = nil }
                 guard !Task.isCancelled else { return }
@@ -1271,7 +1276,8 @@ enum ProbeResult: Equatable {
                         }
                     }
                     dispatchToAssistant(text, focused: targetFocused, voice: voice, apps: apps,
-                                        connector: outcome.connector, desktopHint: desktopHint, desktopRequest: outcome.desktopRequest,
+                                        continuing: continuing, connector: outcome.connector, desktopHint: desktopHint,
+                                        desktopRequest: outcome.desktopRequest,
                                         navigates: outcome.windowTarget != nil)
                 }
             }
@@ -1688,6 +1694,7 @@ enum ProbeResult: Equatable {
         localPrep: String? = nil,
         apps: [DecisionApp]? = nil,
         answering: String? = nil,
+        continuing: String? = nil,
         connector: Bool = false,
         desktopHint: Bool = false,
         desktopRequest: DecisionResult.DesktopRequest? = nil,
@@ -1792,7 +1799,7 @@ enum ProbeResult: Equatable {
             }
             var prompt = Prompts.task(
                 text, at: date, requestID: requestID, interrupted: recovering ? request.lastSubmitted : nil,
-                localPrep: retrying == nil ? localPrep : nil, answering: answering, localSince: since,
+                localPrep: retrying == nil ? localPrep : nil, answering: answering, continuing: continuing, localSince: since,
                 privateMode: config.privateMode || card.privateMode, connector: connector)
             await previous?.value
             if assistantState == .starting { await assistantStartup?.value }
@@ -1820,7 +1827,7 @@ enum ProbeResult: Equatable {
                     let allowVisualsNow = canUseVisualGrounding()
                     prompt = Prompts.task(
                         text, at: date, requestID: requestID, interrupted: recovering ? request.lastSubmitted : nil,
-                        localPrep: retrying == nil ? localPrep : nil, answering: answering,
+                        localPrep: retrying == nil ? localPrep : nil, answering: answering, continuing: continuing,
                         localSince: isPrivateNow ? [] : since,
                         screenContext: allowVisualsNow ? visuals.screenContext : nil,
                         openWindows: allowVisualsNow ? visuals.openWindows : [],
@@ -1840,7 +1847,7 @@ enum ProbeResult: Equatable {
                     let retryAllowVisuals = canUseVisualGrounding()
                     prompt = Prompts.task(
                         text, at: date, requestID: requestID, interrupted: request.lastSubmitted,
-                        localPrep: retrying == nil ? localPrep : nil,
+                        localPrep: retrying == nil ? localPrep : nil, continuing: continuing,
                         localSince: retryPrivate ? [] : since,
                         screenContext: retryAllowVisuals ? retryVisuals.screenContext : nil,
                         openWindows: retryAllowVisuals ? retryVisuals.openWindows : [],
@@ -2739,7 +2746,7 @@ enum ProbeResult: Equatable {
     func stopContinuousAssistant(keepingSpeech: Bool = false) {
         let unfinished = keepingSpeech && dictation == nil ? takeUnfinishedSpeech?() : nil
         takeUnfinishedSpeech = nil
-        explainingUntil = nil
+        explanation = nil
         endDictation()
         guard assistantListening || assistantListeningTask != nil else { return }
         defer { if let unfinished { keep(unfinished.text, audio: unfinished.audio) } }

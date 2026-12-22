@@ -181,10 +181,16 @@ public enum Prompts {
     /// A spoken or typed request for the assistant session, with the time so "today" and "tomorrow" resolve.
     public static func task(
         _ text: String, at date: Date, requestID: String? = nil, interrupted: String? = nil, localPrep: String? = nil,
-        answering: String? = nil, localSince: [String] = [], screenContext: String? = nil, openWindows: [String] = [],
+        answering: String? = nil, continuing: String? = nil, localSince: [String] = [], screenContext: String? = nil, openWindows: [String] = [],
         requestedWindow: String? = nil, privateMode: Bool = false, connector: Bool = false
     ) -> String {
-        let text = answering.map { "You asked: “\($0)”\nTheir answer: \(text)" } ?? text
+        let text = answering.map { "You asked: “\($0)”\nTheir answer: \(text)" }
+            ?? continuing.map { """
+                A moment ago they explained: “\($0)”
+                Then they kept talking: \(text)
+                If that continues the same explanation, treat both as one request, keep every limit they set and update what you \
+                already did or answered. Otherwise act only on the new words.
+                """ } ?? text
         let scope = connector ? """
              Use only the requested, already connected MCP service for this turn. Ask through ACP for one-time approval with \
             the complete arguments before each call. Do not use the desktop, open any app, run shell commands or change settings. \

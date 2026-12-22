@@ -596,6 +596,8 @@ struct DecisionEngineTests {
         #expect(withPrep.contains("Opened TextEdit → New document"))
         let withoutPrep = Prompts.task("Write a greeting", at: .now, requestID: "r1")
         #expect(!withoutPrep.contains("already completed"))
+        let continued = Prompts.task("It should also save right away", at: .now, continuing: "Plan a settings page, without opening any app")
+        #expect(continued.contains("without opening any app") && continued.contains("Then they kept talking: It should also save right away"))
         let withLocal = Prompts.task("Reply", at: .now, localSince: ["“Open T3 Code” → Opened T3 Code."])
         #expect(withLocal.contains("Since your last turn, Hexpert did this on its own: “Open T3 Code” → Opened T3 Code."))
         #expect(!withoutPrep.contains("Since your last turn"))
