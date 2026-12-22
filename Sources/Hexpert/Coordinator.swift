@@ -1421,8 +1421,9 @@ enum ProbeResult: Equatable {
             return true
         case .stopListening:
             stopContinuousAssistant()
+            keep([text], audio: [])
             return true
-        case .dictate(let appID, let appName):
+        case .dictate(let appID, let appName, let rest):
             guard assistantListening else { return false }
             if let appID, NSWorkspace.shared.frontmostApplication?.bundleIdentifier != appID {
                 working("Opening \(appName ?? "the app")…")
@@ -1442,6 +1443,9 @@ enum ProbeResult: Equatable {
             dictationTimeout?.cancel()
             dictation = VoiceDictation(pid: app.processIdentifier, app: app.localizedName ?? appName ?? "this app")
             endDictationWhenQuiet()
+            if let rest, let command = await dictate(rest) {
+                askAssistant(command, focused: focused, voice: voice, continuousMode: true)
+            }
             return true
         case .integration(let action):
             guard makeRoom(usesScreen: false) else { return false }
@@ -2102,15 +2106,15 @@ enum ProbeResult: Equatable {
         }
     }
 
-    /// Types one heard phrase. Returns false when the phrase ended dictation and still needs routing.
-    private func dictate(_ spoken: String) async -> Bool {
-        guard let session = dictation else { return false }
+    /// Types one heard phrase. Returns a command for Hexpert the phrase ended with.
+    private func dictate(_ spoken: String) async -> String? {
+        guard let session = dictation else { return nil }
         let previous = session.inserted.last
         let command = await decider?.dictation(spoken, previous: previous) ?? .plain(spoken, after: previous)
-        guard dictation?.id == session.id else { return true }
+        guard dictation?.id == session.id else { return nil }
         if let scratch = command.scratch {
-            guard await scratchDictation(scratch, in: session) else { return true }
-            guard let first = command.text.first else { return true }
+            guard await scratchDictation(scratch, in: session) else { return nil }
+            guard let first = command.text.first else { return nil }
             let startsSentence = dictation?.inserted.last?.last.map { ".!?".contains($0) } ?? true
             return await dictate(startsSentence ? first.uppercased() + command.text.dropFirst() : command.text)
         }
@@ -2121,24 +2125,24 @@ enum ProbeResult: Equatable {
                     let reason = NSWorkspace.shared.frontmostApplication?.processIdentifier == session.pid
                         ? "no text box is selected in \(session.app)" : "\(session.app) isn’t in front"
                     speechIssue = SpeechIssue(message: "Stopped dictating because \(reason). The last words are on the clipboard.")
-                    return true
+                    return command.route
                 }
                 if dictation?.id == session.id { dictation?.inserted.append(inserted) }
             } catch is CancellationError {
-                return true
+                return nil
             } catch {
                 endDictation()
                 speechIssue = SpeechIssue(message: error.localizedDescription, text: command.text)
-                return true
+                return command.route
             }
-            guard dictation?.id == session.id else { return true }
+            guard dictation?.id == session.id else { return nil }
         }
         guard command.finish else {
             endDictationWhenQuiet()
-            return true
+            return nil
         }
         endDictation()
-        return !command.route
+        return command.route
     }
 
     private func scratchDictation(_ scope: DictationCommand.Scratch, in session: VoiceDictation) async -> Bool {
@@ -2507,10 +2511,15 @@ enum ProbeResult: Equatable {
                     }
                     while !pendingDispatches.isEmpty, !Task.isCancelled, self.assistantListening {
                         let next = pendingDispatches.removeFirst()
-                        if self.dictation != nil, await self.dictate(next.text) { continue }
+                        var text = next.text
+                        if self.dictation != nil {
+                            guard let command = await self.dictate(text) else { continue }
+                            text = command
+                        }
                         self.askAssistant(
-                            next.text, focused: next.focused, voice: next.voice,
-                            continuousMode: true, preparedApps: next.apps, speechSpan: next.speechSpan, latest: next.latest)
+                            text, focused: next.focused, voice: next.voice,
+                            continuousMode: true, preparedApps: next.apps, speechSpan: next.speechSpan,
+                            latest: text == next.text ? next.latest : nil)
                         await self.localTurn?.value
                         if !pendingDispatches.isEmpty, self.assistantRequest != nil,
                             !self.config.localRouting || self.decider == nil

@@ -146,7 +146,8 @@ fn handle_line(line: &str, engine: &mut SystemOneEngine, workflows: &mut workflo
             ok_reply(id, obj([
                 ("text", Value::String(command.text)),
                 ("finish", Value::Bool(command.finish)),
-                ("route", Value::Bool(command.route)),
+                ("route", Value::Bool(command.route.is_some())),
+                ("command", command.route.map_or(Value::Null, Value::String)),
                 ("scratch", command.scratch.map_or(Value::Null, |scope| {
                     Value::String(if scope == scratch::Scope::All { "all" } else { "last" }.into())
                 })),
@@ -859,7 +860,11 @@ mod tests {
         for text in ["Stop hastening.", "Bows, stop hastening.", "Stop listening to me", "Pare de escutar."] {
             assert_eq!(rules::decide(&spoken(text)), Some(Action::StopListening), "{text}");
         }
-        for text in ["Kids, stop fighting", "Stop testing", "Take care of yourself", "Close the window", "Never stop listening"] {
+        for text in ["Hexpert, take a look at the tests. Stop listening.", "I don't like that one. Hexpert, stop listening."] {
+            assert_eq!(rules::decide(&spoken(text)), Some(Action::StopListening), "{text}");
+        }
+        assert_eq!(rules::decide(&spoken("That looks great to me, thank you. Close yourself.")), Some(Action::QuitHexpert));
+        for text in ["Tell him the music has to end, stop listening", "Take a look. Don't stop listening.", "Kids, stop fighting", "Stop testing", "Take care of yourself", "Close the window", "Never stop listening"] {
             assert!(!matches!(rules::decide(&spoken(text)), Some(Action::QuitHexpert | Action::StopListening)), "{text}");
         }
         let joined = |text: &str, latest: &str| {

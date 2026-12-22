@@ -273,6 +273,8 @@ pub enum Action {
     /// Start voice dictation, in the named app (id, name) or wherever the speaker is typing.
     Dictate {
         app: Option<(String, String)>,
+        /// Words to type that were said in the same breath.
+        rest: Option<String>,
     },
     /// The speaker takes back what they asked, and may ask for something else instead.
     Scratch { rest: Option<String> },
@@ -513,8 +515,11 @@ impl Decision {
             Action::QuitHexpert => {
                 map.insert("action".into(), Value::String("quit_hexpert".into()));
             }
-            Action::Dictate { app } => {
+            Action::Dictate { app, rest } => {
                 map.insert("action".into(), Value::String("dictate".into()));
+                if let Some(rest) = rest {
+                    map.insert("rest".into(), Value::String(rest.clone()));
+                }
                 if let Some((id, name)) = app {
                     map.insert("appId".into(), Value::String(id.clone()));
                     map.insert("appName".into(), Value::String(name.clone()));

@@ -59,7 +59,7 @@ struct DictationEditTests {
     }
 
     @Test func `voice dictation pastes only into a confirmed text field and otherwise leaves the words on the clipboard`() {
-        for role in [nil, "AXGroup", "AXWindow"] as [String?] {
+        for role in [nil, "AXGroup", "AXWindow", "AXWebArea"] as [String?] {
             #expect(DictationDelivery.decide(
                 accessibilityGranted: true, bundleID: "com.t3tools.t3code", isSelf: false, role: role, subrole: nil, requiresTextField: true
             ) == .copyOnly)

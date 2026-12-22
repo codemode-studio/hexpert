@@ -905,7 +905,7 @@ struct DecisionEngineTests {
         let engine = try makeDecisionEngine()
         let start = await engine.decide(
             text: "Now type this.", apps: [], computerUseAllowed: true, recordingActive: false, meetingsEnabled: false, continuousMode: true)
-        #expect(start.decision == .dictate(appID: nil, appName: nil))
+        #expect(start.decision == .dictate(appID: nil, appName: nil, rest: nil))
         #expect(await engine.dictation("The next part", previous: "It was").text == " the next part")
         let last = await engine.dictation("Faster as well. Done.", previous: "It is")
         let scratched = await engine.dictation("Scratch that, use a switch.", previous: "Use a toggle.")
@@ -915,7 +915,7 @@ struct DecisionEngineTests {
             continuousMode: true, assistantBusy: true)
         #expect(withdrawn.decision == .scratch(rest: nil))
         await engine.stop()
-        #expect(last.text == " Faster as well." && last.finish && !last.route)
+        #expect(last.text == " Faster as well." && last.finish && last.route == nil)
     }
 
     @Test func `a long explanation that trails off waits for the rest, then goes through once the speaker is done`() async throws {

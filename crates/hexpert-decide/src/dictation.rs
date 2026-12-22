@@ -21,25 +21,37 @@ pub fn start(req: &DecideRequest, norm: &str) -> Option<Action> {
         "here", "in here", "in this app", "on this app", "in this window", "in the composer", "in the chat",
         "in the message box", "in the text box", "in the box", "in the field", "aqui", "nesse app", "neste app",
     ];
-    if !req.continuous_mode || not_a_command(norm) {
+    let opener = |norm: &str| {
+        if not_a_command(norm) {
+            return None;
+        }
+        let spoken = strip_leading_fillers(norm);
+        let mut rest = VERBS.iter().find_map(|verb| after_words(spoken, verb))?;
+        for tail in TAILS {
+            if let Some(head) = rest.strip_suffix(tail).filter(|head| head.is_empty() || head.ends_with(' ')) {
+                rest = head.trim_end();
+            }
+        }
+        if let Some(after) = WHAT.iter().find_map(|what| after_words(rest, what)) {
+            rest = after;
+        }
+        if rest.is_empty() || HERE.contains(&rest) {
+            return Some(None);
+        }
+        let place = ["in ", "on ", "into ", "no ", "na ", "em "].iter().find_map(|prefix| rest.strip_prefix(prefix))?;
+        let app = resolve_app(place, &req.apps, false)?;
+        Some(Some((app.id.clone(), app.name.clone())))
+    };
+    if !req.continuous_mode {
         return None;
     }
-    let spoken = strip_leading_fillers(norm);
-    let mut rest = VERBS.iter().find_map(|verb| after_words(spoken, verb))?;
-    for tail in TAILS {
-        if let Some(head) = rest.strip_suffix(tail).filter(|head| head.is_empty() || head.ends_with(' ')) {
-            rest = head.trim_end();
-        }
+    if let Some(app) = opener(norm) {
+        return Some(Action::Dictate { app, rest: None });
     }
-    if let Some(after) = WHAT.iter().find_map(|what| after_words(rest, what)) {
-        rest = after;
-    }
-    if rest.is_empty() || HERE.contains(&rest) {
-        return Some(Action::Dictate { app: None });
-    }
-    let place = ["in ", "on ", "into ", "no ", "na ", "em "].iter().find_map(|prefix| rest.strip_prefix(prefix))?;
-    let app = resolve_app(place, &req.apps, false)?;
-    Some(Action::Dictate { app: Some((app.id.clone(), app.name.clone())) })
+    // Said in one breath, the words to type follow the opener: "Type this. My appointment is tomorrow."
+    let cut = [". ", ": "].iter().filter_map(|mark| req.text.find(mark)).min()?;
+    let app = opener(&normalize(&req.text[..cut]))?;
+    Some(Action::Dictate { app, rest: Some(req.text[cut + 1..].trim().to_string()) })
 }
 
 /// What to do with one phrase heard while dictating.
@@ -48,8 +60,8 @@ pub struct Command {
     /// Text to insert, already joined to what came before.
     pub text: String,
     pub finish: bool,
-    /// The phrase was a command for Hexpert, to run once dictation ends.
-    pub route: bool,
+    /// A command for Hexpert, to run once dictation ends.
+    pub route: Option<String>,
     /// Dictated text to erase first. `text` then holds the words that follow as they were spoken.
     pub scratch: Option<Scope>,
 }
@@ -58,28 +70,31 @@ pub fn command(spoken: &str, previous: Option<&str>) -> Command {
     let spoken = rules::strip_leading_filler(spoken.trim()).trim_start_matches([',', ' ']);
     let whole = normalize(spoken);
     if whole.is_empty() {
-        return Command { text: String::new(), finish: false, route: false, scratch: None };
+        return Command { text: String::new(), finish: false, route: None, scratch: None };
     }
     if rules::hexpert_command(&whole).is_some() {
-        return Command { text: String::new(), finish: true, route: true, scratch: None };
+        return Command { text: String::new(), finish: true, route: Some(spoken.into()), scratch: None };
     }
     if let Some(found) = scratch::find(spoken, true) {
         if found.scope == Scope::Last && !found.before.is_empty() {
             return command(found.rest, previous);
         }
-        return Command { text: found.rest.into(), finish: false, route: false, scratch: Some(found.scope) };
+        return Command { text: found.rest.into(), finish: false, route: None, scratch: Some(found.scope) };
     }
     if ends(strip_leading_fillers(&whole)) || rules::is_stop_action_command(&whole) {
-        return Command { text: String::new(), finish: true, route: false, scratch: None };
+        return Command { text: String::new(), finish: true, route: None, scratch: None };
+    }
+    if let Some((head, order)) = rules::last_sentence(spoken).filter(|(_, tail)| rules::hexpert_command(&normalize(tail)).is_some()) {
+        return Command { text: join(head, previous), finish: true, route: Some(order.into()), scratch: None };
     }
     let body = spoken.trim_end_matches(['.', '!', '?', ',', ' ']);
     if let Some(cut) = body.rfind(['.', '!', '?', ',', ';']) {
         if ends(strip_leading_fillers(&normalize(&body[cut + 1..]))) {
             let head = spoken[..=cut].trim_end_matches([',', ';']);
-            return Command { text: join(head, previous), finish: true, route: false, scratch: None };
+            return Command { text: join(head, previous), finish: true, route: None, scratch: None };
         }
     }
-    Command { text: join(spoken, previous), finish: false, route: false, scratch: None }
+    Command { text: join(spoken, previous), finish: false, route: None, scratch: None }
 }
 
 fn ends(norm: &str) -> bool {
@@ -143,17 +158,29 @@ mod tests {
             "Now type this.", "No, type what I gonna say, wait for it.", "Type what I'm going to say", "Write this here",
             "Okay, take dictation", "Digita isso", "Let me dictate",
         ] {
-            assert_eq!(rules::decide(&listening(text)), Some(Action::Dictate { app: None }), "{text}");
+            assert_eq!(rules::decide(&listening(text)), Some(Action::Dictate { app: None, rest: None }), "{text}");
         }
         assert_eq!(
             rules::decide(&listening("Write this in T3 Code")),
-            Some(Action::Dictate { app: Some(("com.t3tools.t3code".into(), "T3 Code (Nightly)".into())) })
+            Some(Action::Dictate { app: Some(("com.t3tools.t3code".into(), "T3 Code (Nightly)".into())), rest: None })
         );
         let answering = DecideRequest { awaiting_answer: true, ..listening("Type what I say") };
-        assert_eq!(rules::decide(&answering), Some(Action::Dictate { app: None }));
+        assert_eq!(rules::decide(&answering), Some(Action::Dictate { app: None, rest: None }));
 
         for text in ["Type hello world", "Don't type this", "Write this in Figma", "How do I type this?", "Write something funny"] {
             assert!(!matches!(rules::decide(&listening(text)), Some(Action::Dictate { .. })), "{text}");
+        }
+        let spoken_on = |text: &str| match start(&listening(text), &normalize(text)) {
+            Some(Action::Dictate { app, rest }) => (app.map(|app| app.1), rest),
+            other => panic!("{text}: {other:?}"),
+        };
+        assert_eq!(
+            spoken_on("Hexpert, type this. My appointment is tomorrow. At three."),
+            (None, Some("My appointment is tomorrow. At three.".into()))
+        );
+        assert_eq!(spoken_on("Write this in T3 Code: fix the failing tests"), (Some("T3 Code (Nightly)".into()), Some("fix the failing tests".into())));
+        for text in ["Write this, then send it to John", "Write a poem. Make it short"] {
+            assert_eq!(start(&listening(text), &normalize(text)), None, "{text}");
         }
         let held = DecideRequest { continuous_mode: false, ..listening("Type this") };
         assert!(!matches!(rules::decide(&held), Some(Action::Dictate { .. })));
@@ -167,27 +194,34 @@ mod tests {
         assert_eq!(insert("Donald said so.", Some("I talked to")).text, " Donald said so.");
         assert_eq!(insert("The next one.", Some("First sentence.")).text, " The next one.");
         assert_eq!(insert("Uh, anything at all", None).text, "anything at all");
-        assert_eq!(insert("We're done here.", None), Command { text: "We're done here.".into(), finish: false, route: false, scratch: None });
+        assert_eq!(insert("We're done here.", None), Command { text: "We're done here.".into(), finish: false, route: None, scratch: None });
 
         assert_eq!(
             insert("I think it's faster and more reliable as well. Done.", Some("Use it instead.")),
-            Command { text: " I think it's faster and more reliable as well.".into(), finish: true, route: false, scratch: None }
+            Command { text: " I think it's faster and more reliable as well.".into(), finish: true, route: None, scratch: None }
         );
         assert_eq!(insert("more reliable, that's it", Some("It is")).text, " more reliable");
         for text in ["Done.", "Okay, I'm done", "Stop dictating", "Stop.", "Cancel that", "Terminei", "That is it."] {
-            assert_eq!(insert(text, Some("Some text")), Command { text: String::new(), finish: true, route: false, scratch: None }, "{text}");
+            assert_eq!(insert(text, Some("Some text")), Command { text: String::new(), finish: true, route: None, scratch: None }, "{text}");
         }
         for (text, scope, rest) in [
             ("Scratch that.", Scope::Last, ""),
             ("Scratch everything I just said and start over.", Scope::All, ""),
             ("Scratch that, use a switch.", Scope::Last, "use a switch."),
         ] {
-            assert_eq!(insert(text, Some("a toggle")), Command { text: rest.into(), finish: false, route: false, scratch: Some(scope) }, "{text}");
+            assert_eq!(insert(text, Some("a toggle")), Command { text: rest.into(), finish: false, route: None, scratch: Some(scope) }, "{text}");
         }
         assert_eq!(insert("I want a toggle, scratch that, I want a switch.", None).text, "I want a switch.");
         assert_eq!(insert("We need to scratch that itch.", None).scratch, None);
+        for (text, words, order) in [
+            ("I am writing. Stop listening.", "I am writing.", "Stop listening."),
+            ("Please make a note. Hexpert, quit Hexpert", "Please make a note.", "Hexpert, quit Hexpert"),
+        ] {
+            let heard = insert(text, None);
+            assert_eq!((heard.text.as_str(), heard.finish, heard.route.as_deref()), (words, true, Some(order)), "{text}");
+        }
         for text in ["Stop listening.", "Quit Hexpert", "Close yourself"] {
-            assert_eq!(insert(text, None), Command { text: String::new(), finish: true, route: true, scratch: None }, "{text}");
+            assert_eq!(insert(text, None), Command { text: String::new(), finish: true, route: Some(text.into()), scratch: None }, "{text}");
         }
     }
 }

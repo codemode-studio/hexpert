@@ -523,11 +523,19 @@ pub(crate) fn control_hexpert(req: &DecideRequest, norm: &str) -> Option<Action>
     let bare = || matches!(strip_leading_fillers(norm), "quit" | "exit").then_some(Action::QuitHexpert);
     // Speech recognition hears a word that isn't there before a short command: "Bows, stop listening."
     let after_noise = || {
-        let (head, tail) = req.text.trim_end_matches(|c: char| !c.is_alphanumeric()).rsplit_once(['.', ',', '!', '?'])?;
+        let (head, tail) = req.text.rsplit_once(',')?;
         (head.split_whitespace().count() <= 2 && !not_a_command(norm)).then(|| hexpert_command(&normalize(tail))).flatten()
     };
-    hexpert_command(norm).or_else(bare).or_else(after_noise)
+    let last_sentence = || last_sentence(&req.text).and_then(|(_, tail)| hexpert_command(&normalize(tail)));
+    hexpert_command(norm).or_else(bare).or_else(last_sentence).or_else(after_noise)
         .filter(|action| *action == Action::QuitHexpert || req.continuous_mode)
+}
+
+/// Splits speech before its last sentence.
+pub(crate) fn last_sentence(text: &str) -> Option<(&str, &str)> {
+    let body = text.trim_end_matches(|c: char| !c.is_alphanumeric());
+    let cut = body.rfind(['.', '!', '?'])? + 1;
+    Some((text[..cut].trim(), text[cut..].trim()))
 }
 
 pub(crate) fn hexpert_command(norm: &str) -> Option<Action> {

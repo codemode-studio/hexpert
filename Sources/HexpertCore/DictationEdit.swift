@@ -59,7 +59,8 @@ public enum DictationDelivery: Equatable, Sendable {
     ) -> Self {
         guard accessibilityGranted, enabled, subrole != "AXSecureTextField" else { return .copyOnly }
         let isText = editable || role.map(textRoles.contains) == true
-        if requiresTextField && !isText { return .copyOnly }
+        // A web page reports its whole area as text, with no text box selected.
+        if requiresTextField && !editable && (!isText || role == "AXWebArea") { return .copyOnly }
         if isSelf && !isText { return .copyOnly }
         if bundleID == "com.apple.finder" && !isText { return .copyOnly }
         if !isText, let role, nonEditableRoles.contains(role) { return .copyOnly }
