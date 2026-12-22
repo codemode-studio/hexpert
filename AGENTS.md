@@ -46,7 +46,7 @@ Treat these as defaults. When one gets in the way of the task, say which and why
 
 A change usually breaks by working where you tried it and nowhere else. Before you call it done, go through this list and say which entries the change touched:
 
-- **Onboarding, Settings, and MCP.** New settings or permissions belong in `SettingsView` (and `SetupView` when needed on day one), `update_settings` / `get_settings` in `SettingsMCP`, hand-edited `config.json`, and the README's MCP table.
+- **Onboarding, Settings, and MCP.** New settings or permissions belong in `SettingsView` (and `SetupView` when needed on day one), `update_settings` / `get_settings` in `SettingsMCP`, hand-edited `config.json`, and the tables in `docs/mcp-and-cli.md`.
 - **Entry points.** Check the island (compact pill, right-click controls, floating glass tooltips), voice shortcuts (`talkKey`, `dictationKey`, `overlayKey`, `suggestKey`, `recordKey`, double `Esc`), the menu bar, and the typed ask field.
 - **Local router & providers.** Keep Tier 0 rules, Tier 1 `d1-2B` (`/v1/systemone`), and ACP providers (Claude, Codex) degrading gracefully when `d1-2B` isn't installed, an agent lacks options or steering, or a provider fails/hits a limit.
 - **Contracts.** `config.json`, history JSONL, `hexpert-decide` JSON-RPC, and MCP tool schemas are read across versions and tools. Add fields with defaults; never rename or remove them. `ConfigStoreTests`, `HistoryTests`, `DecisionEngineTests`, and `SettingsMCPTests` cover them.
@@ -60,7 +60,7 @@ A change usually breaks by working where you tried it and nowhere else. Before y
 - `Sources/HexpertCore/` holds macOS/Swift core logic: ACP client (`AgentSession`), assistant conversation, `DecisionEngine`, `DecisionModelStore`, `ComputerUse` / `LocalComputerAction` / `CuaDriver`, MCP servers, speech/recording, config, knowledge, history, and updater. Keep logic here so it tests without launching the app.
 - `Sources/Hexpert/` is the thin macOS app shell (main-actor isolated): `Coordinator`, `OverlayPanel`, `OverlayView`, `SetupView`, `SettingsView`, `MacApps`, `ComputerAccess`, and `Updater/`. Keep views thin and put coordination in `Coordinator`.
 - `Tests/HexpertCoreTests/` tests Swift core; `crates/hexpert-decide/src/main.rs` holds Rust unit tests.
-- `Support/`, `assets/`, `public/`, and `scripts/` hold bundle metadata, icons, README media, and build/release scripts.
+- `Support/`, `assets/`, `public/`, and `scripts/` hold bundle metadata, icons, README media, and build/release scripts. `docs/` holds the user guides and the development reference.
 
 ## Running
 
@@ -95,4 +95,4 @@ A change usually breaks by working where you tried it and nowhere else. Before y
 
 ## Documentation
 
-Most changes need no documentation; agents can read the code. Update `README.md` in the same change whenever settings, shortcuts, onboarding, privacy guarantees, MCP tools, or file paths change. Keep plans, research notes, and scratch files out of the repo (use `build/` only for gitignored local build outputs).
+Most changes need no documentation; agents can read the code. `README.md` is the short front page and `docs/` holds the details. Update the matching guide, and the README when its claims change, in the same change whenever settings, shortcuts, onboarding, privacy guarantees, MCP tools, or file paths change. Keep plans, research notes, and scratch files out of the repo (use `build/` only for gitignored local build outputs).

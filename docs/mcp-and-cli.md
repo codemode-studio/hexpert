@@ -1,0 +1,76 @@
+# MCP and CLI
+
+Let another agent set Hexpert up, or read your meetings from a script.
+
+## Set up with an agent
+
+Hexpert includes a settings MCP server. If you copied the app to `/Applications`, add it to Claude Code or Codex with the corresponding command. For a local build, replace `/Applications/Hexpert.app` with the absolute path to `build/Hexpert.app`.
+
+```sh
+claude mcp add hexpert -- /Applications/Hexpert.app/Contents/MacOS/Hexpert mcp
+codex mcp add hexpert -- /Applications/Hexpert.app/Contents/MacOS/Hexpert mcp
+```
+
+For other agents, run `/Applications/Hexpert.app/Contents/MacOS/Hexpert` with the argument `mcp` as a stdio server. Then ask your agent to set your preferred assistant provider or turn off Messages.
+
+| Tool | What it does |
+| --- | --- |
+| `plan_setup` | Suggests checks for a `goals` array containing `dictation`, `software`, `creative`, `office`, `research` or `meetings`. Also available through `Hexpert actions`. Returns only relevant settings and makes no changes. |
+| `get_settings` | Reads `agents` (provider IDs, names and enabled states), `assistant`, `preferredAssistant`, speech, `privateMode`, Mac integrations, `computerUse`, profile, knowledge, meeting, preset and overlay settings |
+| `update_settings` | Changes only the supplied settings, including `assistant` (a provider ID or `null` for Automatic), `preferredAssistant` (provider ID Automatic tries first, or `null` for the first enabled provider), `privateMode`, `localRouting`, `routingLog`, `routingAudio`, `decisionModelPath`, `llamaServerPath`, `talkKey`, `dictationKey`, `overlayKey`, `suggestKey`, `recordKey`, `talkMode`, `speechModel`, `speechLanguage`, `turnOffMicWhenIdle`, `autoSleepListening`, `autoSleepSeconds`, `computerUse`, `meetingsEnabled`, `meetingReminders`, `autoSuggest`, `searchMeetings` and `followHexMeetings`. For example, `{"macIntegrations":{"messages":false}}` disables Messages and preserves the other switches |
+| `add_knowledge` | Adds files or folders to the knowledge base |
+| `remove_knowledge` | Removes files or folders from the knowledge base |
+| `write_note` | Saves a Markdown note, such as research about the company, to `~/.config/hexpert/notes/` and adds that folder to the knowledge base |
+| `meeting_status` | Reports the current meeting, recording state and any recording error |
+| `record_meeting` | Requests a recording with an optional `title`. Requires approval in the island |
+| `stop_meeting` | Requests a stop and waits for the recording to finish. An optional `id` checks that it's the intended meeting. Requires approval |
+| `list_meetings` | Lists the latest 50 meetings recorded by Hexpert |
+| `get_transcript` | Reads a timestamped transcript by meeting `id` |
+| `search_transcripts` | Returns up to 30 matching lines for a text `query` |
+
+## Settings reference
+
+The settings server edits `~/.config/hexpert/config.json`. A running Hexpert picks up changes within a couple of seconds. Meetings start enabled, with reminders off. Disable `meetingsEnabled` to turn off the meeting tools or `searchMeetings` to disable listing, reading and searching transcripts through MCP and the CLI.
+
+For language detection, pass a compatible model and language together, for example `{"speechModel":"parakeet_v3","speechLanguage":"auto"}`. Hexpert downloads the specified model if needed.
+
+Use distinct shortcuts for `talkKey`, `dictationKey`, `overlayKey`, `suggestKey` and `recordKey`, for example `{"dictationKey":{"key":"V","modifiers":["control","option"]},"talkMode":"hold"}`. For a modifier-only shortcut use `{"dictationKey":{"key":"Modifiers","modifiers":["control","command"]}}`. The mode can be `hold` or `toggle`. If your existing assistant shortcut is ⌃⌥V, dictation defaults to ⌃⌥D.
+
+`{"routingLog":true}` records every local routing decision to `~/Library/Application Support/Hexpert/routing/` on this Mac. It defaults to `false` and writes nothing while `privateMode` is on. Add `"routingAudio":true` to keep the audio of spoken requests too.
+
+The `macIntegrations` keys are `finder`, `spotlight`, `contacts`, `mail`, `messages` and `shortcuts`. Each takes `true` or `false`. Keys missing from `config.json` default to `true`.
+
+For example, `{"computerUse":{"enabled":true,"autonomy":"autonomous","allowInteraction":true,"model":"gpt-6-luna","effort":"low","fastMode":true}}` enables hands-free Autonomous desktop control using a fast model and low effort while keeping your primary provider model for meetings and complex reasoning, while `{"computerUse":{"enabled":true,"autonomy":"supervised","allowedApps":["com.apple.TextEdit"],"allowInteraction":false}}` enables supervised read-only access to TextEdit. `allowedApps` replaces the list of exact bundle IDs. Pass `[]` to clear it. New app setups save `enabled: true` and `autonomy: "autonomous"`. Existing files with missing fields retain the previous defaults of `false` and `"supervised"`. Other defaults are `allowedApps` set to `[]`, `model` and `effort` set to `null` (match Assistant), and `allowInteraction`, `showCursor`, and `fastMode` set to `true`.
+
+## Assistant tools
+
+Only the active assistant gets the `hexpert-computer` server. Assistant tools require the `request` ID from the latest prompt so an earlier request can't use a new approval.
+
+| Tool | What it does |
+| --- | --- |
+| `computer_windows` | Lists allowed windows |
+| `computer_focus` | Focuses a window or opens an allowed app. Pass `url` alone for the default web handler. In Autonomous mode outside Private Mode, pass `window_id` and `prepare: true` to get a screenshot while the window comes forward. The next tool waits for focus. |
+| `computer_read` | Reads a window by ID or uses the window that was active when you asked |
+| `computer_highlight` | Outlines a control from the latest read |
+| `computer_screenshot` | Captures the window and reports the image dimensions in pixels |
+| `computer_zoom` | Captures a high-detail crop and reports the crop dimensions in pixels |
+| `computer_click`, `computer_type`, `computer_scroll` | Interact with a control from the latest read (or scroll at window pixel coordinates with an optional `amount`). In Autonomous mode, `computer_type` with `submit: true` checks the exact draft and focused field before pressing Return. Supervised mode requires a separate key approval. |
+| `computer_click_point`, `computer_hover`, `computer_key`, `computer_drag` | Click or hover at screenshot coordinates (with optional button, click count, and modifiers), press keys/hotkeys, or drag inside a window when interaction is enabled. An unmodified left drag accepts 1–128 intermediate `[x, y]` points in `via` between the usual endpoints. |
+| `computer_menu`, `computer_window_frame` | Invoke an exact macOS menu bar item by path or move/resize an allowed window |
+| `computer_batch` | Runs up to 30 steps in Autonomous mode (`click`, `click_point`, `drag`, `hover`, `type`, `key`, `keys`, `scroll`, `menu`, `wait`, `verify`, `focus`). Each key in a sequence counts separately. For clicks, match a full label or a complete segment separated by a bullet, dash or line break. For partial names, inspect the returned controls and select by index. Outside Private Mode, canvas edits and navigation with limited Accessibility feedback can return a window image. Each drag, including curves with `via`, checks the affected area against live frames. If the change is missing, the frame is unavailable or a dialog blocks the window, Hexpert stops and returns `needs_recovery` for inspection. Check the result before continuing. After an exact `verify`, use `focus` with a window ID, app or URL to continue in the same batch. A `type` followed by `verify` of the whole field preserves existing drafts and skips an already matching value. After switching, new text requires an empty field. A failed check stops the remaining steps. |
+
+`Hexpert actions` exposes Mac integrations over stdio. The assistant gets the enabled tools automatically. Another agent can use this server too, but only the running Hexpert can ask you to approve a message, moving files to the Trash or running a shortcut.
+
+## Meeting commands
+
+The CLI prints JSON. Keep Hexpert open for `status`, `record` and `stop`. Recording changes require confirmation in the island. Use the ID returned by `status` or `list` in place of `UUID`.
+
+```sh
+hexpert=/Applications/Hexpert.app/Contents/MacOS/Hexpert
+"$hexpert" meetings status
+"$hexpert" meetings record --title "Design review"
+"$hexpert" meetings stop --id UUID
+"$hexpert" meetings list
+"$hexpert" meetings transcript UUID
+"$hexpert" meetings search "next steps"
+```
