@@ -39,6 +39,7 @@ struct AddProviderSheet: View {
                         added(choice)
                         dismiss()
                     }
+                    .buttonStyle(.glassProminent)
                     .keyboardShortcut(.defaultAction)
                     .disabled(choice == nil || choice.map { hasProvider($0.id) } == true)
                 }
@@ -60,6 +61,7 @@ struct AddProviderSheet: View {
             connecting?.cancel()
             dismiss()
         }
+        .buttonStyle(.glass)
         .keyboardShortcut(.cancelAction)
     }
 
@@ -199,7 +201,9 @@ struct AddProviderSheet: View {
             Text(connectionError).foregroundStyle(.red).lineLimit(4).textSelection(.enabled)
         }
         HStack {
-            Button("Back") { selected = nil }.disabled(connecting != nil)
+            Button("Back") { selected = nil }
+                .buttonStyle(.glass)
+                .disabled(connecting != nil)
             Spacer()
             if connecting != nil { ProgressView().controlSize(.small) }
             cancel
@@ -216,6 +220,7 @@ struct AddProviderSheet: View {
                     }
                 }
             }
+            .buttonStyle(.glassProminent)
             .disabled(connecting != nil || hasProvider(agent.providerID))
             .keyboardShortcut(.defaultAction)
         }

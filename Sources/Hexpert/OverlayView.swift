@@ -2,14 +2,11 @@ import HexpertCore
 import SwiftUI
 
 private let recording = BubbleWave.recording
-private let gold = Color(red: 1, green: 0.81, blue: 0.42)
-private let primaryText = Color.white.opacity(0.94)
-private let secondaryText = Color.white.opacity(0.72)
+private let secondaryText = Color.primary.opacity(0.76)
 private let pillButtonHeight: CGFloat = 26
 private let responseWidth: CGFloat = 344
 nonisolated private let responseHeight: CGFloat = 360
 private let replyInset: CGFloat = 16
-private let warningTint = Color(red: 1, green: 0.62, blue: 0.04)
 
 enum OverlayFont {
     static let label = Font.system(size: 13, weight: .medium)
@@ -221,7 +218,7 @@ struct OverlayView: View {
 
     private func controlCapsule(_ status: AssistantControl.Status) -> some View {
         let active = status.phase == .controlling
-        let tint = active ? recording : gold
+        let tint = active ? recording : .orange
         let app = coordinator.config.display(status.app)
         let label = switch status.phase {
         case .asking: "Control \(app)?"
@@ -236,7 +233,7 @@ struct OverlayView: View {
                 .allowsHitTesting(false)
                 .lineLimit(1)
                 .truncationMode(.middle)
-                .foregroundStyle(primaryText)
+                .foregroundStyle(Color.primary)
             if status.phase == .asking {
                 IslandAction(title: "Later", height: pillButtonHeight) { coordinator.control.later(status.id) }
                     .fixedSize()
@@ -252,7 +249,7 @@ struct OverlayView: View {
                         Image(systemName: "stop.fill").font(.system(size: 9))
                         Text("Stop")
                     }
-                    .foregroundStyle(primaryText)
+                    .foregroundStyle(.white)
                     .padding(.horizontal, 11)
                     .frame(height: pillButtonHeight)
                     .background(Color(red: 0.76, green: 0.18, blue: 0.16), in: .capsule)
@@ -290,7 +287,7 @@ struct OverlayView: View {
         case .result(_, _, .unconfirmed(let issue, let reply)) where config.privateMode && !reply.isEmpty:
             glanceCapsule {
                 Label(issue.rawValue, systemImage: "exclamationmark.triangle.fill")
-                    .foregroundStyle(warningTint)
+                    .foregroundStyle(.orange)
             }
             .onTapGesture(perform: showAnswer)
             .accessibilityAddTraits(.isButton)
@@ -343,7 +340,7 @@ struct OverlayView: View {
                         if coordinator.speechIssue?.copied == true { coordinator.speechIssue = nil }
                     }
             } else {
-                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(warningTint)
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
             }
             MessageText(text: notice?.message ?? coordinator.recordingIssue ?? "", privateMode: coordinator.config.privateMode, isNotice: true)
             if let text = notice?.text {
@@ -354,7 +351,7 @@ struct OverlayView: View {
                 .fixedSize()
             }
         }
-        .foregroundStyle(primaryText)
+        .foregroundStyle(Color.primary)
         .pillSpacing(hasActions: notice?.text != nil)
         .fittedMessage(width: responseWidth, compact: true)
         .overlaySurface(RoundedRectangle(cornerRadius: 18, style: .continuous))
@@ -396,7 +393,7 @@ struct OverlayView: View {
         }
         .frame(width: sections == [.status] ? nil : (meeting ? 360 : responseWidth))
         .fixedSize(horizontal: false, vertical: true)
-        .foregroundStyle(primaryText)
+        .foregroundStyle(Color.primary)
         .coordinateSpace(name: "island")
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { islandWidth = $0 }
         .onPreferenceChange(IslandTipKey.self) { targets in
@@ -590,10 +587,10 @@ private struct StatusRow: View {
             } else if !speaking, tray && !meeting && card == nil {
                 Button { coordinator.toggleSpeech(.dictation) } label: {
                     Label("Dictate", systemImage: "keyboard")
-                        .foregroundStyle(primaryText)
+                        .foregroundStyle(Color.primary)
                         .padding(.horizontal, 10)
                         .frame(height: pillButtonHeight)
-                        .background(.white.opacity(0.1), in: .capsule)
+                        .background(Color.primary.opacity(0.1), in: .capsule)
                 }
                 .buttonStyle(.pressable)
                 .islandTip("Dictate into active app", shortcut: coordinator.config.dictationKey.symbols.joined())
@@ -636,7 +633,7 @@ private struct StatusRow: View {
                 Text(selected?.name ?? "Auto").lineLimit(1)
                 Image(systemName: "chevron.down").font(.system(size: 9))
             }
-            .foregroundStyle(primaryText)
+            .foregroundStyle(Color.primary)
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
@@ -736,10 +733,10 @@ private struct IslandAction: View {
                 if records { Circle().fill(.red).frame(width: 8, height: 8) }
                 Text(title)
             }
-            .foregroundStyle(primary ? .black : primaryText)
+            .foregroundStyle(primary ? Color(nsColor: .textBackgroundColor) : .primary)
             .padding(.horizontal, 12)
             .frame(height: height)
-            .background(.white.opacity(primary ? 0.94 : 0.1), in: .capsule)
+            .background(Color.primary.opacity(primary ? 0.94 : 0.1), in: .capsule)
             .contentShape(.capsule)
         }
         .buttonStyle(.pressable)
@@ -945,14 +942,14 @@ private struct AnswerText: View {
         case .unconfirmed(let issue, let reply):
             VStack(alignment: .leading, spacing: 6) {
                 Label(issue.rawValue, systemImage: "exclamationmark.triangle.fill")
-                    .foregroundStyle(warningTint)
+                    .foregroundStyle(.orange)
                 if !reply.isEmpty { MessageText(text: reply, privateMode: privateMode) }
             }
         case .streaming(let text), .done(let text), .stopped(let text):
             MessageText(text: text, privateMode: privateMode, isNotice: local)
         case .failed(let message):
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Image(systemName: "exclamationmark.circle").foregroundStyle(warningTint)
+                Image(systemName: "exclamationmark.circle").foregroundStyle(.orange)
                 MessageText(text: message, privateMode: privateMode, isNotice: true)
             }
         case .waiting, .abstained:
@@ -1000,7 +997,7 @@ private struct MessageText: View {
             }
         }
         .font(isNotice ? OverlayFont.label : OverlayFont.reply)
-        .foregroundStyle(primaryText)
+        .foregroundStyle(Color.primary)
         .onChange(of: text) { old, new in
             if expanded, !new.hasPrefix(old) { expanded = false }
         }
@@ -1009,7 +1006,6 @@ private struct MessageText: View {
 
 private struct Shimmer: ViewModifier {
     var base: Color = secondaryText
-    var highlight: Color = .white
     var duration = 1.6
     var spread = 0.18
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -1024,7 +1020,7 @@ private struct Shimmer: ViewModifier {
                 let center = t * (1 + 2 * spread) - spread
                 content.foregroundStyle(
                     LinearGradient(
-                        colors: [base, highlight, base],
+                        colors: [base, .primary, base],
                         startPoint: UnitPoint(x: center - spread, y: 0.5),
                         endPoint: UnitPoint(x: center + spread, y: 0.5)
                     )
@@ -1068,16 +1064,13 @@ private struct LiveStatusBadge: View {
                 } else {
                     Image(systemName: channel.symbol)
                         .font(.system(size: 10.5, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.68))
+                        .foregroundStyle(secondaryText)
                 }
             }
             Text(shown.phase)
                 .lineLimit(1)
                 .truncationMode(.tail)
-                .modifier(Shimmer(
-                    base: isMacIntegration ? Color(red: 0.62, green: 0.84, blue: 1.0).opacity(0.80) : secondaryText,
-                    highlight: isMacIntegration ? .white.opacity(0.98) : .white.opacity(0.96)
-                ))
+                .modifier(Shimmer(base: isMacIntegration ? .blue : secondaryText))
             if let queueLabel {
                 Text(queueLabel)
                     .foregroundStyle(secondaryText)
@@ -1153,7 +1146,7 @@ private struct MacAppIcon: View {
         } else {
             Image(systemName: ToolChannel.macIntegration(integration).symbol)
                 .font(.system(size: size * 0.72, weight: .semibold))
-                .foregroundStyle(Color(red: 0.45, green: 0.78, blue: 1.0))
+                .foregroundStyle(.blue)
         }
     }
 }
@@ -1187,12 +1180,12 @@ private struct ProviderChip: View {
                 } else if let latency {
                     Text(latency.responseTime)
                         .monospacedDigit()
-                        .foregroundStyle(selected ? primaryText : secondaryText)
+                        .foregroundStyle(selected ? Color.primary : secondaryText)
                 }
             }
             .padding(.horizontal, 8)
             .frame(height: 26)
-            .background(.white.opacity(selected ? 0.12 : 0), in: .capsule)
+            .background(Color.primary.opacity(selected ? 0.12 : 0), in: .capsule)
         }
         .buttonStyle(.pressable)
         .accessibilityLabel(tooltip)
@@ -1232,7 +1225,7 @@ private struct ApprovalBody: View {
                 }
                 Text(summary)
                     .allowsHitTesting(false)
-                    .foregroundStyle(primaryText)
+                    .foregroundStyle(Color.primary)
                     .lineLimit(concealed ? 2 : nil)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.vertical, 5)
@@ -1243,7 +1236,7 @@ private struct ApprovalBody: View {
                 if coordinator.config.privateMode {
                     Button { reviewing.toggle() } label: {
                         Label(reviewing ? "Hide" : "Review", systemImage: reviewing ? "eye.slash" : "eye")
-                            .foregroundStyle(primaryText)
+                            .foregroundStyle(Color.primary)
                             .padding(.horizontal, 8)
                             .frame(height: 28)
                     }
@@ -1276,11 +1269,11 @@ private struct QuestionBody: View {
         VStack(alignment: .trailing, spacing: 8) {
             HStack(alignment: .top, spacing: 8) {
                 Image(systemName: "questionmark.bubble.fill")
-                    .foregroundStyle(.white.opacity(0.7))
+                    .foregroundStyle(secondaryText)
                     .frame(height: 26)
                 Text(question.question)
                     .allowsHitTesting(false)
-                    .foregroundStyle(primaryText)
+                    .foregroundStyle(Color.primary)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.vertical, 5)
                     .frame(maxWidth: .infinity, minHeight: 26, alignment: .leading)
@@ -1319,14 +1312,14 @@ private struct PresetList: View {
                 openSettings()
             } label: {
                 Text("Edit Meeting Presets…")
-                    .foregroundStyle(.white.opacity(0.5))
+                    .foregroundStyle(secondaryText)
                     .padding(.leading, 34)
                     .frame(maxWidth: .infinity, minHeight: 30, alignment: .leading)
             }
             .buttonStyle(.pressable)
         }
         .padding(8)
-        .overlay(alignment: .top) { Rectangle().fill(.white.opacity(0.07)).frame(height: 1) }
+        .overlay(alignment: .top) { Divider() }
     }
 
     private func row(_ preset: InstructionPreset?) -> some View {
@@ -1344,10 +1337,10 @@ private struct PresetList: View {
                     Image(systemName: "checkmark").font(.system(size: 11, weight: .semibold))
                 }
             }
-            .foregroundStyle(primaryText)
+            .foregroundStyle(Color.primary)
             .padding(.horizontal, 8)
             .frame(maxWidth: .infinity, minHeight: 30, alignment: .leading)
-            .background(.white.opacity(selected ? 0.1 : 0), in: .rect(cornerRadius: 8))
+            .background(Color.primary.opacity(selected ? 0.1 : 0), in: .rect(cornerRadius: 8))
         }
         .buttonStyle(.pressable)
         .accessibilityAddTraits(selected ? .isSelected : [])
@@ -1383,7 +1376,7 @@ private struct Tray: View {
                         HStack(spacing: 5) {
                             PresetIcon(preset: preset, size: 16)
                             Text(preset?.name ?? "No Preset").lineLimit(1)
-                            Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold)).foregroundStyle(.white.opacity(0.55))
+                            Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
                         }
                         .foregroundStyle(secondaryText)
                         .padding(.horizontal, 8)
@@ -1397,8 +1390,19 @@ private struct Tray: View {
             }
             HStack(spacing: 4) {
                 HStack(spacing: 6) {
-                    TextField(inMeeting ? "Ask about the call" : followUp ? "Ask a follow-up" : "Ask Hexpert", text: $question)
+                    let prompt = inMeeting ? "Ask about the call" : followUp ? "Ask a follow-up" : "Ask Hexpert"
+                    TextField("", text: $question)
                         .textFieldStyle(.plain)
+                        .accessibilityLabel(prompt)
+                        .background(alignment: .leading) {
+                            if question.isEmpty {
+                                Text(prompt)
+                                    .lineLimit(1)
+                                    .foregroundStyle(secondaryText)
+                                    .accessibilityHidden(true)
+                                    .allowsHitTesting(false)
+                            }
+                        }
                         .focused(typing)
                         .onSubmit(send)
                     Button(action: send) {
@@ -1406,7 +1410,7 @@ private struct Tray: View {
                             .resizable()
                             .scaledToFit()
                             .frame(width: 26, height: 26)
-                            .foregroundStyle(.white.opacity(canSend ? 0.94 : 0.23))
+                            .foregroundStyle(canSend ? Color.accentColor : Color.primary.opacity(0.23))
                     }
                     .buttonStyle(.pressable)
                     .disabled(!canSend)
@@ -1414,7 +1418,7 @@ private struct Tray: View {
                 }
                 .padding(.leading, 12)
                 .padding([.vertical, .trailing], 4)
-                .background(.white.opacity(0.12), in: .capsule)
+                .background(Color.primary.opacity(0.12), in: .capsule)
                 if inMeeting { providers }
                 if canShowAnswer { IconButton(symbol: "text.bubble", size: 26, label: "Show Answer", action: showAnswer) }
                 if inMeeting || !followUp {
@@ -1425,7 +1429,7 @@ private struct Tray: View {
         }
         .padding(8)
         .overlay(alignment: .top) {
-            if inMeeting { Rectangle().fill(.white.opacity(0.07)).frame(height: 1) }
+            if inMeeting { Divider() }
         }
     }
 
@@ -1436,7 +1440,7 @@ private struct Tray: View {
                 ProviderIcon(id: agent.id, size: 16)
                     .overlay(alignment: .bottomTrailing) {
                         Circle().fill(state.color).frame(width: 5, height: 5)
-                            .overlay { Circle().stroke(.black, lineWidth: 1.2) }
+                            .overlay { Circle().stroke(Color(nsColor: .windowBackgroundColor), lineWidth: 1.2) }
                             .offset(x: 1, y: 1)
                     }
                     .frame(width: 20, height: 22)
@@ -1470,17 +1474,16 @@ private struct OverlaySurface<S: InsettableShape>: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .background(.black, in: shape)
+            .clipShape(shape)
+            .glassEffect(.regular, in: shape)
             .overlay {
                 if approval {
-                    shape.strokeBorder(
-                        LinearGradient(colors: [gold.opacity(0.9), gold.opacity(0.55)], startPoint: .top, endPoint: .bottom),
-                        lineWidth: 1
-                    )
+                    shape.strokeBorder(.orange.opacity(0.8), lineWidth: 1)
+                        .allowsHitTesting(false)
                 }
             }
-            .clipShape(shape)
-            .shadow(color: .black.opacity(0.4), radius: OverlayShadow.radius, y: OverlayShadow.drop)
+            .contentShape(shape)
+            .shadow(color: .black.opacity(0.18), radius: OverlayShadow.radius, y: OverlayShadow.drop)
     }
 }
 
@@ -1541,8 +1544,8 @@ private struct IconButton: View {
         Button(action: action) {
             Image(systemName: symbol)
                 .frame(width: size, height: size)
-                .foregroundStyle(.white.opacity(isEnabled ? (highlighted || filled ? 0.92 : 0.62) : 0.2))
-                .background(.white.opacity(filled ? (highlighted ? 0.16 : 0.1) : highlighted ? 0.1 : 0), in: .circle)
+                .foregroundStyle(Color.primary.opacity(isEnabled ? (highlighted || filled ? 0.92 : 0.62) : 0.2))
+                .background(Color.primary.opacity(filled ? (highlighted ? 0.16 : 0.1) : highlighted ? 0.1 : 0), in: .circle)
         }
         .buttonStyle(.pressable)
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("island")) } action: { frame = $0 }
@@ -1563,10 +1566,10 @@ private struct Chip: View {
         let hovering = pointer.map { frame.contains($0) } ?? false
         Button(action: action) {
             Text(title)
-                .foregroundStyle(primaryText)
+                .foregroundStyle(Color.primary)
                 .padding(.horizontal, 10)
                 .frame(height: pillButtonHeight)
-                .background(.white.opacity(hovering ? 0.14 : 0.07), in: .capsule)
+                .background(Color.primary.opacity(hovering ? 0.14 : 0.07), in: .capsule)
         }
         .buttonStyle(.pressable)
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("island")) } action: { frame = $0 }
@@ -1660,7 +1663,7 @@ private struct TooltipPill: View {
     var body: some View {
         HStack(spacing: 6) {
             Text(text)
-                .foregroundStyle(primaryText)
+                .foregroundStyle(Color.primary)
             if let shortcut, !shortcut.isEmpty {
                 Text(shortcut)
                     .foregroundStyle(secondaryText)
@@ -1669,8 +1672,8 @@ private struct TooltipPill: View {
         .fixedSize()
         .padding(.horizontal, 10)
         .frame(height: 24)
-        .background(.black, in: .capsule)
-        .shadow(color: .black.opacity(0.35), radius: 8, y: 4)
+        .glassEffect()
+        .shadow(color: .black.opacity(0.16), radius: 8, y: 4)
     }
 }
 

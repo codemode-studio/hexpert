@@ -52,7 +52,7 @@ final class OverlayController: NSObject {
         super.init()
         launcher.host(Halo(coordinator: coordinator) { [interaction] in
             interaction.controlsToggles += 1
-        }, size: BubbleWave.size)
+        }.environment(\.colorScheme, .dark), size: BubbleWave.size)
         for panel in [status, response] {
             panel.host(OverlayView(coordinator: coordinator, openSettings: openSettings, interaction: interaction,
                                    attached: panel === status) { [weak self, weak panel] layout in
@@ -260,7 +260,7 @@ final class OverlayPanel: NSPanel {
     var contentRect: CGRect { frame.insetBy(dx: padding, dy: padding) }
 
     func host(_ view: some View, size: CGSize) {
-        let host = NSHostingView(rootView: view.fixedSize().padding(padding).environment(\.colorScheme, .dark))
+        let host = NSHostingView(rootView: view.fixedSize().padding(padding))
         host.sizingOptions = []
         setContentSize(CGSize(width: size.width + 2 * padding, height: size.height + 2 * padding))
         contentView = host
