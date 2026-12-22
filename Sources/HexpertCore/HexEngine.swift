@@ -103,7 +103,7 @@ public actor HexEngine {
         self.maxQueueRetries = 120
     }
 
-    package init(
+    init(
         endpoint: Endpoint = Endpoint(url: URL(string: "http://127.0.0.1:1")!, token: "test", pid: 1),
         queueRetryTimeout: Duration = .seconds(30),
         queueRetryBaseDelay: Duration = .milliseconds(100),
