@@ -18,6 +18,11 @@ package struct ComputerWindow: Equatable, Sendable {
         self.isElectron = isElectron
     }
 
+    /// A terminal renames its window after the running command and folder, so its title says nothing about which window it is.
+    package static func == (left: ComputerWindow, right: ComputerWindow) -> Bool {
+        left.isSameWindow(as: right) && (left.title == right.title || left.isTerminal)
+    }
+
     func isSameWindow(as other: ComputerWindow) -> Bool {
         id == other.id && pid == other.pid && bundleID == other.bundleID
     }
@@ -420,7 +425,7 @@ package struct ComputerWindow: Equatable, Sendable {
         } else {
             let keys = input["keys"]?.arrayValue?.compactMap(\.stringValue) ?? [input["key"]?.stringValue].compactMap { $0 }
             let selectsText = tool == "click" && input["modifier"] == nil && (input["button"] ?? "left") == "left"
-                && (role == nil || role == "AXTextArea")
+                && role == "AXTextArea"
             if selectsText || keys == ["cmd", "n"] || keys == ["cmd", "t"] { return }
             summary = switch tool {
             case "press_key", "hotkey": "Press \(keys.joined(separator: "+")) in \(window.app)?"

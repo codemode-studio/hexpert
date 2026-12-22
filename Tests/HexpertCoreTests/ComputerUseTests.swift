@@ -703,7 +703,9 @@ func testWindowJPEG(mark: CGRect = .zero) throws -> Data {
 
     @Test func `a terminal runs a command after earlier output, but is neither read nor typed into at a password prompt`() async throws {
         let terminal = ComputerWindow(id: 16, pid: 72, bundleID: "com.apple.Terminal", app: "Terminal", title: "zsh")
-        let (host, server) = try session(autonomy: .autonomous, listing: { [terminal] }) { _ in true }
+        let (host, server) = try session(autonomy: .autonomous, listing: { [driver] in
+            [ComputerWindow(id: 16, pid: 72, bundleID: "com.apple.Terminal", app: "Terminal", title: "zsh \(driver.inputs.count)")]
+        }) { _ in true }
         defer { host.stop() }
         host.beginTurn(focused: Task { terminal })
         driver.session = "% echo hi\nhi\n% "
@@ -741,15 +743,16 @@ func testWindowJPEG(mark: CGRect = .zero) throws -> Data {
         answer = true
         requests = []
         host.beginTurn(focused: Task { terminal })
+        _ = try await server.call("computer_click_point", arguments: ["window_id": 16, "x": 40, "y": 12])
         _ = try await server.call("computer_key", arguments: ["window_id": 16, "key": "c", "modifiers": ["ctrl"]])
         _ = try await server.call("computer_type", arguments: ["text": "git status", "submit": true])
         _ = try await server.call("computer_type", arguments: ["text": "git log", "submit": true])
         let command = "Type “git status” in Terminal? Hexpert can then run commands there for the rest of this request."
-        #expect(requests == ["Press ctrl+c in Terminal?", command])
+        #expect(requests == ["Let Hexpert click or drag in Terminal?", "Press ctrl+c in Terminal?", command])
 
         host.beginTurn(focused: Task { terminal })
         _ = try await server.call("computer_type", arguments: ["text": "git status", "submit": true])
-        #expect(requests.count == 3 && requests.last == command)
+        #expect(requests.count == 4 && requests.last == command)
 
         open = preferences
         requests = []
