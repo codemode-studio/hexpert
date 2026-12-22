@@ -234,9 +234,7 @@ enum ProbeResult: Equatable {
     @ObservationIgnored private lazy var microphone = Microphone { [weak self] in
         Task { @MainActor in await self?.restartMicrophone() }
     }
-    @ObservationIgnored private let micOn = NSSound(named: "minimal-on")
-    @ObservationIgnored private let micOff = NSSound(named: "minimal-off")
-    @ObservationIgnored private let questionSound = NSSound(named: "question")
+    @ObservationIgnored private let chimes = Chimes()
     @ObservationIgnored private var lastRequestAt: ContinuousClock.Instant?
     private(set) var pendingQuestion: UserQuestion? {
         didSet {
@@ -2188,8 +2186,7 @@ enum ProbeResult: Equatable {
             opensIn: card?.navigates == true ? computer?.currentWindow : nil)
         pendingQuestion = question
         if let lastRequestAt, ContinuousClock.now - lastRequestAt >= .seconds(20) {
-            questionSound?.stop()
-            questionSound?.play()
+            chimes.play(.question)
         }
         showOverlay()
         return true
@@ -2847,16 +2844,14 @@ enum ProbeResult: Equatable {
     private func startSpeechCapture(since pressed: ContinuousClock.Instant) throws {
         try microphone.start(deviceID: config.microphone)
         microphoneStart = .now - pressed
-        micOff?.stop()
-        micOn?.play()
+        chimes.play(.listening)
     }
 
     @discardableResult
     private func stopSpeechCapture() -> [Float] {
         guard microphone.isRunning else { return [] }
         let samples = microphone.stop(keepWarm: !config.turnOffMicWhenIdle)
-        micOn?.stop()
-        micOff?.play()
+        chimes.play(.stopped)
         return samples
     }
 
