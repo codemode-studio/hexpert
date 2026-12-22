@@ -714,15 +714,28 @@ struct SuggestionTests {
 
     @Test func `the overlay keeps the outcome and blocker together without losing the full answer`() {
         let outcome = "The Gmail draft is saved and unsent. LinkedIn still needs sign-in."
-        let reply = outcome + "\n\n" + String(repeating: "Here is the requested draft. ", count: 12) + "Thanks!"
+        let reply = outcome + "\n\n" + String(repeating: "Here is the requested draft. ", count: 24) + "Thanks!"
         let message = OverlayMessage(reply)
         #expect(message.summary == outcome)
         #expect(message.details == reply)
         #expect(OverlayMessage(outcome).details == nil)
         let draft = "Your draft is unsent.\n\nHi Alex,\n\(reply)"
         #expect(OverlayMessage(draft).summary == "Your draft is unsent.")
-        let steps = (1...12).map { "- Step \($0)" }.joined(separator: "\n")
+        let steps = (1...20).map { "- Step \($0)" }.joined(separator: "\n")
         #expect(OverlayMessage(steps).details == steps)
+    }
+
+    @Test func `a short list shows in full and a long one never collapses to its intro`() {
+        let short = "Three things left before launch:\n\n- Record the promo\n- Publish the release\n- Post the teaser"
+        #expect(OverlayMessage(short).summary == short)
+        #expect(OverlayMessage(short).details == nil)
+
+        let long = "**Your open tasks:**\n\n" + (1...20).map { "- Task \($0)" }.joined(separator: "\n")
+        #expect(OverlayMessage(long).summary.hasSuffix("- Task 10"))
+        #expect(OverlayMessage(long).details == long)
+
+        let wordy = "Your open tasks:\n" + String(repeating: "- Reply to the design review\n", count: 5) + String(repeating: "word ", count: 100)
+        #expect(OverlayMessage(wordy).summary.hasSuffix("word…"))
     }
 
     @Test func `only exact repetitions of a notice are discarded`() {
