@@ -51,6 +51,8 @@ pub struct DecideRequest {
     pub assistant_busy: bool,
     pub recent_assistant_reply: bool,
     pub awaiting_answer: bool,
+    /// The newest phrase, when `text` joins it to earlier ones.
+    pub latest: Option<String>,
     /// The speaker stopped after trailing off, so what they said is all there is.
     pub settled: bool,
 }
@@ -129,6 +131,8 @@ impl DecideRequest {
             assistant_busy,
             recent_assistant_reply,
             awaiting_answer,
+            latest: v.get("latest").and_then(Value::as_str).map(|s| crate::rules::strip_leading_filler(s).to_string())
+                .filter(|s| !s.is_empty()),
             settled,
         })
     }

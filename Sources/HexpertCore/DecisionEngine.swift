@@ -202,6 +202,8 @@ public struct DecisionResult: Sendable, Equatable {
     }
     /// A long request that may not be for Hexpert, worth asking about instead of dropping.
     package var asks: Bool { raw["ask"] == true }
+    /// The decision is about the newest phrase alone, not the earlier speech it was joined to.
+    package var latestOnly: Bool { raw["latestOnly"] == true }
     package var afterCurrent: Bool { !interrupts && raw["afterCurrent"] == true }
     package var windowTarget: String? { decision == .delegate && !connector && !interrupts ? raw["windowTarget"]?.stringValue : nil }
     package struct DesktopRequest: Equatable, Sendable {
@@ -389,6 +391,7 @@ public actor DecisionEngine {
         assistantBusy: Bool = false,
         recentAssistantReply: Bool = false,
         awaitingAnswer: Bool = false,
+        latest: String? = nil,
         settled: Bool = false,
         macIntegrations: [MacIntegration: Bool] = [:],
         matchesWindow: (@Sendable (String) async -> Bool)? = nil
@@ -409,6 +412,7 @@ public actor DecisionEngine {
             "awaitingAnswer": .bool(awaitingAnswer),
             "macIntegrations": .array(MacIntegration.allCases.filter { macIntegrations[$0] == true }.map { .string($0.rawValue) }),
         ]
+        if let latest { paramsDict["latest"] = .string(latest) }
         if settled { paramsDict["settled"] = true }
         if let windowTitle, !windowTitle.isEmpty {
             paramsDict["windowTitle"] = .string(String(windowTitle.prefix(160)))

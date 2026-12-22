@@ -220,7 +220,7 @@ enum ProbeResult: Equatable {
     @ObservationIgnored private var continuousMerger = ContinuousUtteranceMerger()
     @ObservationIgnored private var bufferedContinuousFocus: CapturedFocus?
     @ObservationIgnored private var inFlightContinuousDecision: (
-        text: String, startedAt: ContinuousClock.Instant, endedAt: ContinuousClock.Instant, focused: Task<ComputerWindow?, Never>?
+        text: String, latest: String?, startedAt: ContinuousClock.Instant, endedAt: ContinuousClock.Instant, focused: Task<ComputerWindow?, Never>?
     )?
     @ObservationIgnored private var continuousSpeaking = false
     @ObservationIgnored private var localComputer: ComputerUse?
@@ -1093,7 +1093,8 @@ enum ProbeResult: Equatable {
         retrying: Card? = nil,
         continuousMode: Bool = false,
         preparedApps: [DecisionApp]? = nil,
-        speechSpan: (startedAt: ContinuousClock.Instant, endedAt: ContinuousClock.Instant)? = nil
+        speechSpan: (startedAt: ContinuousClock.Instant, endedAt: ContinuousClock.Instant)? = nil,
+        latest: String? = nil
     ) {
         let predecessor = assistantRequest?.id
         let busy = predecessor != nil || localTurn != nil
@@ -1131,7 +1132,7 @@ enum ProbeResult: Equatable {
             if continuousMode, !ContinuousUtteranceMerger.isUrgentStop(text) {
                 let now = ContinuousClock.now
                 let span = speechSpan ?? (now, now)
-                inFlightContinuousDecision = (text, span.startedAt, span.endedAt, focused)
+                inFlightContinuousDecision = (text, latest, span.startedAt, span.endedAt, focused)
             } else {
                 inFlightContinuousDecision = nil
             }
@@ -1187,13 +1188,18 @@ enum ProbeResult: Equatable {
                         allowLocalBatch: config.computerUse.autonomy == .autonomous,
                         recordingActive: recordingActive, meetingsEnabled: meetingsEnabled,
                         continuousMode: continuousMode, assistantBusy: busy, recentAssistantReply: recentReply,
-                        awaitingAnswer: question != nil, settled: settled, macIntegrations: config.macIntegrations,
+                        awaitingAnswer: question != nil, latest: settled ? nil : latest, settled: settled, macIntegrations: config.macIntegrations,
                         matchesWindow: matchesWindow)
                     let routingID = UUID()
                     logRouting { try $0.decision(outcome, id: routingID, mode: mode, config: self.config) }
                     return (outcome, routingID)
                 }
                 var (outcome, routingID) = await decide(settled: false)
+                if outcome.latestOnly, let latest, !Task.isCancelled {
+                    if text.hasSuffix(latest) { keep([String(text.dropLast(latest.count))], audio: []) }
+                    askAssistant(latest, focused: focused, voice: voice, continuousMode: continuousMode, preparedApps: apps)
+                    return
+                }
                 if let wait = outcome.wait, !Task.isCancelled {
                     let explaining = explainingUntil.map { .now < $0 } ?? false
                     if explaining { explainingUntil = .now + .seconds(20) }
@@ -2418,6 +2424,7 @@ enum ProbeResult: Equatable {
                 let voice: HistoryEvent.Attempt.Speech?
                 let apps: [DecisionApp]?
                 let speechSpan: (startedAt: ContinuousClock.Instant, endedAt: ContinuousClock.Instant)?
+                var latest: String?
             }
             var segmenter = ContinuousVoiceSegmenter(configuration: .init(usesSpeechClassifier: classifier != nil))
             var lastSpeculation = ContinuousClock.now - .milliseconds(500)
@@ -2456,7 +2463,7 @@ enum ProbeResult: Equatable {
                         if self.dictation != nil, await self.dictate(next.text) { continue }
                         self.askAssistant(
                             next.text, focused: next.focused, voice: next.voice,
-                            continuousMode: true, preparedApps: next.apps, speechSpan: next.speechSpan)
+                            continuousMode: true, preparedApps: next.apps, speechSpan: next.speechSpan, latest: next.latest)
                         await self.localTurn?.value
                         if !pendingDispatches.isEmpty, self.assistantRequest != nil,
                             !self.config.localRouting || self.decider == nil
@@ -2537,7 +2544,8 @@ enum ProbeResult: Equatable {
                         localActivity = nil
                         let priorFocus = bufferedContinuousFocus
                         if let displaced = continuousMerger.hold(
-                            pendingDecision.text, startedAt: pendingDecision.startedAt, endedAt: pendingDecision.endedAt)
+                            pendingDecision.text, latest: pendingDecision.latest,
+                            startedAt: pendingDecision.startedAt, endedAt: pendingDecision.endedAt)
                         {
                             bufferedContinuousFocus = CapturedFocus(window: pendingDecision.focused)
                             enqueueDispatches([PendingDispatch(text: displaced, focused: priorFocus?.window, voice: nil, apps: nil, speechSpan: nil)])
@@ -2624,7 +2632,8 @@ enum ProbeResult: Equatable {
                                             else { isLast ? item.focused : priorFocus?.window }
                                         return PendingDispatch(
                                             text: phrase, focused: clauseFocus, voice: isLast ? voiceInfo : nil,
-                                            apps: item.apps, speechSpan: isLast ? (item.startedAt, item.capturedAt) : nil)
+                                            apps: item.apps, speechSpan: isLast ? (item.startedAt, item.capturedAt) : nil,
+                                            latest: isLast ? text : nil)
                                     }
                                     enqueueDispatches(items, urgent: isUrgent)
                                 } catch {
@@ -2666,13 +2675,15 @@ enum ProbeResult: Equatable {
                     segmenter.resetIdle()
                 }
 
+                let latest = continuousMerger.latest
                 if let flushed = continuousMerger.flushIfSettled(
                     speaking: segmenter.isSpeaking,
                     pendingTranscriptions: pendingAudio.count + (activeTranscription == nil ? 0 : 1))
                 {
                     let flushedFocus = bufferedContinuousFocus
                     bufferedContinuousFocus = nil
-                    enqueueDispatches([PendingDispatch(text: flushed, focused: flushedFocus?.window, voice: nil, apps: nil, speechSpan: nil)])
+                    enqueueDispatches([PendingDispatch(
+                        text: flushed, focused: flushedFocus?.window, voice: nil, apps: nil, speechSpan: nil, latest: latest)])
                 }
 
                 // Speculative pre-warming while speaking (optional low-priority transcription never queues behind final utterances).

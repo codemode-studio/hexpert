@@ -258,6 +258,15 @@ import Testing
         merger.hold("Old thought", startedAt: start, endedAt: start + .seconds(1))
         #expect(merger.take(next: "Open Safari", startedAt: start + .seconds(6)) == ["Old thought", "Open Safari"])
 
+        // The newest phrase stays known on its own, even when joined text is held again, so a command still counts.
+        merger.hold("So I was going to the", startedAt: start, endedAt: start + .seconds(1))
+        merger.hold("Stop listening.", startedAt: start + .seconds(2), endedAt: start + .seconds(3))
+        #expect(merger.latest == "Stop listening.")
+        merger.clear()
+        merger.hold("So I was going to the Stop listening.", latest: "Stop listening.", startedAt: start, endedAt: start + .seconds(3))
+        #expect(merger.latest == "Stop listening.")
+        merger.clear()
+
         // A long explanation stays whole across many pauses, including the five seconds an unfinished phrase waits.
         var long = ContinuousUtteranceMerger()
         let clause = "and it should also refresh the token without asking anyone to sign in again"

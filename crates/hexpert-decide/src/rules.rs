@@ -505,8 +505,15 @@ fn match_recording(norm: &str, recording_active: bool) -> Option<Action> {
 }
 
 /// The names of Hexpert's own Stop Listening and Quit commands. d1 recognizes every other way to ask.
-fn control_hexpert(req: &DecideRequest, norm: &str) -> Option<Action> {
-    hexpert_command(norm).filter(|action| *action == Action::QuitHexpert || req.continuous_mode)
+pub(crate) fn control_hexpert(req: &DecideRequest, norm: &str) -> Option<Action> {
+    let bare = || matches!(strip_leading_fillers(norm), "quit" | "exit").then_some(Action::QuitHexpert);
+    // Speech recognition hears a word that isn't there before a short command: "Bows, stop listening."
+    let after_noise = || {
+        let (head, tail) = req.text.trim_end_matches(|c: char| !c.is_alphanumeric()).rsplit_once(['.', ',', '!', '?'])?;
+        (head.split_whitespace().count() <= 2 && !not_a_command(norm)).then(|| hexpert_command(&normalize(tail))).flatten()
+    };
+    hexpert_command(norm).or_else(bare).or_else(after_noise)
+        .filter(|action| *action == Action::QuitHexpert || req.continuous_mode)
 }
 
 pub(crate) fn hexpert_command(norm: &str) -> Option<Action> {
@@ -514,14 +521,25 @@ pub(crate) fn hexpert_command(norm: &str) -> Option<Action> {
         return None;
     }
     let command = strip_leading_fillers(norm);
-    if matches!(command, "stop listening" | "stop yourself") {
+    let stops_listening = |command: &str| matches!(
+        command,
+        "stop yourself" | "stop listening" | "para de ouvir" | "para de escutar" | "pare de ouvir" | "pare de escutar"
+    ) || command.strip_prefix("stop ").is_some_and(|word| edit_distance(word, "listening") <= 2);
+    let plain = [" to me", " now", " please"].iter().find_map(|end| command.strip_suffix(end)).unwrap_or(command);
+    if stops_listening(plain) {
         return Some(Action::StopListening);
     }
     if matches!(command, "shut yourself down" | "shut yourself off" | "turn yourself off" | "turn off yourself") {
         return Some(Action::QuitHexpert);
     }
     let (name, _) = extract_quit_target(command)?;
-    matches!(name.as_str(), "hexpert" | "expert" | "hex pert" | "yourself").then_some(Action::QuitHexpert)
+    // Includes what the speech model writes for "Hexpert" and "yourself".
+    matches!(
+        name.as_str(),
+        "hexpert" | "hexperts" | "expert" | "experts" | "hex pert" | "hexpad" | "hex pad" | "hexbird" | "hex bird"
+            | "yourself" | "yourselves" | "your self" | "voce mesmo"
+    )
+    .then_some(Action::QuitHexpert)
 }
 
 /// Drops the polite openers and spoken filler before a command ("um, okay, now type this").
@@ -1709,6 +1727,7 @@ fn extract_quit_target(norm: &str) -> Option<(String, bool)> {
         "exit ",
         "terminate ",
         "fecha ",
+        "feche ",
         "fechar ",
         "para ",
         "parar ",
@@ -1719,6 +1738,7 @@ fn extract_quit_target(norm: &str) -> Option<(String, bool)> {
         "sair do ",
         "sair da ",
         "desliga ",
+        "desligue ",
         "desligar ",
     ];
     for p in QUIT_PREFIXES {

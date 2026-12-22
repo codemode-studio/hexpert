@@ -226,7 +226,7 @@ public struct ContinuousVoiceSegmenter: Sendable {
 /// Holds an unfinished continuous-voice phrase when the speaker resumes talking mid-thought,
 /// merging adjacent clauses by speech-segment pause without ever silently dropping a clause.
 public struct ContinuousUtteranceMerger: Sendable {
-    private var buffered: (text: String, endedAt: ContinuousClock.Instant)?
+    private var buffered: (text: String, latest: String, endedAt: ContinuousClock.Instant)?
     private let maxGap: Duration
     private let maxCharacters: Int
 
@@ -237,6 +237,8 @@ public struct ContinuousUtteranceMerger: Sendable {
 
     public var hasBuffered: Bool { buffered != nil }
     package var text: String? { buffered?.text }
+    /// The newest phrase held, which may be a command on its own.
+    package var latest: String? { buffered?.latest }
 
     public mutating func clear() {
         buffered = nil
@@ -246,20 +248,21 @@ public struct ContinuousUtteranceMerger: Sendable {
     /// Returns any displaced earlier clause that could not merge so the caller never drops speech.
     @discardableResult
     public mutating func hold(
-        _ text: String, startedAt: ContinuousClock.Instant? = nil, endedAt: ContinuousClock.Instant = .now
+        _ text: String, latest: String? = nil, startedAt: ContinuousClock.Instant? = nil, endedAt: ContinuousClock.Instant = .now
     ) -> String? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         let resume = startedAt ?? endedAt
+        let latest = latest ?? trimmed
         if let existing = buffered {
             if resume - existing.endedAt <= maxGap, existing.text.count + trimmed.count + 1 <= maxCharacters {
-                buffered = ("\(existing.text) \(trimmed)", max(existing.endedAt, endedAt))
+                buffered = ("\(existing.text) \(trimmed)", latest, max(existing.endedAt, endedAt))
                 return nil
             }
-            buffered = (trimmed, endedAt)
+            buffered = (trimmed, latest, endedAt)
             return existing.text
         }
-        buffered = (trimmed, endedAt)
+        buffered = (trimmed, latest, endedAt)
         return nil
     }
 

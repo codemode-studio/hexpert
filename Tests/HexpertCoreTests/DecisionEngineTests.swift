@@ -919,7 +919,11 @@ struct DecisionEngineTests {
         let whole = await decide(start + " it should refresh the token silently, then add a test for it")
         let settled = await decide(start, settled: true)
         let short = await decide("Hexpert, what time is it in Tokyo?")
+        let stop = await engine.decide(
+            text: "Close yourselves. Stop instincting. Stop listening.", apps: [], recordingActive: false, meetingsEnabled: false,
+            continuousMode: true, latest: "Stop listening.")
         await engine.stop()
+        #expect(stop.decision == .stopListening && stop.latestOnly)
         #expect(paused.decision == .ignore && paused.wait == .seconds(5))
         #expect(whole.decision == .delegate && whole.wait == .seconds(3))
         #expect(settled.decision == .delegate && settled.wait == nil)

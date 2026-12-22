@@ -76,9 +76,21 @@ fn handle_line(line: &str, engine: &mut SystemOneEngine, workflows: &mut workflo
                 Ok(r) => r,
                 Err(err) => return error_reply(id, -32602, &err),
             };
-            let decision = run_decide(&decide_req, engine);
+            let (decide_req, decision, latest_only) = match latest_command(&decide_req, None) {
+                Some((latest, decision)) => (latest, decision, true),
+                None => {
+                    let whole = run_decide(&decide_req, engine);
+                    match latest_command(&decide_req, Some(&whole)) {
+                        Some((latest, decision)) => (latest, decision, true),
+                        None => (decide_req, whole, false),
+                    }
+                }
+            };
             let mut reply = decision.to_json();
             if let Value::Object(map) = &mut reply {
+                if latest_only {
+                    map.insert("latestOnly".into(), Value::Bool(true));
+                }
                 map.insert("interrupts".into(), Value::Bool(rules::interrupts(&decide_req)));
                 match long_speech::review(&decide_req, &decision, || engine.route(&decide_req)) {
                     Some(long_speech::Next::Wait(seconds)) => map.insert("waitSeconds".into(), Value::Number(seconds)),
@@ -187,6 +199,20 @@ fn handle_line(line: &str, engine: &mut SystemOneEngine, workflows: &mut workflo
         }
         other => error_reply(id, -32601, &format!("unknown method {other}")),
     }
+}
+
+/// A command is never lost to the unfinished speech it was joined to: "so I was going to the. Stop listening."
+/// Commands for Hexpert itself always count. Others count once the joined speech in `whole` was ignored.
+fn latest_command(req: &DecideRequest, whole: Option<&Decision>) -> Option<(DecideRequest, Decision)> {
+    let latest = DecideRequest { text: req.latest.clone()?, latest: None, settled: false, ..req.clone() };
+    if latest.text == req.text {
+        return None;
+    }
+    let action = rules::control_hexpert(&latest, &rules::normalize(&latest.text)).or_else(|| {
+        whole.is_some_and(|whole| whole.action == Action::Ignore).then(|| rules::decide(&latest)).flatten().filter(|action| *action != Action::Ignore)
+    })?;
+    let latency_ms = whole.map_or(0.0, |whole| whole.latency_ms);
+    Some((latest, Decision { action, source: "rules", confidence: 1.0, latency_ms }))
 }
 
 fn run_decide(req: &DecideRequest, engine: &mut SystemOneEngine) -> Decision {
@@ -818,9 +844,26 @@ mod tests {
             assert_eq!(rules::decide(&spoken(text)), Some(Action::QuitHexpert), "{text}");
         }
         assert_eq!(rules::decide(&spoken("Stop yourself.")), Some(Action::StopListening));
-        for text in ["Close yourself.", "Um close yourself.", "Turn yourself off"] {
+        for text in [
+            "Close yourself.", "Um close yourself.", "Turn yourself off", "Close yourselves.", "Exit yourself.", "Close hexpad.",
+            "Exit Hexbird", "Exit.", "Feche o Hexpert", "Fecha você mesmo",
+        ] {
             assert_eq!(rules::decide(&req(text)), Some(Action::QuitHexpert), "{text}");
         }
+        for text in ["Stop hastening.", "Bows, stop hastening.", "Stop listening to me", "Pare de escutar."] {
+            assert_eq!(rules::decide(&spoken(text)), Some(Action::StopListening), "{text}");
+        }
+        for text in ["Kids, stop fighting", "Stop testing", "Take care of yourself", "Close the window", "Never stop listening"] {
+            assert!(!matches!(rules::decide(&spoken(text)), Some(Action::QuitHexpert | Action::StopListening)), "{text}");
+        }
+        let joined = |text: &str, latest: &str| {
+            let request = DecideRequest { latest: Some(latest.into()), ..spoken(text) };
+            latest_command(&request, Some(&Decision { action: Action::Ignore, source: "systemone", confidence: 0.43, latency_ms: 0.0 })).map(|(_, d)| d.action)
+        };
+        assert_eq!(joined("Close yourselves. Stop instincting. Stop listening.", "Stop listening."), Some(Action::StopListening));
+        assert_eq!(joined("So I was going to the Exit yourself.", "Exit yourself."), Some(Action::QuitHexpert));
+        assert!(matches!(joined("Here's a comparison of Open T3 Code.", "Open T3 Code."), Some(Action::OpenApp { .. })));
+        assert_eq!(joined("Here's a comparison of the two calls", "the two calls"), None);
         assert_eq!(rules::decide(&req("Stop listening")), None);
         assert_eq!(rules::decide(&spoken("Don't quit Hexpert")), None);
         let mut answering = spoken("Quit Hexpert");
