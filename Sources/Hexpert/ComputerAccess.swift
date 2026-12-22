@@ -522,7 +522,8 @@ extension NSRunningApplication {
         let application = AXUIElementCreateApplication(processIdentifier)
         AXUIElementSetMessagingTimeout(application, 0.3)
         AXUIElementSetAttributeValue(application, "AXManualAccessibility" as CFString, kCFBooleanTrue)
-        if embedsChromium {
+        // Chromium browsers and CEF require AXEnhancedUserInterface before exposing web content to Accessibility.
+        if !isElectron {
             AXUIElementSetAttributeValue(application, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
         }
     }

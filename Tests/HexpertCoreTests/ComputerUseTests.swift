@@ -1843,6 +1843,24 @@ func testWindowJPEG(mark: CGRect = .zero) throws -> Data {
         #expect(batch?["verified"] == [1])
         #expect(driver.readQueries.contains(WindowSnapshot.textInputQuery))
         #expect(driver.inputs.last?["text"] == "Run the tests")
+
+        // 5. Ghost-text placeholders (value == placeholder) count as empty editors, while real drafts stay protected.
+        let ghost: JSONValue = ["role": "AXTextArea", "placeholder": "commit this", "value": "commit this"]
+        let realDraft: JSONValue = ["role": "AXTextArea", "placeholder": "commit this", "value": "actual draft"]
+        #expect(WindowSnapshot.isEmptyEditor(ghost))
+        #expect(!WindowSnapshot.isEmptyEditor(realDraft))
+        driver.truncatedSidebar = false
+        driver.draft = "Write a message"
+        driver.lastTool = nil
+        driver.inputs.removeAll()
+        let placeholderBatch = try await server.call("computer_batch", arguments: [
+            "window_id": 16,
+            "steps": [
+                ["action": "type", "text": "Give it a night look"],
+            ],
+        ])
+        #expect(placeholderBatch?["completed"] == 1)
+        #expect(driver.inputs.last?["text"] == "Give it a night look")
     }
 }
 

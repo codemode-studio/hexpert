@@ -132,7 +132,7 @@ struct WindowSnapshot {
         if window.isTerminal, let current = editor(matching: field) {
             return current["value"] != before.editor(matching: field)?["value"]
         }
-        guard editor(matching: field)?["value"] == "", !truncated, !before.truncated else { return false }
+        guard let current = editor(matching: field), Self.isEmptyEditor(current), !truncated, !before.truncated else { return false }
         func occurrences(_ snapshot: WindowSnapshot) -> Int {
             (snapshot.elements + snapshot.observations).count { item in
                 item["role"] == "AXStaticText" && item["secure"] != true
@@ -255,6 +255,16 @@ struct WindowSnapshot {
 
     var result: JSONValue {
         ["snapshot": .string(id), "window": window.summary, "tree": .string(tree), "truncated": .bool(truncated)]
+    }
+
+    static func isPlaceholderOnly(_ element: JSONValue) -> Bool {
+        guard let placeholder = element["placeholder"]?.stringValue, !placeholder.isEmpty else { return false }
+        guard let value = element["value"]?.stringValue else { return true }
+        return value == placeholder
+    }
+
+    static func isEmptyEditor(_ element: JSONValue) -> Bool {
+        element["value"] == "" || isPlaceholderOnly(element)
     }
 
     static func displayLabel(of element: JSONValue) -> String? {
@@ -526,8 +536,7 @@ struct WindowSnapshot {
             let approval = ApprovalRequest(summary: "Type “\(text)”\(field) in \(target)?", verb: "Type")
             if !autonomous, window.isElectron, element["in_web_content"] == true {
                 // Cua refuses background typing in Electron. set_value replaces the whole field.
-                let placeholderOnly = element["value"] == nil && element["placeholder"]?.stringValue?.isEmpty == false
-                guard role != "AXComboBox", element["value"] == "" || placeholderOnly else {
+                guard role != "AXComboBox", Self.isEmptyEditor(element) else {
                     throw ToolError("Choose an empty text field. Hexpert won’t replace a draft.")
                 }
                 return Action(tool: "set_value", element: element, query: query, approval: approval, parameters: ["value": .string(text)])

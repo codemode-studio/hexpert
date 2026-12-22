@@ -330,7 +330,7 @@ package enum LocalTaskOutcome: Sendable, Equatable {
         ) async throws -> (before: WindowSnapshot, result: JSONValue)? {
             let tools = submit ? [action.tool, "press_key"] : [action.tool]
             let approved = try await workflow.authorize(
-                window: window, target: action.workflowTarget, empty: action.element["value"] == "" || window.isTerminal,
+                window: window, target: action.workflowTarget, empty: WindowSnapshot.isEmptyEditor(action.element) || window.isTerminal,
                 destination: submit, current: { try await current(window) },
                 review: {
                     driver.stop()
@@ -454,7 +454,7 @@ package enum LocalTaskOutcome: Sendable, Equatable {
                     .type, arguments: ["element": .number(Double(field)), "text": .string(text)], autonomous: autonomous)
                 let editor = action.element
                 if submit {
-                    guard editor["value"] == "" || window.isTerminal, snapshot.showsDestination(destination, editor: editor)
+                    guard WindowSnapshot.isEmptyEditor(editor) || window.isTerminal, snapshot.showsDestination(destination, editor: editor)
                     else { return try await partial() }
                 }
                 if submit || window.isTerminal, text.contains(where: \.isNewline) { return try await partial() }

@@ -1444,11 +1444,14 @@ mod tests {
             "In the client portal, compose a new draft to Devon. Leave it unsent.",
             "Now draft the same person a follow-up on the website",
             "Write an unsent draft to Sam",
+            "Hexpert, post the teaser on X with the image",
+            "Upload the invoice to the website",
         ] {
             assert_eq!(rules::speculate(&req(task)), (None, true), "{task}");
         }
         for other in ["Explain how to draft an email", "Draft a poem", "Write a poem about cats", "Don't open a new draft",
-                      "Draft a response for me", "In English, draft a response for me", "Draft a poem for my friend"] {
+                      "Draft a response for me", "In English, draft a response for me", "Draft a poem for my friend",
+                      "How do I post on X?"] {
             assert_eq!(rules::speculate(&req(other)), (None, false), "{other}");
         }
 

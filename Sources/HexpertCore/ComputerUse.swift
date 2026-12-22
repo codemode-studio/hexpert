@@ -1285,8 +1285,10 @@ package struct ComputerWindow: Equatable, Sendable {
                     }
                     if wholeField || localPlan != nil || (switchedApp && !window.isTerminal) {
                         let empty: Bool
-                        if let value = action.element["value"] {
-                            empty = value == ""
+                        if WindowSnapshot.isEmptyEditor(action.element) {
+                            empty = true
+                        } else if action.element["value"] != nil {
+                            empty = false
                         } else if action.element["role"] == "AXTextArea" || action.element["role"] == "AXTextField" {
                             let frame = try snap.highlight(["element": .number(Double(elemIndex))], in: snap)
                             empty = await emptyEditor(window, frame)

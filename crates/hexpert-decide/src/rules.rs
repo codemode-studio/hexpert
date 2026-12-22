@@ -2664,8 +2664,9 @@ fn looks_like_desktop_task(norm: &str, has_app: bool) -> bool {
     }
     const HINTS: &[&str] = &[
         "click", "type", "send", "scroll", "select", "press", "fill", "paste",
+        "post", "publish", "tweet", "upload", "attach", "submit", "browser", "website",
         "thread", "channel", "tab", "window", "screen", "button", "field", "document",
-        "clica", "digita", "manda", "envia", "rola", "seleciona",
+        "clica", "digita", "manda", "envia", "rola", "seleciona", "posta", "publica", "anexa",
     ];
     if HINTS.iter().any(|h| has_phrase(norm, h)) {
         return true;

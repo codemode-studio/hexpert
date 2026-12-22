@@ -747,6 +747,9 @@ struct SuggestionTests {
         let different = repeated + "Reconnect the account."
         #expect(OverlayMessage(different, isNotice: true).details == different)
         #expect(OverlayMessage(repeated).details != nil)
+        #expect(OverlayMessage.autoDismissDelay(for: "Done.") == .seconds(8))
+        #expect(OverlayMessage.autoDismissDelay(for: "Done.", needsAttention: true) == .seconds(12))
+        #expect(OverlayMessage.autoDismissDelay(for: String(repeating: "word ", count: 60)) == .seconds(16))
     }
 }
 

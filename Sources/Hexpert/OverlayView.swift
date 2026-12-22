@@ -32,6 +32,7 @@ struct OverlayView: View {
     let attached: Bool
     let resize: (Layout) -> Void
     @State private var hovering = false
+    @State private var readingHovered = false
     @State private var leaving: Task<Void, Never>?
     @State private var outsideClicks: Any?
     @State private var choosingPreset = false
@@ -111,11 +112,27 @@ struct OverlayView: View {
         return request.map(Glance.working)
     }
 
-    private var expiringResult: UUID? {
-        guard attached, case .result(let card, let agent, let answer) = glance else { return nil }
-        if answer.isStopped { return card.id }
-        if case .done = answer, agent == "local" { return card.id }
-        return nil
+    private struct AutoDismiss: Equatable {
+        let id: UUID
+        let delay: Duration
+        let hidesReply: Bool
+    }
+
+    private var autoDismiss: AutoDismiss? {
+        if attached {
+            guard case .result(let card, let agent, let answer) = glance else { return nil }
+            if answer.isStopped { return AutoDismiss(id: card.id, delay: .seconds(3), hidesReply: false) }
+            if case .done = answer, agent == "local" { return AutoDismiss(id: card.id, delay: .seconds(3), hidesReply: false) }
+            return nil
+        }
+        guard !meeting, !engaged, !readingHovered, !awaitingInput, !interaction.dragging,
+            case .result(let card, _, let answer) = glance, answer.isFinished,
+            interaction.openedReply != card.id
+        else { return nil }
+        let delay: Duration = answer.isStopped
+            ? .seconds(3)
+            : OverlayMessage.autoDismissDelay(for: answer.bodyText, needsAttention: answer.needsAttention)
+        return AutoDismiss(id: card.id, delay: delay, hidesReply: true)
     }
 
     var body: some View {
@@ -157,6 +174,7 @@ struct OverlayView: View {
         .onChange(of: coordinator.cards.last?.id) {
             choosingPreset = false
             viewing = nil
+            readingHovered = false
             if coordinator.assistantRequest != nil {
                 leaving?.cancel()
                 hovering = false
@@ -168,10 +186,14 @@ struct OverlayView: View {
                 interaction.openedReply = nil
             }
         }
-        .task(id: expiringResult) {
-            guard let id = expiringResult else { return }
-            do { try await Task.sleep(for: .seconds(3)) } catch { return }
-            expired = id
+        .task(id: autoDismiss) {
+            guard let target = autoDismiss else { return }
+            do { try await Task.sleep(for: target.delay) } catch { return }
+            if target.hidesReply {
+                collapse()
+            } else {
+                expired = target.id
+            }
         }
         .onChange(of: sections) { tooltip.clear() }
         .onAppear {
@@ -286,6 +308,7 @@ struct OverlayView: View {
                 message
             } else {
                 message
+                    .onHover { readingHovered = $0 }
                     .onTapGesture(perform: expand)
                     .accessibilityAction(named: "Show Follow-up Controls") { expand() }
             }
@@ -411,6 +434,7 @@ struct OverlayView: View {
         viewing = nil
         typing = false
         hovering = false
+        readingHovered = false
         question = ""
     }
 
@@ -851,6 +875,13 @@ extension Answer {
         switch self {
         case .failed, .unconfirmed: true
         default: false
+        }
+    }
+
+    fileprivate var bodyText: String {
+        switch self {
+        case .streaming(let text), .done(let text), .unconfirmed(_, let text), .failed(let text), .stopped(let text): text
+        case .waiting, .abstained: ""
         }
     }
 }
