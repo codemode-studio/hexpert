@@ -2110,7 +2110,9 @@ enum ProbeResult: Equatable {
         guard dictation?.id == session.id else { return true }
         if let scratch = command.scratch {
             guard await scratchDictation(scratch, in: session) else { return true }
-            return command.text.isEmpty ? true : await dictate(command.text)
+            guard let first = command.text.first else { return true }
+            let startsSentence = dictation?.inserted.last?.last.map { ".!?".contains($0) } ?? true
+            return await dictate(startsSentence ? first.uppercased() + command.text.dropFirst() : command.text)
         }
         if !command.text.isEmpty {
             do {

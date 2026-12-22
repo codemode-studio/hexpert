@@ -33,6 +33,7 @@ enum DictationTarget {
         }
 
         let insertion = spacingAdjusted(text, for: focused)
+        let before = focused?.string(kAXValueAttribute)
         let saved = restoreClipboard ? ClipboardSnapshot(clipboard) : nil
         try copy(insertion, to: clipboard)
         let writtenChangeCount = clipboard.changeCount
@@ -46,12 +47,25 @@ enum DictationTarget {
         }
 
         if let saved {
-            Task { @MainActor in
-                try? await Task.sleep(for: .milliseconds(250))
+            // A task of its own, so cancelling dictation still puts the user's clipboard back.
+            await Task { @MainActor in
+                await waitForPaste(in: focused, changing: before)
                 saved.restore(to: clipboard, ifUnchangedFrom: writtenChangeCount)
-            }
+            }.value
         }
         return insertion
+    }
+
+    /// A busy app reads the clipboard late, and would paste the user's own clipboard if it were restored too soon.
+    private static func waitForPaste(in element: AXUIElement?, changing before: String?) async {
+        for tick in 1...60 {
+            try? await Task.sleep(for: .milliseconds(50))
+            if let before {
+                if let value = element?.string(kAXValueAttribute), value != before { return }
+            } else if tick == 20 {
+                return
+            }
+        }
     }
 
     /// Erases `text` when it's still exactly what sits before the cursor in the focused field of `pid`.
