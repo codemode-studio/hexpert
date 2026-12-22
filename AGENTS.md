@@ -40,7 +40,7 @@ Treat these as defaults. When one gets in the way of the task, say which and why
 2. **Writing the live state.** Every build reads and writes `~/.config/hexpert/config.json` (auto-reloaded by the running app), `notes/`, `~/Library/Application Support/Hexpert/{history,meetings,engine,decision,providers}/`, `~/Library/Logs/Hexpert/`, and `~/Library/Caches/Hexpert/`. Run dev builds with `CFFIXED_USER_HOME=<scratch folder>` so all state stays isolated. Never edit real config or history to test.
 3. **Starting a real meeting.** Recording in Hexpert or following Hex can start the user's cloud providers on their quota and write to History. Ask before recording; use a fake provider or simulated meeting instead.
 4. **Taking the user's screen.** Posting real mouse or keyboard events moves the user's cursor and types into their work. Drive dev builds with `cua-driver` or read-only Accessibility queries, and capture windows with `screencapture -l <window id>`, never full-screen captures. Settings and Set Up Hexpert activate the app and take focus, so ask before opening them while the user works.
-5. **Publishing a release.** `gh workflow run release.yml` signs, notarizes, and publishes an update to every installed copy. Run it only when asked. Use `scripts/release <version>` for local ad-hoc DMG builds.
+5. **Publishing a release.** `gh workflow run release.yml` signs, notarizes, and publishes an update to every installed copy. Run it only when asked. Add `-f test_build=true` for a signed build that isn't published, instead of compiling on the user's Mac. Use `scripts/release <version>` for local ad-hoc DMG builds.
 
 ## Done means everywhere
 

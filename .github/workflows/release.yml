@@ -5,6 +5,10 @@ name: Release
 # It builds main, signs and notarizes the disk image, and publishes it as
 # vX.Y.Z on the commit it built.
 #
+# With -f test_build=true it stops before publishing. Download the signed disk
+# image within 7 days with
+#   gh run download <run id> -n release
+#
 # Signing and notarizing use these secrets:
 #   CSC_LINK           base64 of the Developer ID Application .p12
 #   CSC_KEY_PASSWORD   the .p12's password
@@ -20,6 +24,10 @@ on:
       version:
         description: Version, like 0.2.0. Empty is one patch past the last release.
         type: string
+      test_build:
+        description: Build and sign without publishing
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -138,6 +146,7 @@ jobs:
 
   publish:
     name: Publish
+    if: ${{ !inputs.test_build }}
     needs: [prepare, build]
     runs-on: blacksmith-2vcpu-ubuntu-2404
     permissions:
