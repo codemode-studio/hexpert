@@ -8,14 +8,18 @@ package struct ComputerWindow: Equatable, Sendable {
     package let app: String
     package let title: String
     package let isElectron: Bool
+    package let isTerminal: Bool
 
-    package init(id: UInt32, pid: Int32, bundleID: String, app: String, title: String, isElectron: Bool = false) {
+    package init(
+        id: UInt32, pid: Int32, bundleID: String, app: String, title: String, isElectron: Bool = false, isTerminal: Bool = false
+    ) {
         self.id = id
         self.pid = pid
         self.bundleID = bundleID
         self.app = app
         self.title = title
         self.isElectron = isElectron
+        self.isTerminal = isTerminal
     }
 
     /// A terminal renames its window after the running command and folder, so its title says nothing about which window it is.

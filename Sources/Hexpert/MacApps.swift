@@ -1,7 +1,13 @@
 import AppKit
 import HexpertCore
+import UniformTypeIdentifiers
 
 enum MacApps {
+    /// The app macOS opens command-line programs with. Terminals set themselves as the default through it.
+    static var defaultTerminal: String {
+        NSWorkspace.shared.urlForApplication(toOpen: .unixExecutable)?.deletingPathExtension().lastPathComponent ?? "Terminal"
+    }
+
     /// Lists currently running user/background apps plus installed apps so the local router can resolve names accurately.
     static func list(reusing cached: [DecisionApp]? = nil) -> [DecisionApp] {
         let selfID = Bundle.main.bundleIdentifier

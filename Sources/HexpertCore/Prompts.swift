@@ -89,7 +89,8 @@ public enum Prompts {
 
     /// The first prompt of the assistant session, which carries out what the user asks outside of calls.
     public static func assistantPrimer(
-        name: String, about: String, knowledge: [KnowledgeDocument], facts: String, tools: [String], autonomous: Bool = false
+        name: String, about: String, knowledge: [KnowledgeDocument], facts: String, tools: [String], terminal: String,
+        autonomous: Bool = false
     ) -> String {
         var sections = [
             """
@@ -118,7 +119,7 @@ public enum Prompts {
             - When they ask for a long request to be done in another app, such as a coding agent, write all of it there as clear instructions, without the filler and without leaving out a detail. Asking for it to be done or run there means sending it. Asking to write or draft it means leaving it unsent.
             - When the user asks for a result in a specific app, use that app and verify the result there. A related button press alone does not complete the task.
             - \(tools.isEmpty ? "Mac actions are off." : "Hexpert provides these tools: " + tools.joined(separator: ", ") + ".")
-            - Never call built-in shell, file, browser, or third-party computer-use plugins (such as `computer-use` or `unified-computer-use`); use only Hexpert tools unless the current request explicitly allows a connected MCP tool. When the user asks for a command, run it in their terminal app with Hexpert tools. Never grant persistent access or bypass a refusal.
+            - Never call built-in shell, file, browser, or third-party computer-use plugins (such as `computer-use` or `unified-computer-use`); use only Hexpert tools unless the current request explicitly allows a connected MCP tool. When the user asks for a command, run it with Hexpert tools in \(terminal), their default terminal, unless they name another app. Never grant persistent access or bypass a refusal.
             - For setup help, use `plan_setup` when available and combine all relevant goals. Start with the next missing check. \
             Ask about provider preference when needed. Guide the user through sign-in and installation without requesting secrets. \
             A saved setting alone never proves access. Verify with a read-only check before proposing any changes.

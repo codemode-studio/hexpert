@@ -702,9 +702,9 @@ func testWindowJPEG(mark: CGRect = .zero) throws -> Data {
     }
 
     @Test func `a terminal runs a command after earlier output, but is neither read nor typed into at a password prompt`() async throws {
-        let terminal = ComputerWindow(id: 16, pid: 72, bundleID: "com.apple.Terminal", app: "Terminal", title: "zsh")
+        let terminal = ComputerWindow(id: 16, pid: 72, bundleID: "com.apple.Terminal", app: "Terminal", title: "zsh", isTerminal: true)
         let (host, server) = try session(autonomy: .autonomous, listing: { [driver] in
-            [ComputerWindow(id: 16, pid: 72, bundleID: "com.apple.Terminal", app: "Terminal", title: "zsh \(driver.inputs.count)")]
+            [ComputerWindow(id: 16, pid: 72, bundleID: "com.apple.Terminal", app: "Terminal", title: "zsh \(driver.inputs.count)", isTerminal: true)]
         }) { _ in true }
         defer { host.stop() }
         host.beginTurn(focused: Task { terminal })
@@ -726,7 +726,7 @@ func testWindowJPEG(mark: CGRect = .zero) throws -> Data {
     }
 
     @Test func `autonomous mode asks once per request before running commands or changing System Settings`() async throws {
-        let terminal = ComputerWindow(id: 16, pid: 72, bundleID: "com.apple.Terminal", app: "Terminal", title: "zsh")
+        let terminal = ComputerWindow(id: 16, pid: 72, bundleID: "com.apple.Terminal", app: "Terminal", title: "zsh", isTerminal: true)
         let preferences = ComputerWindow(id: 16, pid: 72, bundleID: "com.apple.systempreferences", app: "System Settings", title: "Appearance")
         var open = terminal
         var requests: [String] = []
@@ -765,7 +765,7 @@ func testWindowJPEG(mark: CGRect = .zero) throws -> Data {
     }
 
     @Test func `a long terminal session keeps its newest output`() throws {
-        let terminal = ComputerWindow(id: 16, pid: 72, bundleID: "com.apple.Terminal", app: "Terminal", title: "zsh")
+        let terminal = ComputerWindow(id: 16, pid: 72, bundleID: "com.apple.Terminal", app: "Terminal", title: "zsh", isTerminal: true)
         let output = "- [1] AXTextArea = \"" + String(repeating: "old line\n", count: 4_000) + "Build complete\""
         let state: JSONValue = ["pid": 72, "window_id": 16, "tree_markdown": .string(output), "elements": []]
         let snapshot = try WindowSnapshot(window: terminal, query: nil, state: state)
@@ -782,6 +782,16 @@ func testWindowJPEG(mark: CGRect = .zero) throws -> Data {
         #expect(TerminalApp.asksForSecret(screen) == asks)
     }
 
+    @Test(arguments: [
+        (["Editor", "Shell"], nil, true), (["Viewer"], "Terminal,Multiplexer", true),
+        (["Editor"], nil, false), (["Viewer"], "Codex", false), ([], nil, false),
+    ] as [([String], String?, Bool)])
+    func `an app that says it is a terminal counts as one`(roles: [String], keywords: String?, expected: Bool) {
+        var info: [String: Any] = ["CFBundleDocumentTypes": roles.map { ["CFBundleTypeRole": $0] }]
+        info["MDItemKeywords"] = keywords
+        #expect(TerminalApp.isTerminal(pid: ProcessInfo.processInfo.processIdentifier, info: info, isElectron: false) == expected)
+    }
+
     @Test(arguments: [("-echo", true), ("raw -echo", false), ("echo", false)])
     func `a hidden line prompt is told apart from a shell and a full-screen program`(mode: String, asks: Bool) throws {
         let process = Process()
@@ -793,7 +803,11 @@ func testWindowJPEG(mark: CGRect = .zero) throws -> Data {
         try process.run()
         defer { process.terminate() }
         #expect(!output.fileHandleForReading.availableData.isEmpty)
-        #expect(TerminalApp.awaitsSecret(pid: process.processIdentifier) == asks)
+        #expect(TerminalApp.awaitsSecret(pid: process.processIdentifier, bundleID: nil) == asks)
+        let editor = ["CFBundleDocumentTypes": [["CFBundleTypeRole": "Editor"]]]
+        #expect(TerminalApp.isTerminal(pid: process.processIdentifier, info: [:], isElectron: false))
+        #expect(!TerminalApp.isTerminal(pid: process.processIdentifier, info: [:], isElectron: true))
+        #expect(!TerminalApp.isTerminal(pid: process.processIdentifier, info: editor, isElectron: false))
     }
 
     @Test func `only a refused background route can ask for a foreground action`() async throws {

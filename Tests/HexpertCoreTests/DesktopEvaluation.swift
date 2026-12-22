@@ -571,7 +571,8 @@ import WebKit
             board.metrics["provider"] = .object(accepted.mapValues(JSONValue.string))
             try #require(accepted[modelOption.id] == model && accepted[effortOption.id] == effort)
             board.metrics["setupSeconds"] = .number(board.elapsed)
-            let primer = Prompts.assistantPrimer(name: config.name, about: "", knowledge: [], facts: "", tools: tools, autonomous: true)
+            let primer = Prompts.assistantPrimer(
+                name: config.name, about: "", knowledge: [], facts: "", tools: tools, terminal: "Terminal", autonomous: true)
             let preparing = board.elapsed
             _ = try await session.prime(primer)
             board.metrics["primeSeconds"] = .number(board.elapsed - preparing)

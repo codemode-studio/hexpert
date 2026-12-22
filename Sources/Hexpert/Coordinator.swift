@@ -936,6 +936,7 @@ enum ProbeResult: Equatable {
                 let knowledge = config.knowledge.filter(\.enabled).flatMap { knowledgeDocuments[$0.id] ?? [] }
                 let primer = Prompts.assistantPrimer(
                     name: config.name, about: config.about, knowledge: knowledge, facts: config.facts, tools: tools,
+                    terminal: MacApps.defaultTerminal,
                     autonomous: config.computerUse.enabled && config.computerUse.autonomy == .autonomous)
                 try await session.prime(primer)
                 guard assistant === session else { return }

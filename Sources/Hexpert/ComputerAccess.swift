@@ -149,7 +149,7 @@ enum ComputerAccess: String, CaseIterable, LocalizedError {
             else { return nil }
             let window = ComputerWindow(
                 id: id, pid: pid, bundleID: bundleID, app: name, title: item[kCGWindowName as String] as? String ?? "",
-                isElectron: app.buildsAccessibilityOnRequest)
+                isElectron: app.buildsAccessibilityOnRequest, isTerminal: app.isTerminal)
             return (window, bounds)
         }
         let grouped = Dictionary(grouping: entries, by: \.window.pid)
@@ -505,6 +505,12 @@ enum ComputerAccess: String, CaseIterable, LocalizedError {
 extension NSRunningApplication {
     nonisolated var isElectron: Bool { bundles("Electron Framework") }
 
+    nonisolated var isTerminal: Bool {
+        TerminalApp.isTerminal(
+            pid: processIdentifier, info: bundleURL.flatMap(Bundle.init(url:))?.infoDictionary ?? [:],
+            isElectron: buildsAccessibilityOnRequest)
+    }
+
     /// Chromium-based apps and browsers only build their web content's accessibility tree when a client asks for it.
     nonisolated var buildsAccessibilityOnRequest: Bool {
         isElectron || embedsChromium
@@ -581,8 +587,9 @@ extension ComputerAccess {
     }
 
     nonisolated static func focusBlockSync(_ pid: Int32) -> DesktopBlock? {
-        let isTerminal = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier.map(TerminalApp.contains) ?? false
-        if isTerminal, TerminalApp.awaitsSecret(pid: pid) { return .password }
+        let running = NSRunningApplication(processIdentifier: pid)
+        let isTerminal = running?.isTerminal ?? false
+        if isTerminal, TerminalApp.awaitsSecret(pid: pid, bundleID: running?.bundleIdentifier) { return .password }
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.12)
         var value: CFTypeRef?

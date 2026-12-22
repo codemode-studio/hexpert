@@ -680,7 +680,7 @@ struct DecisionEngineTests {
         #expect(draftOutcome == .partial(window: oldDoc, completedSteps: ["Opened TextEdit"]))
         #expect(!draftDriver.calls.contains { ["type_text", "press_key"].contains($0.tool) })
 
-        let terminal = ComputerWindow(id: 505, pid: 90, bundleID: "com.apple.Terminal", app: "Terminal", title: "zsh")
+        let terminal = ComputerWindow(id: 505, pid: 90, bundleID: "com.apple.Terminal", app: "Terminal", title: "zsh", isTerminal: true)
         let shell = FakePlanDriver(currentWindow: { terminal }, textValue: { "% " }, onHotkey: {})
         var reviews: [ApprovalRequest] = []
         let command = try await LocalComputerAction.runTask(
@@ -689,7 +689,7 @@ struct DecisionEngineTests {
             openApp: { _ in nil }, pick: { _, _ in .none },
             windows: { _ in
                 let running = shell.calls.contains { $0.tool == "press_key" }
-                return [ComputerWindow(id: 505, pid: 90, bundleID: "com.apple.Terminal", app: "Terminal", title: running ? "git" : "zsh")]
+                return [ComputerWindow(id: 505, pid: 90, bundleID: "com.apple.Terminal", app: "Terminal", title: running ? "git" : "zsh", isTerminal: true)]
             },
             approve: { reviews.append($0); return true })
         #expect(reviews.map(\.summary) == ["Run “git status” in “zsh” (Terminal)?"])
