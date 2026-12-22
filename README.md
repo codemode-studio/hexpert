@@ -5,7 +5,7 @@
 <h1 align="center">Hexpert</h1>
 
 <p align="center">
-  <strong>Your Mac, by voice.</strong>
+  <strong>Your computer, by voice.</strong>
 </p>
 
 <p align="center">
