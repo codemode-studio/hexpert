@@ -273,11 +273,14 @@ private final class ControlHighlight: NSPanel {
 private final class ControlCorner: NSPanel {
     private let right: Bool
     private let top: Bool
+    private let glow = CornerGlow()
 
     init(right: Bool, top: Bool) {
         self.right = right
         self.top = top
-        super.init(contentRect: CGRect(x: 0, y: 0, width: 112, height: 112),
+        let size = CGSize(width: 112, height: 112)
+        glow.corner = CGPoint(x: right ? size.width : 0, y: top ? size.height : 0)
+        super.init(contentRect: CGRect(origin: .zero, size: size),
             styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
         isOpaque = false
         backgroundColor = .clear
@@ -287,9 +290,6 @@ private final class ControlCorner: NSPanel {
         level = .init(rawValue: NSWindow.Level.statusBar.rawValue + 1)
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle, .transient]
         sharingType = .none
-        let glow = CornerGlow(frame: contentRect(forFrameRect: frame))
-        glow.right = right
-        glow.top = top
         contentView = glow
     }
 
@@ -302,31 +302,43 @@ private final class ControlCorner: NSPanel {
         let origin = CGPoint(x: right ? screen.frame.maxX - frame.width : screen.frame.minX,
             y: top ? screen.frame.maxY - frame.height : screen.frame.minY)
         if frame.origin != origin { setFrameOrigin(origin) }
+        glow.edge = screen.edge(from: origin)
         if !isVisible { orderFrontRegardless() }
     }
 }
 
+private extension NSScreen {
+    /// The outline of the visible screen, which rounds only a MacBook's top corners, measured from a point on it.
+    func edge(from origin: CGPoint) -> CGPath {
+        // AppKit has no public API for the shape of the screen.
+        let bezel = Selector(("bezelPath"))
+        let outline = responds(to: bezel) ? perform(bezel)?.takeUnretainedValue() as? NSBezierPath : nil
+        let path = outline.flatMap { $0.isEmpty ? nil : $0.cgPath } ?? CGPath(rect: frame, transform: nil)
+        let start = path.boundingBoxOfPath.origin
+        var move = CGAffineTransform(translationX: frame.minX - start.x - origin.x, y: frame.minY - start.y - origin.y)
+        return path.copy(using: &move) ?? path
+    }
+}
+
 private final class CornerGlow: NSView {
-    var right = false
-    var top = false
+    var corner = CGPoint.zero
+    var edge: CGPath? {
+        didSet { if edge != oldValue { needsDisplay = true } }
+    }
 
     override func draw(_ dirtyRect: NSRect) {
-        guard let context = NSGraphicsContext.current?.cgContext else { return }
-        context.translateBy(x: right ? bounds.width : 0, y: top ? bounds.height : 0)
-        context.scaleBy(x: right ? -1 : 1, y: top ? -1 : 1)
+        guard let context = NSGraphicsContext.current?.cgContext, let edge else { return }
         let tint = NSColor(srgbRed: 1, green: 0.31, blue: 0.27, alpha: 1)
         func fade(_ alpha: CGFloat) {
             let colors = [alpha, alpha * 0.35, 0].map { tint.withAlphaComponent($0).cgColor }
             guard let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors as CFArray,
                 locations: [0, 0.45, 1]) else { return }
-            context.drawRadialGradient(gradient, startCenter: .zero, startRadius: 0, endCenter: .zero,
+            context.drawRadialGradient(gradient, startCenter: corner, startRadius: 0, endCenter: corner,
                 endRadius: bounds.width, options: [])
         }
         fade(0.23)
-        context.move(to: CGPoint(x: 1.25, y: bounds.height))
-        context.addArc(tangent1End: CGPoint(x: 1.25, y: 1.25), tangent2End: CGPoint(x: bounds.width, y: 1.25), radius: 16)
-        context.addLine(to: CGPoint(x: bounds.width, y: 1.25))
-        context.setLineWidth(2.5)
+        context.addPath(edge)
+        context.setLineWidth(5)
         context.replacePathWithStrokedPath()
         context.clip()
         fade(0.48)
