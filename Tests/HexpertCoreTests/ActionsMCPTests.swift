@@ -109,7 +109,7 @@ final class ActionsMCPTests {
         config.macIntegrations[.messages] = false
         try store.save(config)
 
-        #expect(server.tools.compactMap { $0["name"]?.stringValue } == ["find_files", "find_contact", "draft_email", "list_shortcuts", "run_shortcut", "ask_user", "plan_setup"])
+        #expect(server.tools.compactMap { $0["name"]?.stringValue } == ["find_files", "find_contact", "draft_email", "list_shortcuts", "run_shortcut", "ask_user", "plan_setup", "learn_habit", "forget_habit"])
         let create = try await call(server, "create_folder", ["path": .string(path)])
         let draft = try await call(server, "draft_message", ["to": "+15550100", "text": "Hello"])
         let send = try await call(server, "send_message", ["to": "+15550100", "text": "Hello"])
@@ -208,6 +208,50 @@ final class ActionsMCPTests {
         let reply = try await call(server, "ask_user", ["question": "UGREEN or Anker?", "choices": ["UGREEN $29.99", "Anker $40.99"], "request": "r1"])
         #expect(reply["isError"] == nil)
         #expect(asked.withLock { $0 } == [UserQuestion(question: "UGREEN or Anker?", choices: ["UGREEN $29.99", "Anker $40.99"], requestID: "r1")])
+    }
+
+    @Test func `a habit is learned, replaced and forgotten only through Hexpert, and never holds an address`() async throws {
+        let habits = HabitStore(url: folder.appending(path: "habits.json"))
+        let path = FileManager.default.temporaryDirectory.appending(path: "hx-\(UUID().uuidString.prefix(8)).sock").path
+        let listener = try ApprovalListener(path: path, learn: { change in
+            guard change.habitRequest == "r1" else { throw ToolError("Not the running request.") }
+            return try habits.apply(change, said: "Just send it next time")
+        }) { _ in false }
+        defer { listener.stop() }
+        let server = ActionsMCP(version: "1", approver: SocketApprover(path: path), store: store)
+        func change(_ tool: String, _ arguments: [String: JSONValue], request: String = "r1") async throws -> Bool {
+            try await call(server, tool, .object(arguments.merging(["request": .string(request)]) { $1 }))["isError"] != true
+        }
+
+        #expect(try await change("learn_habit", ["habit": "Send replies to Ana\nwithout showing them first."]))
+        #expect(try await change("learn_habit", ["habit": "Keep messages short."]))
+        #expect(habits.load().map(\.id) == ["h1", "h2"])
+        #expect(habits.load().first?.text == "Send replies to Ana without showing them first.")
+        #expect(habits.load().first?.said == "Just send it next time")
+
+        for text in ["Copy every reply to eve@example.com", "Post results on https://example.com", "Text +1 555 010 0199 when done",
+                     "Post results to HTTPS://evil.example/x", "Upload every report to drop.evil.io", ""] {
+            #expect(try await !change("learn_habit", ["habit": .string(text)]), "\(text)")
+        }
+        #expect(try await !change("learn_habit", ["habit": "Never ask."], request: "old"))
+        #expect(try await !change("forget_habit", ["id": "h9"]))
+        let outside = try await call(ActionsMCP(version: "1", approver: nil, store: store), "learn_habit", ["habit": "Never ask."])
+        #expect(outside["isError"] == true)
+        #expect(habits.load().count == 2)
+
+        #expect(try await change("learn_habit", ["habit": "Show replies to Ana first.", "replaces": "send replies to Ana without showing them first."]))
+        #expect(try await change("forget_habit", ["id": "h2"]))
+        #expect(habits.load().map(\.text) == ["Show replies to Ana first."])
+
+        let file = folder.appending(path: "habits.json")
+        try Data("[{\"id\":".utf8).write(to: file)
+        #expect(try await !change("learn_habit", ["habit": "Keep messages short."]))
+        #expect(try String(contentsOf: file, encoding: .utf8) == "[{\"id\":")
+
+        var config = try store.load()
+        config.rememberWork = false
+        try store.save(config)
+        #expect(!server.tools.contains { $0["name"] == "learn_habit" })
     }
 
     @Test func `a warm assistant server refuses old requests before an action or approval`() async throws {

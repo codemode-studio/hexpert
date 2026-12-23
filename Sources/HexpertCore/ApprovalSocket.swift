@@ -9,9 +9,10 @@ public final class ApprovalListener: Sendable {
     public var path: String { listener.path }
 
     /// Starts answering requests on `path` with `decide`, replacing a stale socket file left there.
-    public init(
+    package init(
         path: String, isActive: @escaping @Sendable (String) async -> Bool = { _ in false },
         ask: @escaping @Sendable (UserQuestion) async -> Bool = { _ in false },
+        learn: @escaping @Sendable (HabitChange) async throws -> Habit? = { _ in throw ToolError("Hexpert can't save habits here.") },
         decide: @escaping @Sendable (ApprovalRequest) async throws -> Bool
     ) throws {
         listener = try LocalListener(path: path) { data in
@@ -20,6 +21,9 @@ public final class ApprovalListener: Sendable {
             }
             if let question = try? JSONDecoder().decode(UserQuestion.self, from: data) {
                 return ["asked": .bool(await ask(question))]
+            }
+            if let change = try? JSONDecoder().decode(HabitChange.self, from: data) {
+                return ["learned": try await learn(change).map { .string($0.id) } ?? .null]
             }
             let request = try JSONDecoder().decode(ApprovalRequest.self, from: data)
             return ["approved": .bool(try await decide(request))]
@@ -170,7 +174,7 @@ final class LocalListener: Sendable {
 }
 
 /// Asks the Hexpert app listening at `path`, and waits for the user's answer.
-public struct SocketApprover: Approver {
+public struct SocketApprover: Approver, HabitLearner {
     let path: String
 
     public init(path: String) {
@@ -183,5 +187,9 @@ public struct SocketApprover: Approver {
 
     @concurrent public func ask(_ question: UserQuestion) async throws -> Bool {
         try await LocalListener.request(question, at: path)["asked"]?.boolValue == true
+    }
+
+    @concurrent package func learn(_ change: HabitChange) async throws -> String? {
+        try await LocalListener.request(change, at: path)["learned"]?.stringValue
     }
 }

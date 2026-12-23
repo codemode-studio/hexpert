@@ -1063,6 +1063,7 @@ private struct KnowledgePage: View {
     let coordinator: Coordinator
     @State private var dropping = false
     @State private var showingEarlierWork = false
+    @State private var habitIssue: String?
 
     static let budget = 120_000
     static let palette: [Color] = [
@@ -1096,11 +1097,17 @@ private struct KnowledgePage: View {
                     Button("Add Folder", systemImage: "folder") { choose(folders: true) }
                 }
             }
+            if !coordinator.habits.isEmpty {
+                Section("Habits") {
+                    ForEach(coordinator.habits.reversed()) { habit($0) }
+                    if let habitIssue { Label(habitIssue, systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
+                }
+            }
             Section("Earlier work") {
                 Toggle(isOn: coordinator.binding(\.rememberWork)) {
                     RowLabel(
                         "Remember Between Sessions", symbol: "clock.arrow.circlepath",
-                        detail: "Shares your recent requests and results from History with your assistant provider.")
+                        detail: "Shares your recent requests, their results and the habits Hexpert learns with your assistant provider.")
                 }
                 Button("Show Earlier Work") { showingEarlierWork = true }
             }
@@ -1112,6 +1119,28 @@ private struct KnowledgePage: View {
             }
         }
         .sheet(isPresented: $showingEarlierWork) { EarlierWorkSheet(coordinator: coordinator) }
+        .onDisappear { coordinator.refreshAfterErasing() }
+    }
+
+    private func habit(_ habit: Habit) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(coordinator.config.display(habit.text))
+                Text("“\(coordinator.config.display(habit.said))”").font(.callout).foregroundStyle(.secondary).lineLimit(2)
+            }
+            .textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Button("Erase", systemImage: "trash") {
+                do {
+                    try coordinator.eraseHabit(habit.id)
+                    habitIssue = nil
+                } catch {
+                    habitIssue = "Couldn't erase it. \(error.localizedDescription)"
+                }
+            }
+            .labelStyle(.iconOnly)
+            .buttonStyle(.borderless)
+        }
     }
 
     private var sources: [KnowledgeSource] { coordinator.config.knowledge }

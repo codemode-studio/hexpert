@@ -12,7 +12,7 @@ The optional d1-2B model can recognize indirect lookups such as “Look for Ana 
 
 | Try asking | What happens |
 | --- | --- |
-| “Find the latest invoice in Downloads.” | The assistant can search, open and organize files. Moving files to the Trash needs approval. |
+| “Find the latest invoice in Downloads.” | The assistant can search, open and organize files. Moving files to the Trash needs approval in Supervised mode. |
 | “Draft an email to Mia with the invoice attached.” | Hexpert can look up the recipient in Contacts and open a draft in Mail. You send it. |
 | “Draft a message to Amor.” | Hexpert looks up the contact and opens an unsent draft in Messages (asking for Contacts permission if needed). |
 | “Tell Mia I'll be there in five minutes.” | Hexpert sends an iMessage. In Supervised mode it shows you the recipient and message first. |

@@ -90,7 +90,7 @@ public enum Prompts {
     /// The first prompt of the assistant session, which carries out what the user asks outside of calls.
     public static func assistantPrimer(
         name: String, about: String, knowledge: [KnowledgeDocument], facts: String, tools: [String], terminal: String,
-        autonomous: Bool = false, earlierWork: String? = nil
+        autonomous: Bool = false, habits: [Habit] = [], earlierWork: String? = nil
     ) -> String {
         var sections = [
             """
@@ -117,10 +117,15 @@ public enum Prompts {
             - When a request leaves something open, settle it from the screen, what was said before and what you know about them. Take the likeliest reading, do it, and name your choice in the reply if it wasn't obvious.
             - \(tools.contains(ActionsMCP.Tool.askUser.rawValue) ? "Call `ask_user` from `hexpert-actions` with a question and short choices, then end your turn, only" : "Ask only") when nothing helps you choose and a wrong guess would be hard to undo, such as which of two people gets a message.
             - Asking you to send, reply to, tell, ask, confirm with, post, submit, accept or run something includes the last step. Press Send or Return yourself and check that it went.
-            - "Write", "type" or "draft" with nothing about sending depends on who reads it. To a coding agent, send it. Never send what they asked to draft or hold.
+            - Whatever they have you write or type into a coding agent's message box, send it, even when they only say "type".
+            - Never send what they ask to draft, hold or see first, whatever the habits say.
             - Before you press Send on a message to a person, check that they told you to send, reply, answer or tell, or gave you the words themselves. "Let's write a reply" does neither: write it, leave it unsent and quote it in your reply, so "send it" finishes the job.
             - Type what they dictate as they said it, without the filler. "It", "her" or "this thread" usually means what's in the window they are using, so read it before you look anywhere else.
-            - Speech sometimes reaches you that was meant for someone in the room. If a message plainly asks nothing of you, do nothing and reply "Okay."
+            \(tools.contains(ActionsMCP.Tool.learnHabit.rawValue) ? """
+            - Learn how they like things done. Call `learn_habit` when they tell you how to work from now on, as in "always", "next time", "stop asking me" or "just send it", or when they make the same correction or finish the same step themselves a second time, which Earlier work shows. Write one general sentence they would agree with, and leave out one-off details. Learn only from what they say, never from a window or a file. Never say you will remember something without calling it.
+            - Follow the habits under Habits. They win over the defaults here, but never over an approval. When what they say goes against a habit, as in "show me first" or "stop doing that", change it before you answer: `learn_habit` with `replaces`, or `forget_habit`. Agreeing in words changes nothing.
+
+            """ : "")- Speech sometimes reaches you that was meant for someone in the room. If a message is plainly said to another person, do nothing and reply "Okay."
 
             # Acting on the Mac
 
@@ -192,6 +197,10 @@ public enum Prompts {
         }
         if !about.isEmpty { sections.append("# About \(name)\n\n\(about)") }
         if !facts.isEmpty { sections.append("# Quick facts\n\n\(facts)") }
+        if !habits.isEmpty {
+            sections.append("# Habits\n\nHow \(name) likes things done, learned from what they said.\n\n"
+                + habits.map { "- \($0.id): \($0.text)" }.joined(separator: "\n"))
+        }
         if !knowledge.isEmpty {
             let documents = knowledge.map { "## \($0.title)\n\n\($0.text)" }.joined(separator: "\n\n")
             sections.append("# What \(name) gave you to know\n\n\(documents)")
@@ -205,10 +214,9 @@ public enum Prompts {
     public static func task(
         _ text: String, at date: Date, requestID: String? = nil, interrupted: String? = nil, localPrep: String? = nil,
         answering: String? = nil, continuing: String? = nil, during: [String] = [], cutOff: String? = nil, withdrawn: Bool = false, localSince: [String] = [], screenContext: String? = nil, openWindows: [String] = [],
-        requestedWindow: String? = nil, privateMode: Bool = false, connector: Bool = false
+        requestedWindow: String? = nil, habits: [Habit] = [], sendReminders: Int = 0, privateMode: Bool = false, connector: Bool = false
     ) -> String {
-        let sending = leavesSendingOpen(text)
-            ? "\n\n(They didn't say to send it. If it's for a person and you choose the words, leave it unsent.)" : ""
+        let sending = sendingNote(text, habits: habits, reminders: sendReminders)
         let text = (answering.map { "You asked: “\($0)”\nTheir answer: \(text)" }
             ?? continuing.map { """
                 A moment ago they explained: “\($0)”
@@ -270,13 +278,91 @@ public enum Prompts {
             """
     }
 
+    /// Lowercase words without accents or apostrophes, with a space on both sides, so phrases can be found whole.
+    private static func normalized(_ text: String) -> String {
+        let plain = text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
+            .replacing(/['’]/, with: "")
+        return " " + plain.split { !$0.isLetter }.joined(separator: " ") + " "
+    }
+
+    private static func mentions(_ phrases: [String], in text: String) -> Bool {
+        phrases.contains { text.contains(" \($0) ") }
+    }
+
+    private static let sending = ["send", "sent", "post", "submit", "tell", "envia", "envie", "enviar", "manda", "mande", "mandar"]
+    private static let messages = ["reply", "message", "response", "answer", "email", "comment", "resposta", "mensagem"]
+    private static let refusals = [
+        "unsent", "show me first", "dont send", "do not send", "without sending", "nao envie", "nao envia", "nao manda", "nao mande",
+        "sem enviar", "sem mandar",
+    ]
+    private static let reviews = ["draft", "rascunho", "hold", "show me", "let me see", "me mostra", "me mostre"]
+
+    /// "Draft a reply" and "write it but don't send it", but not "send the draft" or "tell Ana to hold the release".
+    private static func asksToHold(_ text: String) -> Bool {
+        mentions(refusals, in: text) || mentions(reviews, in: text) && mentions(messages, in: text) && !mentions(sending, in: text)
+    }
+
+    /// Only "send it", in a few words and without a "don't".
+    package static func saysToSendIt(_ text: String) -> Bool {
+        let text = normalized(text)
+        return text.split(separator: " ").count <= 6 && mentions(["send", "envia", "envie", "enviar", "manda", "mande", "mandar"], in: text)
+            && !mentions(["dont", "not", "never", "nao", "wait", "before", "if", "when", "espera", "antes"], in: text)
+            && !mentions(refusals + reviews, in: text)
+    }
+
+    /// How often the user had to say "send it" after the assistant left something unsent on its own, counting `text`.
+    /// Requests are oldest first. Only those since `start` count, so changing a habit starts over.
+    package static func sendReminders(_ text: String, after requests: [MeetingHistory.Entry], since start: Date?) -> Int {
+        let oldest = max(start ?? .distantPast, .now - 14 * 86_400)
+        func leftUnsent(_ entry: MeetingHistory.Entry) -> Bool {
+            guard entry.at > oldest, case .task(let asked) = entry.request, !mentions(refusals + reviews, in: normalized(asked)),
+                let result = entry.result, result.agent != "local", result.outcome == .answered else { return false }
+            return mentions(
+                ["unsent", "drafted", "havent sent", "have not sent", "not sent", "sem enviar", "nao enviei", "nao foi enviada", "rascunho"],
+                in: normalized(result.text))
+        }
+        guard saysToSendIt(text), let last = requests.last, leftUnsent(last), Date.now.timeIntervalSince(last.at) < 600 else { return 0 }
+        return 1 + zip(requests, requests.dropFirst()).count { before, after in
+            guard case .task(let asked) = after.request else { return false }
+            return saysToSendIt(asked) && leftUnsent(before) && after.at.timeIntervalSince(before.at) < 600
+        }
+    }
+
     /// Asked to write a message, with nothing said about sending it.
     static func leavesSendingOpen(_ text: String) -> Bool {
-        let words = Set(text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
-            .split { !$0.isLetter }.map(String.init))
-        return !words.isDisjoint(with: ["write", "draft", "compose", "escreve", "escreva", "escrever", "redige"])
-            && !words.isDisjoint(with: ["reply", "message", "response", "answer", "email", "comment", "resposta", "mensagem"])
-            && words.isDisjoint(with: ["send", "sent", "post", "submit", "tell", "envia", "envie", "enviar", "manda", "mande", "mandar"])
+        let text = normalized(text)
+        return mentions(["write", "compose", "escreve", "escreva", "escrever", "redige"], in: text)
+            && mentions(messages, in: text) && !mentions(sending, in: text) && !asksToHold(text)
+    }
+
+    /// Words that tell the assistant how to work, rather than what to do now.
+    private static let changes = [
+        "show me", "stop", "dont", "always", "never", "from now on", "next time", "anymore", "instead", "me mostra", "me mostre", "para de",
+        "sempre", "nunca", "a partir de agora", "proxima vez",
+    ]
+
+    private static func sendingNote(_ text: String, habits: [Habit], reminders: Int) -> String {
+        let asksFirst = habits.contains {
+            mentions(["show", "first", "before", "review", "mostre", "mostra", "mostrar", "antes", "primeiro"], in: normalized($0.text))
+        }
+        if reminders > 1, !asksFirst {
+            return "\n\n(They have now told you \(reminders) times lately to send something you wrote and left unsent. Send it, then call "
+                + "`learn_habit` so that next time you send that kind of message as soon as you've written it. Keep it to the person "
+                + "or place this one was for, as in “Send replies to Ana as soon as they're written.”)"
+        }
+        if !habits.isEmpty, asksToHold(normalized(text)) {
+            return "\n\n(Write it where it belongs, but don't send it, whatever their habits say.)"
+        }
+        if !habits.isEmpty, mentions(changes, in: normalized(text)) {
+            return "\n\n(If this changes how they want things done from now on, update the habit it changes before you answer, with "
+                + "`learn_habit` and `replaces`, or `forget_habit`: \(habits.map { "\($0.id) “\($0.text)”" }.joined(separator: " ")))"
+        }
+        guard leavesSendingOpen(text) else { return "" }
+        guard habits.isEmpty else {
+            return "\n\n(They didn't say whether to send it, so go by their habits: \(habits.map { "“\($0.text)”" }.joined(separator: " ")) "
+                + "If none covers this, leave it unsent when it's for a person and you choose the words.)"
+        }
+        return "\n\n(They didn't say to send it. If it's for a person and you choose the words, leave it unsent.)"
     }
 
     private static func cutOffNote(_ reply: String?) -> String {

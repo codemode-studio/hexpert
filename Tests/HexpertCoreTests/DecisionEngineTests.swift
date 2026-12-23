@@ -605,6 +605,21 @@ struct DecisionEngineTests {
         ] {
             #expect(Prompts.task(text, at: .now).contains("They didn't say to send it") == open, "\(text)")
         }
+        let habit = Habit(id: "h1", text: "Send replies to Ana as soon as they're written.", said: "Just send it", at: .now)
+        let covered = Prompts.task("And let's write a reply.", at: .now, habits: [habit])
+        #expect(covered.contains(habit.text) && !covered.contains("They didn't say to send it."))
+        for held in ["Draft a reply to Ana", "Write a reply to Ana but show me first", "Escreve uma resposta pra Ana sem enviar"] {
+            let prompt = Prompts.task(held, at: .now, habits: [habit])
+            #expect(prompt.contains("don't send it") && !prompt.contains(habit.text), "\(held)")
+        }
+        for sent in ["Tell Ana to hold the release", "Send the draft reply to Ana", "Show me the settings"] {
+            #expect(!Prompts.task(sent, at: .now, habits: [habit]).contains("don't send it"), "\(sent)")
+        }
+        #expect(Prompts.task("Send it.", at: .now, sendReminders: 2).contains("learn_habit"))
+        let showsFirst = Habit(id: "h2", text: "Show me replies before sending them.", said: "Show me first", at: .now)
+        #expect(!Prompts.task("Send it.", at: .now, habits: [showsFirst], sendReminders: 3).contains("learn_habit"))
+        #expect(Prompts.task("Actually, show me the replies to Ana before you send them", at: .now, habits: [habit]).contains("h1 “Send"))
+        #expect(!Prompts.task("Send it.", at: .now, sendReminders: 1).contains("learn_habit"))
         #expect(Prompts.task("Make a list", at: .now, withdrawn: true).contains("took back their previous request"))
         let withLocal = Prompts.task("Reply", at: .now, localSince: ["“Open T3 Code” → Opened T3 Code."])
         #expect(withLocal.contains("Since your last turn, Hexpert did this on its own: “Open T3 Code” → Opened T3 Code."))

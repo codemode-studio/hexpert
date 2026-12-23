@@ -104,6 +104,8 @@ public struct ToolActivity {
             case .runShortcut: "Running a shortcut…"
             case .askUser: "Asking you…"
             case .planSetup: "Checking setup…"
+            case .learnHabit: "Learning a habit…"
+            case .forgetHabit: "Forgetting a habit…"
             }
         }
         if let action = ComputerMCP.Tool(rawValue: name) {

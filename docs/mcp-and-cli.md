@@ -36,7 +36,7 @@ For language detection, pass a compatible model and language together, for examp
 
 Use distinct shortcuts for `talkKey`, `dictationKey`, `overlayKey`, `suggestKey` and `recordKey`, for example `{"dictationKey":{"key":"V","modifiers":["control","option"]},"talkMode":"hold"}`. For a modifier-only shortcut use `{"dictationKey":{"key":"Modifiers","modifiers":["control","command"]}}`. The mode can be `hold` or `toggle`. If your existing assistant shortcut is ⌃⌥V, dictation defaults to ⌃⌥D.
 
-`{"rememberWork":false}` stops new assistant sessions from receiving your recent requests and results. It defaults to `true`.
+`{"rememberWork":false}` stops new assistant sessions from receiving your recent requests, their results and learned habits, and stops Hexpert from learning new ones. It defaults to `true`.
 
 `{"routingLog":true}` records every local routing decision to `~/Library/Application Support/Hexpert/routing/` on this Mac. It defaults to `false` and writes nothing while `privateMode` is on. Add `"routingAudio":true` to keep the audio of spoken requests too.
 

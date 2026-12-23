@@ -38,6 +38,8 @@ struct Card: Identifiable {
     var desktopRequest: DecisionResult.DesktopRequest?
     /// The request only asks to open or switch to something.
     var navigates = false
+    /// Habits the assistant saved while answering.
+    var learned: [String] = []
     /// Providers in the order their first words arrived.
     var arrived: [String] = []
     var latency: [String: Duration] = [:]
@@ -167,6 +169,7 @@ enum ProbeResult: Equatable {
     var assistantListening: Bool { continuousVoice != .off }
     var speechIssue: SpeechIssue?
     private(set) var approvals: [Approval] = []
+    private(set) var habits = ConfigFile.habits.load()
     /// This meeting's requests, oldest first.
     private(set) var cards: [Card] = []
     /// Each provider's session options (model, effort), as it last reported them.
@@ -285,6 +288,7 @@ enum ProbeResult: Equatable {
     @ObservationIgnored private var speechApps: [DecisionApp]?
     @ObservationIgnored private var speechWindow: Task<ComputerWindow?, Never>?
     @ObservationIgnored private var speechPressedAt = ContinuousClock.now
+    @ObservationIgnored private var lastDesktopRequestAt: ContinuousClock.Instant?
     @ObservationIgnored private var stopWhenListening = false
     @ObservationIgnored private var approvalListener: ApprovalListener?
     @ObservationIgnored private var approvalReplies: [UUID: CheckedContinuation<Bool?, Never>] = [:]
@@ -985,8 +989,21 @@ enum ProbeResult: Equatable {
                     name: config.name, about: config.about, knowledge: knowledge, facts: config.facts, tools: tools,
                     terminal: MacApps.defaultTerminal,
                     autonomous: config.computerUse.enabled && config.computerUse.autonomy == .autonomous,
-                    earlierWork: earlierWork)
-                try await session.prime(primer)
+                    habits: config.rememberWork ? habits : [], earlierWork: earlierWork)
+                if config.computerUse.isAutonomous {
+                    await applyAssistantOptions(to: session, spec: spec, forDesktop: true)
+                    do {
+                        try await session.prime(primer)
+                    } catch where !Self.isCancellation(error) {
+                        // The Computer Use model can be out of quota while the provider's own model still answers.
+                        logger.error("Priming on the Computer Use model failed: \(error.localizedDescription, privacy: .public)")
+                        guard !Task.isCancelled, assistant === session else { return }
+                        await applyAssistantOptions(to: session, spec: spec, forDesktop: false)
+                        try await session.prime(primer)
+                    }
+                } else {
+                    try await session.prime(primer)
+                }
                 guard assistant === session else { return }
                 assistantState = .ready
                 logger.info("Assistant \(spec.id, privacy: .public) ready after \(ContinuousClock.now - started, privacy: .public)")
@@ -1008,6 +1025,24 @@ enum ProbeResult: Equatable {
     private func earlierWork() async -> String? {
         guard config.rememberWork, !config.privateMode else { return nil }
         return EarlierWork.section(name: config.name, requests: await finishedRequests())
+    }
+
+    /// Saves a habit with the user's own words from the running request, or drops one.
+    private func learn(_ change: HabitChange) throws -> Habit? {
+        guard let request = assistantRequest, conversation.authorizeTool(change.habitRequest) else { throw CancellationError() }
+        guard let index = cards.lastIndex(where: { $0.id == request.id }), case .task(let said) = cards[index].request,
+            config.rememberWork, !config.privateMode, !cards[index].privateMode
+        else { throw HexEngineError(message: "Habits aren't saved in Private Mode or with Remember Between Sessions off.") }
+        let learned = try ConfigFile.habits.apply(change, said: said)
+        habits = ConfigFile.habits.load()
+        if let learned { cards[index].learned.append(learned.text) }
+        return learned
+    }
+
+    func eraseHabit(_ id: Habit.ID) throws {
+        try ConfigFile.habits.erase(id)
+        habits = ConfigFile.habits.load()
+        conversation.erased()
     }
 
     /// What a new assistant session is told about earlier requests, oldest first.
@@ -1952,10 +1987,13 @@ enum ProbeResult: Equatable {
                 guard canUseVisualGrounding() else { return (nil, [], nil) }
                 return (contextText, openWindows, image)
             }
+            let habits = config.rememberWork && !connector ? habits : []
+            let reminders = config.rememberWork && !connector && !config.privateMode && !card.privateMode && Prompts.saysToSendIt(text)
+                ? Prompts.sendReminders(text, after: await finishedRequests(), since: ConfigFile.habits.changedAt) : 0
             var prompt = Prompts.task(
                 text, at: date, requestID: requestID, interrupted: recovering ? request.lastSubmitted : nil,
                 localPrep: retrying == nil ? localPrep : nil, answering: answering, continuing: continuing, during: request.unfinished, cutOff: cutOffReply(), withdrawn: withdrawn, localSince: since,
-                privateMode: config.privateMode || card.privateMode, connector: connector)
+                habits: habits, sendReminders: reminders, privateMode: config.privateMode || card.privateMode, connector: connector)
             await previous?.value
             if assistantState == .starting { await assistantStartup?.value }
             var spec = handOver(card.id, from: spec)
@@ -1967,8 +2005,12 @@ enum ProbeResult: Equatable {
                 var session = try bindSession()
                 let desktop = !connector && config.computerUse.hasAccess
                     && (desktopHint || card.desktopRequest?.needsDesktop == true || isDesktopTask(text, apps: apps))
-                let complexDesktop = desktop && isComplexDesktopTask(text)
-                await applyAssistantOptions(to: session, spec: spec, forDesktop: desktop, preserveEffort: complexDesktop)
+                // Switching models makes the provider read the whole session again, and a follow-up to work in an app
+                // belongs with the model that did it.
+                let onDesktopModel = desktop || lastDesktopRequestAt.map { ContinuousClock.now - $0 < .seconds(300) } ?? false
+                let complexDesktop = onDesktopModel && isComplexDesktopTask(text)
+                defer { if desktop { lastDesktopRequestAt = .now } }
+                await applyAssistantOptions(to: session, spec: spec, forDesktop: onDesktopModel, preserveEffort: complexDesktop)
                 guard !Task.isCancelled, assistantRequest?.id == card.id else { throw AgentError.cancelled }
                 let updates: AsyncThrowingStream<AgentSession.Update, any Error>
                 do {
@@ -1988,7 +2030,7 @@ enum ProbeResult: Equatable {
                         screenContext: allowVisualsNow ? visuals.screenContext : nil,
                         openWindows: allowVisualsNow ? visuals.openWindows : [],
                         requestedWindow: desktop && allowVisualsNow ? card.desktopRequest?.contextWindow : nil,
-                        privateMode: isPrivateNow, connector: connector)
+                        habits: habits, sendReminders: reminders, privateMode: isPrivateNow, connector: connector)
                     updates = try await session.redirect(prompt, image: allowVisualsNow ? visuals.image : nil, review: review)
                 } catch is AgentSession.UnsentCorrection {
                     guard !Task.isCancelled, assistant === session else { throw AgentError.cancelled }
@@ -1996,7 +2038,7 @@ enum ProbeResult: Equatable {
                     await assistantStartup?.value
                     session = try bindSession()
                     spec = handOver(card.id, from: spec)
-                    await applyAssistantOptions(to: session, spec: spec, forDesktop: desktop, preserveEffort: complexDesktop)
+                    await applyAssistantOptions(to: session, spec: spec, forDesktop: onDesktopModel, preserveEffort: complexDesktop)
                     guard !Task.isCancelled, assistantRequest?.id == card.id else { throw AgentError.cancelled }
                     let retryVisuals = try await gatherVisuals(for: session, desktop: desktop)
                     guard !Task.isCancelled, assistantRequest?.id == card.id else { throw AgentError.cancelled }
@@ -2009,7 +2051,7 @@ enum ProbeResult: Equatable {
                         screenContext: retryAllowVisuals ? retryVisuals.screenContext : nil,
                         openWindows: retryAllowVisuals ? retryVisuals.openWindows : [],
                         requestedWindow: desktop && retryAllowVisuals ? card.desktopRequest?.contextWindow : nil,
-                        privateMode: retryPrivate,
+                        habits: habits, sendReminders: reminders, privateMode: retryPrivate,
                         connector: connector)
                     updates = try await session.prompt(prompt, image: retryAllowVisuals ? retryVisuals.image : nil, review: review)
                 }
@@ -2259,6 +2301,8 @@ enum ProbeResult: Equatable {
                 await MainActor.run { self?.conversation.authorizeTool(id) ?? false }
             }, ask: { [weak self] question in
                 await MainActor.run { self?.showQuestion(question) ?? false }
+            }, learn: { [weak self] change in
+                try await MainActor.run { try self?.learn(change) }
             }) { [weak self] request in
                 try await self?.requestApproval(request, fromAssistant: true) ?? false
             }
@@ -3446,6 +3490,13 @@ enum ProbeResult: Equatable {
                     text += chunk
                     setAnswer(.streaming(text), card: card.id, agent: agent)
                 }
+            }
+            if firstWords == nil, !Task.isCancelled, cards.last(where: { $0.id == card.id })?.learned.isEmpty == false {
+                // A learned habit always shows, even when the assistant had nothing to add.
+                text = "Got it."
+                let latency = ContinuousClock.now - asked
+                firstWords = latency
+                arrived(card: card.id, agent: agent, after: latency)
             }
             let final = text.trimmingCharacters(in: .whitespacesAndNewlines)
             answer =

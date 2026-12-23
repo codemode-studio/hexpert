@@ -169,6 +169,38 @@ extension HistoryTests {
         #expect(await log.meetings().flatMap(\.requests).map(\.request) == [.task("From a meeting")])
     }
 
+    @Test func `having to say send it again is counted, only right after a reply left something unsent`() {
+        func entry(_ asked: String, _ reply: String, minutesAgo: Double) -> MeetingHistory.Entry {
+            let id = UUID()
+            return .init(id: id, at: .now - minutesAgo * 60, request: .task(asked), attempts: [.init(
+                request: id, agent: "codex", options: [:], prompt: "", outcome: .answered, text: reply, error: nil, firstWords: nil,
+                duration: .seconds(1))])
+        }
+        let before = [
+            entry("Write a reply to Ana", "Drafted the reply and left it **unsent**.", minutesAgo: 90),
+            entry("Send it.", "Sent.", minutesAgo: 89), entry("Tell Ana I'm late", "Sent.", minutesAgo: 60),
+        ]
+        let again = before + [entry("And write one about the restart", "It's in the box, unsent.", minutesAgo: 1)]
+        func count(_ text: String, _ requests: [MeetingHistory.Entry], since start: Date? = nil) -> Int {
+            Prompts.sendReminders(text, after: requests, since: start)
+        }
+        for text in ["Send it.", "Yeah, just send it", "Pode mandar"] { #expect(count(text, again) == 2, "\(text)") }
+        for text in [
+            "Don't send it yet, make it shorter", "Não manda ainda", "Tell me if the tone is right", "Tell Ana I'm late", "Make it shorter",
+            "Send it to me first, let me see", "Wait, send it later",
+        ] { #expect(count(text, again) == 0, "\(text)") }
+        #expect(count("Send it.", before) == 0)
+        #expect(count("Send it.", [entry("Write a reply to Ana", "Left it unsent.", minutesAgo: 30)]) == 0)
+        #expect(count("Send it.", again, since: .now - 600) == 1)
+
+        // Asking for a draft and then sending it is a review, not a correction.
+        let reviewed = [
+            entry("Draft an email to Mia", "Drafted it, unsent.", minutesAgo: 90), entry("Send it.", "Sent.", minutesAgo: 89),
+            entry("Draft one to Ana too", "Drafted it, unsent.", minutesAgo: 1),
+        ]
+        #expect(count("Send it.", reviewed) == 0)
+    }
+
     @Test func `a long day keeps recent replies and older requests within the budget`() throws {
         let start = Date(timeIntervalSince1970: 1_800_000_000)
         let requests = (0..<400).map { index in

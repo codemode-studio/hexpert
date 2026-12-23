@@ -74,7 +74,7 @@ It floats over whatever you’re doing. Drag it anywhere, or drop it in a corner
 - **You can always take over.** Move the mouse while Hexpert is controlling an app, or press **Esc** twice at any time, and it stops.
 - **Your passwords are off limits.** Hexpert can’t use password fields, Passwords or Keychain Access.
 
-New setups start in **Autonomous** mode, where Hexpert uses your apps without asking about each step. It sends messages you ask it to send. It still asks before moving files to the Trash or running a shortcut, and once per request before its assistant runs commands in a terminal or changes System Settings. Choose **Supervised** to pick which apps it can use and approve every action.
+New setups start in **Autonomous** mode, where Hexpert uses your apps without asking about each step. It sends messages you ask it to send. It still asks before running a shortcut, and once per request before its assistant runs commands in a terminal or changes System Settings. Choose **Supervised** to pick which apps it can use and approve every action.
 
 ## Get started
 

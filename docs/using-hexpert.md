@@ -62,6 +62,8 @@ While Hexpert is working and for three minutes afterward, d1 also knows a conver
 
 **To ask something else mid-task**, just ask. If it isn’t a correction, Hexpert answers it and then finishes what it was doing.
 
+**To teach Hexpert how you work**, tell it, like “From now on, send replies to Ana without showing me first”, or correct it the same way twice. It saves a short habit, shows **Learned** under its reply and follows it in every later session. Habits never skip an approval. Say “Forget that” to drop one, or erase it in **Settings → Knowledge Base**. Hexpert doesn’t learn in Private Mode or with **Remember Between Sessions** off.
+
 **To do something again**, say “Again” or “One more time” within three minutes. Hexpert repeats a scroll right away. For other requests it asks before sending, posting, buying or deleting anything twice.
 
 **To turn Hexpert off by voice**, say “Go to sleep” or “Stop listening” to end continuous listening, which also stops the current request. Click the bubble to start again. Say “Quit Hexpert” or “Close yourself” to close it. Hexpert asks before quitting, and you can answer by voice. **Quit Hexpert** is also in the bubble’s right-click controls and the menu bar.

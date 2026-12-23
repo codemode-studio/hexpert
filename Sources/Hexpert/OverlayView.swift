@@ -289,9 +289,9 @@ struct OverlayView: View {
             .onTapGesture(perform: showAnswer)
             .accessibilityAddTraits(.isButton)
             .accessibilityAction(.default, showAnswer)
-        case .result(_, let agent, let answer):
+        case .result(let card, let agent, let answer):
             let inset: CGFloat = attached ? 14 : replyInset
-            let message = AnswerText(answer: answer, privateMode: config.privateMode, local: agent == "local")
+            let message = AnswerText(answer: answer, privateMode: config.privateMode, local: agent == "local", learned: card.learned)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .fittedMessage(width: responseWidth - 2 * inset, compact: attached)
                 .padding(.horizontal, inset)
@@ -797,7 +797,8 @@ private struct AnswerBody: View {
         VStack(alignment: .leading, spacing: 0) {
             if let current, request == nil || !coordinator.config.privateMode {
                 ScrollView {
-                    AnswerText(answer: card.answers[current] ?? .waiting, privateMode: coordinator.config.privateMode, local: current == "local")
+                    AnswerText(answer: card.answers[current] ?? .waiting, privateMode: coordinator.config.privateMode, local: current == "local",
+                               learned: card.learned)
                         .id(card.id)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 16)
@@ -847,7 +848,7 @@ private struct AnswerBody: View {
 
 private extension Card {
     var hasReply: Bool {
-        answers.contains { id, answer in
+        !learned.isEmpty || answers.contains { id, answer in
             guard id != "local" else { return false }
             switch answer {
             case .done(let text), .stopped(let text), .unconfirmed(_, let text): return !text.isEmpty
@@ -931,8 +932,25 @@ private struct AnswerText: View {
     let answer: Answer
     let privateMode: Bool
     let local: Bool
+    let learned: [String]
 
     var body: some View {
+        if learned.isEmpty || privateMode {
+            reply
+        } else {
+            VStack(alignment: .leading, spacing: 8) {
+                reply
+                ForEach(learned, id: \.self) { habit in
+                    Label("Learned: \(habit)", systemImage: "lightbulb")
+                        .font(OverlayFont.label)
+                        .foregroundStyle(secondaryText)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var reply: some View {
         switch answer {
         case .streaming where privateMode:
             EmptyView()
