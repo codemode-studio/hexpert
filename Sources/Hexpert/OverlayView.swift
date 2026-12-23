@@ -84,7 +84,7 @@ struct OverlayView: View {
     }
 
     private var glance: Glance? {
-        guard sections.isEmpty else { return nil }
+        guard attached ? bodySection == nil : sections.isEmpty else { return nil }
         if !attached {
             guard let card = shownCard, let entry = card.answers.first else { return nil }
             return .result(card, agent: entry.key, answer: entry.value)
@@ -133,17 +133,16 @@ struct OverlayView: View {
         let sections = sections
         let dragAnywhere = !attached && glance != nil
         let acceptsTyping = sections.contains(.tray) && control == nil
-        VStack(spacing: 0) {
+        let glanceOnTop = !attached || interaction.statusBelow
+        VStack(spacing: 8) {
             if let control {
                 controlCapsule(control)
             } else if hasIssue {
                 issue
-            } else if let glance {
-                glanceView(glance)
-                    .id(glance.key)
-                    .id(coordinator.config.privateMode)
-            } else if !sections.isEmpty {
-                panel
+            } else if glance != nil || !sections.isEmpty {
+                if glanceOnTop { identified(glance) }
+                if !sections.isEmpty { panel }
+                if !glanceOnTop { identified(glance) }
             } else if attached && speaking {
                 capsule { SpeechStatus(coordinator: coordinator) }
             }
@@ -168,7 +167,7 @@ struct OverlayView: View {
             choosingPreset = false
             viewing = nil
             readingHovered = false
-            if coordinator.assistantRequest != nil {
+            if !attached, coordinator.assistantRequest != nil {
                 leaving?.cancel()
                 hovering = false
             }
@@ -207,8 +206,9 @@ struct OverlayView: View {
             coordinator.dismissReminder()
         } else if case .result(let card, _, let answer) = glance {
             // A click meant for another app shouldn't take away news the user hasn't had time to read.
-            if let shown = card.unpromptedAt, .now - shown < OverlayMessage.autoDismissDelay(for: answer.bodyText) { return }
-            if attached { expired = card.id } else { collapse() }
+            let unread = card.unpromptedAt.map { .now - $0 < OverlayMessage.autoDismissDelay(for: answer.bodyText) } ?? false
+            if attached, !unread { expired = card.id }
+            if attached || !unread { collapse() }
         } else if showsTray || bodySection == .answer || choosingPreset {
             collapse()
         }
@@ -260,6 +260,14 @@ struct OverlayView: View {
             }
         }
         .overlay(Capsule().strokeBorder(tint.opacity(0.38), lineWidth: 1).allowsHitTesting(false))
+    }
+
+    @ViewBuilder private func identified(_ glance: Glance?) -> some View {
+        if let glance {
+            glanceView(glance)
+                .id(glance.key)
+                .id(coordinator.config.privateMode)
+        }
     }
 
     @ViewBuilder private func glanceView(_ glance: Glance) -> some View {
@@ -386,7 +394,8 @@ struct OverlayView: View {
                 case .tray:
                     Tray(
                         coordinator: coordinator, question: $question, typing: $typing, canShowAnswer: hiddenCard, followUp: bodySection == .answer,
-                        choosePreset: { choosingPreset = true }, showAnswer: showAnswer, openSettings: openSettings)
+                        choosePreset: { choosingPreset = true }, showAnswer: showAnswer, openSettings: openSettings,
+                        sent: { if attached { collapse() } })
                 }
             }
         }
@@ -1397,6 +1406,7 @@ private struct Tray: View {
     let choosePreset: () -> Void
     let showAnswer: () -> Void
     let openSettings: () -> Void
+    let sent: () -> Void
 
     var body: some View {
         let inMeeting = coordinator.meeting != nil
@@ -1427,18 +1437,9 @@ private struct Tray: View {
             HStack(spacing: 4) {
                 HStack(spacing: 6) {
                     let prompt = inMeeting ? "Ask about the call" : followUp ? "Ask a follow-up" : "Ask Hexpert"
-                    TextField("", text: $question)
+                    TextField(prompt, text: $question, prompt: Text(prompt).foregroundStyle(secondaryText))
                         .textFieldStyle(.plain)
                         .accessibilityLabel(prompt)
-                        .background(alignment: .leading) {
-                            if question.isEmpty {
-                                Text(prompt)
-                                    .lineLimit(1)
-                                    .foregroundStyle(secondaryText)
-                                    .accessibilityHidden(true)
-                                    .allowsHitTesting(false)
-                            }
-                        }
                         .focused(typing)
                         .onSubmit(send)
                     Button(action: send) {
@@ -1494,6 +1495,7 @@ private struct Tray: View {
         if coordinator.meeting != nil { coordinator.ask(.custom(text)) } else { coordinator.askAssistant(text) }
         question = ""
         typing.wrappedValue = false
+        sent()
     }
 }
 

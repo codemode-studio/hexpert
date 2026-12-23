@@ -36,7 +36,7 @@ To use **⌃⌘** for dictation, click the shortcut next to **Dictate Text**, ho
 
 Hold **⌃⌥D**, speak and release. **Listening…**, **Transcribing…**, progress, and alerts stay beside the bubble. Local confirmations disappear after a few seconds. Questions and approval prompts show there too, and you can answer them out loud. Replies open in a separate panel and stay visible while you start another request. Hexpert asks for a short summary. If a provider writes more, choose **Show full reply** to read the rest. Click the reply to open follow-up controls, or click outside to dismiss it. In Private Mode, click **Answer ready** beside the bubble to open the masked reply.
 
-Drag the bubble anywhere. Drop it near a corner or the top center of the screen to snap it into place. The status, questions and approval prompts move with it. Replies and meeting views hang below them, and move down when one of them appears. Drag a reply away to keep it somewhere else, and drag it back under the bubble to attach it again. Hexpert remembers both positions on this Mac. Right-click the bubble to choose a provider or type in **Ask Hexpert**. **⌃⌥O** hides or shows the entire overlay.
+Drag the bubble anywhere. Drop it near a corner or the top center of the screen to snap it into place. The status, questions and approval prompts move with it. Replies and meeting views hang below them, and move down when one of them appears. Drag a reply away to keep it somewhere else, and drag it back under the bubble to attach it again. Hexpert remembers both positions on this Mac. Right-click the bubble to choose a provider or type in **Ask Hexpert**. These controls move down when a status appears, and close when you send. **⌃⌥O** hides or shows the entire overlay.
 
 ## Keep listening
 
