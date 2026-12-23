@@ -25,7 +25,16 @@ package struct ComputerWindow: Equatable, Sendable {
 
     /// A terminal renames its window after the running command and folder, so its title says nothing about which window it is.
     package static func == (left: ComputerWindow, right: ComputerWindow) -> Bool {
-        left.isSameWindow(as: right) && (left.title == right.title || left.isTerminal)
+        left.isSameWindow(as: right)
+            && (left.title == right.title || left.isTerminal || lasting(left.title) == lasting(right.title))
+    }
+
+    /// A title without the marks for unsaved text and unread counts that web apps add and remove as you type, such as
+    /// "* Threads - 1 new item - Slack". Other numbers stay, since they tell documents apart.
+    private static func lasting(_ title: String) -> String {
+        title.replacing(/(?i)\s*[-–—|·]?\s*\d+\+?\s+(?:new|unread)\s+(?:items?|messages?|notifications?)/, with: "")
+            .replacing(/^(?:[\s*•●!]|\(\d+\+?\))+/, with: "")
+            .trimmingCharacters(in: .whitespaces)
     }
 
     func isSameWindow(as other: ComputerWindow) -> Bool {
@@ -1150,7 +1159,11 @@ package struct ComputerWindow: Equatable, Sendable {
                         try await checkInput()
                         let state = try await read(window, query: typedField != nil ? typedQuery : nil)
                         try await checkInput()
-                        if state.hasOutput(expected, named: step["query"]?.stringValue, field: typedField) {
+                        // A long page can end before its text boxes, so look for those on their own too.
+                        let boxes = typedField == nil && state.truncated ? try await read(window, query: WindowSnapshot.textInputQuery) : nil
+                        if [state, boxes].compactMap(\.self).contains(where: {
+                            $0.hasOutput(expected, named: step["query"]?.stringValue, field: typedField)
+                        }) {
                             if keyedText { activity = .textEntry }
                             verified.append(.number(Double(stepIndex)))
                             currentSnapshot = state
@@ -1322,7 +1335,7 @@ package struct ComputerWindow: Equatable, Sendable {
                     }
                     if wholeField || localPlan != nil || (switchedApp && !window.isTerminal) {
                         let empty: Bool
-                        if WindowSnapshot.isEmptyEditor(action.element) {
+                        if WindowSnapshot.isEmptyEditor(action.element, named: step["query"]?.stringValue) {
                             empty = true
                         } else if action.element["value"] != nil {
                             empty = false
@@ -1334,7 +1347,7 @@ package struct ComputerWindow: Equatable, Sendable {
                             empty = false
                         }
                         guard empty else {
-                            return try await recoveryPayload(failedStep: stepIndex, message: "Couldn’t confirm an empty editor. No text was entered.")
+                            return try await recoveryPayload(failedStep: stepIndex, message: "Couldn’t confirm an empty editor. No text was entered. If the image shows only a placeholder, use click_point on it and type again without a query. If it shows someone’s text, leave it.")
                         }
                     }
                     if action.tool == "type_text" {
@@ -1759,7 +1772,14 @@ package struct ComputerWindow: Equatable, Sendable {
     }
 
     private func visualAttachment(for window: ComputerWindow) async -> JSONValue? {
-        guard let jpeg = await visualFrame(for: window) else { return nil }
+        guard let turn, var jpeg = await visualFrame(for: window) else { return nil }
+        // Points are measured in the driver's own screenshot, so a picture of any other size would put every click off.
+        try? await ensureCoordinateContext(for: window, turn: turn)
+        guard self.turn == turn else { return nil }
+        if let size = captureSizes[window.id], size != WindowPixels.size(of: jpeg) {
+            guard let matching = WindowPixels.resized(jpeg, to: size) else { return await postBatchVisual(for: window, turn: turn) }
+            jpeg = matching
+        }
         let encoded = jpeg.base64EncodedString()
         outputBytes += encoded.utf8.count
         return ["type": "image", "data": .string(encoded), "mimeType": "image/jpeg"]

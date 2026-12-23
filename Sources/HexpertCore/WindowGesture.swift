@@ -79,6 +79,24 @@ enum WindowPixels {
         return "\(Int(size.width)) × \(Int(size.height)) pixels"
     }
 
+    /// The same picture at another size, or nil when its shape differs, so it can't be the same view of the window.
+    static func resized(_ data: Data, to size: CGSize) -> Data? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil), let image = CGImageSourceCreateImageAtIndex(source, 0, nil),
+            size.width >= 1, size.height >= 1,
+            abs(size.width / size.height * CGFloat(image.height) / CGFloat(image.width) - 1) < 0.02,
+            let context = CGContext(
+                data: nil, width: Int(size.width), height: Int(size.height), bitsPerComponent: 8, bytesPerRow: 0,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
+        else { return nil }
+        context.interpolationQuality = .high
+        context.draw(image, in: CGRect(origin: .zero, size: size))
+        let output = NSMutableData()
+        guard let resized = context.makeImage(),
+            let destination = CGImageDestinationCreateWithData(output, "public.jpeg" as CFString, 1, nil) else { return nil }
+        CGImageDestinationAddImage(destination, resized, [kCGImageDestinationLossyCompressionQuality: 0.8] as CFDictionary)
+        return CGImageDestinationFinalize(destination) ? output as Data : nil
+    }
+
     static func size(of data: Data) -> CGSize? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
             let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],

@@ -152,6 +152,9 @@ public enum Prompts {
                 Inspect every returned image, including images attached to focus, read, batch and recovery results. \
                 If your tool interface uses JavaScript with image() and text(), display the MCP blocks in the same call: \
                 `for (const b of result.content) { if (b.type === "image") image(b); else if (b.type === "text") text(b.text); }`. \
+                There, every tool named above is already loaded as `tools.mcp__hexpert_computer__` or `tools.mcp__hexpert_actions__` followed by its \
+                name, such as `await tools.mcp__hexpert_computer__computer_batch({request: "…", window_id: 12, steps: [{action: "type", query: "Message Ana", text: "…"}, {action: "verify"}, {action: "click", query: "Send"}]})`. \
+                Call them directly. Never list, search or print tools first. \
                 Never print encoded image data or filter out the image. If you cannot see the controls, get a screenshot before using coordinates.
                 """)
             sections.append("""
@@ -167,7 +170,7 @@ public enum Prompts {
                     - Files & Shortcuts: call `find_files`, `list_folder`, `open`, `create_folder`, `move_files`, `copy_files`, `zip_files`, `trash_files`, `list_shortcuts`, `run_shortcut`.
                     - If a Mac Integration reports a missing macOS permission, tell the user briefly what to enable.
 
-                    Plan the requested outcomes in order, including which depend on earlier results. Start the first safe action immediately, without narration. If tools are deferred in JavaScript, find the Hexpert tool by name and call it in the same block, without printing schemas. Execute desktop calls sequentially.
+                    Plan the requested outcomes in order, including which depend on earlier results. Start the first safe action immediately, without narration. Execute desktop calls sequentially.
                     - For text and named controls, start with computer_batch(window_id, steps) on the exact open window or computer_batch(app, steps) for a native app. Click by complete label. Use a visible destination action directly. Clicking its parent first can collapse it. If you only know part of a name, read the window and choose the matching element. Group up to 30 predictable steps. Skip fixed waits.
                     - Match people, projects and documents by distinguishing details from the request and earlier steps. A similar name is a different destination. If there is no exact match or several are indistinguishable, call `ask_user` before editing. An empty editor does not establish identity. Send in the same batch, after verify, with the app's send control or Return. Never use Return or submit on something that should stay a draft. Preserve existing work.
                     - In one batch, select the intended destination, then use {"action":"type","query":"field label","text":"…"},{"action":"verify"} for each new field. This checks for an empty field before typing and confirms the whole value afterward. For new documents or threads choose New within the correct project first. Never type into a previous conversation.

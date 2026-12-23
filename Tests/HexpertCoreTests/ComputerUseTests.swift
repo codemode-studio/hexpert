@@ -734,6 +734,37 @@ func testWindowJPEG(mark: CGRect = .zero) throws -> Data {
         #expect(driver.inputs.count == 8)
     }
 
+    @Test func `every picture the assistant gets has the size its clicks are measured in`() async throws {
+        let live = try testWindowJPEG()
+        let size = try #require(WindowPixels.size(of: live))
+        let measured = CGSize(width: size.width * 1.5, height: size.height * 1.5)
+        driver.jpeg = WindowPixels.resized(live, to: measured)
+        #expect(driver.jpeg != nil)
+        #expect(WindowPixels.resized(live, to: CGSize(width: size.width, height: size.height * 2)) == nil)
+
+        let (host, server) = try session(autonomy: .autonomous) { _ in false }
+        defer { host.stop() }
+        host.captureFrame = { _ in live }
+        host.beginTurn()
+        let failed = try await server.call("computer_batch", arguments: [
+            "window_id": 16, "steps": [["action": "click", "query": "No such button"]],
+        ])
+        #expect(failed?["status"] == "needs_recovery")
+        let shown = try #require(failed?["_image"]?["data"]?.stringValue.flatMap { Data(base64Encoded: $0) })
+        #expect(WindowPixels.size(of: shown) == measured)
+    }
+
+    @Test func `unread counts and unsaved marks don't make it another window, but another page does`() {
+        func window(_ title: String) -> ComputerWindow { .init(id: 9, pid: 4, bundleID: "example.Browser", app: "Browser", title: title) }
+        let threads = window("Threads - Purpose - Slack")
+        for same in ["* Threads - Purpose - 1 new item - Slack", "! Threads - Purpose - 12 new items - Slack", "(3) Threads - Purpose - Slack"] {
+            #expect(window(same) == threads, "\(same)")
+        }
+        for other in ["dev-talk (Channel) - Purpose - Slack", "Threads - Levers - Slack", ""] { #expect(window(other) != threads, "\(other)") }
+        #expect(window("Report 1") != window("Report 2"))
+        #expect(window("(1) *") != threads)
+    }
+
     @Test func `text goes where the assistant just clicked when a window hides its editor, and nowhere otherwise`() async throws {
         let (host, server) = try session(autonomy: .autonomous) { _ in Issue.record("Autonomous mode asked"); return false }
         defer { host.stop() }
@@ -1881,6 +1912,10 @@ func testWindowJPEG(mark: CGRect = .zero) throws -> Data {
         let realDraft: JSONValue = ["role": "AXTextArea", "placeholder": "commit this", "value": "actual draft"]
         #expect(WindowSnapshot.isEmptyEditor(ghost))
         #expect(!WindowSnapshot.isEmptyEditor(realDraft))
+        #expect(WindowSnapshot.isEmptyEditor(["role": "AXTextArea", "value": "\u{FEFF}\n"]))
+        #expect(WindowSnapshot.isEmptyEditor(["role": "AXTextArea", "value": "Message Ana"], named: "message ana"))
+        #expect(!WindowSnapshot.isEmptyEditor(["role": "AXTextArea", "value": "Message Ana"]))
+        #expect(!WindowSnapshot.isEmptyEditor(["role": "AXTextArea", "description": "Message Ana", "value": "On my way"], named: "Message Ana"))
         driver.truncatedSidebar = false
         driver.draft = "Write a message"
         driver.lastTool = nil

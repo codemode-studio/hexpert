@@ -147,7 +147,8 @@ struct WindowSnapshot {
     }
 
     func findElementIndex(matching query: String?, textInputOnly: Bool) -> Int? {
-        let needle = query?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        func plain(_ text: String) -> String { text.lowercased().replacing("…", with: "...") }
+        let needle = (query?.trimmingCharacters(in: .whitespacesAndNewlines)).map(plain)
         let candidates = elements.filter { el in
             guard el["enabled"] != false, let role = el["role"]?.stringValue,
                 role != "AXWindow", role != "AXMenuBar",
@@ -183,7 +184,9 @@ struct WindowSnapshot {
                 }
             }
             func score(_ el: JSONValue) -> Int {
-                let texts = ["label", "title", "description", "placeholder"].compactMap { el[$0]?.stringValue?.lowercased() }
+                var texts = ["label", "title", "description", "placeholder"].compactMap { el[$0]?.stringValue }.map(plain)
+                // Some browsers report the placeholder of an empty box as its text.
+                if textInputOnly, let value = el["value"]?.stringValue, value.count <= 80 { texts.append(plain(value)) }
                 var best = 0
                 for text in texts {
                     for term in terms {
@@ -267,8 +270,14 @@ struct WindowSnapshot {
         return value == placeholder
     }
 
-    static func isEmptyEditor(_ element: JSONValue) -> Bool {
-        element["value"] == "" || isPlaceholderOnly(element)
+    /// Web editors can report an empty box as a line break, or as holding its own placeholder or label. `name` is what the
+    /// caller knows the box by.
+    static func isEmptyEditor(_ element: JSONValue, named name: String? = nil) -> Bool {
+        guard let value = element["value"]?.stringValue else { return isPlaceholderOnly(element) }
+        let text = value.trimmingCharacters(in: .whitespacesAndNewlines.union(.init(charactersIn: "\u{200B}\u{FEFF}")))
+        if text.isEmpty { return true }
+        let names = ["placeholder", "description", "title", "label"].compactMap { element[$0]?.stringValue } + [name].compactMap(\.self)
+        return names.contains { $0.trimmingCharacters(in: .whitespacesAndNewlines).localizedCaseInsensitiveCompare(text) == .orderedSame }
     }
 
     static func displayLabel(of element: JSONValue) -> String? {
