@@ -251,7 +251,7 @@ private struct RegistryIcon: View {
     }
 }
 
-private struct SheetSharing: NSViewRepresentable {
+struct SheetSharing: NSViewRepresentable {
     let hidden: Bool
 
     final class View: NSView {

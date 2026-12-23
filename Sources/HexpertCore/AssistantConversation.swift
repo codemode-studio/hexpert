@@ -24,6 +24,8 @@ package struct AssistantConversation {
     package var queuedCount: Int { waiting.count }
     private var turns = 0
     private var lastTurn: ContinuousClock.Instant?
+    /// The session still knows requests the user erased.
+    package private(set) var knowsErased = false
 
     package init() {}
 
@@ -117,7 +119,10 @@ package struct AssistantConversation {
         return turns >= 32 || computerBytes >= 4_000_000
     }
 
+    package mutating func erased() { knowsErased = true }
+
     package mutating func resetBudget() {
+        knowsErased = false
         turns = 0
         lastTurn = nil
     }

@@ -262,6 +262,7 @@ enum ProbeResult: Equatable {
     /// Takes what continuous listening heard but hasn't acted on yet.
     @ObservationIgnored private var takeUnfinishedSpeech: (() -> (text: [String], audio: [[Float]]))?
     private struct DesktopQuestion {
+        let card: UUID
         let usedScreen: Bool
         let request: DecisionResult.DesktopRequest?
         /// Where a choice can be clicked directly, when the request only asked to open something.
@@ -968,17 +969,30 @@ enum ProbeResult: Equatable {
 
     private func earlierWork() async -> String? {
         guard config.rememberWork, !config.privateMode else { return nil }
-        let waiting = assistantRequest?.id
-        let requests = await history.assistantRequests(limit: EarlierWork.maxRequests).filter { $0.id != waiting }
-        return EarlierWork.section(name: config.name, requests: requests)
+        return EarlierWork.section(name: config.name, requests: await finishedRequests())
     }
 
-    /// Starts the assistant over without what it did before. History keeps the requests.
-    func forgetEarlierWork() {
-        clearQueue()
-        record(.forgotten, meeting: assistantLog())
-        localSince = []
-        startAssistant()
+    /// What a new assistant session is told about earlier requests, oldest first.
+    func sharedEarlierWork() async -> [MeetingHistory.Entry] { EarlierWork.shared(await finishedRequests()) }
+
+    private func finishedRequests() async -> [MeetingHistory.Entry] {
+        let waiting = assistantRequest?.id
+        return await history.assistantRequests(limit: EarlierWork.maxRequests).filter { $0.id != waiting }
+    }
+
+    /// Deletes one earlier request from History, or all of them except one still running.
+    func eraseEarlierWork(_ id: UUID? = nil) throws {
+        let running = stoppableRequestID
+        let erased = try history.eraseAssistantRequests { $0 != running && (id == nil || $0 == id) }
+        cards.removeAll { erased.contains($0.id) }
+        if let asked = desktopQuestion?.card, erased.contains(asked) { dismissQuestion() }
+        if id == nil { localSince = [] }
+        conversation.erased()
+    }
+
+    /// Replaces a session that still knows erased requests. A running request finishes first.
+    func refreshAfterErasing() {
+        if conversation.knowsErased, assistantRequest == nil { connectAssistant() }
     }
 
     private func clearQueue() { noteDropped(conversation.clearQueue()) }
@@ -1778,6 +1792,7 @@ enum ProbeResult: Equatable {
             limitedProviders.removeAll()
             connectAssistant()
         }
+        if retrying == nil { refreshAfterErasing() }
         let spec = assistantAgent
         let id = spec?.id ?? "assistant"
         let card = retrying ?? Card(meeting: assistantLog(), request: .task(text), answers: [id: .waiting], voice: voice,
@@ -2237,7 +2252,7 @@ enum ProbeResult: Equatable {
         pendingConfirmation = nil
         let card = cards.last { $0.id == owner.id }
         desktopQuestion = DesktopQuestion(
-            usedScreen: assistantDrivesScreen(owner), request: card?.desktopRequest?.afterClarification,
+            card: owner.id, usedScreen: assistantDrivesScreen(owner), request: card?.desktopRequest?.afterClarification,
             opensIn: card?.navigates == true ? computer?.currentWindow : nil)
         pendingQuestion = question
         if let lastRequestAt, ContinuousClock.now - lastRequestAt >= .seconds(20) {

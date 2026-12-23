@@ -775,7 +775,10 @@ struct AssistantConversationTests {
             conversation.finish(item.id, at: now)
         }
         #expect(conversation.needsRefresh(at: later, computerBytes: 0))
+        conversation.erased()
+        #expect(conversation.knowsErased)
         conversation.resetBudget()
+        #expect(!conversation.knowsErased)
         #expect(!conversation.needsRefresh(at: later, computerBytes: 0))
     }
 }

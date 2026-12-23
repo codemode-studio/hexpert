@@ -102,19 +102,19 @@ extension HistoryTests {
 }
 
 extension HistoryTests {
-    @Test func `a new session gets earlier work back until the user forgets it, without private requests`() async throws {
+    @Test func `a new session gets earlier work back without private requests, until the user erases it`() async throws {
         let folder = FileManager.default.temporaryDirectory.appending(path: "history-\(UUID())")
         defer { try? FileManager.default.removeItem(at: folder) }
         let log = HistoryLog(folder: folder)
         let monday = Date(timeIntervalSince1970: 1_800_000_000)
-        func ask(_ text: String, _ outcome: HistoryEvent.Attempt.Outcome?, _ reply: String = "", agent: String = "codex", at date: Date, privately: Bool = false) throws {
+        func ask(_ text: String, _ outcome: HistoryEvent.Attempt.Outcome?, _ reply: String = "", agent: String = "codex", prompt: String = "PROMPT", at date: Date, privately: Bool = false) throws {
             let id = UUID()
             let day = HistoryLog.assistantID(for: date)
             try log.append(.request(.init(id: id, request: .task(text), reasons: [], agents: [agent])), meeting: day, at: date, privateMode: privately)
             guard let outcome else { return }
             try log.append(
                 .attempt(.init(
-                    request: id, agent: agent, options: [:], prompt: "PROMPT", outcome: outcome, text: reply, error: nil,
+                    request: id, agent: agent, options: [:], prompt: prompt, outcome: outcome, text: reply, error: nil,
                     firstWords: nil, duration: .seconds(1))),
                 meeting: day, at: date, privateMode: privately)
         }
@@ -139,11 +139,34 @@ extension HistoryTests {
         #expect(positions == positions.sorted())
         for hidden in ["Private request", "landlord", "Sent it", "PROMPT", "From a meeting", "Open Mail"] { #expect(!section.contains(hidden)) }
 
-        try log.append(.forgotten, meeting: HistoryLog.assistantID(for: monday + 86_700), at: monday + 86_700)
-        #expect(EarlierWork.section(name: "Sam", requests: await log.assistantRequests(limit: 100)) == nil)
-        try ask("Start the newsletter", .answered, "Started.", at: monday + 86_760)
-        #expect(await log.assistantRequests(limit: 100).map(\.request) == [.task("Start the newsletter")])
-        #expect(await log.meetings().flatMap(\.requests).count == 10)
+        #expect(EarlierWork.shared(requests).map(\.request) == [
+            .task("The bike is a Silver Comet with a blue frame"), .task("Order 12 bagels for Tuesday"), .task("Actually make the frame green"),
+            .task("Which city should I book?"), .task("Run the tests"), .task("Rename the file"),
+        ])
+
+        func saved() throws -> String {
+            try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+                .map { try String(contentsOf: $0, encoding: .utf8) }.joined()
+        }
+        try ask("What's left?", .answered, "The bagels.", prompt: "Still working on: “Order 12 bagels for Tuesday”", at: monday + 86_700)
+        let future = folder.appending(path: "\(HistoryLog.assistantID(for: monday)).jsonl")
+        try (String(contentsOf: future, encoding: .utf8) + "{\"type\":\"from a newer version\"}\n").write(to: future, atomically: true, encoding: .utf8)
+        let bagels = try #require(requests.first { $0.request == .task("Order 12 bagels for Tuesday") }).id
+        #expect(try log.eraseAssistantRequests { $0 == bagels } == [bagels])
+        #expect(try !saved().contains("12 bagels") && !saved().contains("Drafted the order"))
+        #expect(try saved().contains("from a newer version"))
+        #expect(await log.assistantRequests(limit: 100).map(\.id) == requests.map(\.id).filter { $0 != bagels } + [log.assistantRequests(limit: 1)[0].id])
+
+        try ask("Austin", .answered, "Booked.", prompt: "You asked: “Boston or Austin?”\nTheir answer: Austin", at: monday + 86_760)
+        let city = try #require(requests.first { $0.request == .task("Which city should I book?") }).id
+        _ = try log.eraseAssistantRequests { $0 == city }
+        #expect(try !saved().contains("Boston or Austin"))
+
+        let running = try #require(await log.assistantRequests(limit: 1).first).id
+        _ = try log.eraseAssistantRequests { $0 != running }
+        #expect(await log.assistantRequests(limit: 100).map(\.id) == [running])
+        _ = try log.eraseAssistantRequests { _ in true }
+        #expect(await log.meetings().flatMap(\.requests).map(\.request) == [.task("From a meeting")])
     }
 
     @Test func `a long day keeps recent replies and older requests within the budget`() throws {

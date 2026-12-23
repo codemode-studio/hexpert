@@ -78,7 +78,7 @@ Hexpert remembers what you were working on after you quit, update or switch prov
 
 After five idle minutes, Hexpert starts a fresh session if the assistant has handled 32 requests or read at least 4 MB of window data. Your earlier work carries over.
 
-To start clean, choose **Forget Earlier Work** in **Settings → Knowledge Base**. Your requests stay in History. Turn off **Remember Between Sessions** there to keep sessions separate. Private Mode requests are never carried over.
+To see what Hexpert remembers, choose **Show Earlier Work** in **Settings → Knowledge Base**. Erase one request with its trash button, or choose **Erase All** to delete every assistant request and reply from History. Meetings stay. Erasing can’t be undone. Turn off **Remember Between Sessions** to keep sessions separate without deleting anything. Private Mode requests are never carried over.
 
 ## Dictate text
 

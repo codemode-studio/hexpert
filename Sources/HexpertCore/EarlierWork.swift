@@ -9,8 +9,11 @@ package enum EarlierWork {
     private static let detailedCharacters = 16_000
     private static let totalCharacters = 24_000
 
-    package static func section(name: String, requests: [MeetingHistory.Entry]) -> String? {
-        var lines: [(day: String, text: String)] = []
+    /// The requests a new session gets, oldest first.
+    package static func shared(_ requests: [MeetingHistory.Entry]) -> [MeetingHistory.Entry] { lines(requests).map(\.entry) }
+
+    private static func lines(_ requests: [MeetingHistory.Entry]) -> [(entry: MeetingHistory.Entry, text: String)] {
+        var lines: [(entry: MeetingHistory.Entry, text: String)] = []
         var used = 0
         for entry in requests.reversed() {
             guard case .task(let asked) = entry.request, !entry.attempts.contains(where: { $0.agent == "local" }) else { continue }
@@ -19,8 +22,13 @@ package enum EarlierWork {
             if used < detailedCharacters { line += "\n  \(outcome(of: entry))" }
             used += line.count
             guard used <= totalCharacters else { break }
-            lines.append((entry.at.formatted(.dateTime.weekday(.wide).day().month(.wide)), line))
+            lines.append((entry, line))
         }
+        return lines.reversed()
+    }
+
+    package static func section(name: String, requests: [MeetingHistory.Entry]) -> String? {
+        let lines = lines(requests)
         guard !lines.isEmpty else { return nil }
 
         var text = """
@@ -33,16 +41,17 @@ package enum EarlierWork {
             before saying it's done.
             """
         var day: String?
-        for line in lines.reversed() {
-            if line.day != day { text += "\n\n## \(line.day)\n" }
-            day = line.day
+        for line in lines {
+            let next = line.entry.at.formatted(.dateTime.weekday(.wide).day().month(.wide))
+            if next != day { text += "\n\n## \(next)\n" }
+            day = next
             text += "\n\(line.text)"
         }
         return text
     }
 
     private static func outcome(of entry: MeetingHistory.Entry) -> String {
-        guard let attempt = entry.attempts.last(where: { $0.outcome == .answered }) ?? entry.attempts.last else {
+        guard let attempt = entry.result else {
             return "No result was recorded."
         }
         let reply = clip(attempt.text, to: 800)

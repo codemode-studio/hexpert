@@ -65,7 +65,7 @@ enum SettingsPage: Identifiable {
         case .speech: "dictation dictate text talk voice microphone model parakeet whisper language auto keyboard shortcuts hotkey push to talk hold accessibility idle sleep silence continuous noise"
         case .providers: "claude codex grok gemini antigravity copilot cursor acp registry harness model effort test agent"
         case .presets: (["instructions"] + InstructionPreset.all.map(\.name)).joined(separator: " ")
-        case .knowledge: "memory memories remember forget files folders facts context resume notes"
+        case .knowledge: "memory memories remember forget erase delete files folders facts context resume notes"
         case .history: "meetings calls questions answers past previous transcript"
         }
     }
@@ -1062,7 +1062,7 @@ struct PresetIcon: View {
 private struct KnowledgePage: View {
     let coordinator: Coordinator
     @State private var dropping = false
-    @State private var forgotten = false
+    @State private var showingEarlierWork = false
 
     static let budget = 120_000
     static let palette: [Color] = [
@@ -1102,13 +1102,7 @@ private struct KnowledgePage: View {
                         "Remember Between Sessions", symbol: "clock.arrow.circlepath",
                         detail: "Shares your recent requests and results from History with your assistant provider.")
                 }
-                if coordinator.config.rememberWork {
-                    Button("Forget Earlier Work", role: .destructive) {
-                        coordinator.forgetEarlierWork()
-                        forgotten = true
-                    }
-                    .disabled(forgotten)
-                }
+                Button("Show Earlier Work") { showingEarlierWork = true }
             }
             Section("Quick facts") {
                 TextEditor(text: coordinator.binding(\.facts))
@@ -1117,6 +1111,7 @@ private struct KnowledgePage: View {
                     .scrollContentBackground(.hidden)
             }
         }
+        .sheet(isPresented: $showingEarlierWork) { EarlierWorkSheet(coordinator: coordinator) }
     }
 
     private var sources: [KnowledgeSource] { coordinator.config.knowledge }
