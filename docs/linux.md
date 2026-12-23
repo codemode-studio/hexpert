@@ -1,0 +1,123 @@
+# Hexpert on Omarchy
+
+The Linux preview uses a Qt Quick overlay and the same Rust decision engine as the Mac app. It targets **Wayland with Lua-based Hyprland**. Omarchy supplies the theme, language and system tray. The bubble keeps its original artwork.
+
+## Build and run
+
+Run these commands from the repository root.
+
+```sh
+linux/bin/test
+linux/build/hexpert
+```
+
+- **Build** with a C++17 compiler, CMake, pkg-config, Cargo, Qt 6.5 or later (Base, Declarative, SVG and Test), LayerShellQt, toml++ 3, GLib/GIO, AT-SPI 2, Wayland client headers, `wayland-scanner` and a recent `wayland-protocols` with the staging capture and idle notification protocols. Tests also use Python 3. Run `linux/bin/build` for a rebuild.
+- **Voice** needs the Linux Hex CLI, an installed model and PipeWire. Hexpert checks PATH and common install locations. To choose a specific binary, set `hexPath` to its absolute path in `config.json`. The app calls `pw-record`, `pw-dump` and `pw-play`. Hex 3.9.1 works with the preview. You can type requests without Hex.
+- **Computer Use** needs Hyprland, working accessibility support in the target app and the ability to register a stop shortcut. Local OCR uses `tesseract`. ZIP archives use `bsdtar` or `zip`.
+- **Downloads** need an internet connection. Hexpert uses `bsdtar` for archives. The optional local decision model uses a Vulkan build of llama.cpp on x86-64 and ARM64.
+- **Install** with `cmake --install linux/build --prefix "$HOME/.local"` if you want a launcher entry. Keep `hexpert-decide` beside `hexpert` and the install directory’s `bin` on PATH.
+
+## Try it
+
+Right-click the **tray icon → Settings…**. Expand the tray with the chevron if the icon is hidden. You can also right-click the **bubble → gear** or run `linux/build/hexpert --settings`. In Settings, use **Ctrl+F** to search, **Ctrl+1/2/3** for Assistant, Speech or Providers, **Ctrl+H** for History and **Ctrl+W** to close the window.
+
+- **Move the overlay** by dragging the bubble. Drag a reply away to keep it separate. Choose a preset under **Assistant → Position** to reset placement. Turn off **Show on All Workspaces** to keep Hexpert on one workspace.
+- **Type** by right-clicking the bubble, clicking **Ask Hexpert**, then typing `open Chromium` and pressing Enter. Try an app from your launcher. Hexpert can focus an existing window or launch a desktop entry. It asks before closing a window. A close request never force-quits the app.
+- **Speak** by clicking the bubble and clicking again to finish. A single voice command runs for up to 15 seconds. Hexpert can transcribe during pauses locally. It waits for you to finish before acting. Right-click to cancel. **Speech** lets you choose a microphone, model and language. The app can install, cancel and remove its own models. Models you already use with Hex stay in place.
+- **Dictate** by holding the bubble and releasing it, or use the tray’s **Dictate** action. Dictation stays local even while a provider is answering. Each recording lasts up to two minutes. Hexpert inserts text only if it can verify the same editable field and caret through AT-SPI. Password fields, terminal windows, single-line GTK inputs and unverifiable targets get **Copy to Clipboard** instead. Copying replaces the clipboard.
+- **Keep listening** by enabling **Speech → Keep Listening Between Requests**. Start and stop with the bubble or the toggle shortcut. The hold shortcut captures a single command. If you stop with 20 or more unfinished words, choose **Do it**, **Copy it** or **Cancel**. With Fast Local Actions on, say “Type this”, dictate, use “scratch that” to correct the draft, then say “finish dictation” to insert it. The silence timer defaults to 60 seconds. Choose 10 seconds to 60 minutes or turn it off. **Turn Off Microphone When Idle** is on by default. Turning it off keeps the microphone open between requests, with a short buffer in memory. Continuous listening is unavailable during meetings and in Private Mode.
+- **Show or hide** the overlay with a left-click on the tray icon or `--show`, `--hide` and `--toggle`. Use `--hidden` to start in the tray. Hiding cancels speech input. Use **Stop Request** for an assistant reply and **Stop Recording** for a meeting.
+
+### Keyboard shortcuts
+
+Turn on **Assistant → Global Shortcuts** to register session-only Hyprland bindings. Choose **Hold to Talk** or **Press to Toggle** for voice and dictation. Settings reports conflicts and leaves existing bindings alone. The meeting bindings are available when Meetings is on.
+
+To change a shortcut, click its current binding and press the new keys. For a single modifier, press and release **Right Ctrl**, **Right Alt**, **Right Shift** or **Right Super**. In Hold mode, keep it down until listening starts. Press **Esc** to cancel editing.
+
+| Shortcut | Action |
+| --- | --- |
+| Ctrl+Alt+D | Talk to Hexpert |
+| Ctrl+Alt+V | Dictate |
+| Ctrl+Alt+O | Show or hide the overlay |
+| Ctrl+Alt+R | Start or stop a recording |
+| Ctrl+Alt+Space | Suggest an answer |
+| Esc twice | Cancel speech and stop current replies |
+
+## Local actions and providers
+
+**Fast Local Actions** uses local rules by default. Install the optional **d1-2B** model (1.1 GB) in Assistant for more flexible phrasing. Hexpert verifies both the model and llama.cpp downloads before installing them. The rules keep working while the model loads or if it fails. Advanced users can set absolute `decisionModelPath` and `llamaServerPath` values in the config file. For local site searches, put a compatible `extractor.gguf` in the data folder’s `decision/` directory or next to a manually configured model. Restart Hexpert. Confirm a recognized search before it opens your browser.
+
+With a new profile, Hexpert detects installed CLIs and leaves them disabled. It checks the launcher's PATH, Omarchy account wrappers and common user locations including Mise shims and local package manager bins. A detected CLI may still require an ACP adapter. Sign in with the provider’s own CLI, enable it under **Providers**, and expand its row to check the connection or choose models. Turn off a provider and expand its row to remove it. **Add Provider** restores detected providers and lists the ACP Registry. A registry download stays disabled until you enable it. Package providers may download software through `npx` or `uvx` when first started. Enable only providers you trust. They run as your Linux user, with their own credentials and file access. Hexpert removes common API key variables and declines provider requests for permissions, file operations and terminal access through ACP.
+
+The selected provider starts ahead of time. A request the local router delegates goes to the enabled provider you chose. With local routing off, assistant requests go straight to the provider. **Automatic** starts with your preferred provider and can try another if the first fails before returning text or using a tool. Automatic favors other providers for ten minutes after a quota error. Choose a specific provider to restrict where requests go. Use **Stop**, **Retry**, **Follow Up** and the arrows on a reply to manage the conversation. Reopen a dismissed reply from the tray. When the assistant asks a question, use a choice, speak or type an answer. “The second one” works too. You can also say yes or no to an approval, except in Private Mode. Hexpert resumes the same conversation.
+
+Profile details, instructions and enabled Knowledge Base files go into new provider conversations. Add text files, PDFs or folders using the desktop picker or by dropping them in Settings. PDF text extraction uses `pdftotext`. Subfolders count toward the shared context limit. Removing a source leaves the original files alone. **Remember Between Sessions** optionally includes recent successful exchanges. Review or delete individual exchanges in **Earlier Work**. **Forget Earlier Work** resets that context and keeps History. With remembering on, Hexpert can also learn lasting preferences from what you say. Review and erase habits in **Knowledge Base**. Turn remembering off to stop sharing them.
+
+## Desktop control
+
+**Integrations** controls file management, file search, contacts, mail, messages and shortcuts independently. Use **Test** to check each service. Mail and messages open drafts in the registered app. Hexpert asks before passing local attachments to `xdg-email`. Check that the files appear in the draft before sending. Put local vCards in `~/.local/share/hexpert/contacts/` and trusted `.desktop` shortcuts in `~/.config/hexpert/shortcuts/`. Hexpert asks before running a shortcut or moving files to the Trash. Enabled providers can receive results, including matching contact details and file content.
+
+**Computer Use** starts off. In **Supervised**, use **Add Apps** to choose which apps Hexpert can inspect. It asks before sharing a screenshot or interacting. In **Autonomous (Hands-Free)**, Hexpert can inspect and operate supported apps without per-action approval. It asks before changing system settings. Turn off **Allow Interaction** for read-only use. Approved providers can receive window titles, visible text and images. Review apps and sensitive documents before enabling access.
+
+In Autonomous mode, when you name an app or window and it uniquely matches the active window, Hexpert can include a capture of that window with the request. Text-only providers can receive visible text and controls instead. Private Mode turns off this automatic context.
+
+**Browsers and Electron apps** let accessibility tools read their fields but not edit them. Hexpert pastes there instead, for dictation and for typing, then puts your clipboard back. The borrowed text is marked so Omarchy's clipboard history skips it. If the clipboard holds a password, Hexpert leaves it alone and inserts nothing. They show their content to Hexpert only when started with `--force-renderer-accessibility` and `QT_ACCESSIBILITY=1` in the environment. For Chromium, add the flag to `~/.config/chromium-flags.conf`. Set the variable for your session, then log in again.
+
+Move the mouse or press **Esc twice** to stop a desktop task. Hexpert waits until your hands have been still for a second before it takes control. Hexpert checks window identity and accessibility before acting. Protected apps, terminals and password fields are unavailable. A window with no accessible controls can prevent inspection. Support varies by toolkit. If you have to take over, check which steps completed before trying again.
+
+## Keep an eye on things
+
+Ask your assistant to tell you when something in a window is done, such as a coding agent, a build or a download. You can also ask for something later or regularly, such as a reminder. Hexpert keeps checking after the reply and speaks up when there is news. Right-click the bubble or open the tray menu to see what it's watching and to stop it. Hexpert has to be running, so turn on **Assistant → Open at Login**. After a restart it checks every watched window right away, and tells you what it dropped if it was closed for more than a day.
+
+Watching a window needs Computer Use. Checks stay on this computer and never bring the window forward. When the change happens, your provider gets that window's text to write the outcome, with no tools unless you planned a task. In Private Mode, Hexpert reports the change itself. **Browsers and Electron apps** stop updating while their workspace is hidden, so Hexpert notices the change once the window is on screen again.
+
+## Meetings and History
+
+Turn on **Meetings** and get everyone’s consent before recording. Capture includes the microphone and all audio playing through the selected system output. Start or stop from the tray, Settings or the recording shortcut. Hexpert saves separate audio tracks and a rolling transcript locally. Stop recording when a call ends. Quitting or a system sleep notification also stops a Hexpert recording. Skipping final transcription keeps the audio and can leave the transcript incomplete.
+
+For local call reminders, choose an iCalendar file or folder in **Meetings → Local Calendar** and turn on **Remind me 1 minute before video calls**. Reminders let you choose whether to record.
+
+**Share Transcript for Questions** applies to one meeting. It permits all enabled providers to receive transcript context with your questions, recaps, follow-ups and suggestions. Turning on automatic suggestions can send context when someone asks a question. Changing the enabled providers resets sharing. **Follow Recordings in Hex** follows an existing Hex meeting. Stop that recording in Hex.
+
+**History** searches saved conversations and meetings. Open a meeting to read the transcript, play either track or ask a question. Deleting a recorded meeting removes its audio, transcript and answers. For a followed meeting, deleting the answers leaves the original in Hex. The [MCP server and meeting CLI](mcp-and-cli.md#linux-preview) have separate transcript access controls.
+
+## Privacy and local files
+
+**Private Mode** masks new replies, skips new request history, hides saved history, disables meeting access and stops active recording. It still lets you ask providers questions. Your provider’s own retention policy applies. **Log Routing Decisions** and **Save Voice Recordings** are separate opt-ins. Logs can include ignored speech. Audio retention is capped at 500 clips. Private requests and dedicated dictation bypass these logs.
+
+**Hide from screen sharing** starts on. Hyprland's `no_screen_share` rule masks the overlay, Settings and supported file choosers with black rectangles in compositor captures. Direct display capture (including KMS recording) can still show everything. The shell draws the tray icon. The overlay requests keyboard input only while editing. Session-only rules and shortcuts leave Hyprland configuration files untouched. Omarchy theme colors, shell overrides, rounding and language changes apply live.
+
+| Default location | Contents |
+| --- | --- |
+| `~/.config/hexpert/` | Live-reloaded `config.json`, Markdown notes in `notes/` and desktop shortcuts in `shortcuts/` |
+| `~/.local/share/hexpert/` | `habits.json`, `monitors.json`, `contacts/`, `history/`, `meetings/`, `routing/`, speech models in `engine/`, local models in `decision/`, provider working directories in `providers/` and downloaded executables in `agents/` |
+| `$XDG_RUNTIME_DIR/hexpert.sock` | Local commands for the running app |
+
+The preview honors `XDG_CONFIG_HOME` and `XDG_DATA_HOME`. The Mac updater does not run on Linux. Rebuild and reinstall to update.
+
+### Optional window exclusion on Hyprland 0.57.2
+
+With **Hide from screen sharing** on, the optional Hexpert privacy plugin uses Hyprland's workspace renderer for supported full-monitor captures. This leaves the desktop behind Hexpert visible. Screenshots cropped from a full output also work. The normal rules stay active for unsupported cases, including direct region requests, special workspaces and outputs with other protected windows. The plugin cannot change how a direct display recorder captures video. Check a sample in your sharing app first.
+
+This plugin runs inside Hyprland. A crash can end your desktop session. Save your work before testing. Build with the headers for your running version and a C++23 compiler, Pixman, libdrm and libeis development files. Nothing loads automatically.
+
+```sh
+cmake -S linux/hyprland -B linux/build/hyprland -DCMAKE_BUILD_TYPE=Release
+cmake --build linux/build/hyprland
+hyprctl plugin load "$PWD/linux/build/hyprland/hexpert-privacy.so"
+```
+
+To switch back to the built-in mask, run `hyprctl plugin unload "$PWD/linux/build/hyprland/hexpert-privacy.so"`. Unload before rebuilding or updating Hyprland. Logging out also unloads the plugin.
+
+### Optional drag and hover on Hyprland 0.57.2
+
+Hexpert clicks, types and scrolls through accessibility controls, with no plugin. Clicking by position, drawing, dragging and hovering in areas with no exposed controls, such as a canvas, need the optional gestures plugin. Keep the pointer over the focused target window. The plugin sends events only there and leaves your visible pointer where it is. Moving the mouse or pressing Esc twice ends a drag. The [Computer Use](#desktop-control) mode and app rules still apply.
+
+It runs inside Hyprland with the same crash risk and build requirements as the privacy plugin. Keep `hexpert-gestures.so` in the same folder as the `hexpert` executable. Hexpert ignores a copy loaded from anywhere else.
+
+```sh
+cmake -S linux/hyprland -B linux/build/hyprland -DCMAKE_BUILD_TYPE=Release
+cmake --build linux/build/hyprland --target hexpert-gestures
+cp linux/build/hyprland/hexpert-gestures.so linux/build/
+hyprctl plugin load "$PWD/linux/build/hexpert-gestures.so"
+```

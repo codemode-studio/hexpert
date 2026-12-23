@@ -1,0 +1,41 @@
+#pragma once
+
+#include "speechsegments.h"
+#include <QProcess>
+#include <QTimer>
+
+class Microphone;
+
+class Listener : public QObject {
+    Q_OBJECT
+
+public:
+    Listener();
+    ~Listener() override;
+    void start(const QString &microphone, int sleepSeconds, Microphone *standby = nullptr);
+    void finish();
+    void discardPending();
+    void cancel();
+    bool active() const { return m_recorder != nullptr; }
+    bool speaking() const { return m_segments.speaking(); }
+    bool heardSpeech() const { return m_heard || !m_queue.isEmpty(); }
+    bool drained() const { return m_ending && m_closed && m_queue.isEmpty(); }
+    QByteArray takeAudio();
+
+signals:
+    void speechChanged();
+    void ready();
+    void failed(const QString &message);
+
+private:
+    void read(bool final);
+    void ingest(const QByteArray &audio, bool final);
+    QProcess *m_recorder = nullptr;
+    QTimer m_idle;
+    QTimer m_watchdog;
+    SpeechSegments m_segments;
+    QList<QByteArray> m_queue;
+    bool m_ending = false;
+    bool m_closed = false;
+    bool m_heard = false;
+};

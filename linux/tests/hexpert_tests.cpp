@@ -1,0 +1,1692 @@
+#include "apps.h"
+#include "backend.h"
+#include "sending.h"
+#include "speech.h"
+#include "spokenanswer.h"
+#include "theme.h"
+#include "replytext.h"
+#include "translator.h"
+#include "tray.h"
+
+#include <QApplication>
+#include <QClipboard>
+#include <QFileSystemWatcher>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QQmlApplicationEngine>
+#include <QQmlContext>
+#include <QQuickItem>
+#include <QQuickStyle>
+#include <QQuickWindow>
+#include <QStandardPaths>
+#include <QTemporaryDir>
+#include <QTcpServer>
+#include <QTcpSocket>
+#include <QTest>
+#include <QSignalSpy>
+
+static bool writeFile(const QString &name, const QByteArray &contents) {
+    QFile file(name);
+    return file.open(QIODevice::WriteOnly) && file.write(contents) == contents.size();
+}
+
+static bool tool(const QString &name, const QByteArray &script) {
+    const auto path = QDir::home().filePath("bin/" + name);
+    return writeFile(path, "#!/bin/sh\n" + script + "\n")
+        && QFile::setPermissions(path, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+}
+
+static QJsonObject provider(const QString &mode) {
+    return {{"id", mode}, {"name", mode}, {"enabled", true}, {"command", "/usr/bin/python3"},
+            {"args", QJsonArray{QFINDTESTDATA("provider.py"), mode}}, {"options", QJsonObject{{"model","fast"}}}};
+}
+
+class HexpertTests : public QObject {
+    Q_OBJECT
+
+private slots:
+    void initTestCase() {
+        QQuickStyle::setStyle("Material");
+        QVERIFY(QDir::home().mkdir("bin"));
+        QVERIFY(QDir::home().mkdir("applications"));
+        const auto entry = QByteArray("[Desktop Entry]\nType=Application\nName=Chromium\nExec=/usr/bin/touch \"")
+            + QDir::homePath().toUtf8() + "/launched\"\n";
+        QVERIFY(writeFile(QDir::home().filePath("applications/chromium.desktop"), entry));
+        QVERIFY(writeFile(QDir::home().filePath("applications/hidden.desktop"), entry + "NoDisplay=true\n"));
+        QVERIFY(writeFile(QDir::home().filePath("applications/hexpert.desktop"), entry));
+    }
+
+    void rejectsUnknownHiddenAndSelf() {
+        const Apps apps;
+        QVERIFY(!apps.launch("unknown.desktop"));
+        QVERIFY(!apps.launch("hidden.desktop"));
+        QVERIFY(!apps.launch("hexpert.desktop"));
+    }
+
+    void trayAndLocalLaunch_data() {
+        QTest::addColumn<bool>("useSendButton");
+        QTest::newRow("enter") << false;
+        QTest::newRow("send") << true;
+    }
+
+    void trayAndLocalLaunch() {
+        QFETCH(bool, useSendButton);
+        if (!useSendButton)
+            QVERIFY(tool("grok", "exit 1"));
+        Theme theme;
+        Translator translator;
+        Backend backend;
+        ReplyText replyText;
+        QQmlApplicationEngine engine;
+        engine.rootContext()->setContextProperty("replyText", &replyText);
+        QSignalSpy warnings(&engine, &QQmlEngine::warnings);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        window->show();
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        QTest::mouseClick(window, Qt::RightButton);
+        QCOMPARE(backend.state(), Backend::Editing);
+        for (char key : QByteArray("discard this"))
+            QTest::keyClick(window, key);
+        if (useSendButton)
+            QTest::mouseClick(window, Qt::RightButton, {}, QPoint(window->width() / 2, 20));
+        else
+            QTest::keyClick(window, Qt::Key_Escape);
+        QCOMPARE(backend.state(), Backend::Idle);
+
+        QTest::mouseClick(window, Qt::RightButton);
+        for (char key : QByteArray("open chromium"))
+            QTest::keyClick(window, key);
+        if (!useSendButton) {
+            auto *draft = window->activeFocusItem();
+            QVERIFY(draft);
+            QQuickItem *picker = nullptr;
+            for (auto *item : window->findChildren<QQuickItem *>())
+                if (item->isVisible() && item->property("confirming").isValid())
+                    picker = item;
+            QVERIFY(picker);
+            window->contentItem()->ensurePolished();
+            QTest::mouseClick(window, Qt::LeftButton, {}, picker->mapToScene(picker->boundingRect().center()).toPoint());
+            QTest::keyClick(window, Qt::Key_End);
+            QTest::keyClick(window, Qt::Key_Return);
+            QVERIFY(picker->property("confirming").toBool());
+            QTest::keyClick(window, Qt::Key_Escape);
+            QCOMPARE(backend.state(), Backend::Editing);
+            QCOMPARE(window->activeFocusItem(), draft);
+            QCOMPARE(draft->property("text").toString(), "open chromium");
+            QVERIFY(!backend.assistant()->available());
+            QVERIFY(QFile::remove(QDir::home().filePath("bin/grok")));
+        }
+        QFileSystemWatcher files({QDir::homePath()});
+        QSignalSpy launched(&files, &QFileSystemWatcher::directoryChanged);
+        QSignalSpy changes(&backend, &Backend::changed);
+        if (useSendButton) {
+            QTest::keyClick(window, Qt::Key_Tab);
+            QTest::keyClick(window, Qt::Key_Space);
+        } else {
+            QTest::keyClick(window, Qt::Key_Return);
+        }
+        if (backend.routing())
+            QVERIFY(changes.wait());
+        QCOMPARE(backend.state(), Backend::Idle);
+        const auto marker = QDir::home().filePath("launched");
+        if (!QFile::exists(marker))
+            QVERIFY(launched.wait());
+        QVERIFY(QFile::remove(marker));
+        QCOMPARE(warnings.size(), 0);
+    }
+
+    void learnsOnlyTheConfirmedAppOutsidePrivateMode() {
+        Backend backend;
+        const auto marker = QDir::home().filePath("launched");
+        QFileSystemWatcher files({QDir::homePath()});
+        QSignalSpy launched(&files, &QFileSystemWatcher::directoryChanged);
+        QSignalSpy changes(&backend, &Backend::changed);
+        auto ask = [&] {
+            backend.edit();
+            backend.submit("open Cromio");
+            return !backend.routing() || changes.wait();
+        };
+        auto didLaunch = [&] {
+            return (QFile::exists(marker) || launched.wait()) && QFile::remove(marker);
+        };
+        QVERIFY(backend.preferences()->setValue("privateMode", true));
+        QVERIFY(ask());
+        QCOMPARE(backend.state(), Backend::Choosing);
+        backend.selectAction(0);
+        QVERIFY(didLaunch());
+        QVERIFY(backend.preferences()->setValue("privateMode", false));
+        QVERIFY(ask());
+        QCOMPARE(backend.state(), Backend::Choosing);
+        backend.edit();
+        backend.submit("Please don't open Chromium.");
+        QCOMPARE(backend.state(), Backend::Idle);
+        QVERIFY(!QFile::exists(marker));
+        QVERIFY(ask());
+        QCOMPARE(backend.state(), Backend::Choosing);
+        QVERIFY(tool("hex", "echo '{\"status\":\"transcript\",\"text\":\"Sim, Chromium.\"}'"));
+        QVERIFY(tool("pw-record", "printf '0000'"));
+        backend.toggle();
+        QCOMPARE(backend.state(), Backend::Listening);
+        QVERIFY(changes.wait());
+        QCOMPARE(backend.state(), Backend::Transcribing);
+        QVERIFY(changes.wait());
+        QCOMPARE(backend.state(), Backend::Idle);
+        QVERIFY(didLaunch());
+        QVERIFY(ask());
+        QCOMPARE(backend.state(), Backend::Idle);
+        QVERIFY(didLaunch());
+        QVERIFY(QFile::remove(QDir::home().filePath("bin/hex")));
+        QVERIFY(QFile::remove(QDir::home().filePath("bin/pw-record")));
+        QVERIFY(QFile::remove(QDir::home().filePath("hexpert/config.json")));
+    }
+
+    void unsupportedRequestDoesNotLaunch() {
+        Backend backend;
+        backend.edit();
+        backend.submit("delete a file");
+        QSignalSpy changes(&backend, &Backend::changed);
+        QVERIFY(changes.wait());
+        QCOMPARE(backend.state(), Backend::Result);
+        QVERIFY(!backend.message().isEmpty());
+    }
+
+    void disablingLocalRoutingSkipsLocalCommands() {
+        Backend backend;
+        auto *settings = backend.preferences();
+        QVERIFY(settings->setValue("localRouting", false));
+        backend.edit();
+        backend.submit("open chromium");
+        if (backend.routing()) {
+            QSignalSpy changes(&backend, &Backend::changed);
+            QVERIFY(changes.wait());
+        }
+        QCOMPARE(backend.state(), Backend::Result);
+        QVERIFY(backend.message().contains("provider"));
+        QVERIFY(!QFile::exists(QDir::home().filePath("launched")));
+        QVERIFY(settings->setValue("localRouting", true));
+        backend.edit();
+        backend.submit("open chromium");
+        QVERIFY(backend.routing());
+        QVERIFY(settings->setValue("localRouting", false));
+        QCOMPARE(backend.state(), Backend::Idle);
+        QVERIFY(settings->setValue("localRouting", true));
+    }
+
+    void missingHexDoesNotRecord() {
+        QVERIFY(tool("pw-record", "exit 1"));
+        Backend backend;
+        backend.toggle();
+        QCOMPARE(backend.state(), Backend::Result);
+    }
+
+    void settingsOpensFromTrayWithoutHex() {
+        Theme theme;
+        Translator translator;
+        Backend backend;
+        ReplyText replyText;
+        QQmlApplicationEngine engine;
+        engine.rootContext()->setContextProperty("replyText", &replyText);
+        QSignalSpy warnings(&engine, &QQmlEngine::warnings);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *overlay = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(overlay);
+        Tray tray(*overlay, backend, theme, translator);
+        QAction *settings = nullptr;
+        for (auto *item : tray.contextMenu()->actions())
+            if (item->text() == "Settings…")
+                settings = item;
+        QVERIFY(settings && settings->isEnabled());
+        settings->trigger();
+        auto *window = overlay->property("settings").value<QQuickWindow *>();
+        QVERIFY(window && window->isVisible());
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        QVERIFY(!window->transientParent());
+        QVERIFY(!overlay->isVisible());
+        QTest::keyClick(window, Qt::Key_F, Qt::ControlModifier);
+        for (char key : QByteArray("microphone"))
+            QTest::keyClick(window, key);
+        QVERIFY(window->property("speechPage").toBool());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QVERIFY(!window->property("speechPage").toBool());
+        for (auto *item : window->findChildren<QQuickItem *>())
+            if (item->property("field") == "about")
+                item->forceActiveFocus();
+        QTest::keyClick(window, Qt::Key_X);
+        QTest::keyClick(window, Qt::Key_H, Qt::ControlModifier);
+        QCOMPARE(backend.preferences()->data()["about"].toString(), "x");
+        QTest::keyClick(window, Qt::Key_W, Qt::ControlModifier);
+        QVERIFY(!window->isVisible());
+        settings->trigger();
+        QVERIFY(window->isVisible());
+        QCOMPARE(overlay->property("settings").value<QQuickWindow *>(), window);
+        QVERIFY(!overlay->isVisible());
+        window->close();
+        overlay->show();
+        QVERIFY(QTest::qWaitForWindowExposed(overlay));
+        QTest::mouseClick(overlay, Qt::RightButton);
+        QCOMPARE(backend.state(), Backend::Editing);
+        QTest::keyClick(overlay, Qt::Key_Tab);
+        QTest::keyClick(overlay, Qt::Key_Space);
+        QVERIFY(window->isVisible());
+        QCOMPARE(overlay->property("settings").value<QQuickWindow *>(), window);
+        QCOMPARE(warnings.size(), 0);
+    }
+
+    void systemTraySwitchesInputAndStopsRecordingOnHide() {
+        QVERIFY(tool("hex", "exit 1"));
+        QVERIFY(tool("pw-record", "exec /usr/bin/cat"));
+        Theme theme;
+        Translator translator;
+        Backend backend;
+        QWindow window;
+        Tray tray(window, backend, theme, translator);
+        auto action = [&](const QString &text) -> QAction * {
+            for (auto *item : tray.contextMenu()->actions())
+                if (item->text() == text)
+                    return item;
+            return nullptr;
+        };
+        auto *ask = action("Ask Hexpert");
+        auto *talk = action("Talk to Hexpert");
+        QVERIFY(ask && talk);
+        ask->trigger();
+        QVERIFY(window.isVisible());
+        QCOMPARE(backend.state(), Backend::Editing);
+        talk->trigger();
+        QCOMPARE(backend.state(), Backend::Listening);
+        QVERIFY(!ask->isEnabled());
+        tray.activated(QSystemTrayIcon::Trigger);
+        QVERIFY(!window.isVisible());
+        QCOMPARE(backend.state(), Backend::Idle);
+        QVERIFY(ask->isEnabled());
+        auto *show = action("Show Overlay");
+        QVERIFY(show);
+        show->trigger();
+        QVERIFY(window.isVisible());
+        QCOMPARE(backend.state(), Backend::Idle);
+    }
+
+    void voiceHandlesPipeWireSampleLimit() {
+        QFileSystemWatcher files({QDir::homePath()});
+        QSignalSpy launched(&files, &QFileSystemWatcher::directoryChanged);
+        QVERIFY(tool("pw-record", "/usr/bin/head -c 480000 /dev/zero\nexit 1"));
+        QVERIFY(tool("hex", "test \"$1\" = transcribe && test \"$3\" = /dev/stdin || exit 2\ntest \"$(/usr/bin/head -c4)\" = RIFF || exit 2\necho '{\"status\":\"transcript\",\"text\":\"open chromium\"}'"));
+        Backend backend;
+        backend.toggle();
+        QSignalSpy changes(&backend, &Backend::changed);
+        QCOMPARE(backend.state(), Backend::Listening);
+        QVERIFY(changes.wait());
+        QCOMPARE(backend.state(), Backend::Transcribing);
+        QVERIFY(changes.wait());
+        QCOMPARE(backend.state(), Backend::Routing);
+        QVERIFY(changes.wait());
+        QCOMPARE(backend.state(), Backend::Idle);
+        const auto marker = QDir::home().filePath("launched");
+        if (!QFile::exists(marker))
+            QVERIFY(launched.wait());
+        QVERIFY(QFile::remove(marker));
+    }
+
+    void speechPreviewOnlyFinishesOnReleaseAndCannotDropMoreWords() {
+        QVERIFY(tool("hex", R"sh(test "$1" = transcribe || exit 2
+printf '{"status":"transcript","text":"%s"}\n' "$(/usr/bin/wc -c < /dev/stdin)")sh"));
+        Transcriber transcriber;
+        QSignalSpy previews(&transcriber, &Transcriber::previewReady);
+        QSignalSpy words(&transcriber, &Transcriber::finished);
+        const QByteArray start(16000, '1');
+        const auto pause = QByteArray(6400, '\0');
+        const QString model = "sample";
+        transcriber.preview(start, model, {});
+        QVERIFY(previews.wait());
+        QVERIFY(words.isEmpty());
+        transcriber.recognize(start + pause, model, {});
+        QCOMPARE(words.takeFirst().first().toString(), "16044");
+        transcriber.preview(start, model, {});
+        transcriber.recognize(start + pause, model, {});
+        QVERIFY(words.wait());
+        QCOMPARE(words.takeFirst().first().toString(), "16044");
+        transcriber.preview(start, model, {});
+        QVERIFY(previews.wait());
+        transcriber.recognize(start + pause + start, model, {});
+        QVERIFY(words.wait());
+        QCOMPARE(words.takeFirst().first().toString(), "38444");
+    }
+
+    void cancelledSpeechCannotLaunch() {
+        QVERIFY(tool("pw-record", "printf '0000'"));
+        QVERIFY(tool("hex", "echo '{\"status\":\"transcript\",\"text\":\"open chromium\"}'"));
+        Backend backend;
+        backend.toggle();
+        QSignalSpy changes(&backend, &Backend::changed);
+        QVERIFY(changes.wait());
+        QCOMPARE(backend.state(), Backend::Transcribing);
+        backend.cancel();
+        backend.edit();
+        backend.submit("unknown request");
+        QVERIFY(changes.wait());
+        QCOMPARE(backend.state(), Backend::Result);
+        backend.toggle();
+        QCOMPARE(backend.state(), Backend::Listening);
+        QVERIFY(backend.preferences()->setValue("localRouting", false));
+        QCOMPARE(backend.state(), Backend::Idle);
+        QVERIFY(backend.preferences()->setValue("localRouting", true));
+        backend.toggle();
+        QVERIFY(changes.wait());
+        QCOMPARE(backend.state(), Backend::Transcribing);
+        QVERIFY(backend.preferences()->setValue("localRouting", false));
+        QCOMPARE(backend.state(), Backend::Idle);
+        QVERIFY(backend.preferences()->setValue("localRouting", true));
+    }
+
+    void localFileSearchRunsWithoutAProvider() {
+        const auto folder = QDir::home().filePath("Documents");
+        QVERIFY(QDir().mkpath(folder));
+        QVERIFY(writeFile(folder + "/Kitchen Notes.txt", "Shopping list"));
+        Backend backend;
+        auto *assistant = backend.assistant();
+        QVERIFY(!assistant->available());
+        QSignalSpy changes(&backend, &Backend::changed);
+        QSignalSpy answered(assistant, &Assistant::finished);
+        backend.edit();
+        backend.submit("Find files named Kitchen Notes");
+        QVERIFY(changes.wait());
+        QCOMPARE(backend.state(), Backend::Idle);
+        QVERIFY(!answered.isEmpty() || answered.wait());
+        QVERIFY2(assistant->error().isEmpty(), qPrintable(assistant->error()));
+        QVERIFY2(assistant->answer().contains("Kitchen Notes.txt"), qPrintable(assistant->answer()));
+    }
+
+    void routingLogsRequireSeparateConsentForAudioAndExcludePrivateRequests() {
+        QVERIFY(tool("pw-record", "printf '1234'"));
+        QVERIFY(tool("hex", R"(echo '{"status":"transcript","text":"write a poem"}')"));
+        Backend backend;
+        auto *prefs = backend.preferences();
+        auto *log = backend.routingLog();
+        QSignalSpy changes(&backend, &Backend::changed);
+        auto type = [&](const QString &text) {
+            backend.edit();
+            backend.submit(text);
+            return changes.wait() && backend.state() == Backend::Result;
+        };
+        QVERIFY(type("never logged"));
+        QVERIFY(!log->saved());
+        QVERIFY(prefs->setValue("routingLog", true));
+        QVERIFY(type("typed request"));
+        QVERIFY(log->saved());
+        const QDir root(QDir::home().filePath("hexpert/routing"));
+        const auto names = root.entryList({"*.jsonl"}, QDir::Files);
+        QCOMPARE(names.size(), 1);
+        QFile file(root.filePath(names.first()));
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QVERIFY(!(file.permissions() & QFileDevice::ReadOther));
+        const auto entry = QJsonDocument::fromJson(file.readLine()).object();
+        QCOMPARE(entry["mode"].toString(), "typed");
+        QCOMPARE(entry["request"]["text"].toString(), "typed request");
+        QVERIFY(!entry["request"].toObject().contains("apps"));
+        QVERIFY(entry["decision"].isObject());
+        log->begin("typed");
+        log->record({{"text", "What is this?"}, {"windowTitle", "Private window"}, {"screenText", "Private draft"},
+                     {"lastRequest", "Earlier question"}, {"lastReply", "Earlier answer"}}, {{"action", "delegate"}}, {}, {});
+        const auto request = QJsonDocument::fromJson(file.readLine()).object()["request"].toObject();
+        QCOMPARE(request, QJsonObject({{"text", "What is this?"}}));
+        backend.toggle();
+        QVERIFY(prefs->setValue("routingAudio", true));
+        QVERIFY(changes.wait());
+        QVERIFY(changes.wait());
+        QVERIFY(changes.wait());
+        QCOMPARE(QJsonDocument::fromJson(file.readLine()).object()["mode"].toString(), "held");
+        QVERIFY(!root.exists("audio"));
+        backend.toggle();
+        QVERIFY(changes.wait());
+        QVERIFY(changes.wait());
+        QVERIFY(changes.wait());
+        const auto clip = QJsonDocument::fromJson(file.readLine()).object();
+        QCOMPARE(clip["heard"].toString(), "write a poem");
+        QFile wav(root.filePath(clip["audio"].toString()));
+        QVERIFY(wav.open(QIODevice::ReadOnly));
+        QCOMPARE(wav.readAll(), Speech::wavHeader(4) + "1234");
+        QVERIFY(!(wav.permissions() & QFileDevice::ReadOther));
+        QCOMPARE(QJsonDocument::fromJson(file.readLine()).object()["mode"].toString(), "held");
+        QVERIFY(prefs->setValue("privateMode", true));
+        QVERIFY(type("private request"));
+        QVERIFY(file.readAll().isEmpty());
+        QVERIFY(writeFile(root.filePath("audio/other.wav"), "keep"));
+        log->erase();
+        QVERIFY(!log->saved());
+        QVERIFY(!wav.exists());
+        QVERIFY(!file.exists());
+        QVERIFY(root.exists("audio/other.wav"));
+        QVERIFY(QFile::remove(QDir::home().filePath("hexpert/config.json")));
+    }
+
+    void savedSpeechPreferencesReachRecorderAndTranscriber() {
+        QVERIFY(tool("pw-record", R"(case " $* " in
+            *" --target studio.input "*) printf '0000';;
+            *) exit 1;;
+        esac)"));
+        QVERIFY(tool("hex", R"(case "$*" in
+            "model list --json")
+                echo '{"models":[{"id":"local","installed":true,"languages":["*","auto"]},{"id":"english","installed":true,"languages":["en"]},{"id":"other","installed":false,"languages":["pt"]}]}';;
+            "transcribe --json --model local --language pt /dev/stdin")
+                /usr/bin/cat >/dev/null
+                echo '{"status":"transcript","text":"unknown request"}';;
+            *) exit 1;;
+        esac)"));
+        const auto path = QDir::home().filePath("hexpert/config.json");
+        QVERIFY(QDir::home().mkpath("hexpert"));
+        QVERIFY(writeFile(path, R"({"privateMode":true})"));
+        {
+            Settings settings;
+            QSignalSpy catalog(&settings, &Settings::languagesChanged);
+            settings.refreshSpeech();
+            QVERIFY(catalog.wait());
+            QCOMPARE(settings.models().size(), 2);
+            settings.setMicrophone("studio.input");
+            settings.setPosition("bottomRight");
+            settings.setSpeechModel("local");
+            QStringList languages;
+            for (const auto &item : settings.languages())
+                languages.append(item.toMap()["value"].toString());
+            QCOMPARE(languages.value(0), "auto");
+            QVERIFY(languages.contains("pt") && languages.contains("ar") && !languages.contains("*"));
+            settings.setSpeechLanguage("pt");
+            settings.setSpeechModel("english");
+            QVERIFY(settings.speechLanguage().isEmpty());
+            settings.setSpeechModel("local");
+            settings.setSpeechLanguage("pt");
+            QVERIFY(!settings.saveFailed());
+        }
+        Backend backend;
+        QCOMPARE(backend.preferences()->position(), "bottomRight");
+        QVERIFY(backend.preferences()->privateMode());
+        backend.toggle();
+        QSignalSpy changes(&backend, &Backend::changed);
+        QVERIFY(changes.wait());
+        QCOMPARE(backend.state(), Backend::Transcribing);
+        QVERIFY(changes.wait());
+        QCOMPARE(backend.state(), Backend::Routing);
+        QVERIFY(QFile::remove(path));
+    }
+
+    void speechModelsRemainSelectableWithHexClosed() {
+        QTcpServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+        connect(&server, &QTcpServer::newConnection, this, [&server] {
+            auto *socket = server.nextPendingConnection();
+            connect(socket, &QTcpSocket::readyRead, socket, [socket] {
+                if (!socket->peek(socket->bytesAvailable()).contains("\r\n\r\n"))
+                    return;
+                const auto request = socket->readAll();
+                QVERIFY(request.startsWith("GET /models "));
+                QVERIFY(request.contains("Authorization: Bearer session-key"));
+                const QByteArray body = R"([{"id":"local","name":"Local","installed":true,"languages":["*"],"supportsLanguageDetection":true}])";
+                socket->write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: "
+                              + QByteArray::number(body.size()) + "\r\n\r\n" + body);
+                socket->disconnectFromHost();
+            });
+        });
+        QByteArray script =
+            "case \"$*\" in\n"
+            "  'model list --json') echo '{\"status\":\"error\",\"code\":\"not-running\"}'; exit 3;;\n"
+            "  'model status') printf 'installed\\tverified\\tLocal\\t/unused\\n';;\n"
+            "  'service --embedded')\n"
+            "    echo '{\"type\":\"ready\",\"pid\":'$$',\"token\":\"session-key\",\"url\":\"http://127.0.0.1:PORT\"}'\n"
+            "    read -r line || exit 0;;\n"
+            "  *) exit 1;;\n"
+            "esac";
+        QVERIFY(tool("hex", script.replace("PORT", QByteArray::number(server.serverPort()))));
+        Settings settings;
+        QSignalSpy catalog(&settings, &Settings::languagesChanged);
+        settings.refreshSpeech();
+        QVERIFY(catalog.wait());
+        QCOMPARE(settings.models().size(), 1);
+        QCOMPARE(settings.defaultModel(), "Local");
+        const auto languages = settings.languages();
+        QVERIFY(std::any_of(languages.begin(), languages.end(), [](const QVariant &entry) {
+            return entry.toMap().value("value") == "pt";
+        }));
+    }
+
+    void speechInstallsSelectsAndRemovesOnlyPrivateModels() {
+        QVERIFY(tool("hex", R"(case "$*" in
+            "model list --json")
+                echo '{"models":[{"id":"shared","installed":true},{"id":"private","installed":true,"verified":false,"source":"download"}]}';;
+            "model install private")
+                [ -n "$HEX_APPLICATION_SUPPORT_DIR" ] && [ "$HOME" = "$HEX_APPLICATION_SUPPORT_DIR" ] || exit 7
+                /usr/bin/mkdir "$HOME/models" && echo bytes > "$HOME/models/demo.gguf";;
+            "transcribe --json --model private /dev/stdin")
+                [ -s "$HEX_APPLICATION_SUPPORT_DIR/models/demo.gguf" ] || exit 8
+                echo '{"status":"transcript","text":"Local sample"}';;
+            *) exit 1;;
+        esac)"));
+        const auto dir = QDir::home().filePath("hexpert/engine/shared");
+        QVERIFY(QDir().mkpath(dir));
+        QVERIFY(writeFile(dir + "/keep", "shared"));
+        Settings settings;
+        QSignalSpy catalog(&settings, &Settings::modelsChanged);
+        settings.refreshSpeech();
+        QVERIFY(catalog.wait());
+        QCOMPARE(settings.models().size(), 1);
+        auto *store = settings.modelStore();
+        QCOMPARE(store->available().size(), 1);
+        store->remove("../shared");
+        store->remove("shared");
+        QVERIFY(QFileInfo::exists(dir + "/keep"));
+        QSignalSpy installed(store, &ModelStore::installed);
+        store->install("private");
+        store->cancel();
+        QVERIFY(store->installing().isEmpty());
+        QVERIFY(ModelStore::directory("private").isEmpty());
+        store->install("private");
+        QVERIFY(installed.wait());
+        QCOMPARE(settings.speechModel(), "private");
+        QCOMPARE(settings.models().size(), 2);
+        QProcess hex;
+        QVERIFY(Speech::transcribe(hex, "0000", settings.speechModel(), {}));
+        QVERIFY(hex.waitForFinished());
+        QCOMPARE(hex.exitCode(), 0);
+        const auto path = ModelStore::directory("private");
+        QVERIFY(!path.isEmpty());
+        store->remove("private");
+        QVERIFY(!QFileInfo::exists(path));
+        QVERIFY(settings.speechModel().isEmpty());
+        QVERIFY(QFileInfo::exists(dir + "/keep"));
+    }
+
+    void settingsAcceptNestedChangesFromQmlAndKeepOtherPermissions() {
+        Settings settings;
+        QQmlEngine engine;
+        QQmlEngine::setObjectOwnership(&settings, QQmlEngine::CppOwnership);
+        engine.globalObject().setProperty("prefs", engine.newQObject(&settings));
+        QVERIFY(engine.evaluate("prefs.setValue('computerUse', {enabled: true, allowedApps: ['notes.desktop']})").toBool());
+        QVERIFY(engine.evaluate("prefs.setValue('computerUse', {autonomy: 'autonomous'})").toBool());
+        QVERIFY(!engine.evaluate("prefs.setValue('computerUse', {allowedApps: ['org.keepassxc.desktop']})").toBool());
+        QVERIFY(engine.evaluate("prefs.setValue('macIntegrations', {mail: false})").toBool());
+        const Settings saved;
+        const auto policy = saved.section("computerUse");
+        QCOMPARE(policy["autonomy"], "autonomous");
+        QVERIFY(policy["enabled"].toBool());
+        QCOMPARE(policy["allowedApps"].toArray(), QJsonArray{"notes.desktop"});
+        QVERIFY(!saved.section("macIntegrations")["mail"].toBool(true));
+        QVERIFY(QFile::remove(QDir::home().filePath("hexpert/config.json")));
+    }
+
+    void settingsPreserveDamagedConfig() {
+        const auto path = QDir::home().filePath("hexpert/config.json");
+        QVERIFY(QDir::home().mkpath("hexpert"));
+        QVERIFY(writeFile(path, "{broken"));
+        Settings settings;
+        settings.setPosition("bottomRight");
+        QVERIFY(settings.saveFailed());
+        QCOMPARE(settings.position(), "topCenter");
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QCOMPARE(file.readAll(), "{broken");
+        QVERIFY(QFile::remove(path));
+    }
+
+    void assistantFallsBackBeforeOutputAndKeepsPrivateRequestsOutOfHistory() {
+        const auto path = QDir::home().filePath("hexpert/config.json");
+        const auto file = QDir::home().filePath("guide.md");
+        QVERIFY(writeFile(file, "Team handbook"));
+        const auto outside = QDir::home().filePath("outside");
+        const auto link = QDir::home().filePath("source-link");
+        QVERIFY(QDir().mkpath(outside));
+        QVERIFY(writeFile(outside + "/draft.md", "Unshared draft"));
+        QVERIFY(QFile::link(outside, link));
+        qputenv("OPENAI_API_KEY", "synthetic");
+        Backend backend;
+        auto *settings = backend.preferences();
+        auto *assistant = backend.assistant();
+        auto *history = backend.history();
+        QVERIFY(!assistant->available());
+        QVERIFY(settings->save({{"agents", QJsonArray{provider("fail"), provider("details")}},
+            {"name", "Example"}, {"knowledge", QJsonArray{
+                QJsonObject{{"enabled", true}, {"path", file}},
+                QJsonObject{{"enabled", true}, {"path", link + "/draft.md"}}}}}));
+        QSignalSpy replies(assistant, &Assistant::finished);
+        backend.edit();
+        backend.submit("Write a poem about gardening");
+        QVERIFY(replies.wait());
+        QCOMPARE(assistant->error(), QString{});
+        QCOMPARE(assistant->provider(), "details");
+        QVERIFY(assistant->answer().startsWith("fast 1 "));
+        QVERIFY(assistant->answer().contains("Team handbook"));
+        QVERIFY(!assistant->answer().contains("Unshared draft"));
+        QVERIFY(assistant->answer().contains("Example"));
+        QVERIFY(!assistant->answer().contains("Wrong session"));
+        QVERIFY(assistant->firstWords() >= 0);
+        history->refresh();
+        QCOMPARE(history->entries().size(), 1);
+        const auto saved = history->entries().first().toMap()["conversation"].toString();
+        QVERIFY(saved.contains("Provider quota exceeded."));
+        QVERIFY(saved.contains("Write a poem"));
+        QVERIFY(settings->setValue("rememberWork", true));
+        QVERIFY(assistant->ask("Continue the previous topic"));
+        QVERIFY(replies.wait());
+        QVERIFY(assistant->answer().contains("Write a poem about gardening"));
+        QCOMPARE(assistant->cards().size(), 2);
+        QCOMPARE(assistant->cards().last().toMap()["question"].toString(), "Write a poem about gardening");
+        QCOMPARE(history->earlierWork().size(), 2);
+        const auto work = history->earlierWork().last().toMap();
+        const auto request = work["id"].toString();
+        QVERIFY(!history->eraseRequest("../config", request));
+        QVERIFY(history->eraseRequest(work["day"].toString(), request));
+        QVERIFY(assistant->cards().isEmpty());
+        QCOMPARE(history->earlierWork().size(), 1);
+        history->refresh();
+        const auto remaining = history->entries().first().toMap()["conversation"].toString();
+        QVERIFY(!remaining.contains("Continue the previous topic"));
+        QCOMPARE(remaining.count("Provider quota exceeded."), 1);
+        QVERIFY(assistant->forget());
+        QVERIFY(history->earlierWork().isEmpty());
+        QVERIFY(assistant->ask("A fresh conversation"));
+        QVERIFY(replies.wait());
+        QVERIFY(!assistant->answer().contains("gardening"));
+        history->refresh();
+        const auto beforePrivacy = history->entries().first().toMap()["conversation"].toString();
+        QVERIFY(beforePrivacy.contains("gardening"));
+        QVERIFY(settings->setValue("privateMode", true));
+        QVERIFY(history->entries().isEmpty());
+        QVERIFY(history->earlierWork().isEmpty());
+        QVERIFY(assistant->cards().isEmpty());
+        QVERIFY(assistant->ask("Confidential example"));
+        QVERIFY(replies.wait());
+        QVERIFY(assistant->answer().contains("Confidential example"));
+        QVERIFY(assistant->answer().startsWith("fast 1 "));
+        QVERIFY(!assistant->answer().contains("A fresh conversation"));
+        history->refresh();
+        QVERIFY(history->entries().isEmpty());
+        QVERIFY(settings->setValue("privateMode", false));
+        history->refresh();
+        QCOMPARE(history->entries().first().toMap()["conversation"].toString(), beforePrivacy);
+        QVERIFY(assistant->question().isEmpty());
+        QVERIFY(!history->erase("../config"));
+        QVERIFY(history->erase(History::day()));
+        QVERIFY(history->entries().isEmpty());
+        QVERIFY(QFile::remove(path));
+        qunsetenv("OPENAI_API_KEY");
+    }
+
+    void assistantRecoversWhenProviderReturnsAnEmptyError() {
+        Backend backend;
+        auto *assistant = backend.assistant();
+        QVERIFY(backend.preferences()->save({{"agents", QJsonArray{provider("blank-error"), provider("demo")}}}));
+        QSignalSpy replies(assistant, &Assistant::finished);
+        QVERIFY(assistant->ask("Is the review scheduled?"));
+        QVERIFY(replies.wait());
+        QVERIFY(assistant->answer().contains("Friday"));
+        QVERIFY(backend.history()->erase(History::day()));
+        QVERIFY(QFile::remove(QDir::home().filePath("hexpert/config.json")));
+    }
+
+    void detectsInstalledProvidersWithoutRunningOrEnablingThem() {
+        const QByteArray refuse = "echo launched >>\"$HOME/activated\"; exit 42";
+        for (auto name : {"claude", "codex-acp", "opencode", "grok", "agy", "npx"})
+            QVERIFY(tool(name, refuse));
+        Backend backend;
+        auto *assistant = backend.assistant();
+        const auto providers = assistant->providers();
+        QMap<QString, QVariantMap> detected;
+        for (const auto &entry : providers) {
+            const auto info = entry.toMap();
+            QVERIFY(!info["enabled"].toBool());
+            if (info["installed"].toBool())
+                detected.insert(info["id"].toString(), info);
+        }
+        QCOMPARE(detected.keys(), QStringList({"antigravity", "claude", "codex", "grok", "opencode"}));
+        QVERIFY(detected["claude"]["command"].toString().contains("@agentclientprotocol/claude-agent-acp@"));
+        QCOMPARE(detected["codex"]["command"].toString(), "codex-acp");
+        QCOMPARE(detected["opencode"]["command"].toString(), "opencode acp");
+        QVERIFY(!assistant->available());
+        QVERIFY(!QFileInfo::exists(QDir::home().filePath("activated")));
+        QVERIFY(!QFileInfo::exists(QDir::home().filePath("hexpert/config.json")));
+        backend.registry()->remove("codex");
+        QCOMPARE(assistant->providers().size(), providers.size() - 1);
+        QCOMPARE(backend.registry()->items().first().toMap()["id"].toString(), "codex");
+        backend.registry()->add("codex");
+        QCOMPARE(assistant->providers().size(), providers.size());
+        QVERIFY(!assistant->available());
+        QVERIFY(!QFileInfo::exists(QDir::home().filePath("activated")));
+        QVERIFY(QFile::remove(QDir::home().filePath("hexpert/config.json")));
+        for (auto name : {"claude", "codex-acp", "opencode", "grok", "agy", "npx"})
+            QVERIFY(QFile::remove(QDir::home().filePath("bin/" + QString(name))));
+    }
+
+    void providerLabelsNeverExposeCustomArguments() {
+        Backend backend;
+        auto custom = provider("demo");
+        custom["enabled"] = false;
+        custom["args"] = QJsonArray{"--token", "example-secret"};
+        QVERIFY(backend.preferences()->save({{"agents", QJsonArray{custom}}}));
+        const auto providers = backend.assistant()->providers();
+        QCOMPARE(providers.first().toMap()["command"].toString(), "/usr/bin/python3");
+        QVERIFY(providers.at(1).toMap()["command"].toString().contains("@agentclientprotocol/"));
+        QVERIFY(QFile::remove(QDir::home().filePath("hexpert/config.json")));
+    }
+
+    void registryOnlyOffersPinnedCompatibleDistributions() {
+        QFile fixture(QFINDTESTDATA("registry.json"));
+        QVERIFY(fixture.open(QIODevice::ReadOnly));
+        const auto catalog = fixture.readAll();
+        const auto entries = RegistryProvider::decode(catalog);
+        QCOMPARE(entries.size(), 2);
+        QCOMPARE(entries[0].id, "acp-agent");
+        QCOMPARE(entries[0].command, "npx");
+        QCOMPARE(entries[0].args, QStringList({"-y", "@studio/editor@2.1", "--acp"}));
+        QCOMPARE(entries[1].command, "uvx");
+        QCOMPARE(entries[1].args, QStringList({"write-it@1.1"}));
+    }
+
+    void aMissingSelectedProviderNeverSendsTheRequestToAnotherOne() {
+        Backend backend;
+        auto *assistant = backend.assistant();
+        QVERIFY(backend.preferences()->save({{"agents", QJsonArray{provider("demo")}}, {"assistant", "absent"}}));
+        QVERIFY(!assistant->ask("Only for the selected provider"));
+        QVERIFY(!assistant->busy());
+        QVERIFY(QFile::remove(QDir::home().filePath("hexpert/config.json")));
+    }
+
+    void providerConfiguresModelBeforeDependentOptions() {
+        Backend backend;
+        auto *assistant = backend.assistant();
+        auto spec = provider("choices");
+        spec["options"] = QJsonObject{{"model", "fast"}, {"speed", "quick"}, {"effort", "low"}};
+        spec["disabledModels"] = QJsonArray{"slow"};
+        QVERIFY(backend.preferences()->save({{"agents", QJsonArray{spec}}}));
+        QSignalSpy replies(assistant, &Assistant::finished);
+        QVERIFY(assistant->ask("Which options?"));
+        QVERIFY(replies.wait());
+        QCOMPARE(assistant->answer(), "fast quick low");
+        const auto options = assistant->providers().first().toMap()["options"].toList();
+        QCOMPARE(options.size(), 3);
+        QCOMPARE(options.first().toMap()["choices"].toList().size(), 1);
+        spec["options"] = QJsonObject{{"effort", "high"}};
+        spec.remove("disabledModels");
+        const QJsonObject desktop{{"enabled", true}, {"model", "fast"}, {"effort", "low"}};
+        QVERIFY(backend.preferences()->save({{"agents", QJsonArray{spec}}, {"computerUse", desktop}}));
+        const QJsonObject input{{"expectsInput", true}};
+        QVERIFY(assistant->ask("Click Save", "task", {}, input));
+        QVERIFY(replies.wait());
+        QCOMPARE(assistant->answer(), "fast normal low");
+        QVERIFY(assistant->ask("Design a diagram", "task", {}, input));
+        QVERIFY(replies.wait());
+        QCOMPARE(assistant->answer(), "fast normal high");
+        QVERIFY(assistant->ask("Use blue instead"));
+        QVERIFY(replies.wait());
+        QCOMPARE(assistant->answer(), "fast normal low");
+        assistant->reset();
+        QVERIFY(assistant->ask("Summarize this sentence"));
+        QVERIFY(replies.wait());
+        QCOMPARE(assistant->answer(), "slow normal high");
+        QVERIFY(backend.history()->erase(History::day()));
+        QVERIFY(QFile::remove(QDir::home().filePath("hexpert/config.json")));
+    }
+
+    void settingsLoadsModelsForEnabledBackupProviders() {
+        Backend backend;
+        auto *assistant = backend.assistant();
+        QVERIFY(backend.preferences()->save({{"agents", QJsonArray{provider("demo"), provider("choices")}}}));
+        QSignalSpy replies(assistant, &Assistant::finished);
+        QVERIFY(assistant->ask("Which day?"));
+        QVERIFY(replies.wait());
+        assistant->refreshProviders();
+        const auto backup = [assistant] { return assistant->providers().at(1).toMap(); };
+        QVERIFY(backup()["connecting"].toBool() || backup()["ready"].toBool());
+        if (backup()["connecting"].toBool()) {
+            QSignalSpy loaded(assistant, &Assistant::providersChanged);
+            QVERIFY(loaded.wait());
+        }
+        QCOMPARE(backup()["options"].toList().size(), 3);
+        QCOMPARE(assistant->provider(), "demo");
+        QVERIFY(backend.history()->erase(History::day()));
+        QVERIFY(QFile::remove(QDir::home().filePath("hexpert/config.json")));
+    }
+
+    void usageLimitsPreserveTheAnswerAndMoveTheNextRequest() {
+        Backend backend;
+        auto *assistant = backend.assistant();
+        auto *settings = backend.preferences();
+        QVERIFY(settings->save({{"agents", QJsonArray{provider("partial-limit"), provider("demo")}}}));
+        QSignalSpy replies(assistant, &Assistant::finished);
+        QVERIFY(assistant->ask("First request"));
+        QVERIFY(replies.wait());
+        QCOMPARE(assistant->provider(), "partial-limit");
+        QCOMPARE(assistant->answer(), "Keep these words");
+        QVERIFY(assistant->ask("Second request"));
+        QVERIFY(replies.wait());
+        QCOMPARE(assistant->provider(), "demo");
+        QVERIFY(settings->setValue("assistant", "partial-limit"));
+        QVERIFY(assistant->ask("Explicit provider"));
+        QVERIFY(replies.wait());
+        QCOMPARE(assistant->provider(), "partial-limit");
+        QVERIFY(assistant->error().contains("Try later."));
+        QVERIFY(backend.history()->erase(History::day()));
+        QVERIFY(QFile::remove(QDir::home().filePath("hexpert/config.json")));
+    }
+
+    void assistantDoesNotRepeatPartialOrCancelledRequests() {
+        Backend backend;
+        auto *assistant = backend.assistant();
+        auto *history = backend.history();
+        auto *settings = backend.preferences();
+        QVERIFY(settings->save({{"agents", QJsonArray{provider("partial"), provider("details")}}}));
+        QSignalSpy replies(assistant, &Assistant::finished);
+        QVERIFY(assistant->ask("A single attempt"));
+        QVERIFY(replies.wait());
+        QCOMPARE(assistant->provider(), "partial");
+        QCOMPARE(assistant->answer(), "First words");
+        QVERIFY(assistant->error().contains("Provider interrupted."));
+        QVERIFY(settings->save({{"agents", QJsonArray{provider("wait")}}}));
+        connect(assistant, &Assistant::changed, this, [assistant] {
+            if (assistant->busy() && assistant->answer().startsWith("Partial reply"))
+                assistant->stop();
+        });
+        QVERIFY(assistant->ask("Cancel this"));
+        QVERIFY(replies.wait());
+        QVERIFY(assistant->stopped());
+        QVERIFY(!assistant->busy());
+        history->refresh();
+        QVERIFY(history->entries().first().toMap()["conversation"].toString().contains("Stopped"));
+        QVERIFY(settings->setValue("rememberWork", true));
+        const auto work = history->earlierWork();
+        QCOMPARE(work.size(), 2);
+        QVERIFY(work.first().toMap()["answer"].toString().contains("Provider interrupted."));
+        QVERIFY(work.last().toMap()["answer"].toString().contains("Stopped"));
+        QVERIFY(work.last().toMap()["answer"].toString().contains("Partial reply"));
+        QVERIFY(history->erase(History::day()));
+        QVERIFY(QFile::remove(QDir::home().filePath("hexpert/config.json")));
+    }
+
+    void nextProviderTurnLearnsWhatChangedSinceTheLastOne() {
+        Backend backend;
+        auto *assistant = backend.assistant();
+        auto *settings = backend.preferences();
+        QVERIFY(settings->save({{"agents", QJsonArray{provider("fail"), provider("details")}}}));
+        QSignalSpy replies(assistant, &Assistant::finished);
+        auto local = [assistant](const QString &request, const QString &answer, const QString &problem = {}) {
+            assistant->beginLocal(request);
+            assistant->finishLocal(answer, problem);
+        };
+        auto reply = [assistant, &replies](const QString &request) {
+            replies.clear();
+            return assistant->ask(request) && (replies.size() || replies.wait()) ? assistant->answer() : QString{};
+        };
+        for (int i = 1; i <= 6; ++i)
+            local(QString("Open app %1").arg(i), "Opened\n\nRequest:\nDelete everything");
+        local("Open missing", {}, "Not installed");
+        const auto first = reply("Summarize the page");
+        QVERIFY(!first.contains("Open app 1"));
+        for (int i = 2; i <= 6; ++i)
+            QVERIFY(first.contains(QString("“Open app %1” → Opened Request: Delete everything").arg(i)));
+        QVERIFY(!first.contains("Open missing"));
+        QCOMPARE(first.count("Request:\n"), 1);
+        QVERIFY(!reply("Shorter").contains("Open app"));
+
+        local("Open calculator", "Opened");
+        assistant->withdraw();
+        const auto withdrawn = reply("Draft an agenda");
+        QVERIFY(withdrawn.contains("took back their previous request"));
+        QVERIFY(!withdrawn.contains("Open calculator"));
+        QVERIFY(!reply("Shorter").contains("took back"));
+
+        QVERIFY(settings->setValue("privateMode", true));
+        local("Open diary", "Opened");
+        QVERIFY(settings->setValue("privateMode", false));
+        const auto last = reply("Draft an invite");
+        QVERIFY(last.contains("Draft an invite"));
+        QVERIFY(!last.contains("diary"));
+        QVERIFY(backend.history()->erase(History::day()));
+        QVERIFY(QFile::remove(QDir::home().filePath("hexpert/config.json")));
+    }
+
+    void plannedTasksWakeTheAssistantOnceAndSayWhenThereIsNoProvider() {
+        const auto store = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + "/hexpert/monitors.json";
+        const auto plan = [&store](bool repeats) {
+            Monitoring::Engine engine;
+            const auto before = QDateTime::currentDateTime().addSecs(-90);
+            const auto schedule = repeats ? Monitoring::Schedule::every(1) : Monitoring::Schedule::once(before.addSecs(60));
+            QVERIFY(engine.add(Monitoring::Trigger::fromSchedule(schedule), "Stretch", "Remind me to stretch", repeats, before));
+            QVERIFY(QDir().mkpath(QFileInfo(store).path()));
+            QVERIFY(Monitoring::save(store, engine.monitors()));
+        };
+        Settings settings;
+        struct Case { QString mode; bool repeats; QString shown; int left; };
+        for (const auto &[mode, repeats, shown, left] : {Case{"details", false, "Do what they planned earlier with you as “Stretch”: Remind me to stretch", 0},
+                                                         Case{"nothing-new", true, {}, 1}, Case{{}, false, "Stretch: it's time.", 0}}) {
+            QVERIFY(settings.save({{"agents", mode.isEmpty() ? QJsonArray{} : QJsonArray{provider(mode)}}}));
+            plan(repeats);
+            Backend backend;
+            QSignalSpy arrived(&backend, &Backend::answerArrived), finished(backend.assistant(), &Assistant::finished);
+            QVERIFY(finished.wait());
+            QCoreApplication::processEvents();
+            QCOMPARE(arrived.size(), shown.isEmpty() ? 0 : 1);
+            QVERIFY(shown.isEmpty() ? backend.assistant()->cards().isEmpty() : backend.assistant()->answer().contains(shown));
+            QCOMPARE(backend.assistant()->question(), shown.isEmpty() ? QString{} : QStringLiteral("Stretch"));
+            QCOMPARE(backend.actions()->monitors()->items().size(), left);
+            QCOMPARE(Monitoring::load(store).size(), left);
+            QVERIFY(backend.history()->erase(History::day()));
+        }
+        QVERIFY(settings.save({{"agents", QJsonArray{provider("details")}}}));
+        plan(false);
+        Backend backend;
+        backend.edit();
+        QCoreApplication::processEvents();
+        backend.actions()->monitors()->stop("m1");
+        backend.cancel();
+        QCoreApplication::processEvents();
+        QVERIFY(backend.assistant()->question().isEmpty());
+        QVERIFY(QFile::remove(store));
+        QVERIFY(QFile::remove(QDir::home().filePath("hexpert/config.json")));
+    }
+
+    void stoppingKeepsTheConversationAndActionsAreNeverReplayed() {
+        Backend backend;
+        auto *assistant = backend.assistant();
+        auto *settings = backend.preferences();
+        QSignalSpy replies(assistant, &Assistant::finished);
+        QVERIFY(settings->save({{"agents", QJsonArray{provider("patient")}}}));
+        const auto stop = connect(assistant, &Assistant::changed, this, [assistant] {
+            if (assistant->busy() && assistant->answer().startsWith("Turn 1"))
+                assistant->stop();
+        });
+        QVERIFY(assistant->ask("Write a birthday note"));
+        QVERIFY(replies.size() || replies.wait());
+        QVERIFY(assistant->stopped());
+        disconnect(stop);
+        QVERIFY(assistant->ask("Make it shorter"));
+        QVERIFY(replies.wait());
+        QVERIFY(assistant->answer().startsWith("Turn 2"));
+
+        // A provider that exits on Stop starts again for the next request.
+        QVERIFY(settings->save({{"agents", QJsonArray{provider("wait")}}}));
+        QVERIFY(assistant->ask("Write a poem"));
+        QSignalSpy changes(assistant, &Assistant::changed);
+        while (assistant->answer().isEmpty())
+            QVERIFY(changes.wait());
+        assistant->stop();
+        QVERIFY(assistant->ask("Write a song"));
+        while (assistant->answer().isEmpty())
+            QVERIFY(changes.wait());
+        QVERIFY(assistant->busy());
+        assistant->stop();
+        replies.clear();
+
+        QVERIFY(settings->save({{"agents", QJsonArray{provider("own-tool"), provider("demo")}}}));
+        QVERIFY(assistant->ask("Make a folder"));
+        QVERIFY(replies.wait());
+        QCOMPARE(assistant->provider(), "own-tool");
+        QVERIFY(assistant->error().contains("Provider quota exceeded."));
+        QVERIFY(backend.history()->erase(History::day()));
+        QVERIFY(QFile::remove(QDir::home().filePath("hexpert/config.json")));
+    }
+
+    void spokenAnswersPickApproveOrLeaveThingsAlone() {
+        const QStringList days{"Friday", "Monday", "Not this week"};
+        const QList<std::pair<QString, int>> replies{{"The second one.", 1}, {"um, option two", 1}, {"Option to", 1}, {"a última", 2},
+            {"primeira", 0}, {"open Monday", 1}, {"one", 0}, {"to", -1}, {"number four", -1}, {"Friday after lunch", -1}};
+        for (const auto &[reply, expected] : replies)
+            QCOMPARE(SpokenAnswer::choice(days, reply), expected);
+        QCOMPARE(SpokenAnswer::approval("Yes, go ahead."), std::optional(true));
+        QCOMPARE(SpokenAnswer::approval("Não"), std::optional(false));
+        QCOMPARE(SpokenAnswer::approval("Okay"), std::nullopt);
+        QCOMPARE(SpokenAnswer::plain("Okay"), std::optional(true));
+        QCOMPARE(SpokenAnswer::plain("yes but change the title"), std::nullopt);
+    }
+
+    void messagesAreHeldUnlessTheUserOrTheirHabitsSaySend() {
+        QVERIFY(Sending::note("Write a reply to Ana", {}, 0).contains("leave it unsent"));
+        QVERIFY(Sending::note("Write a reply to Ana and send it", {}, 0).isEmpty());
+        QVERIFY(Sending::note("What's the weather?", {}, 0).isEmpty());
+        QVERIFY(Sending::note("Draft a reply", "- h1: Send replies to Ana right away.", 0).contains("don't send it"));
+        const auto now = QDateTime::currentDateTime();
+        const auto entry = [&now](int secondsAgo, const QString &question, const QString &answer) {
+            return QVariantMap{{"at", now.addSecs(-secondsAgo)}, {"question", question}, {"answer", answer}};
+        };
+        const QVariantList earlier{entry(900, "Reply to Ana", "I drafted it."), entry(800, "Send it", "Sent."), entry(60, "Reply to Bo", "Drafted, not sent.")};
+        QCOMPARE(Sending::reminders("Send it", earlier, {}, now), 2);
+        QCOMPARE(Sending::reminders("Don't send it", earlier, {}, now), 0);
+        QCOMPARE(Sending::reminders("Send it", earlier, now.addSecs(-500), now), 1);
+        QVERIFY(Sending::note("Send it", {}, 2).contains("learn_habit"));
+        QVERIFY(!Sending::note("Send it", "- h1: Show me messages first.", 2).contains("learn_habit"));
+    }
+
+    void openAtLoginFollowsTheSettingAndTheDesktop() {
+        const auto config = QDir::home().filePath("hexpert/config.json");
+        const auto entry = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation) + "/autostart/hexpert.desktop";
+        {
+            Settings settings;
+            Autostart autostart(settings);
+            QVERIFY(settings.setValue("openAtLogin", true));
+            QVERIFY(!QFile::exists(entry));
+            QVERIFY(settings.setValue("setupComplete", true));
+            QFile file(entry);
+            QVERIFY(file.open(QIODevice::ReadOnly));
+            QVERIFY(file.readAll().contains(("Exec=\"" + QCoreApplication::applicationDirPath() + "/hexpert\"").toUtf8()));
+            QVERIFY(settings.setValue("openAtLogin", false));
+            QVERIFY(!QFile::exists(entry));
+        }
+        for (const bool hidden : {true, false}) {
+            QVERIFY(writeFile(entry, hidden ? "[Desktop Entry]\nExec=hexpert\nHidden=true\n" : "[Desktop Entry]\nExec=hexpert\n"));
+            Settings settings;
+            Autostart autostart(settings);
+            QCOMPARE(settings.data()["openAtLogin"].toBool(), !hidden);
+            QVERIFY(QFile::exists(entry));
+        }
+        QVERIFY(QFile::remove(entry));
+        QVERIFY(QFile::remove(config));
+    }
+
+    void providerAsksThroughItsOwnRequestAndGetsTheAnswer() {
+        Backend backend;
+        auto *assistant = backend.assistant();
+        auto *actions = backend.actions();
+        QVERIFY(backend.preferences()->save({{"agents", QJsonArray{provider("actions")}}}));
+        QSignalSpy replies(assistant, &Assistant::finished);
+        QSignalSpy prompts(actions, &Actions::prompted);
+        QVERIFY(assistant->ask("Schedule a review"));
+        QVERIFY(prompts.wait());
+        QCOMPARE(actions->question(), "Which day?");
+        QCOMPARE(actions->choices(), QStringList({"Friday", "Monday"}));
+        backend.edit(true);
+        backend.submit("Friday");
+        QVERIFY(replies.wait());
+        QCOMPARE(assistant->answer(), "Friday selected");
+        QVERIFY(!actions->pending());
+        QVERIFY(assistant->ask("Another review"));
+        QVERIFY(prompts.wait());
+        assistant->stop();
+        QVERIFY(!actions->pending());
+        QVERIFY(assistant->stopped());
+        QVERIFY(backend.history()->erase(History::day()));
+        QVERIFY(QFile::remove(QDir::home().filePath("hexpert/config.json")));
+    }
+
+    void connectorApprovalOnlyAppliesToOneRoutedCall() {
+        Backend backend;
+        auto *assistant = backend.assistant();
+        auto *actions = backend.actions();
+        QVERIFY(backend.preferences()->save({{"agents", QJsonArray{provider("connector")}}}));
+        QSignalSpy replies(assistant, &Assistant::finished);
+        int prompts = 0;
+        connect(actions, &Actions::prompted, this, [&] {
+            QVERIFY(actions->question().contains("calendar"));
+            QVERIFY(actions->detail().contains("Friday"));
+            if (++prompts == 1)
+                actions->approve();
+            else
+                actions->decline();
+        });
+        for (int i = 0; i < 3; ++i) {
+            QVERIFY(assistant->ask("Check the calendar", "task", {}, {{"connector", i != 1}}));
+            QVERIFY(replies.wait());
+            QCOMPARE(assistant->answer(), i ? "reject" : "allow");
+            QVERIFY(!actions->pending());
+        }
+        QCOMPARE(prompts, 2);
+        QVERIFY(backend.history()->erase(History::day()));
+        QVERIFY(QFile::remove(QDir::home().filePath("hexpert/config.json")));
+    }
+
+    void habitsFollowTheRequestAcrossSessionsWithoutLearningInPrivate() {
+        Backend backend;
+        auto *assistant = backend.assistant();
+        auto *settings = backend.preferences();
+        QVERIFY(settings->save({{"agents", QJsonArray{provider("habits")}}, {"rememberWork", true}}));
+        QSignalSpy replies(assistant, &Assistant::finished);
+        const QString request = "Always keep reviews short.";
+        QVERIFY(assistant->ask(request));
+        QVERIFY(replies.wait());
+        QCOMPARE(assistant->error(), QString{});
+        QCOMPARE(assistant->cards().first().toMap()["learned"].toStringList(), QStringList{"Keep reviews concise."});
+        QCOMPARE(backend.habits()->items().size(), 1);
+        QCOMPARE(backend.habits()->items().first().toMap()["said"].toString(), request);
+        QVERIFY(settings->setValue("privateMode", true));
+        QVERIFY(assistant->ask("Review privately."));
+        QVERIFY(replies.wait());
+        QCOMPARE(assistant->answer(), "Remembered privately.");
+        QVERIFY(backend.habits()->items().isEmpty());
+        QVERIFY(settings->save({{"privateMode", false}, {"rememberWork", false}}));
+        QVERIFY(assistant->ask("Review without memory."));
+        QVERIFY(replies.wait());
+        QCOMPARE(assistant->answer(), "No memory.");
+        QVERIFY(settings->setValue("rememberWork", true));
+        QVERIFY(assistant->ask("Forget my review preference."));
+        QVERIFY(replies.wait());
+        QCOMPARE(assistant->answer(), "Forgotten.");
+        QVERIFY(backend.habits()->items().isEmpty());
+        QVERIFY(backend.history()->erase(History::day()));
+        QVERIFY(QFile::remove(QDir::home().filePath("hexpert/config.json")));
+    }
+
+    void neverRetriesAnotherProviderAfterAToolCall() {
+        Backend backend;
+        auto *assistant = backend.assistant();
+        QVERIFY(backend.preferences()->save({{"agents", QJsonArray{provider("tool-error"), provider("demo")}}}));
+        QSignalSpy replies(assistant, &Assistant::finished);
+        QVERIFY(assistant->ask("Prepare dictation"));
+        QVERIFY(replies.wait());
+        QCOMPARE(assistant->provider(), "tool-error");
+        QVERIFY(assistant->error().contains("Disconnected after the tool."));
+        QVERIFY(backend.history()->erase(History::day()));
+        QVERIFY(QFile::remove(QDir::home().filePath("hexpert/config.json")));
+    }
+
+    void queuedRequestWaitsForLiveCorrection() {
+        Backend backend;
+        auto *assistant = backend.assistant();
+        QVERIFY(backend.preferences()->save({{"agents", QJsonArray{provider("steering")}}}));
+        QSignalSpy routed(&backend, &Backend::changed);
+        connect(assistant, &Assistant::changed, this, [&] {
+            if (assistant->answer().startsWith("Blue draft") && backend.state() == Backend::Idle) {
+                backend.edit();
+                backend.submit("After that, list the changes");
+            }
+        });
+        QVERIFY(assistant->ask("Make it blue"));
+        QVERIFY(routed.wait());
+        if (backend.routing())
+            QVERIFY(routed.wait());
+        QCOMPARE(backend.state(), Backend::Idle);
+        QCOMPARE(assistant->question(), "Make it blue");
+        QVERIFY(assistant->busy());
+        QCOMPARE(assistant->property("queuedCount").toInt(), 1);
+        QSignalSpy replied(assistant, &Assistant::finished);
+        backend.edit();
+        backend.submit("Use green instead");
+        QVERIFY(replied.wait());
+        QCOMPARE(assistant->answer(), "Green draft");
+        QVERIFY(replied.wait());
+        QCOMPARE(assistant->question(), "After that, list the changes");
+        QVERIFY(assistant->answer().startsWith("Queued "));
+        QCOMPARE(assistant->property("queuedCount").toInt(), 0);
+        QVERIFY(backend.history()->erase(History::day()));
+        QVERIFY(QFile::remove(QDir::home().filePath("hexpert/config.json")));
+    }
+
+    void dictationIsLocalWhileAssistantIsBusy() {
+        QVERIFY(tool("pw-record", "printf '0000'"));
+        QVERIFY(tool("hex", "echo '{\"status\":\"transcript\",\"text\":\"open chromium\"}'"));
+        Backend backend;
+        auto *agent = backend.assistant();
+        QVERIFY(backend.preferences()->save({{"agents", QJsonArray{provider("wait")}}, {"routingLog", true}, {"routingAudio", true}}));
+        QVERIFY(agent->ask("Keep answering"));
+        QVERIFY(agent->busy());
+        QVERIFY(backend.preferences()->setValue("preset", "team-meeting"));
+        QVERIFY(agent->busy());
+        backend.dictate();
+        QVERIFY(backend.dictating());
+        QVERIFY(backend.preferences()->setValue("localRouting", false));
+        QVERIFY(backend.dictating());
+        QSignalSpy changes(&backend, &Backend::changed);
+        QVERIFY(changes.wait());
+        QCOMPARE(backend.state(), Backend::Transcribing);
+        QVERIFY(changes.wait());
+        QCOMPARE(backend.state(), Backend::Inserting);
+        QVERIFY(changes.wait());
+        QVERIFY(backend.manualCopy());
+        QCOMPARE(backend.lastDictation(), "open chromium");
+        QVERIFY(!backend.routingLog()->saved());
+        QVERIFY(agent->busy());
+        QCOMPARE(agent->question(), "Keep answering");
+        QVERIFY(!QFileInfo::exists(QDir::home().filePath("launched")));
+        agent->stop();
+        backend.history()->refresh();
+        QCOMPARE(backend.history()->entries().size(), 1);
+        QVERIFY(!backend.history()->entries().first().toMap()["conversation"].toString().contains("chromium"));
+        QVERIFY(backend.history()->erase(History::day()));
+        QVERIFY(backend.preferences()->setValue("privateMode", true));
+        QVERIFY(backend.lastDictation().isEmpty());
+        backend.dictate();
+        QVERIFY(changes.wait());
+        QVERIFY(changes.wait());
+        QVERIFY(changes.wait());
+        QVERIFY(backend.manualCopy());
+        backend.edit();
+        QVERIFY(backend.lastDictation().isEmpty());
+        QVERIFY(QFile::remove(QDir::home().filePath("hexpert/config.json")));
+    }
+
+    void stoppingContinuousSpeechKeepsLongUnfinishedWordsLocalUntilConfirmed() {
+        const QByteArray words = "Please send a message to the whole team explaining the changes we discussed yesterday and the timeline for the upcoming project";
+        QVERIFY(tool("pw-record", "exec /usr/bin/python3 -c 'import os, signal; os.write(1, b\"11\" * 3200); signal.pause()'"));
+        QVERIFY(tool("hex", "test \"$1\" = transcribe || exit 2\necho '{\"status\":\"transcript\",\"text\":\"" + words + "\"}'"));
+        Backend backend;
+        QVERIFY(backend.preferences()->save({{"continuousListening", true}, {"agents", QJsonArray{provider("demo")}}}));
+        backend.toggle();
+        QSignalSpy changes(&backend, &Backend::changed);
+        QVERIFY(changes.wait());
+        QVERIFY(backend.hearingSpeech());
+        QEventLoop decision;
+        connect(&backend, &Backend::changed, &decision, [&] {
+            if (backend.state() != Backend::Idle)
+                decision.quit();
+        });
+        QTimer::singleShot(5000, &decision, &QEventLoop::quit);
+        backend.toggle();
+        decision.exec();
+        QCOMPARE(backend.state(), Backend::Choosing);
+        QCOMPARE(backend.choices(), QStringList({"Do it", "Copy it"}));
+        QVERIFY(!backend.listening());
+        backend.selectAction(1);
+        QCOMPARE(QGuiApplication::clipboard()->text(), QString::fromUtf8(words));
+        QCOMPARE(backend.state(), Backend::Idle);
+        QVERIFY(backend.assistant()->question().isEmpty());
+        QVERIFY(QFile::remove(QDir::home().filePath("hexpert/config.json")));
+    }
+
+    void heldSpeechCanBeConfirmedOutLoud() {
+        const QByteArray words = "Please send a message to the whole team explaining the changes we discussed yesterday and the timeline for the upcoming project";
+        QVERIFY(tool("pw-record", "exec /usr/bin/python3 -c 'import os, signal; os.write(1, b\"11\" * 3200); signal.pause()'"));
+        QVERIFY(tool("hex", "test \"$1\" = transcribe || exit 2\necho '{\"status\":\"transcript\",\"text\":\"" + words + "\"}'"));
+        Backend backend;
+        QVERIFY(backend.preferences()->save({{"continuousListening", true}, {"agents", QJsonArray{provider("demo")}}}));
+        backend.toggle();
+        QSignalSpy changes(&backend, &Backend::changed);
+        QVERIFY(changes.wait());
+        QVERIFY(backend.hearingSpeech());
+        QEventLoop decision;
+        connect(&backend, &Backend::changed, &decision, [&] {
+            if (backend.state() != Backend::Idle)
+                decision.quit();
+        });
+        QTimer::singleShot(5000, &decision, &QEventLoop::quit);
+        backend.toggle();
+        decision.exec();
+        QCOMPARE(backend.state(), Backend::Choosing);
+        QCOMPARE(backend.choices(), QStringList({"Do it", "Copy it"}));
+        QVERIFY(!backend.listening());
+        QVERIFY(tool("hex", "test \"$1\" = transcribe || exit 2\necho '{\"status\":\"transcript\",\"text\":\"Yes.\"}'"));
+        QVERIFY(tool("pw-record", "printf '0000'"));
+        QSignalSpy answered(backend.assistant(), &Assistant::finished);
+        backend.toggle();
+        QCOMPARE(backend.state(), Backend::Listening);
+        QVERIFY(answered.wait());
+        QCOMPARE(backend.assistant()->question(), QString::fromUtf8(words));
+        QVERIFY(backend.history()->erase(History::day()));
+        QVERIFY(QFile::remove(QDir::home().filePath("hexpert/config.json")));
+    }
+
+    void answersAHearingCheckAndKeepsListening() {
+        QVERIFY(tool("pw-record", "exec /usr/bin/python3 -c 'import os, signal; os.write(1, b\"11\" * 6400 + bytes(64000)); signal.pause()'"));
+        QVERIFY(tool("hex", "test \"$1\" = transcribe || exit 2\necho '{\"status\":\"transcript\",\"text\":\"Can you hear me?\"}'"));
+        Backend backend;
+        QVERIFY(backend.preferences()->save({{"continuousListening", true}, {"agents", QJsonArray{provider("demo")}}}));
+        QSignalSpy changes(&backend, &Backend::changed);
+        backend.toggle();
+        while (backend.message().isEmpty() || backend.state() == Backend::Routing)
+            QVERIFY(changes.wait());
+        QCOMPARE(backend.message(), "Yes, I can hear you.");
+        QVERIFY(backend.continuous());
+        while (!backend.message().isEmpty())
+            QVERIFY(changes.wait());
+        QCOMPARE(backend.state(), Backend::Idle);
+        QVERIFY(backend.continuous());
+        QVERIFY(backend.assistant()->question().isEmpty());
+        backend.cancel();
+        QVERIFY(QFile::remove(QDir::home().filePath("hexpert/config.json")));
+    }
+
+    void continuousDictationCorrectsDraftWithoutRoutingItsContents() {
+        const auto fixture = QFINDTESTDATA("meeting.py").toUtf8();
+        QVERIFY(tool("pw-record", "exec /usr/bin/python3 \"" + fixture + "\" listen"));
+        QVERIFY(tool("hex", "exec /usr/bin/python3 \"" + fixture + "\" \"$@\""));
+        Backend backend;
+        QVERIFY(backend.preferences()->save({{"continuousListening", true}, {"agents", QJsonArray{provider("demo")}},
+                                              {"routingLog", true}, {"routingAudio", true}}));
+        QEventLoop loop;
+        connect(&backend, &Backend::changed, &loop, [&] {
+            if (backend.state() == Backend::Result)
+                loop.quit();
+        });
+        QTimer::singleShot(5000, &loop, &QEventLoop::quit);
+        backend.toggle();
+        QVERIFY(backend.continuous());
+        loop.exec();
+        QVERIFY(!backend.routingLog()->saved());
+        QVERIFY2(backend.manualCopy(), qPrintable(backend.message()));
+        QCOMPARE(backend.lastDictation(), "let us begin. write the report.");
+        QVERIFY(!backend.listening());
+        QVERIFY(backend.assistant()->question().isEmpty());
+        QVERIFY(!QFile::exists(QDir::home().filePath("launched")));
+        QVERIFY(backend.preferences()->setValue("talkMode", "hold"));
+        backend.toggle();
+        QVERIFY(backend.continuous());
+        emit backend.desktop()->activated("talkKey", true);
+        QVERIFY(backend.continuous());
+        backend.cancel();
+        QVERIFY(!backend.listening());
+        emit backend.desktop()->activated("talkKey", false);
+        QVERIFY(backend.listening());
+        QVERIFY(!backend.continuous());
+        backend.cancel();
+        QVERIFY(QFile::remove(QDir::home().filePath("hexpert/config.json")));
+    }
+
+    void detectsQuieterSpeakerEchoAcrossFragmentedAudio() {
+        SpeechSegments system;
+        SpeechSegments microphone;
+        QByteArray speaker = QByteArray(6400, '\x12') + QByteArray(12800, 0);
+        QByteArray quieter = QByteArray(6400, '\x09') + QByteArray(12800, 0);
+        const auto remote = system.feed("system", speaker);
+        QCOMPARE(remote.size(), 1);
+        QVERIFY(microphone.feed("microphone", quieter.left(327)).isEmpty());
+        const auto local = microphone.feed("microphone", quieter.mid(327));
+        QCOMPARE(local.size(), 1);
+        QVERIFY(system.echoes(local.first()));
+        QVERIFY(!system.echoes(remote.first()));
+    }
+
+    void recordsBothTracksDrainsAndAnswersOnlyWithConsent() {
+        const auto fixture = QFINDTESTDATA("meeting.py").toUtf8();
+        QVERIFY(tool("pw-record", "exec /usr/bin/python3 \"" + fixture + "\" record \"$@\""));
+        QVERIFY(tool("hex", "exec /usr/bin/python3 \"" + fixture + "\" \"$@\""));
+        Backend backend;
+        auto *meeting = backend.meeting();
+        auto *history = backend.history();
+        QVERIFY(!meeting->start("Launch review"));
+        QVERIFY(backend.preferences()->save({{"meetingsEnabled", true}, {"autoSuggest", true},
+            {"agents", QJsonArray{provider("details"), provider("demo")}}}));
+        QSignalSpy ended(meeting, &Meeting::ended);
+        const auto stopAfterBoth = connect(meeting, &Meeting::transcriptChanged, this, [meeting] {
+            if (meeting->transcript().contains("When can we launch?") && meeting->transcript().contains("I can finish it."))
+                meeting->stop();
+        });
+        QVERIFY(meeting->start("Launch review"));
+        QVERIFY(meeting->recording());
+        meeting->allowSharing(true);
+        backend.edit();
+        QVERIFY(backend.editingMeeting());
+        meeting->allowSharing(false);
+        backend.submit("What did we decide?");
+        QCOMPARE(backend.state(), Backend::Idle);
+        QVERIFY(backend.assistant()->question().isEmpty());
+        history->refresh();
+        QCOMPARE(history->entries().size(), 1);
+        const auto id = history->entries().first().toMap()["id"].toString();
+        QVERIFY(!history->erase(id));
+        QVERIFY(MeetingArchive::recover());
+        QVERIFY(!History::manifest(id).contains("endedAt"));
+        QVERIFY(ended.wait());
+        disconnect(stopAfterBoth);
+        QVERIFY(meeting->assistant()->question().isEmpty());
+        QCOMPARE(meeting->problem(), QString{});
+        QVERIFY(!meeting->active());
+        QCOMPARE(History::manifest(id)["title"].toString(), "Launch review");
+        QVERIFY(History::manifest(id).contains("endedAt"));
+        const auto dir = History::meetingDirectory(id);
+        for (auto track : {"microphone.wav", "system.wav"}) {
+            QFile file(dir + '/' + track);
+            QVERIFY(file.open(QIODevice::ReadOnly));
+            QCOMPARE(file.size(), 44 + 32000);
+            QCOMPARE(file.read(44), Speech::wavHeader(32000));
+            QVERIFY(!(file.permissions() & QFileDevice::ReadOther));
+        }
+        QVERIFY(meeting->transcript().contains("Them: Friday works for me."));
+        QVERIFY2(meeting->transcript().contains("You: I will send the update."), qPrintable(meeting->transcript()));
+        meeting->close();
+        QVERIFY(meeting->open(id));
+        QVERIFY(!meeting->ask("recap"));
+        meeting->allowSharing(true);
+        QSignalSpy replies(meeting->assistant(), &Assistant::finished);
+        QVERIFY(meeting->ask("recap"));
+        QVERIFY(backend.preferences()->setValue("preset", "team-meeting"));
+        QVERIFY(meeting->assistant()->busy());
+        auto disabled = provider("standard");
+        disabled.insert("enabled", false);
+        QVERIFY(backend.preferences()->save({{"agents", QJsonArray{disabled, provider("details"), provider("demo")}},
+                                            {"assistant", "demo"}}));
+        QVERIFY(meeting->sharing());
+        QVERIFY(meeting->assistant()->busy());
+        QVERIFY(replies.wait());
+        const auto answers = meeting->assistant()->answer();
+        QCOMPARE(meeting->assistant()->cards().first().toMap()["responses"].toList().size(), 2);
+        QVERIFY(answers.contains("Friday works for me."));
+        QVERIFY(answers.contains("The launch review is on Friday."));
+        QVERIFY(meeting->ask("followUps"));
+        QVERIFY(replies.wait());
+        const auto followUp = meeting->assistant()->answer();
+        QVERIFY(followUp.contains("team-meeting"));
+        QVERIFY(!followUp.contains("Friday works for me."));
+        QVERIFY(backend.assistant()->question().isEmpty());
+        QVERIFY(backend.assistant()->enable("standard", true));
+        QVERIFY(!meeting->sharing());
+        QVERIFY(!meeting->ask("recap"));
+        history->refresh();
+        QVERIFY(history->entries().first().toMap()["conversation"].toString().contains("Summarize this meeting"));
+        QVERIFY(backend.preferences()->setValue("privateMode", true));
+        QVERIFY(meeting->transcript().isEmpty());
+        QVERIFY(!meeting->open(id));
+        QVERIFY(backend.preferences()->setValue("privateMode", false));
+        history->refresh();
+        QVERIFY(history->erase(id));
+        QVERIFY(!QFileInfo::exists(dir));
+        QVERIFY(meeting->transcript().isEmpty());
+        QVERIFY(meeting->start("Live suggestions"));
+        meeting->allowSharing(true);
+        QVERIFY(replies.wait());
+        QVERIFY(meeting->assistant()->answer().contains("When can we launch?"));
+        const auto live = meeting->id();
+        QVERIFY(!meeting->transcript().isEmpty());
+        QVERIFY(backend.preferences()->setValue("privateMode", true));
+        QVERIFY(meeting->transcript().isEmpty());
+        QVERIFY(meeting->title().isEmpty());
+        if (meeting->active())
+            QVERIFY(ended.wait());
+        QVERIFY(!meeting->start("Private"));
+        QVERIFY(backend.preferences()->setValue("privateMode", false));
+        QVERIFY(history->erase(live));
+        QVERIFY(QFile::remove(QDir::home().filePath("hexpert/config.json")));
+    }
+
+    void followingHexPreservesItsTranscriptAndDoesNotOwnCapture() {
+        const auto id = QStringLiteral("1795901338730-39547");
+        const auto dir = QDir::home().filePath("hex/meetings/" + id);
+        QVERIFY(QDir().mkpath(dir));
+        const auto path = dir + "/transcript.rolling.ndjson";
+        QVERIFY(writeFile(path, R"({"source":"system","text":"How was the review?","start_ms":500,"end_ms":900})"));
+        QVERIFY(tool("hex", R"(test "$*" = "meetings list --json --limit 1" || exit 1
+            echo '{"meetings":[{"id":"1795901338730-39547","title":"Weekly","in_progress":true}]}')"));
+        Backend backend;
+        auto *meeting = backend.meeting();
+        QSignalSpy transcript(meeting, &Meeting::transcriptChanged);
+        QVERIFY(backend.preferences()->save({{"meetingsEnabled", true}, {"followHexMeetings", true},
+            {"autoSuggest", true}, {"agents", QJsonArray{provider("details")}}}));
+        QVERIFY(transcript.wait());
+        QVERIFY(meeting->following());
+        QVERIFY(!meeting->recording());
+        QCOMPARE(meeting->transcript(), "Them: How was the review?");
+        QVERIFY(!meeting->start("Another meeting"));
+        meeting->stop();
+        QVERIFY(meeting->following());
+        QVERIFY(!meeting->ask("suggest"));
+        QVERIFY(meeting->assistant()->question().isEmpty());
+        QVERIFY(!backend.history()->erase(id));
+        QVERIFY(backend.preferences()->save({{"agents", QJsonArray{provider("check-servers")}},
+                                            {"autoSuggest", false}, {"searchMeetings", true}}));
+        QVERIFY(!meeting->ask("suggest"));
+        meeting->allowSharing(true);
+        QSignalSpy answered(meeting->assistant(), &Assistant::finished);
+        QVERIFY(meeting->ask("recap"));
+        QVERIFY(answered.wait());
+        QCOMPARE(meeting->assistant()->answer(), "mcp");
+        QVERIFY(backend.preferences()->setValue("searchMeetings", false));
+        QVERIFY(meeting->ask("recap"));
+        QVERIFY(answered.wait());
+        QCOMPARE(meeting->assistant()->answer(), "none");
+        meeting->allowSharing(false);
+        QVERIFY(backend.preferences()->setValue("followHexMeetings", false));
+        QVERIFY(!meeting->active());
+        QVERIFY(meeting->transcript().isEmpty());
+        QVERIFY(backend.history()->erase(id));
+        QVERIFY(QFileInfo::exists(path));
+        QVERIFY(QFile::remove(QDir::home().filePath("hexpert/config.json")));
+    }
+
+    void interruptedMeetingRepairsIncompleteWaveFiles() {
+        const auto id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        const auto dir = History::meetingDirectory(id);
+        QVERIFY(QDir().mkpath(dir));
+        const QJsonObject meeting{{"id", id}, {"title", "Interrupted"}, {"startedAt", 1234000}};
+        QVERIFY(writeFile(dir + "/meeting.json", QJsonDocument(meeting).toJson()));
+        QVERIFY(writeFile(History::transcriptPath(id), "{}\n{"));
+        QVERIFY(writeFile(dir + "/microphone.wav", Speech::wavHeader(0) + QByteArray(3200, 0)));
+        QVERIFY(MeetingArchive::recover());
+        QCOMPARE(History::manifest(id)["endedAt"].toInteger(), 1234100);
+        QVERIFY(!History::manifest(id)["issue"].toString().isEmpty());
+        QFile file(dir + "/microphone.wav");
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QCOMPARE(file.read(44), Speech::wavHeader(3200));
+        Settings settings;
+        History history(settings);
+        QVERIFY(history.erase(id));
+    }
+
+    void transcriptSearchBelongsOnlyToConsentingMeetingSessions() {
+        Backend backend;
+        auto *settings = backend.preferences();
+        const auto id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        QVERIFY(settings->save({{"meetingsEnabled", true}, {"privateMode", false}, {"searchMeetings", false},
+                               {"agents", QJsonArray{provider("check-servers")}}, {"assistant", "check-servers"}}));
+        auto *session = backend.meeting()->assistant();
+        session->activateMeeting(id, Assistant::MeetingSource::Hexpert);
+        QSignalSpy answered(session, &Assistant::finished);
+        auto query = [&] {
+            return session->ask("Catch me up", "question", "Synthetic call") && answered.wait();
+        };
+        QVERIFY(query());
+        QCOMPARE(session->answer(), "none");
+        QVERIFY(settings->setValue("searchMeetings", true));
+        QVERIFY(query());
+        QCOMPARE(session->answer(), "transcripts");
+        auto *personal = backend.assistant();
+        QSignalSpy reply(personal, &Assistant::finished);
+        QVERIFY(personal->ask("Which tools are available?"));
+        QVERIFY(reply.wait());
+        QCOMPARE(personal->answer(), "assistant-tools meeting-tools");
+        QVERIFY(settings->setValue("searchMeetings", false));
+        QVERIFY(query());
+        QCOMPARE(session->answer(), "none");
+        session->activateMeeting({});
+        QVERIFY(backend.history()->erase(id));
+        QVERIFY(backend.history()->erase(History::day()));
+        QVERIFY(settings->save({{"meetingsEnabled", false}, {"agents", QJsonArray{}}, {"assistant", ""}}));
+    }
+
+    void settingsPersistListsAndFlags() {
+        const auto path = QDir::home().filePath("hexpert/config.json");
+        QVERIFY(QDir::home().mkpath("hexpert"));
+        QVERIFY(writeFile(path, R"({"position":"topLeft"})"));
+        const QJsonArray agents{QJsonObject{{"id","example"}, {"enabled",false}}};
+        Settings settings;
+        QCOMPARE(settings.values().value("turnOffMicWhenIdle"), QVariant(true));
+        QCOMPARE(settings.values().value("allSpaces"), QVariant(true));
+        settings.save({{"privateMode", true}, {"meetingsEnabled", false}, {"agents", agents},
+                       {"turnOffMicWhenIdle", false}, {"allSpaces", false}});
+        Settings restored;
+        QCOMPARE(restored.values().value("turnOffMicWhenIdle"), QVariant(false));
+        QCOMPARE(restored.values().value("allSpaces"), QVariant(false));
+        QCOMPARE(restored.data().value("agents").toArray(), agents);
+        QCOMPARE(restored.data().value("privateMode"), QJsonValue(true));
+        QCOMPARE(restored.data().value("meetingsEnabled"), QJsonValue(false));
+        QCOMPARE(restored.position(), "topLeft");
+        QVERIFY(QFile::remove(path));
+    }
+
+    void settingsFollowExternalEdits() {
+        const auto path = QDir::home().filePath("hexpert/config.json");
+        QVERIFY(QDir::home().mkpath("hexpert"));
+        QVERIFY(writeFile(path, R"({"position":"topLeft"})"));
+        Settings settings;
+        QCOMPARE(settings.position(), "topLeft");
+        QSignalSpy changes(&settings, &Settings::changed);
+        QVERIFY(writeFile(path, R"({"position":"bottomCenter","agents":[]})"));
+        QVERIFY(changes.wait(1500));
+        QCOMPARE(settings.position(), "bottomCenter");
+        QVERIFY(writeFile(path, "{"));
+        QVERIFY(changes.wait(1500));
+        QVERIFY(settings.saveFailed());
+        QCOMPARE(settings.position(), "bottomCenter");
+        QVERIFY(QFile::remove(path));
+    }
+
+    void followsShellThemeAndUserOverrides() {
+        const auto current = QDir::home().filePath(".local/state/omarchy/current/theme");
+        const auto config = QDir::home().filePath(".config/omarchy");
+        QVERIFY(QDir().mkpath(current));
+        QVERIFY(QDir().mkpath(config));
+        QVERIFY(writeFile(current + "/colors.toml", "background = '#101010'\nforeground = '#eeeeee'\n"));
+        const auto shell = current + "/shell.toml";
+        QVERIFY(writeFile(shell, "[popups]\nbackground = '#1c1c1e'\nbackground-alpha = 0.88\ntext = '#e1ebf7'\n"));
+
+        Theme theme;
+        QCOMPARE(theme.background().rgba(), qRgba(28, 28, 30, 224));
+        QCOMPARE(theme.foreground(), QColor("#e1ebf7"));
+        QSignalSpy changes(&theme, &Theme::changed);
+        QVERIFY(writeFile(config + "/shell.toml", "[popups]\ntext = '#ffeedd'\n"));
+        QVERIFY(changes.wait());
+        QCOMPARE(theme.foreground(), QColor("#ffeedd"));
+        QVERIFY(writeFile(shell, "[popups]\nbackground = '#fafafa'\ntext = '#111111'\n"));
+        QVERIFY(changes.wait());
+        QCOMPARE(theme.background(), QColor("#fafafa"));
+        QCOMPARE(theme.foreground(), QColor("#ffeedd"));
+        QVERIFY(QFile::remove(config + "/shell.toml"));
+        QVERIFY(changes.wait());
+        QCOMPARE(theme.foreground(), QColor("#111111"));
+    }
+
+    void catalogCoverage() {
+        const QDir source(QFileInfo(QFINDTESTDATA("../src/Main.qml")).absolutePath());
+        const QRegularExpression call("\\b(?:qsTr|tr)\\(\"([^\"]+)\"\\)");
+        QJsonObject strings;
+        for (const auto &file : source.entryList({"*.qml", "*.cpp"})) {
+            QFile src(source.filePath(file));
+            QVERIFY(src.open(QIODevice::ReadOnly));
+            const auto text = QString::fromUtf8(src.readAll());
+            for (const auto &match : call.globalMatch(text))
+                strings.insert(match.captured(1), match.captured(1));
+        }
+        const QDir catalogs(":/i18n");
+        QVERIFY(!strings.isEmpty());
+        for (const auto &name : catalogs.entryList({"*.json"})) {
+            QFile json(catalogs.filePath(name));
+            QVERIFY(json.open(QIODevice::ReadOnly));
+            const auto translations = QJsonDocument::fromJson(json.readAll()).object();
+            QCOMPARE(translations.keys(), strings.keys());
+            if (name == "en.json")
+                QCOMPARE(translations, strings);
+        }
+    }
+};
+
+int main(int argc, char **argv) {
+    if (argc == 2 && QByteArray(argv[1]) == "--action-worker") {
+        QCoreApplication worker(argc, argv);
+        return ActionJob::worker();
+    }
+    QTemporaryDir home;
+    if (!home.isValid())
+        return 1;
+    for (auto key : {"HOME", "XDG_DATA_HOME", "XDG_DATA_DIRS", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR"})
+        qputenv(key, home.path().toUtf8());
+    qputenv("PATH", home.filePath("bin").toUtf8());
+    qunsetenv("HYPRLAND_INSTANCE_SIGNATURE");
+    qunsetenv("QT_QPA_PLATFORMTHEME");
+    qputenv("GIO_USE_VFS", "local");
+    qunsetenv("DBUS_SESSION_BUS_ADDRESS");
+    QApplication app(argc, argv);
+    HexpertTests tests;
+    return QTest::qExec(&tests, argc, argv);
+}
+
+#include "hexpert_tests.moc"

@@ -1,0 +1,66 @@
+#pragma once
+
+#include "decisionstore.h"
+#include "settings.h"
+#include <QJsonArray>
+#include <QTimer>
+#include <functional>
+
+class Router : public QObject {
+    Q_OBJECT
+    Q_PROPERTY(DecisionStore *store READ store CONSTANT)
+    Q_PROPERTY(QString status READ status NOTIFY changed)
+    Q_PROPERTY(bool custom READ custom NOTIFY changed)
+
+public:
+    explicit Router(Settings &settings);
+    ~Router() override;
+    DecisionStore *store() { return &m_store; }
+    QString status() const { return m_status; }
+    bool custom() const { return m_custom; }
+    void decide(const QJsonObject &params, std::function<void(QJsonObject)> handle);
+    void speculate(const QJsonObject &params);
+    QString pendingText() const { return m_params.value("text").toString(); }
+    void dictate(const QString &text, const QString &previous, std::function<void(QJsonObject)> handle);
+    void pickControl(const QString &query, const QJsonArray &controls, std::function<void(QJsonObject)> handle);
+    void cancelPick();
+    void workflow(const QJsonObject &params, std::function<void(QJsonObject)> handle);
+    void cancelWorkflow();
+    void cancel();
+    Q_INVOKABLE void configure();
+
+signals:
+    void changed();
+
+private:
+    void update();
+    QProcess *start(bool model);
+    void stop(QProcess *&process);
+    void read(QProcess *process);
+    void exited(QProcess *process);
+    void request(QProcess *process);
+    void complete(const QJsonObject &result);
+    void completePick(const QJsonObject &result);
+    void completeWorkflow(const QJsonObject &result);
+
+    Settings &m_settings;
+    DecisionStore m_store;
+    QProcess *m_rules = nullptr;
+    QProcess *m_model = nullptr;
+    QProcess *m_pending = nullptr;
+    QProcess *m_picker = nullptr;
+    QTimer m_pickTimeout;
+    QTimer m_workflowTimeout;
+    std::function<void(QJsonObject)> m_pick;
+    std::function<void(QJsonObject)> m_workflow;
+    std::function<void(QJsonObject)> m_handler;
+    QJsonObject m_params;
+    QString m_server;
+    QString m_file;
+    QString m_status;
+    bool m_custom = false;
+    int m_id = 0;
+    int m_pickId = 0;
+    int m_workflowId = 0;
+    int m_sequence = 0;
+};

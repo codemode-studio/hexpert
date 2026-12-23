@@ -1,6 +1,8 @@
 # Development
 
-Building from source requires Xcode 26 or later (Swift 6.2) and Rust (`cargo`).
+For the Qt Quick shell, dependencies and Linux tests, see [Hexpert on Omarchy](linux.md).
+
+Building the macOS app from source requires Xcode 26 or later (Swift 6.2) and Rust (`cargo`).
 
 ```sh
 git clone https://github.com/codemode-studio/hexpert.git

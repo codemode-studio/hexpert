@@ -1,0 +1,93 @@
+cmake_minimum_required(VERSION 3.21)
+project(hexpert LANGUAGES C CXX)
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_AUTOMOC ON)
+set(CMAKE_AUTORCC ON)
+
+find_package(Qt6 6.5 REQUIRED COMPONENTS Quick QuickControls2 Network Widgets Svg Test Concurrent DBus)
+find_package(LayerShellQt REQUIRED)
+find_package(tomlplusplus 3 REQUIRED)
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(GIO REQUIRED IMPORTED_TARGET gio-unix-2.0)
+pkg_check_modules(ATSPI REQUIRED IMPORTED_TARGET atspi-2)
+pkg_check_modules(WAYLAND REQUIRED IMPORTED_TARGET wayland-client)
+pkg_get_variable(PROTOCOLS wayland-protocols pkgdatadir)
+find_program(WAYLAND_SCANNER wayland-scanner REQUIRED)
+foreach(protocol ext-idle-notify ext-foreign-toplevel-list ext-image-capture-source ext-image-copy-capture ext-data-control)
+    set(xml "${PROTOCOLS}/staging/${protocol}/${protocol}-v1.xml")
+    set(header "${protocol}-v1-client-protocol.h")
+    set(source "${protocol}-v1-protocol.c")
+    add_custom_command(OUTPUT ${header} ${source}
+        COMMAND ${WAYLAND_SCANNER} client-header "${xml}" ${header}
+        COMMAND ${WAYLAND_SCANNER} private-code "${xml}" ${source}
+        DEPENDS "${xml}" VERBATIM)
+    list(APPEND generated_protocols ${header} ${source})
+endforeach()
+find_program(CARGO cargo REQUIRED)
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+set(preset_source "${CMAKE_CURRENT_SOURCE_DIR}/../Sources/HexpertCore/Presets.swift")
+add_custom_command(OUTPUT meeting-presets.generated.h
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/scripts/presets.py"
+        "${preset_source}" "${CMAKE_CURRENT_BINARY_DIR}/meeting-presets.generated.h"
+    DEPENDS scripts/presets.py "${preset_source}" VERBATIM)
+
+add_custom_target(decide
+  COMMAND ${CARGO} build --locked --release --bin hexpert-decide --target-dir "${CMAKE_BINARY_DIR}/cargo"
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different
+    "${CMAKE_BINARY_DIR}/cargo/release/hexpert-decide" "${CMAKE_BINARY_DIR}/hexpert-decide"
+  WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}/.."
+  VERBATIM)
+
+add_library(hexpert_core STATIC
+    src/presets.cpp meeting-presets.generated.h src/questiondetector.cpp src/replytext.cpp
+    src/actions.cpp src/toolbroker.cpp src/localtask.cpp src/localworkflow.cpp src/desktopplan.cpp
+    src/screencontext.cpp src/inputguard.cpp ${generated_protocols} src/calendar.cpp
+    src/computeruse.cpp src/computerbatch.cpp src/appfocus.cpp src/windowcapture.cpp src/windowframe.cpp src/windowgesture.cpp
+    src/autostart.cpp src/spokenanswer.cpp src/sending.cpp src/monitor.cpp src/monitors.cpp src/habits.cpp src/chimes.cpp src/knowledge.cpp
+    src/integrations.cpp src/actionjob.cpp src/overlayposition.cpp src/windowdriver.cpp src/webfield.cpp src/clipboard.cpp
+    src/settings.cpp src/tray.cpp src/backend.cpp src/apps.cpp src/theme.cpp src/translator.cpp src/vocabulary.cpp
+    src/speech.cpp src/speechcatalog.cpp src/hexservice.cpp src/modelstore.cpp src/transcriber.cpp src/listener.cpp src/microphone.cpp
+    src/history.cpp src/agentsession.cpp src/assistant.cpp src/providers.cpp src/providerregistry.cpp src/texttarget.cpp src/desktop.cpp
+    src/meeting.cpp src/meetingarchive.cpp src/speechsegments.cpp src/decisionstore.cpp src/router.cpp src/download.cpp
+    src/control.cpp src/commands.cpp src/hexfollower.cpp src/routinglog.cpp src/filepicker.h src/portalfilepicker.cpp)
+target_include_directories(hexpert_core PUBLIC src PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+target_link_libraries(hexpert_core PUBLIC Qt6::Widgets Qt6::Quick Qt6::QuickControls2 Qt6::Network LayerShellQt::Interface
+    PRIVATE Qt6::Svg Qt6::Concurrent Qt6::DBus PkgConfig::GIO PkgConfig::ATSPI PkgConfig::WAYLAND tomlplusplus::tomlplusplus)
+target_compile_options(hexpert_core PUBLIC -Wall -Wextra)
+add_dependencies(hexpert_core decide)
+add_executable(hexpert src/main.cpp src/resources.qrc)
+target_link_libraries(hexpert PRIVATE hexpert_core Qt6::DBus)
+
+enable_testing()
+add_executable(hexpert_tests tests/hexpert_tests.cpp src/resources.qrc)
+add_dependencies(hexpert_tests hexpert)
+target_link_libraries(hexpert_tests PRIVATE hexpert_core Qt6::Test)
+add_test(NAME hexpert_tests COMMAND hexpert_tests)
+set(qt_tests hexpert_tests)
+foreach(test calendar integrations overlayposition texttarget windowdriver windowcapture habits agentsession localtask
+             desktopplan atspidriver screencontext microphone hexpath vocabulary windowframe computerbatch appfocus
+             windowgesture chimes presets questiondetector knowledge replytext history speechlanguage monitor)
+    add_executable(${test}_test tests/${test}_test.cpp)
+    target_link_libraries(${test}_test PRIVATE hexpert_core Qt6::Test)
+    add_test(NAME ${test}_test COMMAND ${test}_test)
+    list(APPEND qt_tests ${test}_test)
+endforeach()
+add_dependencies(localtask_test hexpert)
+add_dependencies(desktopplan_test hexpert)
+add_dependencies(agentsession_test hexpert)
+target_link_libraries(texttarget_test PRIVATE PkgConfig::ATSPI PkgConfig::GIO)
+target_sources(chimes_test PRIVATE src/resources.qrc)
+target_link_libraries(atspidriver_test PRIVATE PkgConfig::ATSPI PkgConfig::GIO)
+target_link_libraries(windowframe_test PRIVATE PkgConfig::ATSPI PkgConfig::GIO)
+add_test(NAME commands COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/tests/commands.py" $<TARGET_FILE:hexpert>)
+set_tests_properties(commands PROPERTIES TIMEOUT 30)
+set_tests_properties(${qt_tests}
+    PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software;HYPRLAND_INSTANCE_SIGNATURE=")
+
+include(GNUInstallDirs)
+install(TARGETS hexpert RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(PROGRAMS "${CMAKE_BINARY_DIR}/hexpert-decide" DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(FILES share/hexpert.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
+install(FILES ../assets/hexpert-1024.png DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/1024x1024/apps RENAME hexpert.png)
+install(FILES Omarchy-LICENSE DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/hexpert)

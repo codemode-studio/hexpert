@@ -1,0 +1,1168 @@
+#include "backend.h"
+#include "apps.h"
+#include "computeruse.h"
+#include "speech.h"
+#include "spokenanswer.h"
+#include "vocabulary.h"
+#include "windowdriver.h"
+
+#include <QCoreApplication>
+#include <QClipboard>
+#include <QDesktopServices>
+#include <QGuiApplication>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QRegularExpression>
+#include <QtConcurrent/QtConcurrentRun>
+#include <utility>
+
+namespace {
+constexpr int kMaxDraftAppChars = 48;
+
+QString cleanDisplayName(const QString &raw) {
+    QString cleaned;
+    cleaned.reserve(raw.size());
+    for (const QChar ch : raw) {
+        const ushort code = ch.unicode();
+        const bool bidiOverride = (code >= 0x202A && code <= 0x202E) || (code >= 0x2066 && code <= 0x2069);
+        if (ch.isNull() || ch.category() == QChar::Other_Control || bidiOverride)
+            cleaned.append(QLatin1Char(' '));
+        else
+            cleaned.append(ch);
+    }
+    cleaned = cleaned.simplified();
+    if (cleaned.size() <= kMaxDraftAppChars)
+        return cleaned;
+    int end = kMaxDraftAppChars - 1;
+    if (end > 0 && cleaned.at(end - 1).isHighSurrogate())
+        --end;
+    return cleaned.left(end).trimmed() + QChar(0x2026);
+}
+
+QString verifiedDraftApp(const Apps &apps, const QString &id, const QJsonObject &window) {
+    if (id.isEmpty() || window.isEmpty())
+        return {};
+    if (Desktop::protectedWindow(window) || !WindowDriver::isSafeWindowMetadata(window))
+        return {};
+    Apps::ControllableApp info;
+    if (!apps.controllableApp(id, info))
+        return {};
+    if (info.name.isEmpty() || info.name == id)
+        return {};
+    const auto name = cleanDisplayName(info.name);
+    if (name.isEmpty() || name == id || name.endsWith(QStringLiteral(".desktop"), Qt::CaseInsensitive))
+        return {};
+    if (WindowDriver::isProtectedName(name) || WindowDriver::isTerminalName(name))
+        return {};
+    return name;
+}
+
+QString activeDraftApp(const Apps &apps, const std::atomic<bool> &cancelled) {
+    if (cancelled.load() || qEnvironmentVariableIsEmpty("HYPRLAND_INSTANCE_SIGNATURE"))
+        return {};
+    const QJsonObject policy{{QStringLiteral("enabled"), true}, {QStringLiteral("autonomy"), QStringLiteral("autonomous")}};
+    const auto targets = apps.targets(policy);
+    if (cancelled.load())
+        return {};
+    QJsonObject active;
+    for (const auto &candidate : targets) {
+        if (!candidate[QStringLiteral("active")].toBool())
+            continue;
+        if (!active.isEmpty())
+            return {};
+        active = candidate;
+    }
+    if (!active.isEmpty())
+        return verifiedDraftApp(apps, active[QStringLiteral("desktopId")].toString(), active);
+    if (!targets.isEmpty() || !Desktop::windows().isEmpty() || cancelled.load())
+        return {};
+    const auto live = WindowDriver::activeWindow();
+    if (cancelled.load() || live.isEmpty() || Desktop::protectedWindow(live) || !WindowDriver::isSafeWindowMetadata(live))
+        return {};
+    const auto proc = WindowDriver::verifyProcess(live[QStringLiteral("pid")].toInteger());
+    if (cancelled.load() || !proc.valid)
+        return {};
+    QStringList candidates;
+    for (const QJsonValue &entry : apps.controllable()) {
+        const auto id = entry[QStringLiteral("id")].toString();
+        Apps::ControllableApp info;
+        if (apps.controllableApp(id, info) && info.executable == proc.executable)
+            candidates.append(id);
+    }
+    if (candidates.isEmpty() || candidates.size() > 4)
+        return {};
+    QString matchedId;
+    QJsonObject matchedWindow;
+    for (const auto &id : candidates) {
+        if (cancelled.load())
+            return {};
+        const auto verified = apps.activeWindow(id);
+        if (verified.isEmpty())
+            continue;
+        if (verified[QStringLiteral("address")] != live[QStringLiteral("address")]
+            || verified[QStringLiteral("pid")] != live[QStringLiteral("pid")]
+            || verified[QStringLiteral("class")] != live[QStringLiteral("class")])
+            return {};
+        if (!matchedId.isEmpty())
+            return {};
+        matchedId = id;
+        matchedWindow = verified;
+    }
+    return verifiedDraftApp(apps, matchedId, matchedWindow);
+}
+}
+
+Backend::Backend() : m_placement(m_settings, QGuiApplication::platformName() == "offscreen") {
+    m_draftPool.setMaxThreadCount(1);
+    m_draftPool.setExpiryTimeout(-1);
+    const auto updateStopKey = [this] {
+        m_desktop.setInterruptible(listening() || transcribing() || routing() || m_state == Choosing
+            || m_assistant.busy() || m_meeting.assistant()->busy() || m_control.pending() || m_actions.pending());
+    };
+    connect(this, &Backend::changed, this, updateStopKey);
+    connect(&m_assistant, &Assistant::changed, this, updateStopKey);
+    connect(m_meeting.assistant(), &Assistant::changed, this, updateStopKey);
+    connect(&m_control, &Control::changed, this, updateStopKey);
+    connect(&m_actions, &Actions::changed, this, updateStopKey);
+    connect(&m_assistant, &Assistant::requested, this, [this] { m_lastRequestAt.restart(); });
+    connect(&m_actions, &Actions::changed, this, [this, awaiting = false]() mutable {
+        const bool now = m_actions.needsAnswer();
+        if (awaiting && !now && m_assistant.busy())
+            m_lastRequestAt.restart();
+        awaiting = now;
+    });
+    connect(&m_actions, &Actions::prompted, this, [this] {
+        m_prompted.start();
+        if (!m_sleeping && !m_quitting && m_actions.needsAnswer()
+            && m_lastRequestAt.isValid() && m_lastRequestAt.hasExpired(Chimes::questionDelayMs))
+            m_chimes.play(Chimes::Sound::Question);
+        emit overlayRequested(false);
+    });
+    connect(&m_actions, &Actions::takeover, this, &Backend::stopRequests);
+    connect(m_actions.monitors(), &Monitors::news, this, [this](const Monitoring::Monitor &monitor, const Monitoring::News &news) {
+        m_wake = Wake{monitor, news};
+        deliverNews();
+    }, Qt::QueuedConnection);
+    connect(m_actions.monitors(), &Monitors::outdated, this, [this](const QStringList &titles) {
+        m_outdated = titles;
+        deliverNews();
+    }, Qt::QueuedConnection);
+    connect(this, &Backend::changed, this, &Backend::deliverNews, Qt::QueuedConnection);
+    connect(&m_assistant, &Assistant::changed, this, &Backend::deliverNews, Qt::QueuedConnection);
+    connect(&m_meeting, &Meeting::changed, this, &Backend::deliverNews, Qt::QueuedConnection);
+    connect(&m_control, &Control::changed, this, &Backend::deliverNews, Qt::QueuedConnection);
+    connect(&m_assistant, &Assistant::requested, this, [this] {
+        if (m_wake && m_wake->asked)
+            finishWake(Assistant::WakeOutcome::Told);
+    });
+    connect(&m_assistant, &Assistant::finished, this, [this] {
+        if (m_wake && m_wake->asked && !m_assistant.busy())
+            finishWake(m_actions.needsAnswer() ? Assistant::WakeOutcome::Told : m_assistant.wakeOutcome());
+    }, Qt::QueuedConnection);
+    connect(&m_desktop, &Desktop::activeWindowChanged, &m_screen, &ScreenContext::clear);
+    connect(&m_desktop, &Desktop::activeWindowChanged, this, [this] {
+        if (m_dictation && continuous())
+            clearDraftTarget(true);
+    });
+    connect(&m_habits, &Habits::erased, &m_assistant, &Assistant::reset);
+    connect(&m_actions, &Actions::learned, &m_assistant, &Assistant::learned);
+    connect(&m_assistant, &Assistant::cancelLocal, &m_localTask, &LocalTask::cancel);
+    connect(&m_assistant, &Assistant::cancelLocal, this, [this] { m_routingLog.outcome("stopped", {}); });
+    connect(&m_assistant, &Assistant::retryLocal, this, [this](const QString &question) {
+        if (m_state == Idle && !m_transcriber.busy())
+            decide(question, true);
+    });
+    connect(&m_localTask, &LocalTask::finished, this, [this](const QString &answer, const QString &error, const QString &handoff) {
+        m_routingLog.outcome(error.isEmpty() ? "done" : "failed", error.isEmpty() ? answer : error);
+        m_assistant.finishLocal(answer, error);
+        if (error.isEmpty() && !handoff.isEmpty())
+            ask(handoff);
+    });
+    connect(&m_assistant, &Assistant::finished, this, &Backend::resumeQueue, Qt::QueuedConnection);
+    m_settle.setSingleShot(true);
+    connect(&m_settle, &QTimer::timeout, this, [this] {
+        if (continuous() && !m_listener.speaking() && !m_transcriber.busy() && !m_unfinished.isEmpty() && m_state == Idle)
+            settlePhrase();
+    });
+    connect(&m_transcriber, &Transcriber::finished, this, &Backend::transcribed);
+    connect(&m_microphone, &Microphone::paused, this, [this](const QByteArray &audio) {
+        if (m_state == Listening && !m_meeting.active())
+            m_transcriber.preview(audio, m_speechModel, m_language);
+    });
+    connect(&m_transcriber, &Transcriber::previewReady, this, [this](const QString &text) {
+        if (m_state != Listening || m_dictation || m_settings.privateMode() || m_meeting.active()
+            || m_actions.pending() || m_appChoice != AppChoice::None || m_router.status() != "ready"
+            || !m_settings.data()["localRouting"].toBool(true))
+            return;
+        m_router.speculate({{"text", text}, {"apps", Apps().choices()}, {"computerUseAllowed", m_actions.canDrive()}});
+    });
+    connect(&m_microphone, &Microphone::captured, this, &Backend::transcribe);
+    connect(&m_microphone, &Microphone::failed, this, &Backend::report);
+    connect(&m_listener, &Listener::ready, this, &Backend::nextPhrase);
+    connect(&m_listener, &Listener::speechChanged, this, &Backend::changed);
+    connect(&m_listener, &Listener::speechChanged, this, [this] {
+        if (m_listener.speaking())
+            m_spoke.start();
+        if (m_listener.speaking() && !m_dictation && !m_actions.pending())
+            m_screen.prepare();
+    });
+    connect(&m_listener, &Listener::failed, this, &Backend::report);
+    connect(&m_target, &TextTarget::edited, this, &Backend::editedPhrase);
+    m_dictationIdle.setInterval(30000);
+    connect(&m_dictationIdle, &QTimer::timeout, this, [this] {
+        if (m_dictation && continuous() && !m_listener.speaking() && !m_transcriber.busy() && m_state == Idle)
+            finishDraft();
+    });
+    connect(&m_meeting, &Meeting::changed, this, [this] {
+        if ((m_meeting.active() && continuous()) || (editingMeeting() && !m_meeting.sharing()))
+            cancel();
+        updateStandby();
+    });
+    connect(&m_control, &Control::showRequest, this, [this] {
+        if (m_state != Idle || continuous())
+            m_control.respond(false);
+    });
+    connect(&m_calendar, &Calendar::reminderReady, this, [this] { emit overlayRequested(false); });
+    connect(&m_calendar, &Calendar::recordingFailed, this, &Backend::meetingRequested);
+    connect(&m_meeting, &Meeting::changed, this, [this, shown = QString{}]() mutable {
+        if (shown == m_meeting.problem())
+            return;
+        shown = m_meeting.problem();
+        if (shown.isEmpty() || m_quitting)
+            return;
+        emit overlayRequested(false);
+        if (m_state == Idle) {
+            update(Idle, shown);
+            m_timer.start(12000);
+        }
+    });
+    connect(&m_meeting, &Meeting::ended, this, [this] {
+        if (m_quitting)
+            QCoreApplication::quit();
+    });
+    connect(&m_desktop, &Desktop::activated, this, [this](const QString &action, bool release) {
+        if (action == "escape") {
+            stopRequests();
+        } else if (action == "overlayKey") {
+            cancel();
+            emit overlayRequested(true);
+        } else if (action == "recordKey") {
+            toggleMeeting();
+        } else if (action == "suggestKey") {
+            if (!m_meeting.ask("suggest"))
+                emit meetingRequested();
+        } else if (action == "talkKey" || action == "dictationKey") {
+            const bool dictation = action == "dictationKey";
+            if (release) {
+                if (m_held && m_state == Listening && dictating() == dictation)
+                    toggle();
+                return;
+            }
+            if (listening() && (dictating() != dictation || m_settings.data().value("talkMode") == "hold"))
+                return;
+            if (editing() || transcribing() || (routing() && !continuous()) || m_state == Inserting)
+                return;
+            emit overlayRequested(false);
+            if (m_settings.data().value("talkMode") == "hold")
+                beginCapture(dictation, true);
+            else if (dictation)
+                dictate();
+            else
+                toggle();
+        }
+    });
+    connect(&m_target, &TextTarget::finished, this, [this](bool inserted) {
+        if (m_state != Inserting)
+            return;
+        if (inserted)
+            cancel();
+        else {
+            m_manual = true;
+            update(Result, tr("Dictation ready"));
+        }
+    });
+    connect(&m_settings, &Settings::changed, this, [this, wasPrivate = m_settings.privateMode(),
+            wasLocal = m_settings.data()["localRouting"].toBool(true)]() mutable {
+        const auto &prefs = m_settings.data();
+        const bool local = prefs["localRouting"].toBool(true);
+        const bool policyChanged = wasLocal != local;
+        wasLocal = local;
+        if (wasPrivate != m_settings.privateMode()) {
+            wasPrivate = m_settings.privateMode();
+            m_lastDictation.clear();
+            cancel();
+        } else if ((policyChanged && (continuous() || routing() || m_state == Choosing
+                                  || (!m_dictation && (listening() || transcribing()))))
+                   || (continuous() && !prefs["continuousListening"].toBool()))
+            cancel();
+        if (!listening() && !transcribing() && m_speechModel != m_settings.speechModel())
+            m_transcriber.stop();
+        updateStandby();
+    });
+    m_timer.setSingleShot(true);
+    connect(&m_timer, &QTimer::timeout, this, [this] {
+        if (m_waitForFocus)
+            report(tr("Could not switch to that app. Dictation didn’t start."));
+        else if (m_state == Result || m_state == Choosing)
+            cancel();
+        else if (m_state == Idle)
+            update(Idle);
+        else
+            report(tr("Request timed out."));
+    });
+    updateStandby();
+    m_actions.monitors()->resume();
+}
+
+bool Backend::quiet() const {
+    return m_state == Idle && !dictating() && !m_listener.speaking() && !m_transcriber.busy() && m_unfinished.isEmpty()
+        && !m_assistant.busy() && !m_actions.pending() && !m_control.pending() && !m_meeting.active() && !m_sleeping && !m_quitting;
+}
+
+void Backend::deliverNews() {
+    if (!quiet())
+        return;
+    if (!m_outdated.isEmpty()) {
+        tell(tr("Outdated monitors"), tr("Hexpert was closed for more than a day, so it stopped monitoring: %1.")
+            .arg(std::exchange(m_outdated, {}).join("; ")));
+        return;
+    }
+    if (!m_wake || m_wake->asked)
+        return;
+    if (m_wake->news.kind != Monitoring::News::Kind::GaveUp && !m_actions.monitors()->has(m_wake->monitor.id))
+        return m_wake.reset();
+    const auto monitor = m_wake->monitor;
+    const auto news = m_wake->news;
+    const bool happened = news.kind == Monitoring::News::Kind::Happened;
+    m_wake->asked = true;
+    if (m_assistant.available()) {
+        if (!monitor.task.isEmpty() && (happened || news.kind == Monitoring::News::Kind::Due)) {
+            if (m_assistant.wake(monitor.title, Monitors::planned(monitor, news), monitor.task))
+                return;
+        } else if (happened && !m_settings.privateMode() && m_assistant.wake(monitor.title, Monitors::report(monitor, news), {}))
+            return;
+    }
+    m_wake.reset();
+    tell(monitor.title, Monitoring::Engine::message(monitor, news));
+    m_actions.monitors()->settle(monitor, news, Monitoring::Outcome::Told);
+}
+
+void Backend::tell(const QString &title, const QString &message) {
+    m_assistant.beginLocal(title);
+    m_assistant.finishLocal(message, {});
+    m_chimes.play(Chimes::Sound::Question);
+    emit answerArrived();
+}
+
+void Backend::finishWake(Assistant::WakeOutcome outcome) {
+    const auto [monitor, news, asked] = *std::exchange(m_wake, {});
+    if (outcome == Assistant::WakeOutcome::Failed)
+        tell(monitor.title, Monitoring::Engine::message(monitor, news));
+    else if (outcome == Assistant::WakeOutcome::Told && !m_assistant.busy() && !m_assistant.stopped()) {
+        m_chimes.play(Chimes::Sound::Question);
+        emit answerArrived();
+    }
+    m_actions.monitors()->settle(monitor, news, outcome == Assistant::WakeOutcome::Failed ? Monitoring::Outcome::Failed
+        : outcome == Assistant::WakeOutcome::NothingYet ? Monitoring::Outcome::NothingYet : Monitoring::Outcome::Told);
+}
+
+Backend::~Backend() {
+    clearDraftTarget();
+    m_draftPool.waitForDone();
+}
+
+void Backend::stopRequests() {
+    m_control.respond(false);
+    cancel();
+    m_assistant.stop();
+    m_meeting.assistant()->stop();
+}
+
+void Backend::prepareForSleep(bool sleeping) {
+    m_sleeping = sleeping;
+    if (!sleeping) {
+        updateStandby();
+        m_actions.monitors()->resume();
+        return;
+    }
+    m_wake.reset();
+    m_actions.monitors()->pause();
+    stopRequests();
+    m_chimes.stop();
+    m_history.stopPlayback();
+    m_meeting.stop();
+}
+
+void Backend::toggleMeeting() {
+    if (m_meeting.recording())
+        m_meeting.stop();
+    else if (!m_meeting.active() && !m_meeting.start({}))
+        emit meetingRequested();
+}
+
+void Backend::requestQuit() {
+    m_quitting = true;
+    m_wake.reset();
+    m_actions.monitors()->pause();
+    cancel();
+    m_chimes.stop();
+    if (m_meeting.active() && !m_meeting.following()) {
+        m_meeting.stop();
+    } else
+        QCoreApplication::quit();
+}
+
+void Backend::updateStandby() {
+    if (m_state == Listening)
+        return;
+    const auto &prefs = m_settings.data();
+    const bool enabled = !prefs["turnOffMicWhenIdle"].toBool(true) && prefs["setupComplete"].toBool()
+        && !m_settings.privateMode() && !m_settings.saveFailed() && !m_sleeping && !m_quitting
+        && !continuous() && !m_meeting.active() && !Speech::executable().isEmpty();
+    m_microphone.standby(m_settings.microphone(), enabled);
+}
+
+void Backend::update(State state, const QString &message) {
+    m_timer.stop();
+    disconnect(m_waitForFocus);
+    if (state != Listening && state != Transcribing)
+        m_heldSpeech.clear();
+    if (state != Choosing && state != Editing && state != Listening && state != Transcribing) {
+        m_appChoice = AppChoice::None;
+    }
+    if (state != Choosing && m_appChoice == AppChoice::None) {
+        m_choices.clear();
+        m_select = {};
+    }
+    m_router.cancel();
+    if (state != Listening && !continuous())
+        endListeningCue();
+    if (state != Listening && m_microphone.active())
+        m_microphone.cancel();
+    if ((m_state == Listening && state != Transcribing) || (transcribing() && m_transcriber.busy()))
+        m_transcriber.stop();
+    if ((state == Idle && !(continuous() && m_dictation)) || state == Editing || state == Result)
+        m_target.cancel();
+    if (!(continuous() && m_dictation) || state == Editing || state == Result || state == Choosing)
+        clearDraftTarget();
+    if (state != Result)
+        m_manual = false;
+    m_state = state;
+    m_message = message;
+    updateStandby();
+    if (!continuous() && (state == Idle || state == Result || state == Editing || state == Choosing))
+        m_routingLog.clear();
+    if (m_settings.privateMode() && state != Inserting && !manualCopy())
+        m_lastDictation.clear();
+    emit changed();
+    if (state == Idle && continuous())
+        QTimer::singleShot(0, this, &Backend::nextPhrase);
+    if (state == Idle && m_assistant.queuedCount())
+        QTimer::singleShot(0, this, &Backend::resumeQueue);
+}
+
+void Backend::report(const QString &message) {
+    m_assistant.discardQueue();
+    stopListening();
+    update(Result, message);
+    m_timer.start(4500);
+}
+
+void Backend::cancel() {
+    stopListening();
+    update(Idle);
+}
+
+void Backend::beginListeningCue() {
+    m_listeningCue = true;
+    m_chimes.play(Chimes::Sound::Listening);
+}
+
+void Backend::endListeningCue() {
+    if (!std::exchange(m_listeningCue, false))
+        return;
+    if (!m_sleeping && !m_quitting)
+        m_chimes.play(Chimes::Sound::Stopped);
+}
+
+void Backend::stopListening() {
+    m_screen.clear();
+    m_settle.stop();
+    m_unfinished.clear();
+    m_keepingSpeech = false;
+    m_thenDelegate = false;
+    m_dictationIdle.stop();
+    m_afterDictation.clear();
+    clearDraftTarget();
+    if (!continuous())
+        return;
+    endListeningCue();
+    m_listener.cancel();
+    if (m_transcriber.busy())
+        m_transcriber.stop();
+    m_draft.clear();
+}
+
+void Backend::copyText(const QString &text) {
+    if (!text.isEmpty())
+        QGuiApplication::clipboard()->setText(text);
+}
+
+void Backend::edit(bool personal) {
+    if (m_control.pending() || (m_actions.pending() && !m_actions.needsAnswer()))
+        return;
+    stopListening();
+    m_editingMeeting = !personal && m_meeting.active() && m_meeting.sharing();
+    if (!m_editingMeeting && !m_actions.pending())
+        m_screen.prepare();
+    update(Editing);
+}
+
+void Backend::submit(const QString &text) {
+    if (m_state == Editing && !text.trimmed().isEmpty()) {
+        if (answerAppChoice(text))
+            return;
+        if (!m_editingMeeting && m_actions.needsAnswer()) {
+            update(Idle);
+            m_actions.answer(text);
+            return;
+        }
+        if (m_editingMeeting) {
+            if (m_meeting.ask("question", text))
+                update(Idle);
+            return;
+        }
+        m_routingLog.begin("typed");
+        decide(text.trimmed());
+    }
+}
+
+void Backend::choose(const QString &question, const QStringList &choices, std::function<void(int)> select, AppChoice app) {
+    if (app == AppChoice::None)
+        stopListening();
+    m_choices = choices;
+    m_appChoice = app;
+    m_select = std::move(select);
+    update(Choosing, question);
+    m_timer.start(30000);
+    if (continuous())
+        QTimer::singleShot(0, this, &Backend::nextPhrase);
+}
+
+bool Backend::answersPrompt(const QString &text) {
+    if (!m_actions.pending() || m_actions.needsAnswer() || m_actions.verb().isEmpty())
+        return false;
+    const auto approved = SpokenAnswer::approval(text);
+    // Words that started before the prompt appeared were about something else.
+    if (!approved || !m_prompted.isValid() || !m_spoke.isValid() || m_prompted.msecsTo(m_spoke) <= 0)
+        return false;
+    update(Idle);
+    if (!*approved)
+        m_actions.decline();
+    else if (!m_actions.deferred() && !m_settings.privateMode())
+        m_actions.approve();
+    return true;
+}
+
+bool Backend::answerAppChoice(const QString &text) {
+    if (m_appChoice == AppChoice::None || m_actions.pending() || m_control.pending())
+        return false;
+    auto normalize = [](const QString &s) {
+        static const QRegularExpression punctuation(R"([^\p{L}\p{N}]+)");
+        static const QRegularExpression marks(R"(\p{M}+)");
+        return s.normalized(QString::NormalizationForm_D).remove(marks).toCaseFolded()
+            .replace(punctuation, " ").simplified();
+    };
+    const auto reply = normalize(text);
+    static const QStringList decline{"no", "nope", "nah", "cancel", "skip", "never mind", "nevermind", "forget it",
+                                      "no thanks", "nao", "cancela", "cancelar", "pula", "pular", "deixa", "deixa pra la",
+                                      "esquece", "nej", "annuller", "لا", "الغاء"};
+    if (decline.contains(reply)) {
+        update(Idle);
+        return true;
+    }
+    static const QRegularExpression negative(
+        R"((?:^| )(?:no|not|nope|nah|don|dont|never|cancel|skip|nao|cancela|cancelar|nunca|nej|ikke|لا)(?: |$))");
+    static const QRegularExpression prefix(R"(^(?:yes|yeah|yep|yup|sure|ok|okay|sim|the|ja|نعم) )");
+    const bool negated = reply.contains(negative);
+    const auto requested = QString(reply).remove(prefix);
+    const bool open = m_appChoice == AppChoice::Open;
+    int match = -1;
+    for (int i = 0; i < m_choices.size(); ++i) {
+        const auto name = normalize(m_choices.at(i).section(" · ", 0, 0));
+        if (name.isEmpty())
+            continue;
+        if (negated) {
+            if ((" " + reply + " ").contains(" " + name + " ")) {
+                update(Idle);
+                return true;
+            }
+            continue;
+        }
+        const bool withIntent = open ? requested == "open " + name || requested == "abre " + name
+            : requested == "close " + name || requested == "quit " + name || requested == "stop " + name
+                || requested == "fecha " + name;
+        if (reply == name || requested == name || withIntent) {
+            if (match != -1)
+                return false;
+            match = i;
+        }
+    }
+    if (match < 0 && m_choices.size() == 1) {
+        static const QStringList yes{"yes", "yep", "yeah", "yup", "ok", "okay", "sure", "correct", "exactly", "right",
+                                     "yes please", "yeah please", "do it", "go ahead", "that one", "sim", "isso",
+                                     "pode", "esse", "essa", "exato", "correto", "ja", "نعم"};
+        static const QStringList openApp{"open it", "abre", "abre sim"};
+        static const QStringList closeApp{"stop it", "close it", "quit it", "fecha", "para"};
+        if (yes.contains(reply) || (open ? openApp : closeApp).contains(requested))
+            match = 0;
+    }
+    if (match < 0 && !negated)
+        match = SpokenAnswer::choice(m_choices, text);
+    if (match < 0)
+        return false;
+    auto select = std::move(m_select);
+    update(Idle);
+    select(match);
+    return true;
+}
+
+void Backend::selectAction(int index) {
+    if (m_state != Choosing || index < 0 || index >= m_choices.size())
+        return;
+    if (continuous() && m_appChoice != AppChoice::None) {
+        if (m_transcriber.busy())
+            m_transcriber.stop();
+        m_listener.discardPending();
+    }
+    auto select = std::move(m_select);
+    update(Idle);
+    select(index);
+}
+
+void Backend::toggle() {
+    if (continuous()) {
+        endListeningCue();
+        if (!m_dictation && !m_keepingSpeech) {
+            if (m_actions.pending() || m_control.pending() || m_appChoice != AppChoice::None) {
+                stopListening();
+                emit changed();
+                return;
+            }
+            m_keepingSpeech = true;
+            m_settle.stop();
+            m_assistant.stop();
+            if (routing()) {
+                m_unfinished = m_router.pendingText();
+                update(Idle);
+            }
+        }
+        m_listener.finish();
+        return;
+    }
+    if (m_state == Listening) {
+        endListeningCue();
+        m_microphone.finish();
+        return;
+    }
+    if (m_state != Idle && m_state != Result && !(m_state == Choosing && (m_appChoice != AppChoice::None || !m_heldSpeech.isEmpty()))) {
+        cancel();
+        return;
+    }
+    beginCapture(false);
+}
+
+void Backend::dictate() {
+    if (editing())
+        cancel();
+    if (dictating()) {
+        toggle();
+        return;
+    }
+    if (m_state == Idle || m_state == Result)
+        beginCapture(true);
+}
+
+void Backend::beginCapture(bool dictation, bool held) {
+    if (m_control.pending() || m_sleeping || m_quitting)
+        return;
+    if (Speech::executable().isEmpty()) {
+        report(tr("Install Hex to use voice commands."));
+        return;
+    }
+    m_held = held;
+    m_spoke.start();
+    m_dictation = dictation;
+    clearDraftTarget();
+    if (dictation)
+        m_target.capture();
+    else if (!m_actions.pending())
+        m_screen.prepare();
+    const int limit = dictation ? Speech::dictationSeconds : Speech::seconds;
+    m_speechModel = m_settings.speechModel();
+    m_language = m_settings.speechLanguage();
+    if (!m_vocabularyReady && !m_settings.privateMode())
+        QTimer::singleShot(0, this, [this] {
+            if (!m_quitting && !m_settings.privateMode())
+                m_vocabularyReady = Vocabulary::sync(Apps().choices());
+        });
+    const auto &preferences = m_settings.data();
+    if (!dictation && m_appChoice == AppChoice::None && m_heldSpeech.isEmpty() && !m_settings.privateMode() && !m_meeting.active()
+        && preferences["localRouting"].toBool(true)
+        && preferences["continuousListening"].toBool() && !held) {
+        const auto seconds = std::clamp(preferences["autoSleepSeconds"].toInt(60), 10, 3600);
+        m_routingLog.begin("continuous");
+        m_listener.start(m_settings.microphone(), preferences["autoSleepListening"].toBool(true) ? seconds : 0,
+                         &m_microphone);
+        if (continuous()) {
+            update(Idle);
+            beginListeningCue();
+        }
+        return;
+    }
+    if (!dictation)
+        m_routingLog.begin("held");
+    update(Listening);
+    m_microphone.start(m_settings.microphone(), limit);
+    if (m_microphone.active())
+        beginListeningCue();
+}
+
+void Backend::transcribe(const QByteArray &audio) {
+    if (!m_dictation)
+        m_routingLog.heard(audio);
+    update(Transcribing);
+    m_transcriber.recognize(audio, m_speechModel, m_language);
+}
+
+void Backend::transcribed(const QString &text, const QString &problem) {
+    if (!transcribing() && !continuous())
+        return;
+    if (!problem.isEmpty())
+        report(problem);
+    else if (continuous() && m_keepingSpeech) {
+        if (!text.isEmpty())
+            m_unfinished += (m_unfinished.isEmpty() ? QString{} : QStringLiteral(" ")) + text;
+        nextPhrase();
+    } else if (continuous() && text.isEmpty()) {
+        nextPhrase();
+        emit changed();
+    } else if (text.isEmpty() && !m_dictation && !m_heldSpeech.isEmpty())
+        offerHeld(std::exchange(m_heldSpeech, {}));
+    else if (text.isEmpty())
+        report(tr("No speech detected."));
+    else if (m_dictation && continuous())
+        dictatePhrase(text);
+    else if (m_dictation)
+        insert(text);
+    else if (answersPrompt(text) || answerAppChoice(text))
+        return;
+    else if (const auto held = std::exchange(m_heldSpeech, {}); !held.isEmpty()) {
+        const auto answer = SpokenAnswer::plain(text);
+        if (answer == false)
+            cancel();
+        else
+            decide(answer ? held : held + "\n\n" + text, true);
+    }
+    else if (m_actions.needsAnswer() && !m_settings.data().value("localRouting").toBool(true)) {
+        update(Idle);
+        m_actions.answer(text);
+    }
+    else
+        decide(text);
+}
+
+void Backend::nextPhrase() {
+    const bool answering = m_state == Choosing && m_appChoice != AppChoice::None;
+    if (!continuous() || (m_state != Idle && !answering) || m_transcriber.busy())
+        return;
+    if (m_listener.drained()) {
+        if (m_keepingSpeech)
+            keepSpeech();
+        else if (m_dictation)
+            finishDraft();
+        else if (!m_unfinished.isEmpty())
+            settlePhrase();
+        else
+            cancel();
+        return;
+    }
+    const auto pcm = m_listener.takeAudio();
+    if (!pcm.isEmpty()) {
+        if (!m_dictation)
+            m_routingLog.heard(pcm);
+        m_transcriber.recognize(pcm, m_speechModel, m_language);
+    }
+}
+
+void Backend::keepSpeech() {
+    const auto text = std::exchange(m_unfinished, {});
+    if (text.simplified().count(' ') < 19 || m_actions.pending() || m_control.pending())
+        return cancel();
+    offerHeld(text);
+}
+
+void Backend::offerHeld(const QString &text) {
+    const auto normalized = text.simplified();
+    const auto shown = normalized.size() > 160 ? normalized.left(160) + "…" : normalized;
+    choose(tr("Should I do this? “%1”").arg(shown), {tr("Do it"), tr("Copy it")}, [this, text](int choice) {
+        if (choice == 0)
+            decide(text, true);
+        else
+            copyText(text);
+    });
+    m_heldSpeech = text;
+    m_timer.stop();
+}
+
+void Backend::insert(const QString &text) {
+    m_lastDictation = text;
+    update(Inserting, tr("Inserting…"));
+    m_target.insert(text);
+}
+
+void Backend::clearDraftTarget(bool notify) {
+    ++m_draftGeneration;
+    if (m_draftGuard) {
+        m_draftGuard->store(true);
+        m_draftGuard.reset();
+    }
+    const auto lookups = std::exchange(m_draftLookups, {});
+    for (auto *lookup : lookups) {
+        lookup->disconnect(this);
+        lookup->deleteLater();
+    }
+    if (m_dictatingInto.isEmpty())
+        return;
+    m_dictatingInto.clear();
+    if (notify)
+        emit changed();
+}
+
+void Backend::resolveDraftTarget(const Apps &apps) {
+    if (m_settings.privateMode() || qEnvironmentVariableIsEmpty("HYPRLAND_INSTANCE_SIGNATURE"))
+        return;
+    const quint64 generation = m_draftGeneration;
+    auto guard = std::make_shared<std::atomic<bool>>(false);
+    m_draftGuard = guard;
+    auto future = QtConcurrent::run(&m_draftPool, [apps, guard] {
+        return activeDraftApp(apps, *guard);
+    });
+    auto *watcher = new QFutureWatcher<QString>(this);
+    m_draftLookups.append(watcher);
+    connect(watcher, &QFutureWatcher<QString>::finished, this, [this, watcher, guard, generation] {
+        m_draftLookups.removeOne(watcher);
+        const auto name = watcher->result();
+        watcher->deleteLater();
+        if (guard->load() || generation != m_draftGeneration || !m_dictation || !continuous()
+            || m_buffered || m_settings.privateMode())
+            return;
+        if (m_dictatingInto != name) {
+            m_dictatingInto = name;
+            emit changed();
+        }
+    });
+    watcher->setFuture(std::move(future));
+}
+
+void Backend::beginDraft(const QString &rest, const QJsonObject &window, const QString &appName, const Apps *catalog) {
+    clearDraftTarget();
+    m_dictation = true;
+    m_insertedPhrase = false;
+    m_buffered = false;
+    m_draft.clear();
+    m_dictationIdle.start();
+    m_target.capture(window);
+    if (!m_settings.privateMode()) {
+        if (!appName.isEmpty())
+            m_dictatingInto = appName;
+        else if (window.isEmpty() && catalog)
+            resolveDraftTarget(*catalog);
+    }
+    if (rest.isEmpty())
+        update(Idle);
+    else
+        dictatePhrase(rest);
+}
+
+void Backend::finishDraft() {
+    m_dictationIdle.stop();
+    const auto command = std::exchange(m_afterDictation, {});
+    m_lastDictation = m_draft.join(QString{}).trimmed();
+    m_draft.clear();
+    m_target.cancel();
+    m_dictation = false;
+    clearDraftTarget();
+    if (m_buffered && !m_lastDictation.isEmpty()) {
+        stopListening();
+        m_manual = true;
+        update(Result, m_insertedPhrase ? tr("Check the draft before pasting") : tr("Dictation ready"));
+    } else if (!command.isEmpty()) {
+        m_routingLog.begin("continuous");
+        decide(command);
+    } else if (m_listener.drained())
+        cancel();
+    else {
+        m_routingLog.begin("continuous");
+        update(Idle);
+    }
+}
+
+void Backend::editedPhrase(bool applied) {
+    if (!m_dictation || !continuous() || m_state != Inserting)
+        return;
+    m_buffered = !applied;
+    if (m_buffered)
+        clearDraftTarget();
+    if (m_endAfterEdit || (m_insertedPhrase && !applied)) {
+        finishDraft();
+        return;
+    }
+    m_insertedPhrase |= applied;
+    m_dictationIdle.start();
+    update(Idle);
+}
+
+void Backend::dictatePhrase(const QString &text) {
+    update(Routing);
+    m_timer.start(5000);
+    m_router.dictate(text, m_draft.isEmpty() ? QString{} : m_draft.last(), [this](const QJsonObject &result) {
+        if (result.isEmpty()) {
+            report(tr("The local router failed."));
+            return;
+        }
+        m_endAfterEdit = result["finish"].toBool();
+        m_afterDictation = result["command"].toString();
+        QString remove;
+        if (result["scratch"] == "all") {
+            remove = m_draft.join(QString{});
+            m_draft.clear();
+        } else if (result["scratch"] == "last" && !m_draft.isEmpty())
+            remove = m_draft.takeLast();
+        auto next = result["text"].toString();
+        if (!next.isEmpty()) {
+            if (!m_draft.isEmpty() && result["scratch"].isString())
+                next.prepend(' ');
+            m_draft.append(next);
+        }
+        if (!m_buffered && (!next.isEmpty() || !remove.isEmpty())) {
+            update(Inserting);
+            m_target.edit(remove, next);
+        } else if (m_endAfterEdit)
+            finishDraft();
+        else {
+            m_dictationIdle.start();
+            update(Idle);
+        }
+    });
+}
+
+void Backend::ask(const QString &text, const QJsonObject &context) {
+    if (m_assistant.ask(text, "task", {}, context))
+        update(Idle);
+    else if (!m_settings.data()["assistant"].toString().isEmpty())
+        report(tr("Choose an available provider in Settings."));
+    else
+        report(tr("Enable a provider in Settings to ask a question."));
+}
+
+void Backend::resumeQueue() {
+    if (m_state != Idle || m_transcriber.busy() || m_control.pending() || !m_unfinished.isEmpty() || dictating())
+        return;
+    if (const auto text = m_assistant.dequeue(); !text.isEmpty())
+        decide(text, true);
+}
+
+void Backend::settlePhrase() {
+    const auto text = std::exchange(m_unfinished, {});
+    if (!std::exchange(m_thenDelegate, false) || m_actions.needsAnswer())
+        decide(text, true);
+    else if (m_assistant.busy())
+        choose(tr("Was that for Hexpert?"), {tr("Ask Hexpert")}, [this, text](int) { ask(text); });
+    else
+        ask(text);
+}
+
+void Backend::decide(const QString &phrase, bool settled) {
+    m_settle.stop();
+    m_thenDelegate = false;
+    const auto earlier = std::exchange(m_unfinished, {});
+    const auto text = earlier.isEmpty() ? phrase : earlier + ' ' + phrase;
+    if (!m_settings.data().value("localRouting").toBool(true)) {
+        ask(text);
+        return;
+    }
+    update(Routing);
+    m_timer.start(text.size() > 2000 ? 9000 : 6000);
+    const Apps apps;
+    QJsonObject params{{"text", text}, {"apps", apps.choices()}, {"continuousMode", continuous()},
+                      {"settled", settled}, {"computerUseAllowed", m_actions.canDrive()}, {"meetingsEnabled", m_settings.meetingsEnabled()},
+                      {"awaitingAnswer", m_actions.needsAnswer()},
+                      {"recordingActive", m_meeting.recording()}};
+    if (m_actions.canDrive() && ComputerUse::autonomous(m_actions.policy()) && !m_settings.privateMode())
+        params.insert("batchApps", LocalTask::batchApps(params["apps"].toArray()));
+    const auto enabled = m_settings.section("macIntegrations");
+    QJsonArray integrations;
+    for (auto it = enabled.begin(); it != enabled.end(); ++it)
+        if (it.value().toBool())
+            integrations.append(it.key());
+    params.insert("macIntegrations", integrations);
+    if (!earlier.isEmpty())
+        params.insert("latest", phrase);
+    m_assistant.addConversation(params);
+    if (!m_actions.pending())
+        m_screen.addTo(params, apps);
+    m_screen.clear();
+    route(apps, phrase, params);
+}
+
+void Backend::route(const Apps &apps, const QString &phrase, const QJsonObject &params) {
+    m_router.decide(params, [this, apps, phrase, params](const QJsonObject &result) {
+        const auto name = result["windowTarget"].toString(result["contextWindow"].toString());
+        const auto target = m_screen.matchingWindow(name, apps);
+        if (params["checkWindow"].toBool() && result["source"] == "window" && target.isEmpty()) {
+            auto retry = params;
+            retry.remove("checkWindow");
+            return route(apps, phrase, retry);
+        }
+        const auto text = result["latestOnly"].toBool() ? phrase : params["text"].toString();
+        m_routingLog.record(params, result, m_speechModel, m_language);
+        const auto action = result.value("action").toString();
+        if (continuous() && !params["settled"].toBool() && result["waitSeconds"].toDouble() > 0 && text.size() < 16000) {
+            m_unfinished = text;
+            m_thenDelegate = result["thenDelegate"].toBool();
+            m_settle.start(qRound(std::clamp(result["waitSeconds"].toDouble(), 0.05, 30.) * 1000));
+            update(Idle);
+            return;
+        }
+        if (action == "reply") {
+            update(Idle, result["text"].toString());
+            m_timer.start(3000);
+            return;
+        }
+        if (params["awaitingAnswer"].toBool() && action != "stop_action" && action != "scratch" && action != "stop_listening") {
+            update(Idle);
+            if (m_actions.needsAnswer() && action != "ignore")
+                m_actions.answer(text);
+            return;
+        }
+        if (result["ask"].toBool()) {
+            choose(tr("Was that for Hexpert?"), {tr("Ask Hexpert")}, [this, text](int) { ask(text); });
+            return;
+        }
+        if (result["afterCurrent"].toBool() && m_assistant.busy()) {
+            if (m_assistant.enqueue(text))
+                update(Idle);
+            else
+                report(tr("Too many queued requests."));
+            return;
+        }
+        if (result["repeats"].toBool()) {
+            const auto last = m_assistant.question();
+            if (!params["inConversation"].toBool() || last.isEmpty())
+                report(tr("No recent request to repeat."));
+            else
+                choose(tr("Repeat the last request?"), {tr("Repeat")}, [this, last](int) { decide(last, true); });
+            return;
+        }
+        if (result["interrupts"].toBool() && action != "delegate" && action != "ignore" && action != "scratch")
+            m_assistant.stop();
+        if (action.isEmpty())
+            report(tr("The local router failed."));
+        else if (action == "delegate") {
+            auto context = result;
+            if (target["active"].toBool() && !m_meeting.active() && !m_assistant.busy() && !result["connector"].toBool())
+                context.insert("initialWindow", target);
+            ask(text, context);
+        }
+        else if (action == "integration" || action == "click_control" || action == "open_in_app"
+                 || action == "scroll_window" || action == "type_in_app" || action == "plan" || action == "desktop_batch") {
+            m_assistant.beginLocal(text);
+            update(Idle);
+            m_localTask.start(text, result);
+        } else if (action == "open_url") {
+            const QUrl url(result["url"].toString(), QUrl::StrictMode);
+            const auto site = result["site"].toString();
+            const auto query = result["query"].toString();
+            if (!url.isValid() || url.scheme() != "https" || url.host().isEmpty() || !url.userInfo().isEmpty()
+                || site.isEmpty() || query.isEmpty()) {
+                report(tr("The local router failed."));
+                return;
+            }
+            choose(m_settings.privateMode() ? tr("Search %1?").arg(site) : tr("Search %1 for “%2”?").arg(site, query.left(120)),
+                   {tr("Open in Browser")}, [this, url](int) {
+                if (!QDesktopServices::openUrl(url))
+                    report(tr("Could not open the browser."));
+            });
+        } else if (action == "start_recording" && m_settings.meetingsEnabled()) {
+            cancel();
+            if (!m_meeting.active())
+                toggleMeeting();
+        } else if (action == "stop_recording") {
+            cancel();
+            m_meeting.stop();
+        } else if (action == "stop_action" || action == "scratch") {
+            if (action == "scratch")
+                m_assistant.withdraw();
+            else
+                m_assistant.stop();
+            update(Idle);
+            if (const auto rest = result.value("rest").toString(); !rest.isEmpty() && rest != text)
+                decide(rest);
+        } else if (action == "ignore")
+            update(Idle);
+        else if (action == "stop_listening")
+            stopRequests();
+        else if (action == "dictate" && continuous()) {
+            const auto rest = result.value("rest").toString();
+            const auto id = result["appId"].toString();
+            if (id.isEmpty())
+                return beginDraft(rest, {}, {}, &apps);
+            if (auto window = apps.activeWindow(id); !window.isEmpty())
+                return beginDraft(rest, window, verifiedDraftApp(apps, id, window));
+            m_waitForFocus = connect(&m_desktop, &Desktop::activeWindowChanged, this, [this, apps, id, rest] {
+                if (auto window = apps.activeWindow(id); !window.isEmpty())
+                    beginDraft(rest, window, verifiedDraftApp(apps, id, window));
+            });
+            m_timer.start(2500);
+            if (!apps.launch(id))
+                report(tr("Could not open that app."));
+        } else if (action == "quit_hexpert") {
+            choose(tr("Quit Hexpert?"), {tr("Quit Hexpert")}, [this](int) { requestQuit(); });
+        } else if (action == "quit_app" || action == "confirm_app") {
+            const bool close = action == "quit_app" || result["intent"] == "quit";
+            const auto candidates = action == "quit_app" ? QJsonArray{QJsonObject{{"id", result["appId"]}}} : result["candidates"].toArray();
+            QStringList labels, ids;
+            for (const QJsonValue item : candidates) {
+                const auto id = item["id"].toString();
+                auto label = apps.name(id);
+                if (label.isEmpty() || (close && apps.window(id).isEmpty()))
+                    continue;
+                const auto title = apps.window(id).value("title").toString().simplified();
+                if (close && !m_settings.privateMode() && !title.isEmpty() && title != label)
+                    label += " · " + title.left(60);
+                labels.append(label);
+                ids.append(id);
+            }
+            if (ids.isEmpty() || result["force"].toBool()) {
+                report(tr("Choose an open window to close normally."));
+                return;
+            }
+            const auto spoken = result["spoken"].toString();
+            choose(close ? tr("Close this window?") : tr("Open this app?"), labels, [this, apps, ids, close, spoken](int index) {
+                const auto id = ids.at(index);
+                if (close && !Desktop::activate(apps.window(id), true))
+                    report(tr("The window changed. Try again."));
+                else if (!close && !apps.launch(id))
+                    report(tr("Could not open that app."));
+                else if (!spoken.isEmpty() && !m_settings.privateMode() && Vocabulary::learn(spoken, id, apps.name(id)))
+                    m_vocabularyReady = Vocabulary::sync(apps.choices());
+            }, close ? AppChoice::Close : AppChoice::Open);
+        } else if (action != "open_app")
+            report(tr("Try “open” followed by an installed app’s name."));
+        else if (!apps.launch(result.value("appId").toString()))
+            report(tr("Could not open that app."));
+        else
+            update(Idle);
+    });
+}

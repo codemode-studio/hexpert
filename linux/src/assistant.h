@@ -1,0 +1,166 @@
+#pragma once
+
+#include "agentsession.h"
+#include "history.h"
+#include "settings.h"
+#include <QDeadlineTimer>
+#include <QElapsedTimer>
+
+class ToolBroker;
+
+class Assistant : public QObject {
+    Q_OBJECT
+    Q_PROPERTY(QVariantList providers READ providers NOTIFY providersChanged)
+    Q_PROPERTY(bool available READ available NOTIFY providersChanged)
+    Q_PROPERTY(bool busy READ busy NOTIFY changed)
+    Q_PROPERTY(bool stopped READ stopped NOTIFY changed)
+    Q_PROPERTY(int queuedCount READ queuedCount NOTIFY changed)
+    Q_PROPERTY(QString question READ question NOTIFY changed)
+    Q_PROPERTY(QString answer READ answer NOTIFY changed)
+    Q_PROPERTY(QString provider READ provider NOTIFY changed)
+    Q_PROPERTY(QString activity READ activity NOTIFY changed)
+    Q_PROPERTY(QString error READ error NOTIFY changed)
+    Q_PROPERTY(double firstWords READ firstWords NOTIFY changed)
+    Q_PROPERTY(QVariantList cards READ cards NOTIFY changed)
+
+public:
+    enum Mode { Personal, Meeting };
+    enum class MeetingSource { Unshared, Hexpert, Hex };
+    Assistant(Settings &settings, History &history, Mode mode = Personal, ToolBroker *broker = nullptr);
+    ~Assistant() override;
+    QVariantList providers() const;
+    bool available() const;
+    bool busy() const { return m_busy; }
+    bool stopped() const { return m_stopped; }
+    int queuedCount() const { return m_queue.size(); }
+    bool enqueue(const QString &text);
+    QString dequeue();
+    void discardQueue();
+    void addConversation(QJsonObject &params) const;
+    void withdraw();
+    void learned(const QString &habit);
+    QString question() const {
+        return m_question.isEmpty() && !m_earlier.isEmpty() ? m_earlier.first().toMap()["question"].toString() : m_question;
+    }
+    QString answer() const;
+    QString provider() const;
+    QString activity() const;
+    QString error() const;
+    double firstWords() const;
+    QVariantList cards() const;
+    void activateMeeting(const QString &id, MeetingSource source = MeetingSource::Unshared);
+    bool ask(const QString &question, const QString &kind = "task", const QString &transcript = {},
+             const QJsonObject &context = {});
+    enum class WakeOutcome { Told, NothingYet, Failed };
+    // Work Hexpert starts itself. With a report the provider only writes the news and gets no tools.
+    bool wake(const QString &title, const QString &prompt, const QString &task);
+    WakeOutcome wakeOutcome() const;
+    void beginLocal(const QString &question);
+    void finishLocal(const QString &answer, const QString &error);
+    Q_INVOKABLE void refreshProviders();
+    Q_INVOKABLE bool enable(const QString &id, bool enabled, bool select = false, const QString &expectedCommand = {});
+    Q_INVOKABLE void check(const QString &id);
+    Q_INVOKABLE void selectOption(const QString &id, const QString &key, const QString &choice);
+    Q_INVOKABLE void showModel(const QString &id, const QString &model, bool show);
+    Q_INVOKABLE void stop();
+    Q_INVOKABLE void retry();
+    Q_INVOKABLE void reset();
+    Q_INVOKABLE bool forget();
+
+signals:
+    void requested();
+    void changed();
+    void providersChanged();
+    void enabledProvidersChanged();
+    void finished();
+    void cancelLocal();
+    void retryLocal(const QString &question);
+
+private:
+    struct Attempt {
+        QString text;
+        QString error;
+        QString activity;
+        double firstWords = -1;
+        bool sent = false;
+        bool done = false;
+    };
+    struct MeetingContext {
+        QString transcript;
+        QString instructions;
+    };
+    struct LocalAction {
+        QElapsedTimer at;
+        QString text;
+    };
+    QStringList meetingUpdate(const QString &id);
+    void recordLocalAction(const QString &question, const QString &answer);
+    QStringList takeLocalSince(bool include);
+    void configure();
+    void beginTurn(const QString &question, const QString &kind, const QString &transcript,
+                   const QStringList &providers, bool local);
+    void prime();
+    void start(const QString &id);
+    void advance(const QString &id);
+    void complete(const QString &id, const QString &outcome, const QString &error = {}, bool replaced = false);
+    QStringList candidates() const;
+    void discoverOptions();
+    void probe(QJsonObject spec, const QString &model = {});
+    void clearProbes();
+    QStringList active() const;
+    QVariantMap card() const;
+    void disconnectAll();
+
+    Settings &m_settings;
+    History &m_history;
+    Mode m_mode;
+    ToolBroker *m_broker;
+    QJsonObject m_config;
+    QList<QJsonObject> m_specs;
+    QHash<QString, AgentSession *> m_sessions;
+    struct Probe {
+        AgentSession *loading = nullptr;
+        QVariantList options;
+        QString error;
+    };
+    QHash<QPair<QString, QString>, Probe> m_probes;
+    QHash<QString, QDeadlineTimer> m_limited;
+    bool m_inspectProviders = false;
+    QString m_group;
+    MeetingSource m_source = MeetingSource::Unshared;
+    QString m_request;
+    QString m_question;
+    QString m_kind;
+    QString m_transcript;
+    QString m_instructions;
+    QHash<QString, MeetingContext> m_sent;
+    QString m_primer;
+    QString m_redirect;
+    QJsonObject m_context;
+    bool m_local = false;
+    QStringList m_learned;
+    QStringList m_queue;
+    QList<LocalAction> m_localSince;
+    QStringList m_turnLocalSince;
+    bool m_withdrawn = false;
+    bool m_turnWithdrawn = false;
+    QElapsedTimer m_idle;
+    QElapsedTimer m_lastDesktop;
+    bool m_desktopTask = false;
+    bool m_desktopOptions = false;
+    bool m_preserveEffort = false;
+    int m_turns = 0;
+    int m_knowledgeRevision = 0;
+    QHash<QString, Attempt> m_attempts;
+    QStringList m_pending;
+    QTimer m_headStart;
+    QString m_backup;
+    QString m_conversation;
+    QStringList m_order;
+    QVariantList m_earlier;
+    QElapsedTimer m_clock;
+    bool m_busy = false;
+    bool m_stopped = false;
+    bool m_abstained = false;
+    bool m_private = false;
+};

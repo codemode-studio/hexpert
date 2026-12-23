@@ -1,0 +1,10 @@
+{"agents":[
+    {"id":"agent","name":"Editor","version":"2.1","distribution":{"npx":{"package":"@studio/editor@2.1","args":["--acp"]}}},
+    {"id":"agent","name":"Duplicate","version":"1","distribution":{"npx":{"package":"other@1"}}},
+    {"id":"second","name":"Writer","version":"1.1","distribution":{"uvx":{"package":"write-it==1.1"}}},
+    {"id":"bad","name":"Unpinned","version":"1","distribution":{"npx":{"package":"other@latest"}}},
+    {"id":"mismatch","name":"Wrong version","version":"1","distribution":{"npx":{"package":"other@2"}}},
+    {"id":"../hidden","name":"Hidden","version":"1","distribution":{"npx":{"package":"other@1"}}},
+    {"id":"external","name":"Command","version":"1","distribution":{"npx":{"package":"-c@1"}}},
+    {"id":"binary","name":"Unsigned","version":"1","distribution":{"binary":{"linux-x86_64":{"archive":"https://example.org/app","cmd":"./app"}}}}
+]}

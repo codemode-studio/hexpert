@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Hexpert
+Comment=Dictate, ask questions and record meetings
+Comment[pt_BR]=Dite textos, faça perguntas e grave reuniões
+Comment[da]=Diktér, stil spørgsmål og optag møder
+Comment[ar]=أملِ نصوصًا واطرح أسئلة وسجّل الاجتماعات
+Exec=hexpert
+Icon=hexpert
+Terminal=false
+Categories=Utility;
+StartupWMClass=hexpert

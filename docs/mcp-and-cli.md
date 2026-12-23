@@ -2,6 +2,34 @@
 
 Let another agent set Hexpert up, or read your meetings from a script.
 
+## Linux preview
+
+On [Omarchy](linux.md), use the absolute path to `linux/build/hexpert` with the argument `mcp` for a stdio server. The same executable accepts the [meeting commands](#meeting-commands) below. The settings server works without a graphical session. Keep the app open for recording status, start and stop. Both changes require approval on the overlay.
+
+| Tools | Linux behavior |
+| --- | --- |
+| `get_settings`, `plan_setup` | Read preferences and provider names, IDs, installation and enabled states, or request setup checks for the listed goals. Commands and arguments stay out of the response. |
+| `update_settings` | Patch typed settings in `$XDG_CONFIG_HOME/hexpert/config.json` (normally `~/.config/hexpert/config.json`). Select an enabled `assistant` or pass `null` for Automatic. Install models in Settings. |
+| `add_knowledge`, `remove_knowledge`, `write_note` | Update local text or PDF sources. Create a Markdown note or replace a note with the same title. Enabled sources go to providers. |
+| `meeting_status`, `record_meeting`, `stop_meeting` | Available with `meetingsEnabled` on and `privateMode` off. |
+| `list_meetings`, `get_transcript`, `search_transcripts` | Also require `searchMeetings` (**Allow Transcript Search**). This applies to the CLI as well. |
+
+Linux starts with `localRouting` and `hideFromSharing` on. Providers, `shortcutsEnabled`, `rememberWork`, `continuousListening`, `routingLog`, `routingAudio`, `meetingsEnabled`, `followHexMeetings`, `autoSuggest` and `searchMeetings` start off. Set `talkMode` to `"toggle"` or `"hold"`. For continuous listening, `autoSleepListening` defaults to true and `autoSleepSeconds` accepts 10–3600. The settings server can configure desktop access. Only the in-app assistant receives desktop tools, scoped to an active request.
+
+| Linux setting | Meaning |
+| --- | --- |
+| `talkKey`, `dictationKey`, `overlayKey`, `suggestKey`, `recordKey` | Use distinct bindings with `shortcutsEnabled`. A single right-side modifier uses an empty modifier list, e.g. `{"key":"Right Ctrl","modifiers":[]}`. Right Alt, Right Shift and Right Super also work. For chords, use `control`, `option` (Alt), `shift` and `command` (Super), e.g. `{"key":"Left","modifiers":["control","option"]}`. |
+| `computerUse` | Off by default. Patch `enabled`, `autonomy` (`supervised` or `autonomous`), `allowedApps` (exact desktop filenames), `allowInteraction`, `showCursor`, `model`, `effort` or `fastMode`. Ask before enabling or widening access. |
+| `macIntegrations` | Shared config keys `finder`, `spotlight`, `contacts`, `mail`, `messages` and `shortcuts` switch the corresponding Linux integrations on or off. |
+| `allSpaces`, `position` | Show on all workspaces by default. Choose `topLeft`, `topCenter`, `topRight`, `bottomLeft`, `bottomCenter` or `bottomRight`. The UI saves manual placement in `launcherCenter` and `detachedAt`. |
+| `hiddenProviders` | Built-in IDs to skip when scanning installed CLIs. Pass an empty list to show them again. Explicit `agents` entries still take precedence. |
+| `decisionModelPath`, `llamaServerPath` | Use an absolute path to a readable GGUF and an installed `llama-server` on the launcher’s PATH or the managed server. Use `null` to reset either override. Set other executable paths directly in `config.json`. |
+| `turnOffMicWhenIdle` | Defaults to true. Ask before keeping the microphone open. |
+| `openAtLogin` | Defaults to false. Adds `hexpert.desktop` to `~/.config/autostart/`. An entry you edited or turned off stays as it is. |
+| `meetingReminders`, `calendarPath` | Opt in to reminders and choose the absolute path to a local iCalendar file or folder. `calendarReminders` is a compatibility alias for the same switch. |
+
+The following setup instructions and defaults describe macOS.
+
 ## Set up with an agent
 
 Hexpert includes a settings MCP server. If you copied the app to `/Applications`, add it to Claude Code or Codex with the corresponding command. For a local build, replace `/Applications/Hexpert.app` with the absolute path to `build/Hexpert.app`.

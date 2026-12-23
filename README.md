@@ -22,7 +22,7 @@
 </p>
 
 <p align="center">
-  <sub>macOS 26 or later on Apple silicon</sub>
+  <sub>macOS 26 or later on Apple silicon · <a href="docs/linux.md">Omarchy preview</a></sub>
 </p>
 
 ## Say it
@@ -99,6 +99,7 @@ You can [change any of them](docs/using-hexpert.md#shortcuts).
 ## Guides
 
 - **[Using Hexpert](docs/using-hexpert.md):** talking, dictating, long explanations and changing your mind
+- **[Omarchy preview](docs/linux.md)** covers Linux setup, local actions, dictation, providers, meetings and History
 - **[Controlling your Mac](docs/mac-control.md):** Mail, Messages, Finder and Shortcuts, plus how Hexpert uses other apps
 - **[Meetings](docs/meetings.md):** recording, transcripts and suggestions during a call
 - **[Providers](docs/providers.md):** connecting AI agents and the services they can reach

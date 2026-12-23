@@ -1,0 +1,73 @@
+<RCC>
+    <qresource prefix="/">
+        <file>ActionButton.qml</file>
+        <file>ActionPrompt.qml</file>
+        <file>AllowedAppsSheet.qml</file>
+        <file>AutonomyConsent.qml</file>
+        <file>OverlayDragArea.qml</file>
+        <file>AssistantPage.qml</file>
+        <file>CalendarSettings.qml</file>
+        <file>ComputerUsePage.qml</file>
+        <file>ConfirmDialog.qml</file>
+        <file>EarlierWork.qml</file>
+        <file>GlassPanel.qml</file>
+        <file>Glyph.qml</file>
+        <file>Habits.qml</file>
+        <file>Heading.qml</file>
+        <file>HistoryPage.qml</file>
+        <file>InlineText.qml</file>
+        <file>IntegrationsPage.qml</file>
+        <file>KnowledgePage.qml</file>
+        <file>Main.qml</file>
+        <file>MeetingReminder.qml</file>
+        <file>MeetingsPage.qml</file>
+        <file>PanelField.qml</file>
+        <file>PanelScroll.qml</file>
+        <file>PanelScrollBar.qml</file>
+        <file>PopupBackground.qml</file>
+        <file>PresetsPage.qml</file>
+        <file>ProviderLogo.qml</file>
+        <file>PresetPicker.qml</file>
+        <file>MeetingBar.qml</file>
+        <file>ProviderConsent.qml</file>
+        <file>ProviderOptions.qml</file>
+        <file>ProviderPicker.qml</file>
+        <file>ProvidersPage.qml</file>
+        <file>ReadingPane.qml</file>
+        <file>RegistrySheet.qml</file>
+        <file>ReplyCard.qml</file>
+        <file>SettingEditor.qml</file>
+        <file>SettingRow.qml</file>
+        <file>SettingRule.qml</file>
+        <file>SettingSwitch.qml</file>
+        <file>SettingsGroup.qml</file>
+        <file>SettingsPicker.qml</file>
+        <file>SettingsSheet.qml</file>
+        <file>SettingsWindow.qml</file>
+        <file>SetupAccess.qml</file>
+        <file>SetupWindow.qml</file>
+        <file>ProviderLoginHint.qml</file>
+        <file>ShortcutRow.qml</file>
+        <file>SpeechPage.qml</file>
+        <file alias="providers/claude.svg">../../Support/Icons/claude.svg</file>
+        <file alias="providers/codex.svg">../../Support/Icons/codex.svg</file>
+        <file alias="providers/agy.svg">../../Support/Icons/agy.svg</file>
+        <file alias="providers/grok.svg">../../Support/Icons/grok.svg</file>
+        <file alias="providers/gemini.svg">../../Support/Icons/gemini.svg</file>
+        <file alias="providers/copilot.svg">../../Support/Icons/copilot.svg</file>
+        <file alias="providers/cursor.svg">../../Support/Icons/cursor.svg</file>
+        <file alias="status-idle.svg">../../Support/Icons/status-idle.svg</file>
+        <file alias="status-listening.svg">../../Support/Icons/status-listening.svg</file>
+        <file alias="status-bars.svg">../../Support/Icons/status-bars.svg</file>
+        <file alias="idle.png">../../public/bubble-idle.png</file>
+        <file alias="listening.png">../../public/bubble-listening.png</file>
+        <file alias="transcribing.png">../../public/bubble-transcribing.png</file>
+        <file alias="sounds/minimal-on.wav">../../Support/Sounds/minimal-on.wav</file>
+        <file alias="sounds/minimal-off.wav">../../Support/Sounds/minimal-off.wav</file>
+        <file alias="sounds/question.wav">../../Support/Sounds/question.wav</file>
+        <file>i18n/en.json</file>
+        <file>i18n/pt.json</file>
+        <file>i18n/da.json</file>
+        <file>i18n/ar.json</file>
+    </qresource>
+</RCC>
