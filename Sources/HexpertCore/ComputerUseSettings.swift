@@ -8,6 +8,7 @@ public struct ComputerUseSettings: Codable, Equatable, Sendable {
 
     public var enabled = false
     public var autonomy: Autonomy = .supervised
+    package var isAutonomous: Bool { hasAccess && autonomy == .autonomous }
     public var allowedApps: [String] = []
     public var allowInteraction = true
     public var showCursor = true

@@ -142,6 +142,10 @@ struct WindowSnapshot {
         return occurrences(self) > occurrences(before)
     }
 
+    func hasFocus(at index: Int) -> Bool {
+        elements.contains { $0["element_index"] == .number(Double(index)) && $0["focused"] == true }
+    }
+
     func findElementIndex(matching query: String?, textInputOnly: Bool) -> Int? {
         let needle = query?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let candidates = elements.filter { el in

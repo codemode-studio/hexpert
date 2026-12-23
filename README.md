@@ -48,7 +48,7 @@ Click the bubble and talk for as long as you like. For a single request, hold **
 | --- | --- |
 | “Find the latest invoice in Downloads.” | Searches your files for it |
 | “Draft an email to Mia with the invoice attached.” | Leaves a draft in Mail for you to send |
-| “Tell Mia I’ll be there in five minutes.” | Shows you the message, and sends it once you approve |
+| “Tell Mia I’ll be there in five minutes.” | Sends it, or shows you the message first in Supervised mode |
 | *A long explanation, pauses and all…* “do this in T3 Code.” | Waits until you finish, then hands over the whole thing |
 
 Changed your mind? “Scratch everything I just said and start over” stops the agent and takes the request back.
@@ -74,7 +74,7 @@ It floats over whatever you’re doing. Drag it anywhere, or drop it in a corner
 - **You can always take over.** Move the mouse while Hexpert is controlling an app, or press **Esc** twice at any time, and it stops.
 - **Your passwords are off limits.** Hexpert can’t use password fields, Passwords or Keychain Access.
 
-New setups start in **Autonomous** mode, where Hexpert uses your apps without asking about each step. It still asks before sending a text in Messages, moving files to the Trash or running a shortcut, and once per request before its assistant runs commands in a terminal or changes System Settings. Choose **Supervised** to pick which apps it can use and approve every action.
+New setups start in **Autonomous** mode, where Hexpert uses your apps without asking about each step. It sends messages you ask it to send. It still asks before moving files to the Trash or running a shortcut, and once per request before its assistant runs commands in a terminal or changes System Settings. Choose **Supervised** to pick which apps it can use and approve every action.
 
 ## Get started
 

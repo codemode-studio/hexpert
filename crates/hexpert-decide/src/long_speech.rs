@@ -1,32 +1,31 @@
 //! Lets someone think out loud while the microphone stays on: an unfinished or long request waits for the rest of it,
-//! and a long one that may not be for Hexpert is worth a question instead of being dropped.
+//! and a long one that may not be for Hexpert still reaches the agent instead of being dropped.
 
 use crate::rules;
 use crate::types::{Action, DecideRequest, Decision};
 
 const LONG_WORDS: usize = 20;
-const UNFINISHED_SECONDS: f64 = 5.0;
-const LONG_SECONDS: f64 = 3.0;
-/// How sure d1 must be that speech is for Hexpert to wait for more of it, or to ask about it. A long story told to
-/// someone nearby scores below 0.2.
+/// How sure d1 must be that speech is for Hexpert to wait for more of it, or to pass on a long one. A long story told
+/// to someone nearby scores below 0.2, and every real request that scored lower than `MIN_HEARD` scored above this.
 const MIN_WAIT: f64 = 0.22;
-const MIN_ASK: f64 = 0.22;
 
+/// What to do with speech once nothing follows it for `wait` seconds.
 #[derive(Debug, PartialEq)]
-pub enum Next {
-    /// Seconds of silence before acting on the decision, or before deciding again with `settled`.
-    Wait(f64),
-    Ask,
+pub struct Next {
+    pub wait: f64,
+    /// Pass it to the agent then, even though d1 leaned towards someone else being spoken to.
+    pub delegate: bool,
 }
 
-/// What to do before acting on a decision. `route` runs d1 on speech the rules set aside.
+/// What to do before acting on a decision, or `None` to act on it now. `route` runs d1 on speech the rules set aside.
 pub fn review(req: &DecideRequest, decision: &Decision, route: impl FnOnce() -> Option<(Action, f64)>) -> Option<Next> {
-    if !req.continuous_mode {
+    if !req.continuous_mode || req.settled {
         return None;
     }
     let long = req.text.split_whitespace().count() >= LONG_WORDS;
+    let finished = rules::ends_sentence(&req.text);
     match decision.action {
-        Action::Delegate if long && !req.settled => Some(Next::Wait(LONG_SECONDS)),
+        Action::Delegate if long => Some(Next { wait: if finished { 0.6 } else { 1.5 }, delegate: false }),
         Action::Ignore => {
             let addressed = if decision.source == "systemone" {
                 1.0 - decision.confidence
@@ -41,11 +40,7 @@ pub fn review(req: &DecideRequest, decision: &Decision, route: impl FnOnce() -> 
                     None => 0.0,
                 }
             };
-            if req.settled {
-                (long && addressed >= MIN_ASK).then_some(Next::Ask)
-            } else {
-                (addressed >= MIN_WAIT).then_some(Next::Wait(UNFINISHED_SECONDS))
-            }
+            (addressed >= MIN_WAIT).then_some(Next { wait: if finished { 1.0 } else { 3.5 }, delegate: long })
         }
         _ => None,
     }
@@ -61,21 +56,24 @@ mod tests {
     }
 
     #[test]
-    fn long_or_unfinished_speech_waits_and_an_unsure_long_one_asks() {
+    fn long_or_unfinished_speech_waits_and_an_unsure_long_one_still_goes_through() {
         let long = "look into the latest interactions I did with it and figure out why it is so slow then fix it and add a test";
-        assert_eq!(reviewed(long, false, Action::Delegate, "systemone", 0.8, None), Some(Next::Wait(LONG_SECONDS)));
+        let next = |wait, delegate| Some(Next { wait, delegate });
+        assert_eq!(reviewed(long, false, Action::Delegate, "systemone", 0.8, None), next(1.5, false));
+        assert_eq!(reviewed(&format!("{long}."), false, Action::Delegate, "systemone", 0.8, None), next(0.6, false));
         assert_eq!(reviewed(long, true, Action::Delegate, "systemone", 0.8, None), None);
         assert_eq!(reviewed("what time is it in Tokyo", false, Action::Delegate, "systemone", 0.8, None), None);
 
         let trailing = |routed| reviewed("look into the latest interactions and", false, Action::Ignore, "rules", 1.0, routed);
-        assert_eq!(trailing(Some((Action::Delegate, 0.7))), Some(Next::Wait(UNFINISHED_SECONDS)));
-        assert_eq!(trailing(Some((Action::Ignore, 0.5))), Some(Next::Wait(UNFINISHED_SECONDS)));
+        assert_eq!(trailing(Some((Action::Delegate, 0.7))), next(3.5, false));
+        assert_eq!(trailing(Some((Action::Ignore, 0.5))), next(3.5, false));
         assert_eq!(trailing(Some((Action::Ignore, 0.85))), None);
         assert_eq!(trailing(None), None);
         assert_eq!(reviewed("stop", false, Action::Ignore, "rules", 1.0, Some((Action::Delegate, 0.9))), None);
 
-        assert_eq!(reviewed(long, true, Action::Ignore, "systemone", 0.38, None), Some(Next::Ask));
-        assert_eq!(reviewed(long, true, Action::Ignore, "systemone", 0.85, None), None);
-        assert_eq!(reviewed("figure out if that makes sense", true, Action::Ignore, "systemone", 0.38, None), None);
+        assert_eq!(reviewed(long, false, Action::Ignore, "systemone", 0.7, None), next(3.5, true));
+        assert_eq!(reviewed(&format!("{long}."), false, Action::Ignore, "systemone", 0.7, None), next(1.0, true));
+        assert_eq!(reviewed(long, false, Action::Ignore, "systemone", 0.85, None), None);
+        assert_eq!(reviewed("figure out if that makes sense", true, Action::Ignore, "systemone", 0.7, None), None);
     }
 }

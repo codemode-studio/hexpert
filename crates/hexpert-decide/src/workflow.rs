@@ -163,7 +163,7 @@ impl Run {
                 if sends && (!yes(scope, "empty") || !yes(scope, "destination")) {
                     return Some("blocked");
                 }
-                if sends || (self.supervised && !matches!(step, Step::Open(_) | Step::Verify)) {
+                if (sends && yes(scope, "sensitive")) || (self.supervised && !matches!(step, Step::Open(_) | Step::Verify)) {
                     self.phase = Phase::Reviewing(scope.clone());
                     return Some("approve");
                 }
@@ -314,8 +314,7 @@ mod tests {
             "confirmed",
         ] {
             start(&mut runs, "turn", "autonomous", steps);
-            assert_eq!(runs.event(&event("observe")).unwrap(), reply("approve", 0));
-            assert_eq!(runs.event(&event("approved")).unwrap(), reply("execute", 0));
+            assert_eq!(runs.event(&event("observe")).unwrap(), reply("execute", 0));
             let mut draft = event("readback");
             if change == "wrong draft" {
                 set(&mut draft, "value", Value::String("Meet at 11?".into()));
@@ -339,6 +338,20 @@ mod tests {
             }
             assert_eq!(runs.event(&event("receipt")).unwrap(), reply("stop", 0));
         }
+    }
+
+    #[test]
+    fn sending_asks_first_in_supervised_mode_and_in_a_terminal_or_system_settings() {
+        let mut runs = Workflows::default();
+        let steps = r#"[{"action":"type","text":"ls","submit":true}]"#;
+        start(&mut runs, "turn", "supervised", steps);
+        assert_eq!(runs.event(&event("observe")).unwrap(), reply("approve", 0));
+
+        start(&mut runs, "turn", "autonomous", steps);
+        let mut observed = event("observe");
+        let Value::Object(map) = &mut observed else { unreachable!() };
+        set(map.get_mut("scope").unwrap(), "sensitive", Value::Bool(true));
+        assert_eq!(runs.event(&observed).unwrap(), reply("approve", 0));
     }
 
     #[test]

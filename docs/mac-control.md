@@ -6,7 +6,7 @@ How Hexpert works with Mac apps, and how it stays under your control.
 
 Finder, Spotlight, Contacts, Mail, Messages and Shortcuts start enabled. Turn any of them off in **Settings → Mac Integrations** to remove its tools and block pending actions for that integration.
 
-With local routing on, Hexpert handles explicit contact and filename searches, literal Messages drafts, sending a dictated message, and listing or running Shortcuts on your Mac. Try “Find contact Ana Lima”, “Find files named Report.pdf”, or “Draft a message to Ana saying I’m on my way.” A named recipient needs a single matching contact with one usable number or, if there’s no number, one email address. If the match is unclear, Hexpert asks for a more specific recipient. Sending and running a Shortcut still require approval.
+With local routing on, Hexpert handles explicit contact and filename searches, literal Messages drafts, sending a dictated message, and listing or running Shortcuts on your Mac. Try “Find contact Ana Lima”, “Find files named Report.pdf”, or “Draft a message to Ana saying I’m on my way.” A named recipient needs a single matching contact with one usable number or, if there’s no number, one email address. If the match is unclear, Hexpert asks for a more specific recipient. Running a Shortcut requires approval, and so does sending in Supervised mode.
 
 The optional d1-2B model can recognize indirect lookups such as “Look for Ana Lima in my contacts”. Requests that need writing, multiple steps, or an unsupported phrasing can go to the assistant provider. A failed local action stays local.
 
@@ -15,7 +15,7 @@ The optional d1-2B model can recognize indirect lookups such as “Look for Ana 
 | “Find the latest invoice in Downloads.” | The assistant can search, open and organize files. Moving files to the Trash needs approval. |
 | “Draft an email to Mia with the invoice attached.” | Hexpert can look up the recipient in Contacts and open a draft in Mail. You send it. |
 | “Draft a message to Amor.” | Hexpert looks up the contact and opens an unsent draft in Messages (asking for Contacts permission if needed). |
-| “Tell Mia I'll be there in five minutes.” | The island shows the recipient and message for approval before sending an iMessage. |
+| “Tell Mia I'll be there in five minutes.” | Hexpert sends an iMessage. In Supervised mode it shows you the recipient and message first. |
 | “Run my Focus shortcut.” | You approve the shortcut before it runs. |
 
 **Test** checks a temporary folder, a Spotlight search, a contact lookup, an enabled Mail or iMessage account, or the Shortcuts list. It can open Mail or Messages and macOS may request access. It won't send anything, create drafts, trash files or run shortcuts.
@@ -25,7 +25,7 @@ The optional d1-2B model can recognize indirect lookups such as “Look for Ana 
 On a fresh install, setup preselects **Computer Use** and **Autonomous**. Desktop control starts only after you finish setup and grant Accessibility. Screenshots also require Screen Recording. Turn Computer Use off or change the mode in setup or **Settings → Computer Use**. Existing settings are preserved.
 
 - **Supervised** lets you choose apps with **Add Apps…**. The assistant can read accessible text in allowed apps, and the island asks before each click, hover, text entry, key press, drag, scroll, menu item, window move/resize, or screenshot/zoom.
-- **Autonomous (Hands-Free)** lets your local decision model and assistant control non-protected apps without asking before every step. Local workflows that type and submit text still ask you to review it. Password fields, Passwords and Keychain Access remain off limits in both modes.
+- **Autonomous (Hands-Free)** lets your local decision model and assistant control non-protected apps without asking before every step. When you ask it to send, reply or tell someone something, it sends it. When you only ask it to write a message to a person, it leaves its own wording unsent for you to check. If you are using the mouse or keyboard when it needs to take over, it waits for you to pause. Password fields, Passwords and Keychain Access remain off limits in both modes.
 
 Hexpert can use Terminal and System Settings like any other app. In a terminal, it reads the session and types commands for you. It recognizes terminal apps by itself and uses your Mac’s default terminal unless you name another one. In Autonomous mode, the assistant asks once per request before its first command in a terminal, showing the command, and once before it changes System Settings. After you choose **Allow**, it continues without asking until that request ends. While Terminal or another terminal app shows a password prompt, such as one from `sudo` or `ssh`, Hexpert stops reading and typing in that app until you answer it.
 

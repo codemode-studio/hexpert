@@ -93,11 +93,12 @@ fn handle_line(line: &str, engine: &mut SystemOneEngine, workflows: &mut workflo
                     map.insert("latestOnly".into(), Value::Bool(true));
                 }
                 map.insert("interrupts".into(), Value::Bool(rules::interrupts(&decide_req)));
-                match long_speech::review(&decide_req, &decision, || engine.route(&decide_req)) {
-                    Some(long_speech::Next::Wait(seconds)) => map.insert("waitSeconds".into(), Value::Number(seconds)),
-                    Some(long_speech::Next::Ask) => map.insert("ask".into(), Value::Bool(true)),
-                    None => None,
-                };
+                if let Some(next) = long_speech::review(&decide_req, &decision, || engine.route(&decide_req)) {
+                    map.insert("waitSeconds".into(), Value::Number(next.wait));
+                    if next.delegate {
+                        map.insert("thenDelegate".into(), Value::Bool(true));
+                    }
+                }
                 if !matches!(decision.action, Action::Ignore | Action::StopAction) && rules::after_current(&decide_req) {
                     map.insert("afterCurrent".into(), Value::Bool(true));
                 }

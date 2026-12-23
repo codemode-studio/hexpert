@@ -5,10 +5,11 @@ import Observation
 
 @Observable final class AssistantControl {
     struct Status: Identifiable, Equatable {
-        enum Phase { case asking, paused, controlling }
+        enum Phase { case asking, paused, waiting, controlling }
         let id = UUID()
         let owner: UUID
         let app: String
+        let shownAt = ContinuousClock.now
         var phase: Phase
     }
 
@@ -29,16 +30,16 @@ import Observation
         self.stop = stop
     }
 
-    private static var userIsBusy: Bool {
+    private static func userIsBusy(within seconds: Double) -> Bool {
         let recent: [CGEventType] = [.keyDown, .mouseMoved, .leftMouseDown, .rightMouseDown, .scrollWheel, .leftMouseDragged]
         return NSEvent.pressedMouseButtons != 0 || recent.contains {
-            CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: $0) < 1.5
+            CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: $0) < seconds
         }
     }
 
     func prepare(
         owner: UUID, bundleID: String, app: String, window: ComputerWindow? = nil, requirement: InputDelivery.Requirement,
-        hideFromSharing: Bool, destinations: Set<String> = []
+        asks: Bool, hideFromSharing: Bool, destinations: Set<String> = []
     ) async throws -> InputDelivery {
         try Task.checkCancellation()
         guard self.owner == nil || self.owner == owner, permission == nil else { throw CancellationError() }
@@ -54,7 +55,9 @@ import Observation
             watchActivation()
             return .background
         }
-        if Self.userIsBusy, allowed[owner]?.contains(bundleID) != true {
+        if !asks {
+            try await waitForPause(owner: owner, app: app)
+        } else if Self.userIsBusy(within: 1.5), allowed[owner]?.contains(bundleID) != true {
             try await ask(owner: owner, app: app)
             allowed = [owner: allowed[owner, default: []].union([bundleID])]
         }
@@ -67,6 +70,19 @@ import Observation
         await Task.yield()
         guard self.owner == owner, !Task.isCancelled else { throw CancellationError() }
         return .foreground
+    }
+
+    /// Takes over as soon as the user's hands are still, so their own movement doesn't stop the request at once.
+    private func waitForPause(owner: UUID, app: String) async throws {
+        let started = ContinuousClock.now
+        // macOS can report a movement up to a second late, so a shorter pause would miss a moving mouse.
+        while Self.userIsBusy(within: 1.1) {
+            if status == nil, ContinuousClock.now - started >= .milliseconds(600) {
+                status = Status(owner: owner, app: app, phase: .waiting)
+            }
+            try await Task.sleep(for: .milliseconds(80))
+            guard self.owner == owner else { throw CancellationError() }
+        }
     }
 
     private func ask(owner: UUID, app: String) async throws {
@@ -96,6 +112,13 @@ import Observation
         guard status?.id == id, let permission else { return }
         self.permission = nil
         permission.resume(returning: true)
+    }
+
+    /// Answers the question on screen by voice. Returns false when nothing is being asked.
+    func answer(_ allow: Bool, spokenAt: ContinuousClock.Instant) -> Bool {
+        guard let status, permission != nil, spokenAt > status.shownAt else { return false }
+        if allow { self.allow(status.id) } else { stop(status.owner) }
+        return true
     }
 
     func finish(_ id: UUID) {

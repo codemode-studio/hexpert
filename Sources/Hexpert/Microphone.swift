@@ -297,10 +297,12 @@ nonisolated private final class Recording: @unchecked Sendable {
                 source = (format, try AudioResampler(from: format))
                 pending = []
             }
+            let start = pending.count
             let channels = Int(audio.mNumberChannels)
             for frame in stride(from: 0, to: Int(audio.mDataByteSize) / MemoryLayout<Float>.size, by: channels) {
                 pending.append(channels == 1 ? input[frame] : (input[frame] + input[frame + 1]) / 2)
             }
+            if !isStandby { meter.withLock { $0.ingest(pending[start...], sampleRate: format.sampleRate) } }
             guard pending.count >= Int(format.sampleRate / 10) else { return }
             guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(pending.count)),
                 let target = buffer.floatChannelData?[0], let resampler = source?.resampler
@@ -325,6 +327,5 @@ nonisolated private final class Recording: @unchecked Sendable {
             return
         }
         samples.withLock { $0.append(contentsOf: converted) }
-        meter.withLock { $0.ingest(converted) }
     }
 }

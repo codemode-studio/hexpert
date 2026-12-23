@@ -107,6 +107,7 @@ struct Approval: Identifiable {
     let id = UUID()
     let request: ApprovalRequest
     let assistantRequest: UUID?
+    let shownAt = ContinuousClock.now
     /// The agent stopped waiting; approving later tells it to go ahead.
     var deferred = false
 }
@@ -283,6 +284,7 @@ enum ProbeResult: Equatable {
     @ObservationIgnored private var microphoneStart = Duration.zero
     @ObservationIgnored private var speechApps: [DecisionApp]?
     @ObservationIgnored private var speechWindow: Task<ComputerWindow?, Never>?
+    @ObservationIgnored private var speechPressedAt = ContinuousClock.now
     @ObservationIgnored private var stopWhenListening = false
     @ObservationIgnored private var approvalListener: ApprovalListener?
     @ObservationIgnored private var approvalReplies: [UUID: CheckedContinuation<Bool?, Never>] = [:]
@@ -922,7 +924,7 @@ enum ProbeResult: Equatable {
                     self.showOverlay()
                     _ = try await self.control.prepare(
                         owner: current.id, bundleID: browser.bundleID, app: browser.name, requirement: .activate,
-                        hideFromSharing: self.config.hideFromSharing, destinations: browser.destinations)
+                        asks: !self.config.computerUse.isAutonomous, hideFromSharing: self.config.hideFromSharing, destinations: browser.destinations)
                     return try await browser.open(authorized: authorized)
                 }
                 computer?.beginStroke = WindowPointer.begin
@@ -1065,7 +1067,7 @@ enum ProbeResult: Equatable {
         guard ownsDesktop(owner) else { throw CancellationError() }
         showOverlay()
         let delivery = try await control.prepare(owner: owner, bundleID: window.bundleID, app: window.app,
-            window: window, requirement: requirement, hideFromSharing: config.hideFromSharing)
+            window: window, requirement: requirement, asks: !config.computerUse.isAutonomous, hideFromSharing: config.hideFromSharing)
         guard ownsDesktop(owner) else { throw CancellationError() }
         if requirement == .activate, let block = await ComputerAccess.focusBlock(window.pid) { throw block }
         return delivery
@@ -1078,7 +1080,7 @@ enum ProbeResult: Equatable {
         guard ownsDesktop(owner) else { throw CancellationError() }
         showOverlay()
         _ = try await control.prepare(owner: owner, bundleID: bundleID, app: name, window: window,
-            requirement: .activate, hideFromSharing: config.hideFromSharing)
+            requirement: .activate, asks: !config.computerUse.isAutonomous, hideFromSharing: config.hideFromSharing)
         guard ownsDesktop(owner) else { throw CancellationError() }
         if let window { guard try await clickWindows(window).first != nil else { throw DesktopBlock.changed } }
         try await MacApps.open(bundleID: bundleID)
@@ -1193,6 +1195,15 @@ enum ProbeResult: Equatable {
         let busy = predecessor != nil || localTurn != nil
         let prepared = voice == nil ? nil : preparation
         if prepared != nil { preparation = nil }
+        let typed = voice == nil && !continuousMode
+        // A yes to nothing would otherwise start the running task over.
+        let yesToNothing = continuousMode && predecessor != nil && pendingQuestion == nil && AppConfirmation.plainAnswer(text) == true
+        if retrying == nil, answersPrompt(text, spokenAt: typed ? .now : speechSpan?.startedAt) || yesToNothing {
+            prepared?.cancel()
+            return
+        }
+        // Holding the key to talk left the prompt up in case the words answered it.
+        if voice != nil, !continuousMode, promptIsShowing { suspendAssistantTools() }
         cancelLocalTurn()
         let id = localID
         let routesLocally = retrying == nil && config.localRouting && decider != nil
@@ -1307,9 +1318,13 @@ enum ProbeResult: Equatable {
                     if let explanation, .now < explanation.until { continuing = explanation.text }
                     // Speaking again cancels this turn and joins the new words to these.
                     do { try await Task.sleep(for: wait) } catch { return }
-                    if outcome.decision == .ignore { (outcome, routingID) = await decide(settled: true) }
+                    if outcome.decision == .ignore, !outcome.thenDelegates { (outcome, routingID) = await decide(settled: true) }
                     guard !Task.isCancelled else { return }
-                    if resumed != nil && outcome.decision == .ignore || continuing != nil && outcome.asks {
+                    if outcome.thenDelegates, predecessor != nil, question == nil, continuing == nil {
+                        // Going through would replace the running task, so ask when it may have been talk in the room.
+                        return askAboutSpeech(text, focused: focused)
+                    }
+                    if outcome.decision == .ignore, outcome.thenDelegates || resumed != nil {
                         outcome = DecisionResult(decision: .delegate, source: "continued", confidence: 1, latencyMs: outcome.latencyMs)
                     }
                     if outcome.decision == .delegate {
@@ -1325,12 +1340,6 @@ enum ProbeResult: Equatable {
                 } else if let question, pendingQuestion == question {
                     switch outcome.decision {
                     case .ignore:
-                        guard outcome.asks else { return }
-                        if let heldSpeech {
-                            askAboutSpeech("\(heldSpeech.text) \(text)", focused: heldSpeech.focused)
-                        } else {
-                            replyToQuestion(question, text: text, focused: focused, voice: voice)
-                        }
                         return
                     case .stopAction:
                         dismissQuestion()
@@ -1387,6 +1396,20 @@ enum ProbeResult: Equatable {
         }
         prepared?.cancel()
         dispatchToAssistant(text, focused: focused, voice: voice, retrying: retrying)
+    }
+
+    private var promptIsShowing: Bool { !approvals.isEmpty || control.status?.phase == .asking }
+
+    /// Answers the approval on screen with a plain yes or no. Words that started before it appeared, or whose start isn't
+    /// known, were about something else.
+    private func answersPrompt(_ text: String, spokenAt: ContinuousClock.Instant?) -> Bool {
+        guard let spokenAt, let approved = AppConfirmation.plainApproval(text) else { return false }
+        guard let approval = approvals.first else { return control.answer(approved, spokenAt: spokenAt) }
+        guard spokenAt > approval.shownAt else { return false }
+        // A yes long after the agent stopped waiting is likelier to be for someone else, and Private Mode hides what's
+        // being approved until it's reviewed. Both take a click.
+        if !approved || !approval.deferred && !config.privateMode { answer(approval.id, approved: approved) }
+        return true
     }
 
     private func assistantDrivesScreen(_ request: AssistantConversation.Request) -> Bool {
@@ -1502,7 +1525,6 @@ enum ProbeResult: Equatable {
                 return stopLocal(error)
             }
         case .ignore:
-            if outcome.asks { askAboutSpeech(text, focused: focused) }
             return true
         case .stopAction:
             stopAgent()
@@ -1719,9 +1741,11 @@ enum ProbeResult: Equatable {
             return true
         case .quitApp(let id, let name, let force):
             guard makeRoom(usesScreen: false) else { return false }
-            let request = ApprovalRequest(
-                summary: "Stop \(name) from running?", verb: "Stop", requestID: UUID().uuidString)
-            guard (try? await requestApproval(request, fromAssistant: false)) == true else { return true }
+            if force || !config.computerUse.isAutonomous && outcome.source != "confirmed" {
+                let request = ApprovalRequest(
+                    summary: "Stop \(name)?", verb: "Stop", requestID: UUID().uuidString)
+                guard (try? await requestApproval(request, fromAssistant: false)) == true else { return true }
+            }
             working("Stopping \(name)…")
             do {
                 let stopped = try await MacApps.quit(bundleID: id, force: force)
@@ -2599,6 +2623,8 @@ enum ProbeResult: Equatable {
             }
             struct QueuedAudio {
                 let samples: [Float]
+                /// What the samples say, when the pause that ended them was already transcribed.
+                let text: String?
                 let focused: Task<ComputerWindow?, Never>?
                 let apps: [DecisionApp]?
                 let startedAt: ContinuousClock.Instant
@@ -2613,7 +2639,15 @@ enum ProbeResult: Equatable {
                 let speechSpan: (startedAt: ContinuousClock.Instant, endedAt: ContinuousClock.Instant)?
                 var latest: String?
             }
-            var segmenter = ContinuousVoiceSegmenter(configuration: .init(usesSpeechClassifier: classifier != nil))
+            /// The words so far, transcribed as soon as the speaker pauses to tell a finished sentence from a breath.
+            struct PausePreview {
+                let pause: Int
+                var text: String?
+                var failed = false
+            }
+            var segmenter = ContinuousVoiceSegmenter(configuration: .init(
+                silenceSeconds: SpeechEnding.longestPause + 0.4, usesSpeechClassifier: classifier != nil))
+            var pausePreview: PausePreview?
             var lastSpeculation = ContinuousClock.now - .milliseconds(500)
             var lastScreenSync = ContinuousClock.now - .seconds(1)
             var currentSpeechStart: ContinuousClock.Instant?
@@ -2629,7 +2663,9 @@ enum ProbeResult: Equatable {
             var autoSleepWasEnabled = config.autoSleepListening
             var preSwitchedDesktop = false
             var cachedApps: [DecisionApp]?
-            @MainActor func enqueueDispatches(_ items: [PendingDispatch], urgent: Bool = false) {
+            @MainActor func enqueueDispatches(_ heard: [PendingDispatch], urgent: Bool = false) {
+                // The turn that asked holds up the queue until it's answered.
+                let items = heard.filter { !self.answersPrompt($0.text, spokenAt: $0.speechSpan?.startedAt) }
                 guard !items.isEmpty else { return }
                 if urgent, let first = items.first {
                     pendingDispatches = [first]
@@ -2722,7 +2758,32 @@ enum ProbeResult: Equatable {
                 let confidence: Float? = if let classifier, !chunk.isEmpty { await classifier.ingest(chunk) } else { nil }
                 guard assistantListening, !Task.isCancelled else { break }
                 let speaking = segmenter.isSpeaking
-                let completed = segmenter.ingest(chunk, speechConfidence: confidence)
+                var completed = segmenter.ingest(chunk, speechConfidence: confidence)
+                var previewed: String?
+                if segmenter.pausedSeconds >= 0.3 {
+                    if pausePreview?.pause != segmenter.pause, let engine, engineState == .ready {
+                        speculationTask?.cancel()
+                        speculationTask = nil
+                        let pause = segmenter.pause
+                        let samples = segmenter.currentUtterance
+                        pausePreview = PausePreview(pause: pause)
+                        Task {
+                            let text = try? await engine.transcribe(samples: samples, model: config.speechModel, language: config.speechLanguage)
+                            guard pausePreview?.pause == pause else { return }
+                            pausePreview?.text = text?.trimmingCharacters(in: .whitespacesAndNewlines)
+                            pausePreview?.failed = text == nil
+                        }
+                    }
+                    if let preview = pausePreview, preview.pause == segmenter.pause {
+                        // Dictated words can appear in pieces, so they never wait for the rest of the sentence.
+                        let ending = preview.text.map { dictation == nil ? SpeechEnding($0) : .finished }
+                        let needed = preview.failed ? SpeechEnding.unclear.pause : ending?.pause
+                        if let needed, segmenter.pausedSeconds >= needed, let samples = segmenter.finish() {
+                            completed.append(samples)
+                            previewed = preview.text
+                        }
+                    }
+                }
                 continuousSpeaking = segmenter.isSpeaking
                 // Only silence counts toward the end of an explanation, however long the next part takes to say.
                 if segmenter.isSpeaking, let explanation, .now < explanation.until {
@@ -2767,7 +2828,7 @@ enum ProbeResult: Equatable {
                     currentSpeechStart = nil
                     guard engine != nil, engineState == .ready else { continue }
                     pendingAudio.append(QueuedAudio(
-                        samples: utteranceSamples, focused: focused, apps: preparedApps,
+                        samples: utteranceSamples, text: previewed, focused: focused, apps: preparedApps,
                         startedAt: startedAt, capturedAt: capturedAt, micStart: microphoneStart))
                     segmenter.resetIdle()
                     if drainTask == nil {
@@ -2792,8 +2853,10 @@ enum ProbeResult: Equatable {
                                 defer { transcribing = nil }
                                 self.continuousVoice = .transcribing
                                 do {
-                                    let text = try await engine.transcribe(samples: item.samples, model: model, language: language, optional: false)
-                                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                                    let text = if let text = item.text { text } else {
+                                        try await engine.transcribe(samples: item.samples, model: model, language: language, optional: false)
+                                            .trimmingCharacters(in: .whitespacesAndNewlines)
+                                    }
                                     if activeTranscription == transcriptionID {
                                         activeTranscription = nil
                                         if self.continuousVoice == .transcribing {
@@ -2812,7 +2875,7 @@ enum ProbeResult: Equatable {
                                     let elapsed = ContinuousClock.now - item.capturedAt
                                     self.logger.info("Continuous utterance (\(Double(item.samples.count) / Double(WAV.sampleRate), privacy: .public)s) transcribed in \(elapsed, privacy: .public)")
                                     let voiceInfo = HistoryEvent.Attempt.Speech(
-                                        model: model, language: language, microphoneStart: item.micStart, releaseToText: elapsed, reusedPreview: false)
+                                        model: model, language: language, microphoneStart: item.micStart, releaseToText: elapsed, reusedPreview: item.text != nil)
                                     if (self.continuousSpeaking || !pendingAudio.isEmpty), !ContinuousUtteranceMerger.isUrgentStop(text) {
                                         let priorFocus = self.bufferedContinuousFocus
                                         if let displaced = self.continuousMerger.hold(text, startedAt: item.startedAt, endedAt: item.capturedAt) {
@@ -3050,9 +3113,13 @@ enum ProbeResult: Equatable {
         speechIssue = nil
         showOverlay()
         if action == .assistant {
-            cancelLocalTurn()
+            speechPressedAt = pressed
+            // Pausing would decline the prompt that these words may be answering.
+            if !promptIsShowing {
+                cancelLocalTurn()
+                suspendAssistantTools()
+            }
             dismissHighlight()
-            suspendAssistantTools()
             speechWindow = focusedWindow()
         }
         speech = .listening(action)
@@ -3204,7 +3271,8 @@ enum ProbeResult: Equatable {
                 case .assistant:
                     logRouting { try $0.speech(samples, heard: text, model: model, language: language, config: config) }
                     askAssistant(text, focused: focused, voice: .init(
-                        model: model, language: language, microphoneStart: microphoneStart, releaseToText: elapsed, reusedPreview: draft != nil), preparedApps: preparedApps)
+                        model: model, language: language, microphoneStart: microphoneStart, releaseToText: elapsed, reusedPreview: draft != nil), preparedApps: preparedApps,
+                        speechSpan: (speechPressedAt, released))
                 case .dictation:
                     do {
                         let inserted = try await DictationTarget.deliver(text, clipboard: .general)

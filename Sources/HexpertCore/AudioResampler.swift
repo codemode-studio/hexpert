@@ -63,18 +63,52 @@ package final class AudioResampler {
 
 public struct AudioMeter: Sendable, Equatable {
     public static let silent = AudioMeter()
-    public private(set) var level: Float = 0
+    /// The low, middle and high parts of the voice, each from 0 to 1 against how loud it has lately been.
+    public private(set) var bands = SIMD3<Float>.zero
+    private var low = LowPass()
+    private var middleFloor = [LowPass(), LowPass()]
+    private var middleCeiling = LowPass()
+    private var highFloor = [LowPass(), LowPass()]
+    private var loudest = softest
 
-    public mutating func ingest(_ samples: [Float]) {
+    /// Decibels. A voice softer than this doesn't fill its bar, so a quiet room stays still.
+    private static let softest = SIMD3<Float>(-36, -42, -48)
+    /// How far below the loudest a sound can fall before its bar rests.
+    private static let range: Float = 24
+
+    private struct LowPass: Equatable {
+        private var value: Float = 0
+
+        mutating func pass(_ sample: Float, share: Float) -> Float {
+            value += (sample - value) * share
+            return value
+        }
+
+        mutating func reject(_ sample: Float, share: Float) -> Float { sample - pass(sample, share: share) }
+    }
+
+    public mutating func ingest(_ samples: some Collection<Float>, sampleRate: Double) {
         guard !samples.isEmpty else { return }
-        let windowCount = min(samples.count, 512)
-        let window = samples[(samples.count - windowCount)...]
-        var power: Float = 0
-        for sample in window { power += sample * sample }
-        let rms = (power / Float(windowCount)).squareRoot()
-        let db = 20 * log10f(rms + 1e-6)
-        let target = min(1, max(0, (db + 58) / 36))
-        level += (target - level) * (target > level ? 0.65 : 0.24)
+        func share(after seconds: Double, of time: Double) -> Float { Float(1 - exp(-seconds / time)) }
+        let perSample = 1 / sampleRate
+        let (lowEnd, highStart) = (share(after: perSample, of: 1 / (2 * .pi * 400)), share(after: perSample, of: 1 / (2 * .pi * 1_800)))
+        var power = SIMD3<Float>.zero
+        for sample in samples {
+            var (middle, high) = (sample, sample)
+            for stage in 0..<2 {
+                middle = middleFloor[stage].reject(middle, share: lowEnd)
+                high = highFloor[stage].reject(high, share: highStart)
+            }
+            let parts = SIMD3(low.pass(sample, share: lowEnd), middleCeiling.pass(middle, share: highStart), high)
+            power += parts * parts
+        }
+        let seconds = Double(samples.count) * perSample
+        for band in 0..<3 {
+            let decibels = 10 * log10f(power[band] / Float(samples.count) + 1e-12)
+            loudest[band] = max(decibels, loudest[band] + (Self.softest[band] - loudest[band]) * share(after: seconds, of: 6))
+            let target = max(0, 1 + (decibels - loudest[band]) / Self.range)
+            bands[band] += (target - bands[band]) * share(after: seconds, of: target > bands[band] ? 0.015 : 0.09)
+        }
     }
 }
 

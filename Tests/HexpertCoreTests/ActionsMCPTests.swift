@@ -49,8 +49,13 @@ final class ActionsMCPTests {
         let sent = try await call(ActionsMCP(version: "1", approver: declining, store: store), "send_message", ["to": "+15550100", "text": "On my way"])
         let shortcut = try await call(ActionsMCP(version: "1", approver: declining, store: store), "run_shortcut", ["name": "Morning"])
         let unattended = try await call(ActionsMCP(version: "1", approver: nil, store: store), "trash_files", ["paths": [.string(receipt)]])
+        var autonomous = try store.load()
+        autonomous.computerUse.enabled = true
+        autonomous.computerUse.autonomy = .autonomous
+        try store.save(autonomous)
+        let otherAgent = try await call(ActionsMCP(version: "1", approver: nil, store: store), "send_message", ["to": "+15550100", "text": "Hi"])
 
-        #expect([trashed, sent, shortcut, unattended].allSatisfy { $0["isError"] == true })
+        #expect([trashed, sent, shortcut, unattended, otherAgent].allSatisfy { $0["isError"] == true })
         #expect(FileManager.default.fileExists(atPath: receipt))
         #expect(declining.asked.withLock { $0 } == [
             ApprovalRequest(summary: "Move receipt.pdf to the Trash", verb: "Move to Trash"),

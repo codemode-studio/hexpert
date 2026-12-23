@@ -418,6 +418,13 @@ public struct AppConfirmation: Sendable, Equatable {
         return declinePhrases.contains(norm) ? false : nil
     }
 
+    /// Whether a reply allows or refuses an action. Stricter than `plainAnswer`, whose "okay" and "right" also turn up in
+    /// talk with other people.
+    package static func plainApproval(_ reply: String) -> Bool? {
+        let norm = normalize(reply)
+        return approvalPhrases.contains(norm) ? true : declinePhrases.contains(norm) ? false : nil
+    }
+
     private static func containsPhrase(_ haystack: String, _ needle: String) -> Bool {
         " \(haystack) ".contains(" \(needle) ")
     }
@@ -442,6 +449,11 @@ public struct AppConfirmation: Sendable, Equatable {
         "yes", "yeah", "yep", "yup", "sure", "ok", "okay", "right", "correct", "exactly",
         "yes please", "yeah please", "do it", "go ahead", "that one",
         "sim", "isso", "e", "eh", "pode", "esse", "essa", "exato", "correto",
+    ]
+
+    private static let approvalPhrases: Set<String> = [
+        "yes", "yeah", "yep", "yes please", "yes do it", "yes go ahead", "allow", "allow it", "approve", "approved", "go ahead", "do it",
+        "sim", "pode", "pode sim", "pode fazer", "permitir",
     ]
 
     private static let openConfirmPhrases: Set<String> = [

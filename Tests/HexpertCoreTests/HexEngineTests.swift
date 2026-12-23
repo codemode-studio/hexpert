@@ -75,18 +75,27 @@ struct HexEngineTests {
         #expect([int16(44), int16(46), int16(48), int16(50)] == [0, .max, -.max, 0])
     }
 
-    @Test func `audio meter stays quiet on silence, rises on speech, and decays smoothly`() {
+    @Test func `audio meter rests in a quiet room, moves a bar per part of the voice, and falls between syllables`() {
+        func tone(_ hertz: Double, _ level: Double, seconds: Double) -> [Float] {
+            (0..<Int(48_000 * seconds)).map { Float(sin(2 * .pi * hertz * Double($0) / 48_000) * level) }
+        }
+        func hear(_ samples: [Float], with meter: inout AudioMeter) {
+            for start in stride(from: 0, to: samples.count, by: 512) {
+                meter.ingest(samples[start..<min(start + 512, samples.count)], sampleRate: 48_000)
+            }
+        }
         var meter = AudioMeter.silent
-        meter.ingest([Float](repeating: 0, count: 512))
-        #expect(meter.level == 0)
+        hear(tone(180, 0.0005, seconds: 1), with: &meter)
+        #expect(meter.bands.max() < 0.1)
 
-        let speech = (0..<512).map { Float(sin(Double($0) * 0.25)) * 0.15 }
-        meter.ingest(speech)
-        let peak = meter.level
-        #expect(peak > 0.5)
+        hear(tone(180, 0.1, seconds: 0.15), with: &meter)
+        #expect(meter.bands[0] > 0.8 && meter.bands[2] < 0.5)
+        hear([Float](repeating: 0, count: 9_600), with: &meter)
+        #expect(meter.bands.max() < 0.2)
 
-        meter.ingest([Float](repeating: 0, count: 512))
-        #expect(meter.level < peak && meter.level > 0)
+        // A hiss lifts the high bar, and a softer voice still fills its bar once the loud one is forgotten.
+        hear(tone(6_000, 0.05, seconds: 0.15), with: &meter)
+        #expect(meter.bands[2] > 0.8 && meter.bands[0] < 0.5)
     }
 
     @Test func `voice endpoint detector ignores ambient noise and clicks, ends after trailing silence, and times out when silent`() {

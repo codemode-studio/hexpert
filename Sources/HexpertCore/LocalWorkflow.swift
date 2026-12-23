@@ -75,7 +75,8 @@ extension ComputerWindow {
         current: () async throws -> Bool,
         review: () async throws -> Bool
     ) async throws -> Bool {
-        scope = ["window": window.workflowWindow, "target": target, "empty": .bool(empty), "destination": .bool(destination)]
+        scope = ["window": window.workflowWindow, "target": target, "empty": .bool(empty), "destination": .bool(destination),
+                 "sensitive": .bool(window.isTerminal || window.isSystemSettings)]
         func allowed() async throws -> Bool {
             guard settings.allows(window.bundleID), settings.allowInteraction else { return false }
             return try await current()

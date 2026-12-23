@@ -206,8 +206,8 @@ public struct DecisionResult: Sendable, Equatable {
     package var wait: Duration? {
         if case .number(let seconds) = raw["waitSeconds"] { .seconds(seconds) } else { nil }
     }
-    /// A long request that may not be for Hexpert, worth asking about instead of dropping.
-    package var asks: Bool { raw["ask"] == true }
+    /// A long request to pass on after the wait, though the model wasn't sure it was for Hexpert.
+    package var thenDelegates: Bool { raw["thenDelegate"] == true }
     /// The decision is about the newest phrase alone, not the earlier speech it was joined to.
     package var latestOnly: Bool { raw["latestOnly"] == true }
     /// The speaker only said "again".

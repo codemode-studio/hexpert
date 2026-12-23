@@ -56,6 +56,29 @@ import Testing
         #expect(!immediate.isSpeaking)
     }
 
+    @Test func `a pause ends the utterance once its words read as finished, and speaking again starts a new pause`() {
+        #expect(SpeechEnding("Open Zen browser.") == .finished)
+        #expect(SpeechEnding("stop") == .finished)
+        #expect(SpeechEnding("Okay, open the settled threads") == .unclear)
+        for held in ["go to the thread in the", "Um type the composer to", "make it more concise and.", "So my message on", "Uh."] {
+            #expect(SpeechEnding(held) == .unfinished, "\(held)")
+        }
+        #expect(SpeechEnding("Turn it on.") == .finished)
+
+        var segmenter = ContinuousVoiceSegmenter(configuration: .init(silenceSeconds: 2))
+        let sr = WAV.sampleRate
+        let quiet = { (seconds: Double) in [Float](repeating: 0.002, count: Int(Double(sr) * seconds)) }
+        let speech = [Float](repeating: 0.12, count: sr / 2)
+        #expect(segmenter.ingest(quiet(0.5) + speech + quiet(0.5)).isEmpty)
+        #expect(abs(segmenter.pausedSeconds - 0.5) < 0.06)
+        let breath = segmenter.pause
+        #expect(segmenter.ingest(speech + quiet(0.6)).isEmpty)
+        #expect(segmenter.pause != breath)
+        let whole = segmenter.finish()
+        #expect(whole.map { $0.count >= sr * 2 } == true)
+        #expect(!segmenter.isSpeaking && segmenter.pausedSeconds == 0)
+    }
+
     @Test func `speech classifier gating rejects loud background noise, endpoints over noise, and tracks idle time`() {
         let sr = WAV.sampleRate
         let chunk = { (level: Float, seconds: Double) in [Float](repeating: level, count: Int(Double(sr) * seconds)) }

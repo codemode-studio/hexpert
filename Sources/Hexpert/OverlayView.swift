@@ -70,15 +70,11 @@ struct OverlayView: View {
     }
 
     private var control: AssistantControl.Status? {
-        guard let status = coordinator.control.status else { return nil }
-        switch status.phase {
-        case .asking: return attached ? nil : status
-        case .paused, .controlling: return attached ? status : nil
-        }
+        attached && coordinator.approvals.isEmpty && coordinator.pendingQuestion == nil ? coordinator.control.status : nil
     }
 
     private var hasIssue: Bool {
-        attached && (coordinator.speechIssue != nil || (coordinator.recordingIssue != nil && !typing))
+        attached && !awaitingInput && (coordinator.speechIssue != nil || (coordinator.recordingIssue != nil && !typing))
     }
 
     private var latestReply: Card? {
@@ -88,12 +84,12 @@ struct OverlayView: View {
     }
 
     private var glance: Glance? {
-        guard coordinator.control.status == nil || !attached, !awaitingInput, !hasIssue, sections.isEmpty else { return nil }
+        guard sections.isEmpty else { return nil }
         if !attached {
             guard let card = shownCard, let entry = card.answers.first else { return nil }
             return .result(card, agent: entry.key, answer: entry.value)
         }
-        guard !speaking else { return nil }
+        guard coordinator.control.status == nil, !awaitingInput, !hasIssue, !speaking else { return nil }
         if let app = coordinator.dictatingInto { return .local("Dictating into \(app). Say “Done” to finish.") }
         let request = coordinator.assistantRequest
         let last = coordinator.cards.last
@@ -223,10 +219,11 @@ struct OverlayView: View {
         let label = switch status.phase {
         case .asking: "Control \(app)?"
         case .paused: "Paused · \(app)"
+        case .waiting: "Waiting for you to pause · \(app)"
         case .controlling: "Controlling \(app)"
         }
         return capsule(hasActions: true) {
-            Image(systemName: status.phase == .paused ? "pause.fill" : "cursorarrow")
+            Image(systemName: [.paused, .waiting].contains(status.phase) ? "pause.fill" : "cursorarrow")
                 .foregroundStyle(tint)
                 .accessibilityHidden(true)
             Text(label)
@@ -238,7 +235,7 @@ struct OverlayView: View {
                 IslandAction(title: "Later", height: pillButtonHeight) { coordinator.control.later(status.id) }
                     .fixedSize()
             }
-            if !active {
+            if [.asking, .paused].contains(status.phase) {
                 IslandAction(title: "Allow", primary: true, height: pillButtonHeight) { coordinator.control.allow(status.id) }
                     .fixedSize()
                     .accessibilityLabel("Allow control of \(app)")
@@ -369,7 +366,7 @@ struct OverlayView: View {
                     PresetList(coordinator: coordinator, openSettings: openSettings) { choosingPreset = false }
                 case .approval:
                     if let approval = coordinator.approvals.first {
-                        ApprovalBody(coordinator: coordinator, approval: approval, standalone: !meeting && !speaking)
+                        ApprovalBody(coordinator: coordinator, approval: approval)
                             .id(approval.id)
                     }
                 case .question:
@@ -391,7 +388,7 @@ struct OverlayView: View {
                 }
             }
         }
-        .frame(width: sections == [.status] ? nil : (meeting ? 360 : responseWidth))
+        .frame(width: sections == [.status] ? nil : (meeting && !attached ? 360 : responseWidth))
         .fixedSize(horizontal: false, vertical: true)
         .foregroundStyle(Color.primary)
         .coordinateSpace(name: "island")
@@ -467,18 +464,20 @@ struct OverlayView: View {
     }
 
     private var sections: [Section] {
-        if attached { return showsTray ? [.status, .tray] : [] }
-        if control != nil { return [] }
+        if attached {
+            if let bodySection { return [bodySection] }
+            return showsTray ? [.status, .tray] : []
+        }
         if bodySection == .reminder { return [.reminder] }
-        if let body = bodySection, [.approval, .question].contains(body), !meeting { return [body] }
         guard bodySection != nil || meeting else { return [] }
         return [.status] + [bodySection].compactMap { $0 } + (showsTray ? [.tray] : [])
     }
 
     private var bodySection: Section? {
-        guard !attached else { return nil }
-        if !coordinator.approvals.isEmpty { return .approval }
-        if coordinator.pendingQuestion != nil { return .question }
+        if attached {
+            if !coordinator.approvals.isEmpty { return .approval }
+            return coordinator.pendingQuestion == nil ? nil : .question
+        }
         if choosingPreset && coordinator.meeting != nil { return .presets }
         if coordinator.upcoming != nil && coordinator.assistantRequest == nil && coordinator.speech == .idle
             && !coordinator.assistantListening && !typing && question.isEmpty {
@@ -693,7 +692,7 @@ struct Halo: View {
             listening: listening ? 1 : 0,
             speaking: activelySpeaking ? 1 : 0,
             transcribing: transcribing ? 1 : 0,
-            volume: activelySpeaking ? { Double(coordinator.audioMeter().level) } : { 0 },
+            voice: activelySpeaking ? { coordinator.audioMeter().bands } : { .zero },
             reduceMotion: reduceMotion
         )
         .scaleEffect(inside && !reduceMotion ? 1.04 : 1)
@@ -1200,7 +1199,6 @@ private struct ProviderChip: View {
 private struct ApprovalBody: View {
     let coordinator: Coordinator
     let approval: Approval
-    let standalone: Bool
     @State private var reviewing = false
 
     private var concealed: Bool { coordinator.config.privateMode && !reviewing }
@@ -1214,44 +1212,29 @@ private struct ApprovalBody: View {
     }
 
     var body: some View {
-        VStack(spacing: 8) {
-            HStack(alignment: .top, spacing: 8) {
-                if standalone && coordinator.config.privateMode {
-                    Image(systemName: "lock.fill")
-                        .font(.system(size: 11))
-                        .foregroundStyle(secondaryText)
-                        .frame(height: 26)
-                        .accessibilityLabel("Private Mode")
-                }
-                Text(summary)
-                    .allowsHitTesting(false)
-                    .foregroundStyle(Color.primary)
-                    .lineLimit(concealed ? 2 : nil)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.vertical, 5)
-                    .frame(maxWidth: .infinity, minHeight: 26, alignment: .leading)
+        PromptLayout(text: summary, lineLimit: concealed ? 2 : nil) {
+            if coordinator.config.privateMode {
+                Image(systemName: "lock.fill")
+                    .font(.system(size: 11))
+                    .accessibilityLabel("Private Mode")
             }
-            .padding(.leading, 8)
-            HStack(spacing: 8) {
-                if coordinator.config.privateMode {
-                    Button { reviewing.toggle() } label: {
-                        Label(reviewing ? "Hide" : "Review", systemImage: reviewing ? "eye.slash" : "eye")
-                            .foregroundStyle(Color.primary)
-                            .padding(.horizontal, 8)
-                            .frame(height: 28)
-                    }
-                    .buttonStyle(.pressable)
-                    .accessibilityLabel(reviewing ? "Hide Details" : "Review Details")
+        } secondary: {
+            if coordinator.config.privateMode {
+                Button { reviewing.toggle() } label: {
+                    Label(reviewing ? "Hide" : "Review", systemImage: reviewing ? "eye.slash" : "eye")
+                        .foregroundStyle(Color.primary)
+                        .padding(.horizontal, 8)
+                        .frame(height: 28)
                 }
-                Spacer(minLength: 0)
-                IslandAction(title: approval.assistantRequest == nil ? "Cancel" : "Decline") { coordinator.answer(approval.id, approved: false) }
-                IslandAction(title: approval.request.verb, primary: true) { coordinator.answer(approval.id, approved: true) }
-                    .disabled(concealed)
-                    .opacity(concealed ? 0.68 : 1)
+                .buttonStyle(.pressable)
+                .accessibilityLabel(reviewing ? "Hide Details" : "Review Details")
             }
+        } actions: {
+            IslandAction(title: approval.assistantRequest == nil ? "Cancel" : "Decline") { coordinator.answer(approval.id, approved: false) }
+            IslandAction(title: approval.request.verb, primary: true) { coordinator.answer(approval.id, approved: true) }
+                .disabled(concealed)
+                .opacity(concealed ? 0.68 : 1)
         }
-        .padding([.horizontal, .bottom], 8)
-        .padding(.top, standalone ? 8 : 0)
         .onChange(of: coordinator.config.privateMode) { reviewing = false }
         .task(id: reviewing) {
             guard reviewing else { return }
@@ -1266,32 +1249,65 @@ private struct QuestionBody: View {
     let question: UserQuestion
 
     var body: some View {
-        VStack(alignment: .trailing, spacing: 8) {
-            HStack(alignment: .top, spacing: 8) {
-                Image(systemName: "questionmark.bubble.fill")
-                    .foregroundStyle(secondaryText)
-                    .frame(height: 26)
-                Text(question.question)
-                    .allowsHitTesting(false)
-                    .foregroundStyle(Color.primary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.vertical, 5)
-                    .frame(maxWidth: .infinity, minHeight: 26, alignment: .leading)
+        PromptLayout(text: question.question) {
+            Image(systemName: "questionmark.bubble.fill")
+        } secondary: {
+        } actions: {
+            IslandAction(title: "Skip", action: coordinator.dismissQuestion)
+            ForEach(Array(question.choices.enumerated()), id: \.offset) { index, choice in
+                IslandAction(title: question.choices.count > 1 ? "\(index + 1). \(choice)" : choice) { coordinator.answerQuestion(choice) }
             }
-            .padding(.horizontal, 8)
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 8) { choices }
-                VStack(alignment: .trailing, spacing: 6) { choices }
+        }
+    }
+}
+
+/// A prompt and its buttons on one line when they fit, or the buttons in a footer when they don't.
+private struct PromptLayout<Icon: View, Secondary: View, Actions: View>: View {
+    let text: String
+    var lineLimit: Int?
+    @ViewBuilder let icon: Icon
+    @ViewBuilder let secondary: Secondary
+    @ViewBuilder let actions: Actions
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                icon.foregroundStyle(secondaryText)
+                message.fixedSize()
+                Spacer(minLength: 8)
+                secondary
+                actions
+            }
+            .padding(.leading, 8)
+            VStack(spacing: 8) {
+                HStack(alignment: .top, spacing: 8) {
+                    icon.foregroundStyle(secondaryText).frame(height: 26)
+                    message
+                        .lineLimit(lineLimit)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.vertical, 5)
+                        .frame(maxWidth: .infinity, minHeight: 26, alignment: .leading)
+                }
+                .padding(.horizontal, 8)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        secondary
+                        Spacer(minLength: 0)
+                        actions
+                    }
+                    VStack(alignment: .trailing, spacing: 6) {
+                        secondary
+                        actions
+                    }
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                }
             }
         }
         .padding(8)
     }
 
-    @ViewBuilder private var choices: some View {
-        IslandAction(title: "Skip", action: coordinator.dismissQuestion)
-        ForEach(Array(question.choices.enumerated()), id: \.offset) { index, choice in
-            IslandAction(title: question.choices.count > 1 ? "\(index + 1). \(choice)" : choice) { coordinator.answerQuestion(choice) }
-        }
+    private var message: some View {
+        Text(text).allowsHitTesting(false).foregroundStyle(Color.primary)
     }
 }
 

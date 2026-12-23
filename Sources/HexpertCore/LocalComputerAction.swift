@@ -435,7 +435,7 @@ package enum LocalTaskOutcome: Sendable, Equatable {
                 window = updated
 
             case .typeText(let target, let text, let submit):
-                try await bind(window, tools: autonomous && !submit ? ["type_text"] : [])
+                try await bind(window, tools: !autonomous ? [] : submit ? ["type_text", "press_key"] : ["type_text"])
                 var snapshot = try await driver.read(window, query: nil)
                 var field = snapshot.findElementIndex(matching: target, textInputOnly: true)
                 let needsBroader = field.map { target == nil && !snapshot.isPrimaryTextInput(at: $0) } ?? true

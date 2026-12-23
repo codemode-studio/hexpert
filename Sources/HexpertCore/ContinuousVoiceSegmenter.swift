@@ -53,6 +53,8 @@ public struct ContinuousVoiceSegmenter: Sendable {
     private var consecutiveSpeech = 0
     private var trailingQuiet = 0
     private var consecutiveResume = 0
+    /// Counts the pauses in speech, so a transcript made in one is dropped once the speaker goes on.
+    package private(set) var pause = 0
     private var seenFrames = 0
     private var idleFrames = 0
 
@@ -72,6 +74,11 @@ public struct ContinuousVoiceSegmenter: Sendable {
     /// Resets the idle timer (for example while an assistant request or approval is active).
     public mutating func resetIdle() {
         idleFrames = 0
+    }
+
+    /// How long the speaker has been quiet mid-utterance.
+    package var pausedSeconds: Double {
+        isSpeaking ? Double(trailingQuiet) * Double(frameSize) / Double(config.sampleRate) : 0
     }
 
     /// Snapshot of the in-progress utterance (for speculative pre-warming while the user is still talking).
@@ -96,6 +103,14 @@ public struct ContinuousVoiceSegmenter: Sendable {
             pending.removeFirst(offset)
         }
         return emitted
+    }
+
+    /// Ends the utterance now, for a pause that already reads as the end of what was said.
+    package mutating func finish() -> [Float]? {
+        guard isSpeaking else { return nil }
+        let result = utterance
+        resetUtterance()
+        return result
     }
 
     /// Flushes any active utterance when the user manually stops listening.
@@ -168,6 +183,7 @@ public struct ContinuousVoiceSegmenter: Sendable {
         }
         if speechConfirmed { idleFrames = 0 } else { idleFrames += 1 }
 
+        let quietBefore = trailingQuiet
         if rms < quietThreshold || classifierSaysNonSpeech {
             trailingQuiet += 1
             consecutiveResume = 0
@@ -184,6 +200,8 @@ public struct ContinuousVoiceSegmenter: Sendable {
                 trailingQuiet += 1
             }
         }
+
+        if quietBefore > 0, trailingQuiet == 0 { pause += 1 }
 
         if trailingQuiet >= neededQuietFrames || utterance.count >= maxUtteranceSamples {
             let confirmed = speechConfirmed || !config.usesSpeechClassifier || !classifierSeen
@@ -212,6 +230,7 @@ public struct ContinuousVoiceSegmenter: Sendable {
     }
 
     private mutating func resetUtterance() {
+        pause += 1
         utterance.removeAll(keepingCapacity: true)
         preRoll.removeAll(keepingCapacity: true)
         utterancePeak = 0
@@ -221,6 +240,43 @@ public struct ContinuousVoiceSegmenter: Sendable {
         trailingQuiet = 0
         consecutiveResume = 0
     }
+}
+
+/// What the words before a pause say about it: people stop briefly after a finished sentence, and longer mid-thought.
+package enum SpeechEnding: Sendable {
+    case finished, unclear, unfinished
+
+    /// The longest silence to sit through before taking the words as they are.
+    package static let longestPause = 1.6
+
+    package init(_ transcript: String) {
+        if ContinuousUtteranceMerger.isUrgentStop(transcript) {
+            self = .finished
+            return
+        }
+        let words = transcript.lowercased().split { !$0.isLetter && !$0.isNumber && $0 != "'" && $0 != "’" }
+        let last = words.last.map(String.init) ?? ""
+        let closes = transcript.last { !$0.isWhitespace }.map { ".?!".contains($0) } ?? false
+        self = Self.fillers.contains(last) || !closes && Self.connectors.contains(last) ? .unfinished : closes ? .finished : .unclear
+    }
+
+    package var pause: Double {
+        switch self {
+        case .finished: 0.6
+        case .unclear: 1.2
+        case .unfinished: Self.longestPause
+        }
+    }
+
+    /// Never the last word, even when the speech model puts a full stop after it.
+    private static let fillers: Set<String> = [
+        "and", "or", "the", "a", "an", "to", "of", "um", "uh", "but", "so", "because", "my", "your", "e", "ou", "de", "que", "um", "uma",
+    ]
+    private static let connectors: Set<String> = [
+        "with", "for", "from", "in", "on", "at", "by", "as", "if", "is", "are", "was", "were", "his", "her", "our", "their",
+        "i", "you", "we", "they", "he", "she", "then", "like", "about", "into", "than", "which", "who", "when", "where", "how",
+        "can", "could", "would", "should", "will", "also", "com", "para", "em", "no", "na", "do", "da", "por", "se", "eu",
+    ]
 }
 
 /// Recognizes speech that picks a request up again right after it was sent, when the speaker only paused for breath.

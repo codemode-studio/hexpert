@@ -16,7 +16,8 @@ private struct OverlayPlacement: Codable {
     var preset: OverlayPosition
     var presetScreenCenter: CGPoint?
     var launcherCenter: CGPoint?
-    var responseAnchor: CGPoint?
+    /// Where the reply was left, or nil while it hangs under the bubble.
+    var detachedAt: CGPoint?
 
     private static let url = FileManager.default.homeDirectoryForCurrentUser
         .appending(path: "Library/Application Support/Hexpert/overlay.json")
@@ -37,6 +38,8 @@ private struct OverlayPlacement: Codable {
 
 final class OverlayController: NSObject {
     private static let snapPositions: [OverlayPosition] = [.topLeft, .topCenter, .topRight, .bottomLeft, .bottomRight]
+    /// How close the reply has to come to its place under the bubble to attach.
+    private static let attachDistance: CGFloat = 48
 
     private let launcher = OverlayPanel(.launcher)
     private let status = OverlayPanel(.status)
@@ -44,6 +47,7 @@ final class OverlayController: NSObject {
     private let interaction = OverlayInteraction()
     private let moved: (OverlayPosition) -> Void
     private var placement: OverlayPlacement
+    private var dragged: OverlayPanel?
     private(set) var isVisible = false
 
     init(coordinator: Coordinator, openSettings: @escaping () -> Void, moved: @escaping (OverlayPosition) -> Void) {
@@ -61,15 +65,18 @@ final class OverlayController: NSObject {
                 if !layout.acceptsTyping, panel.isKeyWindow { panel.orderOut(nil) }
                 panel.layout = layout
                 place(panel)
+                if panel === status { place(response, animate: true) }
             }, size: .zero)
         }
         for panel in [launcher, response] {
-            panel.beganDrag = { [interaction] in
-                interaction.dragging = true
+            panel.beganDrag = { [weak self, weak panel] in
+                self?.dragged = panel
+                self?.interaction.dragging = true
             }
         }
         launcher.dropped = { [weak self] screen in self?.dropLauncher(on: screen) }
         response.dropped = { [weak self] screen in self?.dropResponse(on: screen) }
+        response.magnet = { [weak self] rect in self?.attachedRect(near: rect) }
         apply(coordinator.config)
         placeLauncher()
         NotificationCenter.default.addObserver(
@@ -108,6 +115,7 @@ final class OverlayController: NSObject {
 
     @objc private func launcherMoved() {
         place(status)
+        if placement.detachedAt == nil { place(response) }
     }
 
     @objc private func screensChanged() {
@@ -142,51 +150,67 @@ final class OverlayController: NSObject {
             placement.presetScreenCenter = nil
             placement.launcherCenter = center
         }
-        if response.isVisible, placement.responseAnchor == nil, let screen = response.screen {
-            placement.responseAnchor = response.contentRect.anchor(in: screen.visibleFrame)
-        }
         placement.save()
-        interaction.dragging = false
+        endDrag()
         place(status)
         place(response)
     }
 
     private func dropResponse(on screen: NSScreen) {
-        let rect = response.contentRect.clamped(to: Self.bounds(on: screen))
-        placement.responseAnchor = rect.anchor(in: screen.visibleFrame)
+        let rect = response.contentRect
+        placement.detachedAt = attachedRect(near: rect) == nil
+            ? rect.clamped(to: Self.bounds(on: screen)).anchor(in: screen.visibleFrame) : nil
         placement.save()
-        interaction.dragging = false
+        endDrag()
         place(response)
     }
 
-    private func place(_ panel: OverlayPanel) {
-        let size = panel.layout.size
-        guard isVisible, size != .zero else {
+    private func endDrag() {
+        dragged = nil
+        interaction.dragging = false
+    }
+
+    /// Where a reply dragged to `rect` attaches, once it's close enough.
+    private func attachedRect(near rect: CGRect) -> CGRect? {
+        guard let (target, down) = spot(for: response, size: rect.size, anchor: nil) else { return nil }
+        let edge = down ? rect.maxY - target.maxY : rect.minY - target.minY
+        return hypot(rect.midX - target.midX, edge) <= Self.attachDistance ? target : nil
+    }
+
+    private func place(_ panel: OverlayPanel, animate: Bool = false) {
+        guard isVisible, panel.layout.size != .zero else {
             if panel.isVisible { panel.orderOut(nil) }
             return
         }
-        let attached = panel === status
-        guard attached || !interaction.dragging else { return }
+        guard panel !== dragged,
+            let (rect, down) = spot(for: panel, size: panel.layout.size, anchor: panel === response ? placement.detachedAt : nil)
+        else { return }
+        if panel === status { interaction.statusBelow = down } else { interaction.responseBelow = down }
+        panel.place(rect, animate: animate && panel.isVisible)
+        if !panel.isVisible { panel.orderFrontRegardless() }
+    }
+
+    /// Hangs a panel from its anchor, or from the bubble: the status first, then the reply after it.
+    private func spot(for panel: OverlayPanel, size: CGSize, anchor: CGPoint?) -> (rect: CGRect, down: Bool)? {
         let halo = launcher.contentRect
-        let anchor = attached ? nil : placement.responseAnchor
-        guard let screen = screen(at: anchor ?? halo.center) else { return }
+        guard let screen = screen(at: anchor ?? halo.center) else { return nil }
         let bounds = Self.bounds(on: screen)
         let down = (anchor?.y ?? halo.midY) > bounds.midY
-        if attached {
-            interaction.statusBelow = down
-        } else {
-            interaction.responseBelow = down
+        var above = halo
+        var gap: CGFloat = 10
+        if panel === response, status.layout.size != .zero, let (shown, _) = spot(for: status, size: status.layout.size, anchor: nil) {
+            above = shown
+            gap = 8
         }
-        let gap: CGFloat = attached ? 10 : 112
-        let edge = anchor?.y ?? (down ? halo.minY - gap : halo.maxY + gap)
+        let edge = anchor?.y ?? (down ? above.minY - gap : above.maxY + gap)
         var center = CGPoint(x: anchor?.x ?? halo.midX, y: edge + (down ? -1 : 1) * size.height / 2)
         let space = down ? edge - bounds.minY : bounds.maxY - edge
         if anchor == nil, size.height > space {
             let offset = 10 + size.width / 2
-            center.x = halo.midX > bounds.midX ? halo.minX - offset : halo.maxX + offset
+            center.x = halo.midX > bounds.midX ? above.minX - offset : above.maxX + offset
         }
-        panel.place(size: size, center: center, in: bounds)
-        if !panel.isVisible { panel.orderFrontRegardless() }
+        let origin = CGPoint(x: center.x - size.width / 2, y: center.y - size.height / 2)
+        return (CGRect(origin: origin, size: size).clamped(to: bounds), down)
     }
 
     private func screen(at point: CGPoint?) -> NSScreen? {
@@ -231,6 +255,10 @@ final class OverlayPanel: NSPanel {
     var layout = OverlayView.Layout()
     var beganDrag: () -> Void = {}
     var dropped: (NSScreen) -> Void = { _ in }
+    /// Where the panel is pulled to when it's dragged to a place, or nil to follow the pointer.
+    var magnet: (CGRect) -> CGRect? = { _ in nil }
+    private var goal = CGRect.zero
+    private var settles = ContinuousClock.now
 
     init(_ role: Role) {
         self.role = role
@@ -268,25 +296,35 @@ final class OverlayPanel: NSPanel {
 
     func place(size: CGSize, center: CGPoint, in bounds: CGRect, animate: Bool = false) {
         let origin = CGPoint(x: center.x - size.width / 2, y: center.y - size.height / 2)
-        let target = CGRect(origin: origin, size: size).clamped(to: bounds).insetBy(dx: -padding, dy: -padding)
-        guard target != frame else { return }
-        guard animate, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+        place(CGRect(origin: origin, size: size).clamped(to: bounds), animate: animate)
+    }
+
+    func place(_ content: CGRect, animate: Bool = false) {
+        let target = content.insetBy(dx: -padding, dy: -padding)
+        let settling = ContinuousClock.now < settles
+        guard target != (settling ? goal : frame) else { return }
+        // A panel already on its way takes a new target without jumping there.
+        guard animate || settling, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
             return setFrame(target, display: true)
         }
+        goal = target
+        settles = .now + .seconds(0.2)
         NSAnimationContext.runAnimationGroup { context in
-            context.duration = 0.16
+            context.duration = 0.2
             context.timingFunction = CAMediaTimingFunction(controlPoints: 0.23, 1, 0.32, 1)
             animator().setFrame(target, display: true)
         }
     }
 
-    override func sendEvent(_ event: NSEvent) {
-        if role == .launcher, event.type == .leftMouseDown {
-            NSAnimationContext.runAnimationGroup { context in
-                context.duration = 0
-                animator().setFrame(frame, display: true)
-            }
+    private func stopMoving() {
+        settles = .now
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0
+            animator().setFrame(frame, display: true)
         }
+    }
+
+    override func sendEvent(_ event: NSEvent) {
         // AppKit's selectable text starts tracking on mouse-down. Leave a click queued for links, but handle a drag here.
         if layout.dragAnywhere, event.type == .leftMouseDown, contentRect.contains(screenPoint(for: event)),
            !(contentView?.hitTest(event.locationInWindow) is NSScroller) {
@@ -305,13 +343,21 @@ final class OverlayPanel: NSPanel {
 
     fileprivate func drag(from down: NSEvent, firstDrag: NSEvent) {
         guard role != .status else { return }
+        if ContinuousClock.now < settles { stopMoving() }
         let start = screenPoint(for: down)
         let origin = frame.origin
         var pointer = start
         beganDrag()
+        var pulled = magnet(contentRect) != nil
         func move(_ event: NSEvent) {
             pointer = screenPoint(for: event)
-            setFrameOrigin(CGPoint(x: origin.x + pointer.x - start.x, y: origin.y + pointer.y - start.y))
+            let free = CGPoint(x: origin.x + pointer.x - start.x, y: origin.y + pointer.y - start.y)
+            let target = magnet(CGRect(origin: free, size: frame.size).insetBy(dx: padding, dy: padding))
+            setFrameOrigin(target.map { CGPoint(x: $0.minX - padding, y: $0.minY - padding) } ?? free)
+            if (target != nil) != pulled {
+                pulled.toggle()
+                NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+            }
         }
         move(firstDrag)
         trackEvents(matching: [.leftMouseDragged, .leftMouseUp], timeout: .infinity, mode: .eventTracking) { event, stop in

@@ -36,17 +36,20 @@ struct HexBubble: Shape {
     }
 }
 
-/// The logo as a piece of glass. Its three bars turn red and follow the voice while someone speaks.
+/// The logo as a piece of glass. Its three bars turn red and follow the voice while someone speaks: the low, middle and
+/// high parts of the sound each move their own bar.
 struct BubbleWave: View, Animatable {
     static let size = CGSize(width: 38, height: 43)
     static let recording = Color(red: 1, green: 0.41, blue: 0.38)
     private static let bars = [180.0, 304, 180]
+    /// The middle bar takes the low part of the voice, which carries most of it.
+    private static let bands = [1, 0, 2]
 
     /// Whether the microphone is on, from 0 to 1.
     var listening: Double
     var speaking: Double
     var transcribing: Double
-    let volume: () -> Double
+    let voice: () -> SIMD3<Float>
     let reduceMotion: Bool
 
     var animatableData: AnimatablePair<Double, AnimatablePair<Double, Double>> {
@@ -57,7 +60,8 @@ struct BubbleWave: View, Animatable {
     var body: some View {
         TimelineView(.animation(minimumInterval: 1.0 / 30, paused: reduceMotion || (speaking == 0 && transcribing == 0))) { context in
             let time = context.date.timeIntervalSinceReferenceDate
-            let volume = speaking > 0 && !reduceMotion ? self.volume() : 0
+            let voice = speaking > 0 && !reduceMotion ? self.voice() : .zero
+            let volume = Double(voice.max())
             ZStack {
                 HexBubble().fill(Self.recording)
                     .blur(radius: 6 + volume * 6)
@@ -67,7 +71,7 @@ struct BubbleWave: View, Animatable {
                     .shadow(color: .black.opacity(0.4), radius: 5, y: 5)
                 Canvas { graphics, size in
                     drawGlass(in: graphics, size: size, drift: reduceMotion ? 0 : max(speaking, transcribing), time: time)
-                    drawBars(in: &graphics, size: size, time: time, volume: volume)
+                    drawBars(in: &graphics, size: size, time: time, voice: voice)
                 }
             }
         }
@@ -116,14 +120,15 @@ struct BubbleWave: View, Animatable {
         graphics.stroke(bubble, with: .color(Color(red: 0.44, green: 0.53, blue: 0.85).opacity(0.38)), lineWidth: 12 * scale)
     }
 
-    private func drawBars(in graphics: inout GraphicsContext, size: CGSize, time: Double, volume: Double) {
+    private func drawBars(in graphics: inout GraphicsContext, size: CGSize, time: Double, voice: SIMD3<Float>) {
         let scale = size.width / HexBubble.bounds.width
         let center = CGPoint(x: size.width / 2, y: (512 - HexBubble.bounds.minY) * scale)
         let gradient = Gradient(colors: [Color(red: 0.18, green: 0.71, blue: 0.92), Color(red: 0.42, green: 0.33, blue: 0.94)])
         let sweep = time.truncatingRemainder(dividingBy: 0.86) / 0.86 * 1.8 - 0.32
         for (index, height) in Self.bars.enumerated() {
-            let wave = sin(time * 10 - Double(index) * 1.3) * (0.11 + 0.4 * volume) + 0.18 * volume
-            let tall = height * scale * (1 + (reduceMotion ? 0 : speaking * wave))
+            let loudness = pow(Double(voice[Self.bands[index]]), 2)
+            let reach = 0.5 + loudness * (index == 1 ? 0.75 : 1.1)
+            let tall = height * scale * (1 + (reduceMotion ? 0 : speaking * (reach - 1)))
             let width = 62 * scale
             let x = center.x + (Double(index) - 1) * 116 * scale
             let bar = Path(

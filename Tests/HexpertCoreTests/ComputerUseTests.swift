@@ -734,6 +734,38 @@ func testWindowJPEG(mark: CGRect = .zero) throws -> Data {
         #expect(driver.inputs.count == 8)
     }
 
+    @Test func `text goes where the assistant just clicked when a window hides its editor, and nowhere otherwise`() async throws {
+        let (host, server) = try session(autonomy: .autonomous) { _ in Issue.record("Autonomous mode asked"); return false }
+        defer { host.stop() }
+        host.typingSecret = { false }
+        host.beginTurn()
+        driver.hidesTextFields = true
+        let text: JSONValue = ["window_id": 16, "text": "Can we move it to Friday?"]
+        await #expect(throws: ToolError.self) { try await server.call("computer_type", arguments: text) }
+        #expect(driver.inputs.isEmpty)
+
+        _ = try await server.call("computer_click_point", arguments: ["window_id": 16, "x": 300, "y": 560])
+        let typed = try await server.call("computer_type", arguments: text)
+        #expect(typed?["effect"] == "unverifiable")
+        #expect(driver.inputs.map { $0["text"] } == [nil, "Can we move it to Friday?"])
+
+        // Typing uses up the click, and so does the end of the request. A password field refuses text however it's reached.
+        func refuses(_ prepare: () async throws -> Void) async throws {
+            driver.inputs.removeAll()
+            try await prepare()
+            await #expect(throws: (any Error).self) { try await server.call("computer_type", arguments: text) }
+            #expect(driver.inputs.allSatisfy { $0["text"] == nil })
+        }
+        func click() async throws {
+            _ = try await server.call("computer_click_point", arguments: ["window_id": 16, "x": 300, "y": 560])
+        }
+        try await refuses {}
+        try await refuses { try await click(); host.beginTurn() }
+        try await refuses { try await click(); host.typingSecret = { true } }
+        host.typingSecret = { false }
+        try await refuses { try await click(); host.canDrive = { _ in false } }
+    }
+
     @Test func `autonomous mode asks once per request before running commands or changing System Settings`() async throws {
         let terminal = ComputerWindow(id: 16, pid: 72, bundleID: "com.apple.Terminal", app: "Terminal", title: "zsh", isTerminal: true)
         let preferences = ComputerWindow(id: 16, pid: 72, bundleID: "com.apple.systempreferences", app: "System Settings", title: "Appearance")
@@ -1889,6 +1921,7 @@ func testWindowJPEG(mark: CGRect = .zero) throws -> Data {
     var captures = 0
     var jpeg: Data?
     var truncatedSidebar = false
+    var hidesTextFields = false
     var lastMaxElements: Int?
     var readQueries: [String?] = []
     private var allowedInputs: Set<String> = []
@@ -1995,6 +2028,12 @@ func testWindowJPEG(mark: CGRect = .zero) throws -> Data {
         let headings: [JSONValue] = if let heading, arguments["query"] == nil {
             [["element_index": 9, "role": "AXHeading", "label": .string(heading)]]
         } else { [] }
+        if hidesTextFields {
+            return ["structuredContent": [
+                "pid": .number(Double(activeWindow.pid)), "window_id": .number(Double(activeWindow.id)),
+                "tree_markdown": "- [4] Save", "elements": [], "observations": [],
+            ]]
+        }
         if truncatedSidebar, arguments["query"] == nil {
             return [
                 "structuredContent": [

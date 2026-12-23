@@ -134,7 +134,7 @@ public struct ActionsMCP: MCPStdioServer {
             case .findContact: "Look up people in Contacts by name, with their email addresses and phone numbers."
             case .draftEmail: "Open a new email in Mail with recipients, subject, body and attachments, for the user to review and send."
             case .draftMessage: "Open an unsent draft message in Messages with a recipient and text for the user to review and send. Never sends the message. The recipient is a phone number or email address; use find_contact first for a name."
-            case .sendMessage: "Send an iMessage, with optional attachments, after the user approves. The recipient is a phone number or email address; use find_contact for a name."
+            case .sendMessage: "Send an iMessage, with optional attachments. In Supervised mode Hexpert asks the user first. The recipient is a phone number or email address; use find_contact for a name."
             case .listShortcuts: "List the user's Shortcuts."
             case .runShortcut: "Run one of the user's Shortcuts, after the user approves, and return its output."
             case .planSetup: SetupGoal.toolDescription
@@ -278,7 +278,10 @@ public struct ActionsMCP: MCPStdioServer {
             guard !text.isEmpty || !attachments.isEmpty else { throw ToolError("Pass the text, attachments or both.") }
             let what = [text.isEmpty ? nil : "“\(text)”", attachments.isEmpty ? nil : Self.list(attachments.map { ($0 as NSString).lastPathComponent })]
                 .compactMap { $0 }.joined(separator: " and ")
-            try await ask(tool, ApprovalRequest(summary: "Send \(what) to \(to)", verb: "Send", requestID: requestID))
+            // Only Hexpert's own assistant comes with an approver. Another agent always needs one, whatever the mode.
+            if try approver == nil || !store.load().computerUse.isAutonomous {
+                try await ask(tool, ApprovalRequest(summary: "Send \(what) to \(to)", verb: "Send", requestID: requestID))
+            }
             try await ensureAutomationAccess(for: .messages, requestID: requestID)
             try Task.checkCancellation()
             try requireEnabled(.messages)

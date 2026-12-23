@@ -599,6 +599,12 @@ struct DecisionEngineTests {
         let continued = Prompts.task("It should also save right away", at: .now, continuing: "Plan a settings page, without opening any app")
         #expect(continued.contains("without opening any app") && continued.contains("Then they kept talking: It should also save right away"))
         #expect(continued.contains("then finish the earlier one"))
+        for (text, open) in [
+            ("And let's write a reply.", true), ("Escreve uma resposta pra Ana", true), ("Write a reply and send it", false),
+            ("Reply to Ana that I'm late", false), ("Write a function that sorts these", false),
+        ] {
+            #expect(Prompts.task(text, at: .now).contains("They didn't say to send it") == open, "\(text)")
+        }
         #expect(Prompts.task("Make a list", at: .now, withdrawn: true).contains("took back their previous request"))
         let withLocal = Prompts.task("Reply", at: .now, localSince: ["“Open T3 Code” → Opened T3 Code."])
         #expect(withLocal.contains("Since your last turn, Hexpert did this on its own: “Open T3 Code” → Opened T3 Code."))
@@ -719,13 +725,13 @@ struct DecisionEngineTests {
         #expect(!lostDraft.calls.contains { $0.tool == "press_key" })
     }
 
-    @MainActor @Test func `only a new visible message confirms one approved send even if the driver loses its reply`() async throws {
+    @MainActor @Test func `only a new visible message confirms one send even if the driver loses its reply, and only Supervised mode asks`() async throws {
         let engine = try makeDecisionEngine()
         defer { Task { await engine.stop() } }
         let window = ComputerWindow(id: 31, pid: 120, bundleID: "example.chat", app: "Chat", title: "Design team")
         var settings = ComputerUseSettings()
         settings.enabled = true
-        settings.autonomy = .autonomous
+        settings.allowedApps = [window.bundleID]
         let text = "Can we move the review to Friday?"
         var approvals: [ApprovalRequest] = []
         var active = true
@@ -770,6 +776,17 @@ struct DecisionEngineTests {
             }
             #expect(actions == expected)
         }
+
+        settings.autonomy = .autonomous
+        active = true
+        approvals.removeAll()
+        let driver = FakePlanDriver(currentWindow: { window }, onHotkey: {})
+        driver.delivery = .visible
+        guard case .handoff = try await send(driver) else {
+            Issue.record("Expected a verified handoff")
+            return
+        }
+        #expect(approvals.isEmpty)
     }
 
     @Test func autoVocabularyMergesAppsHexTermsAndLearnedAliases() throws {
@@ -953,8 +970,8 @@ struct DecisionEngineTests {
             continuousMode: true, latest: "Stop listening.")
         await engine.stop()
         #expect(stop.decision == .stopListening && stop.latestOnly)
-        #expect(paused.decision == .ignore && paused.wait == .seconds(5))
-        #expect(whole.decision == .delegate && whole.wait == .seconds(3))
+        #expect(paused.decision == .ignore && paused.wait == .seconds(3.5))
+        #expect(whole.decision == .delegate && whole.wait == .seconds(1.5))
         #expect(settled.decision == .delegate && settled.wait == nil)
         #expect(short.decision == .delegate && short.wait == nil)
     }
@@ -968,6 +985,9 @@ struct DecisionEngineTests {
         for reply in ["Yes.", "Sim", "Quit", "Quit Hexpert", "Option 1"] {
             #expect(quit.interpret(reply: reply) == .confirmed(.hexpert), "\(reply)")
         }
+        for reply in ["Yes.", "Go ahead", "Sim"] { #expect(AppConfirmation.plainApproval(reply) == true, "\(reply)") }
+        for reply in ["Okay", "Right.", "Sure", "É", "Yes, but wait"] { #expect(AppConfirmation.plainApproval(reply) == nil, "\(reply)") }
+        #expect(AppConfirmation.plainApproval("No") == false)
         #expect(quit.interpret(reply: "No") == .declined)
         #expect(quit.interpret(reply: "Don't quit Hexpert") == .declined)
         #expect(quit.interpret(reply: "Quit Slack") == .unrelated)

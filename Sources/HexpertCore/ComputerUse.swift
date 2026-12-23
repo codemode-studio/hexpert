@@ -1,3 +1,4 @@
+import Carbon.HIToolbox
 import Foundation
 import OSLog
 
@@ -98,6 +99,8 @@ package struct ComputerWindow: Equatable, Sendable {
     package var finishInput: () -> Void = {}
     package var emptyEditor: (ComputerWindow, CGRect) async -> Bool = { _, _ in false }
     package var canDrive: (ComputerWindow) async throws -> Bool = { _ in true }
+    /// macOS turns this on while a password field has the keyboard, even in apps that don't describe their fields.
+    package var typingSecret: () -> Bool = { IsSecureEventInputEnabled() }
     package var canCapture: (ComputerWindow) async throws -> Bool = { _ in true }
     package var onTrackWindow: (ComputerWindow?) -> WindowChanges? = { _ in nil }
     package var captureFrame: ((ComputerWindow) async -> Data?)?
@@ -148,6 +151,8 @@ package struct ComputerWindow: Equatable, Sendable {
     private var driverAutonomous = false
     private var listed: [ComputerWindow] = []
     private var snapshot: WindowSnapshot?
+    /// The window whose last input was a click at a point, which is where typing then goes.
+    private var pointed: ComputerWindow?
     private var lastCaptureID: [UInt32: String] = [:]
     private var captureSizes: [UInt32: CGSize] = [:]
 
@@ -253,6 +258,7 @@ package struct ComputerWindow: Equatable, Sendable {
 
     package func endTurn() {
         turn = nil
+        pointed = nil
         needsRecovery = false
         contact?.release()
         contact = nil
@@ -408,6 +414,27 @@ package struct ComputerWindow: Equatable, Sendable {
     }
 
     private var isAutonomous: Bool { settings.autonomy == .autonomous }
+
+    /// Types where the assistant just clicked, for editors whose window doesn't describe them, such as Slack in Zen.
+    /// Returns false when the window describes the field that has the keyboard, which can then be typed into by name.
+    private func typeAtPointer(_ arguments: JSONValue, in window: ComputerWindow, turn: UUID) async throws -> Bool {
+        guard isAutonomous, arguments["query"] == nil, arguments["element"] == nil, arguments["submit"] != true, localPlan == nil,
+            pointed?.id == window.id, pointed?.pid == window.pid, let text = arguments["text"]?.stringValue, !text.isEmpty else { return false }
+        if let (state, index) = try? await findEditableField(in: window, matching: nil), state.hasFocus(at: index) { return false }
+        try await check(turn)
+        guard !typingSecret() else { throw DesktopBlock.password }
+        let config = try await validate(window, turn: turn)
+        try await validateInput(window, turn: turn)
+        try await startInputDriver(window, tool: "type_text", config: config, turn: turn)
+        var input = window.target
+        input["text"] = .string(text)
+        input["literal"] = true
+        input["post_action_wait"] = "none"
+        _ = try await send("type_text", input, to: window, turn: turn)
+        try await check(turn)
+        activity = .textEntry
+        return true
+    }
 
     private func confirm(_ request: ApprovalRequest) async throws -> Bool {
         if isAutonomous { return true }
@@ -733,6 +760,10 @@ package struct ComputerWindow: Equatable, Sendable {
         } else if tool == .type, isAutonomous, arguments["element"] == nil {
             let window = try await target(arguments["window_id"], turn: turn, screenshot: false)
             try await startReader(window, turn: turn)
+            if try await typeAtPointer(arguments, in: window, turn: turn) {
+                keepReader = true
+                return ["effect": "unverifiable", "next": "Typed where you clicked. Check it in a screenshot before you send it or type more."]
+            }
             let (state, idx) = try await findEditableField(in: window, matching: nil)
             activeSnapshot = state
             if case .object(var dict) = arguments {
@@ -1263,6 +1294,12 @@ package struct ComputerWindow: Equatable, Sendable {
                         snap = existing
                         elemIndex = idx
                     } else {
+                        if try await typeAtPointer(step, in: window, turn: turn) {
+                            typedField = nil
+                            typedQuery = nil
+                            currentSnapshot = nil
+                            break
+                        }
                         (snap, elemIndex) = try await findEditableField(in: window, matching: step["query"]?.stringValue)
                     }
                     let action = try snap.action(
@@ -1829,6 +1866,7 @@ package struct ComputerWindow: Equatable, Sendable {
         }
         if self.turn == turn {
             recordInteraction()
+            pointed = tool == "click" && action == nil ? window : nil
             if tool == "type_text" || tool == "set_value", let action, action.element["subrole"] != "AXSearchField" {
                 activity = .textEntry
             }
@@ -1913,7 +1951,7 @@ package struct ComputerWindow: Equatable, Sendable {
         if let idx = initialMatch {
             return (initial, idx)
         }
-        throw ToolError("Couldn't find an editable text field in \(window.displayName).")
+        throw ToolError("Couldn't find an editable text field in \(window.displayName). If you can see one, click into it at its point and type again without a query.")
     }
 
     private func read(

@@ -772,6 +772,11 @@ pub(crate) fn trails_off(norm: &str) -> bool {
     norm.split_whitespace().last().is_some_and(leaves_open)
 }
 
+/// The transcript closes with a full stop, a question mark or an exclamation mark, and not on a word that needs another.
+pub(crate) fn ends_sentence(text: &str) -> bool {
+    text.trim_end().ends_with(['.', '?', '!']) && !trails_off(&normalize(text))
+}
+
 fn leaves_open(word: &str) -> bool {
     matches!(word, "and" | "or" | "the" | "a" | "an" | "to" | "of" | "um" | "uh" | "but" | "so" | "because")
 }
