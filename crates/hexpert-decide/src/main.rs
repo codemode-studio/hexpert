@@ -1497,6 +1497,35 @@ mod tests {
     }
 
     #[test]
+    fn asking_whether_hexpert_hears_you_always_gets_an_answer() {
+        let mut engine = SystemOneEngine::new();
+        let mut reply = |request: DecideRequest| match run_decide(&request, &mut engine).action {
+            Action::Reply { text } => Some(text),
+            _ => None,
+        };
+        let spoken = |text: &str| DecideRequest { continuous_mode: true, ..req(text) };
+        for text in [
+            "Can you hear me?", "Uh, can you hear me?", "Hello? Hear me?", "Can you hear me right now?", "Do you still hear me?",
+            "Hexpert, are you listening?", "Are you listening to me?", "Hey, are you there?",
+        ] {
+            assert_eq!(reply(spoken(text)), Some("Yes, I can hear you."), "{text}");
+            assert_eq!(reply(DecideRequest { settled: true, ..spoken(text) }), Some("Yes, I can hear you."), "settled: {text}");
+        }
+        for text in ["Você está me ouvindo?", "Oi, tá me ouvindo?", "Consegue me ouvir?", "Você tá aí?"] {
+            assert_eq!(reply(spoken(text)), Some("Sim, estou te ouvindo."), "{text}");
+        }
+        assert!(reply(DecideRequest { awaiting_answer: true, ..spoken("Can you hear me?") }).is_some());
+        assert!(reply(req("Can you hear me?")).is_some());
+
+        for text in ["Did you hear me come in?", "Can you hear me, Ana?", "Can you hear the neighbours?", "Hello?", "What's going on?"] {
+            assert_eq!(reply(spoken(text)), None, "{text}");
+        }
+        let on_a_call = |text: &str| DecideRequest { recording_active: true, ..spoken(text) };
+        assert_eq!(reply(on_a_call("Can you hear me?")), None);
+        assert!(reply(on_a_call("Hexpert, can you hear me?")).is_some());
+    }
+
+    #[test]
     fn simulates_continuous_listening_interrupts_chatter_and_commands() {
         let mut apps = sample_apps();
         apps.push(AppInfo {

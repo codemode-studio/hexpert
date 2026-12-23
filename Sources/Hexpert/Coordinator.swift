@@ -1381,6 +1381,8 @@ enum ProbeResult: Equatable {
                         return
                     case .scratch:
                         dismissQuestion()
+                    case .reply:
+                        break
                     case _ where pendingConfirmation != nil:
                         if resolveLocalConfirmation(text, voice: voice, clearOnUnrelated: true) { return }
                         askAssistant(
@@ -1576,6 +1578,9 @@ enum ProbeResult: Equatable {
                 let reply = "Scratched. Start over when you’re ready."
                 showLocal(.done(reply), reply: reply)
             }
+            return true
+        case .reply(let reply):
+            showLocal(.done(reply), reply: reply)
             return true
         case .stopListening:
             stopContinuousAssistant()

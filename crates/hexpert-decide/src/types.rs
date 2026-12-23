@@ -291,6 +291,8 @@ pub enum Action {
     },
     /// The speaker takes back what they asked, and may ask for something else instead.
     Scratch { rest: Option<String> },
+    /// Answer the speaker right away with `text`.
+    Reply { text: &'static str },
     Ignore,
     Delegate,
 }
@@ -543,6 +545,10 @@ impl Decision {
                 if let Some(rest) = rest {
                     map.insert("rest".into(), Value::String(rest.clone()));
                 }
+            }
+            Action::Reply { text } => {
+                map.insert("action".into(), Value::String("reply".into()));
+                map.insert("text".into(), Value::String((*text).into()));
             }
             Action::Ignore => {
                 map.insert("action".into(), Value::String("ignore".into()));

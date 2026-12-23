@@ -36,6 +36,13 @@ pub fn decide(req: &DecideRequest) -> Option<Action> {
         return Some(Action::Delegate);
     }
 
+    // People also ask each other this on a call, so while recording it only counts when it names Hexpert.
+    if !(req.continuous_mode && req.recording_active) || names_hexpert(&req.text) {
+        if let Some(text) = answer_hearing_check(&norm) {
+            return Some(Action::Reply { text });
+        }
+    }
+
     // An abandoned start like "open the" isn't a request, however sure d1 is that it was meant for Hexpert.
     if req.settled && norm.split_whitespace().count() < 5 {
         return Some(Action::Ignore);
@@ -112,6 +119,35 @@ pub fn decide(req: &DecideRequest) -> Option<Action> {
     }
 
     None
+}
+
+/// "Can you hear me?" sounds like talk in the room to d1, and staying silent looks like a dead microphone.
+fn answer_hearing_check(norm: &str) -> Option<&'static str> {
+    let mut check = norm;
+    loop {
+        let opened = strip_leading_fillers(check);
+        let next = ["hello ", "hey ", "hi ", "oi ", "ei ", "ola ", "alo "].iter().find_map(|word| opened.strip_prefix(word)).unwrap_or(opened);
+        if next == check {
+            break;
+        }
+        check = next;
+    }
+    while let Some(rest) = [" hexpert", " expert", " right now", " now", " ok", " okay", " please", " agora"].iter().find_map(|end| check.strip_suffix(end)) {
+        check = rest;
+    }
+    match check {
+        "hear me" | "still hear me" | "you hear me" | "do you hear me" | "do you still hear me" | "are you hearing me"
+        | "are you listening" | "are you still listening" | "are you listening to me" | "you listening"
+        | "are you there" | "are you still there" | "you there" => Some("Yes, I can hear you."),
+        "me ouve" | "voce me ouve" | "me ouvir" | "consegue me ouvir" | "voce consegue me ouvir" | "me ouvindo"
+        | "ta me ouvindo" | "esta me ouvindo" | "voce ta me ouvindo" | "voce esta me ouvindo" | "ta ouvindo"
+        | "esta ouvindo" | "voce ta ouvindo" | "voce esta ouvindo" | "me escuta" | "voce me escuta"
+        | "consegue me escutar" | "voce consegue me escutar" | "ta me escutando" | "esta me escutando"
+        | "voce ta me escutando" | "voce esta me escutando" | "ta ai" | "voce ta ai" | "voce esta ai" => {
+            Some("Sim, estou te ouvindo.")
+        }
+        _ => None,
+    }
 }
 
 pub(crate) fn asks_to_repeat(norm: &str) -> bool {

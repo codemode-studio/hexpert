@@ -130,6 +130,8 @@ public enum LocalDecision: Sendable, Equatable {
     case dictate(appID: String?, appName: String?, rest: String?)
     /// Drop what the speaker asked, then carry out `rest` when they asked for something else instead.
     case scratch(rest: String?)
+    /// Answer the speaker right away with this text.
+    case reply(String)
     case ignore
     case delegate
 }
@@ -352,6 +354,8 @@ public struct DecisionResult: Sendable, Equatable {
             case "dictate": .dictate(
                 appID: result["appId"]?.stringValue, appName: result["appName"]?.stringValue, rest: result["rest"]?.stringValue)
             case "scratch": .scratch(rest: result["rest"]?.stringValue)
+            case "reply":
+                if let text = result["text"]?.stringValue, !text.isEmpty { .reply(text) } else { .delegate }
             case "quit_hexpert": .confirmApp(.quitHexpert)
             case "ignore": .ignore
             default: .delegate

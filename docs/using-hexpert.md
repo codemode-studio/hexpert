@@ -46,7 +46,7 @@ While listening, you can keep talking as Hexpert works: a request Hexpert can do
 
 ### What counts as talking to Hexpert
 
-Direct commands like **Open Safari** work offline. For other speech during continuous listening, d1 estimates whether you’re addressing Hexpert, using your last request and its reply for three minutes, so you can follow up with just “And in Portuguese?”. It can also open, switch to or quit an app when you phrase it your own way, like “Can you put Calculator in front of me?”, and asks **Did you mean…?** when the app’s name is unclear. When it recognizes a request but can’t choose a local action, it can pass the request to the assistant.
+Direct commands like **Open Safari** work offline. For other speech during continuous listening, d1 estimates whether you’re addressing Hexpert, using your last request and its reply for three minutes, so you can follow up with just “And in Portuguese?”. It can also open, switch to or quit an app when you phrase it your own way, like “Can you put Calculator in front of me?”, and asks **Did you mean…?** when the app’s name is unclear. When it recognizes a request but can’t choose a local action, it can pass the request to the assistant. To check that it hears you, ask “Can you hear me?”. It answers right away, except while recording a meeting, when you need to say its name.
 
 While Hexpert is working and for three minutes afterward, d1 also knows a conversation is under way, which helps it recognize short follow-ups like “Make it darker”. Speech that d1 finds only likely to be for Hexpert also goes to the assistant, and never clicks or types on its own. Without d1, say “Hexpert” to address the assistant.
 

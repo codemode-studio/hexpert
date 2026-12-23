@@ -983,7 +983,9 @@ struct DecisionEngineTests {
         let stop = await engine.decide(
             text: "Close yourselves. Stop instincting. Stop listening.", apps: [], recordingActive: false, meetingsEnabled: false,
             continuousMode: true, latest: "Stop listening.")
+        let heard = await decide("Can you hear me?")
         await engine.stop()
+        #expect(heard.decision == .reply("Yes, I can hear you.") && heard.wait == nil)
         #expect(stop.decision == .stopListening && stop.latestOnly)
         #expect(paused.decision == .ignore && paused.wait == .seconds(3.5))
         #expect(whole.decision == .delegate && whole.wait == .seconds(1.5))
