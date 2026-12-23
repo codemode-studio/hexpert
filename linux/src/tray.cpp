@@ -84,7 +84,7 @@ Tray::Tray(QWindow &window, Backend &backend, Theme &theme, Translator &translat
         overlay->setText(window.isVisible() ? tr("Hide Overlay") : tr("Show Overlay"));
         ask->setText(backend.meeting()->active() && backend.meeting()->sharing() ? tr("Ask about this meeting") : tr("Ask Hexpert"));
         ask->setEnabled(!busy && !backend.listening() && !backend.control()->pending());
-        talk->setText(backend.listening() ? tr("Finish Speaking") : busy ? tr("Cancel") : tr("Talk to Hexpert"));
+        talk->setText(backend.continuous() ? tr("Stop Listening") : backend.listening() ? tr("Finish Speaking") : busy ? tr("Cancel") : tr("Talk to Hexpert"));
         talk->setVisible(!backend.dictating());
         dictate->setEnabled(backend.dictating() || (!busy && !backend.listening() && !backend.editing()));
         dictate->setText(backend.dictating() ? (backend.listening() ? tr("Finish Dictation") : tr("Cancel Dictation"))

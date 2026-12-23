@@ -66,7 +66,7 @@ void SetupNeeds::update() {
     ready.provider = std::any_of(providers.begin(), providers.end(), [](const QVariant &provider) {
         return provider.toMap()["enabled"].toBool();
     });
-    ready.localModel = m_router.status() == "ready" || m_router.status() == "loading";
+    ready.localModel = m_router.hasModel();
     ready.stopKey = m_desktop.canInterrupt();
     ready.accessibility = m_accessibility;
     const auto values = m_settings.values();

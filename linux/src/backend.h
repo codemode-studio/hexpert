@@ -54,6 +54,7 @@ class Backend : public QObject {
     Q_PROPERTY(bool listening READ listening NOTIFY changed)
     Q_PROPERTY(bool hearingSpeech READ hearingSpeech NOTIFY changed)
     Q_PROPERTY(bool continuous READ continuous NOTIFY changed)
+    Q_PROPERTY(bool keepsListening READ keepsListening NOTIFY keepsListeningChanged)
     Q_PROPERTY(QStringList choices READ choices NOTIFY changed)
     Q_PROPERTY(bool transcribing READ transcribing NOTIFY changed)
     Q_PROPERTY(bool routing READ routing NOTIFY changed)
@@ -72,8 +73,12 @@ public:
     bool editing() const { return m_state == Editing; }
     bool editingMeeting() const { return editing() && m_editingMeeting; }
     bool listening() const { return m_state == Listening || continuous(); }
-    bool hearingSpeech() const { return m_listener.heardSpeech() || m_transcriber.busy() || !m_unfinished.isEmpty(); }
+    bool hearingSpeech() const {
+        return m_state == Listening
+            || (continuous() && (m_listener.heardSpeech() || m_transcriber.busy() || !m_unfinished.isEmpty()));
+    }
     bool continuous() const { return m_listener.active(); }
+    bool keepsListening() const { return m_settings.data()["continuousListening"].toBool(m_router.hasModel()); }
     QStringList choices() const { return m_state == Choosing ? m_choices : QStringList{}; }
     bool transcribing() const { return m_state == Transcribing; }
     bool routing() const { return m_state == Routing; }
@@ -114,6 +119,7 @@ public:
 signals:
     void answerArrived();
     void changed();
+    void keepsListeningChanged();
     void settingsRequested();
     void setupRequested();
     void replyRequested(Assistant *agent);

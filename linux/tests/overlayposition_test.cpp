@@ -15,8 +15,7 @@ private slots:
         QWindow response;
         response.resize(330, 120);
         OverlayPosition placement(settings, true);
-        placement.attach(&bubble, &response);
-        placement.setCenter(26, 27);
+        placement.attach(&bubble, nullptr, &response);
         const auto start = placement.bubbleRect();
         placement.beginBubbleDrag(26, 27);
         placement.updateDrag(135, 181);
@@ -26,11 +25,34 @@ private slots:
         const auto dropped = placement.bubbleRect();
         Settings restored;
         OverlayPosition next(restored, true);
-        next.attach(&bubble, &response);
+        next.attach(&bubble, nullptr, &response);
         QCOMPARE(next.bubbleRect(), dropped);
         restored.setPosition("topCenter");
         QVERIFY(!restored.data().contains("launcherCenter"));
         QCOMPARE(next.bubbleRect(), start);
+    }
+
+    void bubbleHoldsStillWhilePanelsOpenBesideIt() {
+        Settings settings;
+        QWindow bubble, panel, response;
+        bubble.resize(52, 54);
+        panel.resize(118, 36);
+        response.resize(330, 120);
+        OverlayPosition placement(settings, true);
+        placement.attach(&bubble, &panel, &response);
+        for (const auto &preset : {"topLeft", "topCenter", "topRight", "bottomLeft", "bottomRight"}) {
+            settings.setPosition(preset);
+            const auto resting = placement.bubbleRect();
+            panel.show();
+            panel.resize(432, 300);
+            QCOMPARE(placement.bubbleRect(), resting);
+            QVERIFY(!placement.panelRect().intersects(resting));
+            QVERIFY(!placement.replyRect().intersects(placement.panelRect()));
+            QVERIFY(!placement.replyRect().intersects(resting));
+            panel.resize(118, 36);
+            panel.hide();
+            QCOMPARE(placement.bubbleRect(), resting);
+        }
     }
 
     void detachedReplyStaysPutAndCancelRestoresTheBubble() {
@@ -40,7 +62,7 @@ private slots:
         QWindow response;
         response.resize(300, 120);
         OverlayPosition placement(settings, true);
-        placement.attach(&bubble, &response);
+        placement.attach(&bubble, nullptr, &response);
         const auto origin = placement.bubbleRect();
         const auto attached = placement.replyRect();
         placement.beginReplyDrag(30, 22);

@@ -12,11 +12,11 @@ namespace {
 constexpr qreal kBubbleWidth = 52.0;
 constexpr qreal kBubbleHeight = 54.0;
 constexpr qreal kEdgeInset = 12.0;
+constexpr qreal kPanelGap = 2.0;
 constexpr qreal kGap = 8.0;
 constexpr qreal kSnapRadius = 40.0;
 constexpr qreal kAttachRadius = 48.0;
 constexpr qreal kAttachReleaseRadius = 54.0;
-constexpr qreal kEdgeAlignThreshold = 180.0;
 constexpr qreal kMaxCoordinate = 100000.0;
 
 constexpr auto kLauncherCenterKey = "launcherCenter";
@@ -84,6 +84,15 @@ QPointF presetBubbleCenter(const QString &preset, const QRectF &bounds) {
     return QPointF(x, y);
 }
 
+QRectF bubbleAt(const QPointF &center) {
+    return QRectF(std::round(center.x() - kBubbleWidth / 2.0), std::round(center.y() - kBubbleHeight / 2.0),
+        kBubbleWidth, kBubbleHeight);
+}
+
+QSizeF windowSize(const QWindow *window) {
+    return window && window->width() > 0 && window->height() > 0 ? QSizeF(window->size()) : QSizeF(1.0, 1.0);
+}
+
 }
 
 OverlayPosition::OverlayPosition(Settings &settings, bool offscreen, QObject *parent)
@@ -118,18 +127,18 @@ OverlayPosition::OverlayPosition(Settings &settings, bool offscreen, QObject *pa
     loadFromSettings();
 }
 
-void OverlayPosition::attach(QWindow *bubble, QWindow *reply) {
+void OverlayPosition::attach(QWindow *bubble, QWindow *panel, QWindow *reply) {
     if (m_dragTarget != DragNone)
         cancelDrag();
-    if (m_bubble)
-        disconnect(m_bubble, nullptr, this, nullptr);
-    if (m_reply)
-        disconnect(m_reply, nullptr, this, nullptr);
+    for (const auto &window : {m_bubble, m_panel, m_reply})
+        if (window)
+            disconnect(window, nullptr, this, nullptr);
 
     m_bubble = bubble;
+    m_panel = panel;
     m_reply = reply;
-    watchWindow(m_bubble);
-    watchWindow(m_reply);
+    for (const auto &window : {m_bubble, m_panel, m_reply})
+        watchWindow(window);
 
     if (m_bubble && m_bubble->screen())
         watchScreen(m_bubble->screen());
@@ -155,7 +164,7 @@ void OverlayPosition::watchWindow(QWindow *window) {
             cancelDrag();
             return;
         }
-        if (visible)
+        if (visible || window == m_panel)
             updateLayout();
     });
     connect(window, &QWindow::screenChanged, this, [this, window](QScreen *screen) {
@@ -232,19 +241,6 @@ void OverlayPosition::loadFromSettings() {
     updateLayout();
 }
 
-void OverlayPosition::setCenter(qreal x, qreal y) {
-    if (!finitePoint(x, y))
-        return;
-    const QPointF next(std::max<qreal>(0.0, x), std::max<qreal>(0.0, y));
-    if (m_hasLocalCenter && std::abs(next.x() - m_localCenter.x()) < 0.01
-        && std::abs(next.y() - m_localCenter.y()) < 0.01)
-        return;
-    m_hasLocalCenter = true;
-    m_localCenter = next;
-    if (m_dragTarget == DragNone)
-        updateLayout();
-}
-
 void OverlayPosition::beginBubbleDrag(qreal localX, qreal localY) {
     beginDrag(DragBubble, localX, localY);
 }
@@ -279,8 +275,7 @@ void OverlayPosition::beginDrag(DragTarget target, qreal localX, qreal localY) {
     m_savedDetachedAnchorBeforeDrag = m_detachedAnchor;
 
     if (target == DragBubble) {
-        const QPointF center = m_bubbleRect.topLeft() + effectiveLocalCenter(bubbleWindowSize());
-        m_bubbleCenter = clampBubbleCenter(center, bounds);
+        m_bubbleCenter = clampBubbleCenter(m_bubbleRect.center(), bounds);
         m_snapTarget = matchingSnapPreset(m_bubbleCenter, bounds);
         m_willAttach = false;
     } else {
@@ -331,10 +326,8 @@ void OverlayPosition::applyDragDelta(const QPointF &delta) {
     bool cueChanged = false;
 
     if (m_dragTarget == DragBubble) {
-        const QSizeF size = bubbleWindowSize();
-        const QPointF nextOrigin = clampOrigin(m_bubbleRect.topLeft() + delta, size, bounds, screenSize);
-        const QRectF nextRect(nextOrigin, size);
-        const QPointF nextCenter = clampBubbleCenter(nextOrigin + effectiveLocalCenter(size), bounds);
+        const QPointF nextCenter = clampBubbleCenter(m_bubbleRect.center() + delta, bounds);
+        const QRectF nextRect = bubbleAt(nextCenter);
         const QString nextSnap = matchingSnapPreset(nextCenter, bounds);
 
         if (nextSnap != m_snapTarget) {
@@ -345,6 +338,7 @@ void OverlayPosition::applyDragDelta(const QPointF &delta) {
         if (nextRect != m_bubbleRect) {
             m_bubbleRect = nextRect;
             applyLayer(m_bubble, m_bubbleRect, true);
+            applyPanelGeometry(screenSize, bounds);
             stateChanged = true;
         }
         if (!m_detached && m_reply) {
@@ -352,7 +346,7 @@ void OverlayPosition::applyDragDelta(const QPointF &delta) {
             stateChanged = true;
         }
     } else {
-        const QSizeF size = replyWindowSize();
+        const QSizeF size = windowSize(m_reply);
         const QPointF baseOrigin = m_replyRect.topLeft();
         const QPointF freeOrigin = clampOrigin(baseOrigin + delta, size, bounds, screenSize);
         const QRectF freeRect(freeOrigin, size);
@@ -439,8 +433,7 @@ void OverlayPosition::finishDrag(bool commit) {
 
     m_saving = true;
     if (target == DragBubble) {
-        const QPointF center = clampBubbleCenter(
-            m_bubbleRect.topLeft() + effectiveLocalCenter(bubbleWindowSize()), bounds);
+        const QPointF center = clampBubbleCenter(m_bubbleRect.center(), bounds);
         const QString snapped = matchingSnapPreset(center, bounds);
         if (!snapped.isEmpty()) {
             m_preset = snapped;
@@ -481,48 +474,37 @@ void OverlayPosition::updateLayout() {
 
     const bool oldBelow = m_panelBelow;
     const bool oldReplyBelow = m_replyBelow;
-    const int oldAlign = m_horizontalAlignment;
     const QRectF oldBubble = m_bubbleRect;
+    const QRectF oldPanel = m_panelRect;
     const QRectF oldReply = m_replyRect;
 
-    applyBubbleGeometry(screenSize, bounds);
+    applyBubbleGeometry(bounds);
+    applyPanelGeometry(screenSize, bounds);
     applyReplyGeometry(screenSize, bounds);
 
-    if (oldBelow != m_panelBelow || oldReplyBelow != m_replyBelow || oldAlign != m_horizontalAlignment
-        || oldBubble != m_bubbleRect || oldReply != m_replyRect) {
+    if (oldBelow != m_panelBelow || oldReplyBelow != m_replyBelow
+        || oldBubble != m_bubbleRect || oldPanel != m_panelRect || oldReply != m_replyRect) {
         emit changed();
     }
 }
 
-void OverlayPosition::applyBubbleGeometry(const QSizeF &screenSize, const QRectF &bounds) {
-    const QSizeF size = bubbleWindowSize();
-    const QPointF localCenter = effectiveLocalCenter(size);
-
-    QPointF center;
-    if (m_customBubble) {
-        center = clampBubbleCenter(m_bubbleCenter, bounds);
-        m_panelBelow = center.y() <= bounds.center().y();
-        const qreal edgeThreshold = std::min<qreal>(kEdgeAlignThreshold, bounds.width() * 0.25);
-        if (center.x() - bounds.left() < edgeThreshold && center.x() < bounds.center().x())
-            m_horizontalAlignment = Qt::AlignLeft;
-        else if (bounds.right() - center.x() < edgeThreshold && center.x() > bounds.center().x())
-            m_horizontalAlignment = Qt::AlignRight;
-        else
-            m_horizontalAlignment = Qt::AlignHCenter;
-    } else {
-        center = presetBubbleCenter(m_preset, bounds);
-        m_panelBelow = !m_preset.startsWith("bottom");
-        m_horizontalAlignment = m_preset.endsWith("Left") ? Qt::AlignLeft
-            : m_preset.endsWith("Right") ? Qt::AlignRight : Qt::AlignHCenter;
-    }
-
-    const QPointF origin = clampOrigin(center - localCenter, size, bounds, screenSize);
-    m_bubbleRect = QRectF(origin, size);
+void OverlayPosition::applyBubbleGeometry(const QRectF &bounds) {
+    m_bubbleRect = bubbleAt(m_customBubble ? clampBubbleCenter(m_bubbleCenter, bounds)
+                                           : presetBubbleCenter(m_preset, bounds));
     applyLayer(m_bubble, m_bubbleRect, false);
 }
 
+void OverlayPosition::applyPanelGeometry(const QSizeF &screenSize, const QRectF &bounds) {
+    const QSizeF size = windowSize(m_panel);
+    m_panelBelow = m_bubbleRect.center().y() <= bounds.center().y();
+    const QPointF origin(m_bubbleRect.center().x() - size.width() / 2.0,
+        m_panelBelow ? m_bubbleRect.bottom() + kPanelGap : m_bubbleRect.top() - kPanelGap - size.height());
+    m_panelRect = QRectF(clampOrigin(origin, size, bounds, screenSize), size);
+    applyLayer(m_panel, m_panelRect, false);
+}
+
 void OverlayPosition::applyReplyGeometry(const QSizeF &screenSize, const QRectF &bounds) {
-    const QSizeF size = replyWindowSize();
+    const QSizeF size = windowSize(m_reply);
     if (m_detached) {
         const bool topAnchored = m_detachedAnchor.y() <= bounds.center().y();
         m_replyBelow = topAnchored;
@@ -578,30 +560,15 @@ QRectF OverlayPosition::currentBounds(const QSizeF &screenSize) const {
     return area.adjusted(inset, inset, -inset, -inset);
 }
 
-QSizeF OverlayPosition::bubbleWindowSize() const {
-    if (m_bubble && m_bubble->width() > 0 && m_bubble->height() > 0)
-        return QSizeF(m_bubble->width(), m_bubble->height());
-    return QSizeF(kBubbleWidth, kBubbleHeight);
-}
-
-QSizeF OverlayPosition::replyWindowSize() const {
-    if (m_reply && m_reply->width() > 0 && m_reply->height() > 0)
-        return QSizeF(m_reply->width(), m_reply->height());
-    return QSizeF(1.0, 1.0);
-}
-
-QPointF OverlayPosition::effectiveLocalCenter(const QSizeF &windowSize) const {
-    if (!m_hasLocalCenter)
-        return QPointF(windowSize.width() / 2.0, windowSize.height() / 2.0);
-    return QPointF(
-        std::clamp(m_localCenter.x(), 0.0, windowSize.width()),
-        std::clamp(m_localCenter.y(), 0.0, windowSize.height()));
+QRectF OverlayPosition::overlayRect() const {
+    return m_panel && m_panel->isVisible() ? m_bubbleRect.united(m_panelRect) : m_bubbleRect;
 }
 
 QRectF OverlayPosition::attachedReplyRect(const QSizeF &replySize, const QSizeF &screenSize,
     const QRectF &bounds, bool *belowOut) const {
-    const qreal spaceBelow = bounds.bottom() - (m_bubbleRect.bottom() + kGap);
-    const qreal spaceAbove = (m_bubbleRect.top() - kGap) - bounds.top();
+    const QRectF overlay = overlayRect();
+    const qreal spaceBelow = bounds.bottom() - (overlay.bottom() + kGap);
+    const qreal spaceAbove = (overlay.top() - kGap) - bounds.top();
 
     bool below = m_panelBelow;
     if (below) {
@@ -614,26 +581,25 @@ QRectF OverlayPosition::attachedReplyRect(const QSizeF &replySize, const QSizeF 
     if (belowOut)
         *belowOut = below;
 
-    const QPointF localCenter = effectiveLocalCenter(m_bubbleRect.size());
-    const qreal anchorX = m_bubbleRect.left() + localCenter.x();
+    const qreal anchorX = m_bubbleRect.center().x();
     qreal x = anchorX - replySize.width() / 2.0;
-    qreal y = below ? (m_bubbleRect.bottom() + kGap) : (m_bubbleRect.top() - kGap - replySize.height());
+    qreal y = below ? (overlay.bottom() + kGap) : (overlay.top() - kGap - replySize.height());
 
     // On very short screens where reply fits neither above nor below, slide beside the overlay if room exists.
     if (replySize.height() > spaceBelow && replySize.height() > spaceAbove) {
-        const qreal leftX = m_bubbleRect.left() - kGap - replySize.width();
-        const qreal rightX = m_bubbleRect.right() + kGap;
+        const qreal leftX = overlay.left() - kGap - replySize.width();
+        const qreal rightX = overlay.right() + kGap;
         const bool fitsLeft = leftX >= bounds.left();
         const bool fitsRight = rightX + replySize.width() <= bounds.right();
         if (anchorX > bounds.center().x() && fitsLeft) {
             x = leftX;
-            y = m_bubbleRect.top();
+            y = overlay.top();
         } else if (fitsRight) {
             x = rightX;
-            y = m_bubbleRect.top();
+            y = overlay.top();
         } else if (fitsLeft) {
             x = leftX;
-            y = m_bubbleRect.top();
+            y = overlay.top();
         }
     }
 

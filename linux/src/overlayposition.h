@@ -20,7 +20,6 @@ class OverlayPosition : public QObject {
     Q_PROPERTY(bool detached READ detached NOTIFY changed)
     Q_PROPERTY(bool below READ below NOTIFY changed)
     Q_PROPERTY(bool replyBelow READ replyBelow NOTIFY changed)
-    Q_PROPERTY(int horizontalAlignment READ horizontalAlignment NOTIFY changed)
     Q_PROPERTY(QString snapTarget READ snapTarget NOTIFY draggingChanged)
     Q_PROPERTY(bool willAttach READ willAttach NOTIFY draggingChanged)
     Q_PROPERTY(QRectF bubbleRect READ bubbleRect NOTIFY changed)
@@ -29,7 +28,7 @@ class OverlayPosition : public QObject {
 public:
     explicit OverlayPosition(Settings &settings, bool offscreen = false, QObject *parent = nullptr);
 
-    void attach(QWindow *bubble, QWindow *reply);
+    void attach(QWindow *bubble, QWindow *panel, QWindow *reply);
     void refreshBounds();
     void refreshWorkspace();
     bool away() const { return m_hiddenByWorkspace; }
@@ -39,13 +38,12 @@ public:
     bool detached() const { return m_detached; }
     bool below() const { return m_panelBelow; }
     bool replyBelow() const { return m_replyBelow; }
-    int horizontalAlignment() const { return m_horizontalAlignment; }
     QString snapTarget() const { return m_snapTarget; }
     bool willAttach() const { return m_willAttach; }
     QRectF bubbleRect() const { return m_bubbleRect; }
+    QRectF panelRect() const { return m_panelRect; }
     QRectF replyRect() const { return m_replyRect; }
 
-    Q_INVOKABLE void setCenter(qreal x, qreal y);
     Q_INVOKABLE void beginBubbleDrag(qreal localX, qreal localY);
     Q_INVOKABLE void beginReplyDrag(qreal localX, qreal localY);
     Q_INVOKABLE void updateDrag(qreal localX, qreal localY);
@@ -63,7 +61,8 @@ private:
     void watchScreen(QScreen *screen);
     void loadFromSettings();
     void updateLayout();
-    void applyBubbleGeometry(const QSizeF &screenSize, const QRectF &bounds);
+    void applyBubbleGeometry(const QRectF &bounds);
+    void applyPanelGeometry(const QSizeF &screenSize, const QRectF &bounds);
     void applyReplyGeometry(const QSizeF &screenSize, const QRectF &bounds);
     void applyLayer(QWindow *window, const QRectF &rect, bool dragging);
     void beginDrag(DragTarget target, qreal localX, qreal localY);
@@ -72,9 +71,7 @@ private:
     void finishDrag(bool commit);
     QSizeF currentScreenSize() const;
     QRectF currentBounds(const QSizeF &screenSize) const;
-    QSizeF bubbleWindowSize() const;
-    QSizeF replyWindowSize() const;
-    QPointF effectiveLocalCenter(const QSizeF &windowSize) const;
+    QRectF overlayRect() const;
     QRectF attachedReplyRect(const QSizeF &replySize, const QSizeF &screenSize, const QRectF &bounds,
         bool *belowOut = nullptr) const;
     QString matchingSnapPreset(const QPointF &bubbleCenter, const QRectF &bounds) const;
@@ -83,6 +80,7 @@ private:
     Settings &m_settings;
     bool m_offscreen = false;
     QPointer<QWindow> m_bubble;
+    QPointer<QWindow> m_panel;
     QPointer<QWindow> m_reply;
     QPointer<QScreen> m_screen;
     QMargins m_reserved;
@@ -97,13 +95,10 @@ private:
     bool m_detached = false;
     QPointF m_detachedAnchor;
 
-    bool m_hasLocalCenter = false;
-    QPointF m_localCenter{26.0, 27.0};
-
     bool m_panelBelow = true;
     bool m_replyBelow = true;
-    int m_horizontalAlignment = Qt::AlignHCenter;
     QRectF m_bubbleRect;
+    QRectF m_panelRect;
     QRectF m_replyRect;
 
     DragTarget m_dragTarget = DragNone;

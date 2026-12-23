@@ -96,15 +96,16 @@ int main(int argc, char *argv[]) {
     if (!window)
         return 1;
 
+    auto *panels = window->property("panelWindow").value<QQuickWindow *>();
     auto *reply = window->property("responseWindow").value<QQuickWindow *>();
     auto *cursor = window->property("cursorWindow").value<QQuickWindow *>();
-    if (!reply || !cursor)
+    if (!panels || !reply || !cursor)
         return 1;
     if (!offscreen) {
         QDBusConnection::systemBus().connect("org.freedesktop.login1", "/org/freedesktop/login1",
             "org.freedesktop.login1.Manager", "PrepareForSleep", &backend, SLOT(prepareForSleep(bool)));
         using Layer = LayerShellQt::Window;
-        for (auto *panel : {window, reply, cursor}) {
+        for (auto *panel : {window, panels, reply, cursor}) {
             auto *surface = Layer::get(panel);
             surface->setScope("hexpert");
             surface->setLayer(Layer::LayerOverlay);
@@ -113,7 +114,7 @@ int main(int argc, char *argv[]) {
             surface->setActivateOnShow(false);
             surface->setKeyboardInteractivity(Layer::KeyboardInteractivityNone);
         }
-        auto *layer = Layer::get(window);
+        auto *layer = Layer::get(panels);
         QObject::connect(backend.actions(), &Actions::highlighted, cursor, [cursor, window, &backend](QRectF bounds) {
             if (!window->isVisible() || backend.preferences()->hideFromSharing() || bounds.isEmpty()
                 || !backend.actions()->policy()["showCursor"].toBool())
@@ -132,15 +133,15 @@ int main(int argc, char *argv[]) {
         });
         QObject::connect(backend.preferences(), &Settings::changed, cursor, &QWindow::hide);
         // On-demand focus needs another click, so typing right after opening the field would reach the app behind it.
-        QObject::connect(&backend, &Backend::changed, window, [layer, window, &backend, editing = false]() mutable {
+        QObject::connect(&backend, &Backend::changed, panels, [layer, panels, &backend, editing = false]() mutable {
             const bool now = backend.state() == Backend::Editing;
             if (std::exchange(editing, now) == now)
                 return;
             layer->setKeyboardInteractivity(!now ? Layer::KeyboardInteractivityNone
-                : window->isActive() ? Layer::KeyboardInteractivityOnDemand : Layer::KeyboardInteractivityExclusive);
+                : panels->isActive() ? Layer::KeyboardInteractivityOnDemand : Layer::KeyboardInteractivityExclusive);
         });
-        QObject::connect(window, &QWindow::activeChanged, window, [layer, window, &backend] {
-            if (window->isActive() && backend.state() == Backend::Editing)
+        QObject::connect(panels, &QWindow::activeChanged, panels, [layer, panels, &backend] {
+            if (panels->isActive() && backend.state() == Backend::Editing)
                 layer->setKeyboardInteractivity(Layer::KeyboardInteractivityOnDemand);
         });
         QObject::connect(&theme, &Theme::customEvent, backend.desktop(), &Desktop::event);
@@ -155,7 +156,7 @@ int main(int argc, char *argv[]) {
             }
         });
     }
-    backend.placement()->attach(window, reply);
+    backend.placement()->attach(window, panels, reply);
     auto activate = [&backend, window](const QString &action) {
         if (action == "setup") {
             emit backend.setupRequested();
@@ -187,12 +188,12 @@ int main(int argc, char *argv[]) {
     }
 
     if (const QString shot = qEnvironmentVariable("OMARCHY_LOOK_SCREENSHOT"); offscreen && !shot.isEmpty()) {
-        auto target = [window] {
+        auto target = [window, panels] {
             auto *settings = window->property("settings").value<QQuickWindow *>();
             if (settings && settings->isVisible())
                 return settings;
             auto *setup = window->property("setup").value<QQuickWindow *>();
-            return setup && setup->isVisible() ? setup : window;
+            return setup && setup->isVisible() ? setup : panels->isVisible() ? panels : window;
         };
         const QStringList size = qEnvironmentVariable("OMARCHY_LOOK_SIZE").split('x');
         if (size.size() == 2)

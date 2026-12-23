@@ -281,6 +281,8 @@ Backend::Backend() : m_placement(m_settings, QGuiApplication::platformName() == 
             update(Result, tr("Dictation ready"));
         }
     });
+    connect(&m_settings, &Settings::changed, this, &Backend::keepsListeningChanged);
+    connect(&m_router, &Router::changed, this, &Backend::keepsListeningChanged);
     connect(&m_settings, &Settings::changed, this, [this, wasPrivate = m_settings.privateMode(),
             wasLocal = m_settings.data()["localRouting"].toBool(true)]() mutable {
         const auto &prefs = m_settings.data();
@@ -293,7 +295,7 @@ Backend::Backend() : m_placement(m_settings, QGuiApplication::platformName() == 
             cancel();
         } else if ((policyChanged && (continuous() || routing() || m_state == Choosing
                                   || (!m_dictation && (listening() || transcribing()))))
-                   || (continuous() && !prefs["continuousListening"].toBool()))
+                   || (continuous() && !keepsListening()))
             cancel();
         if (!listening() && !transcribing() && m_speechModel != m_settings.speechModel())
             m_transcriber.stop();
@@ -709,7 +711,7 @@ void Backend::beginCapture(bool dictation, bool held) {
     const auto &preferences = m_settings.data();
     if (!dictation && m_appChoice == AppChoice::None && m_heldSpeech.isEmpty() && !m_settings.privateMode() && !m_meeting.active()
         && preferences["localRouting"].toBool(true)
-        && preferences["continuousListening"].toBool() && !held) {
+        && keepsListening() && !held) {
         const auto seconds = std::clamp(preferences["autoSleepSeconds"].toInt(60), 10, 3600);
         m_routingLog.begin("continuous");
         m_listener.start(m_settings.microphone(), preferences["autoSleepListening"].toBool(true) ? seconds : 0,

@@ -17,6 +17,7 @@ public:
     ~Router() override;
     DecisionStore *store() { return &m_store; }
     QString status() const { return m_status; }
+    bool hasModel() const { return m_status == "ready" || m_status == "loading"; }
     bool custom() const { return m_custom; }
     void decide(const QJsonObject &params, std::function<void(QJsonObject)> handle);
     void speculate(const QJsonObject &params);

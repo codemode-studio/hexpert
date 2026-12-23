@@ -14,6 +14,7 @@
 class SpeechLanguageTest : public QObject {
     Q_OBJECT
     Q_PROPERTY(Settings *preferences READ preferences CONSTANT)
+    Q_PROPERTY(bool keepsListening READ no CONSTANT)
     Q_PROPERTY(bool listening READ no CONSTANT)
     Q_PROPERTY(bool transcribing READ no CONSTANT)
     Q_PROPERTY(bool dictating READ no CONSTANT)

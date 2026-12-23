@@ -60,7 +60,7 @@ ColumnLayout {
             SettingSwitch {
                 Accessible.name: parent.label
                 enabled: handsFree.available && !backend.dictating
-                checked: handsFree.available && page.prefs.values.continuousListening
+                checked: handsFree.available && backend.keepsListening
                 onToggled: page.prefs.setValue("continuousListening", checked)
             }
         }
@@ -150,7 +150,7 @@ ColumnLayout {
         SettingRule { visible: sleepRow.visible }
         SettingRow {
             id: sleepRow
-            visible: handsFree.available && page.prefs.values.continuousListening
+            visible: handsFree.available && backend.keepsListening
             label: qsTr("Stop Listening When Idle")
             SettingSwitch {
                 Accessible.name: parent.label

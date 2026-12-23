@@ -216,7 +216,7 @@ QJsonObject Settings::defaults() {
                 {"mail", true}, {"messages", true}, {"shortcuts", true}}},
             {"rememberWork", false}, {"autoSuggest", false}, {"followHexMeetings", false},
             {"routingLog", false}, {"routingAudio", false},
-            {"turnOffMicWhenIdle", true}, {"continuousListening", false}, {"autoSleepListening", true}, {"autoSleepSeconds", 60},
+            {"turnOffMicWhenIdle", true}, {"continuousListening", true}, {"autoSleepListening", true}, {"autoSleepSeconds", 60},
             {"name", ""}, {"about", ""}, {"facts", ""}, {"instructions", ""}, {"preset", ""},
             {"decisionModelPath", ""}, {"llamaServerPath", ""},
             {"hiddenProviders", QJsonArray{}},

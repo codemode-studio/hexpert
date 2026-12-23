@@ -29,7 +29,7 @@ GlassPanel {
     readonly property real contentWidth: Math.max(0, (card.width > 0 ? card.width : card.targetWidth) - 28)
     readonly property real maxScrollHeight: Screen.height > 0 ? Math.min(360, Math.max(120, Screen.height * 0.42)) : 360
     readonly property bool isMeeting: agent === backend.meeting.assistant || backend.meeting.active
-    readonly property bool userBusy: backend.editing || backend.listening || backend.transcribing || backend.routing
+    readonly property bool userBusy: backend.editing || backend.hearingSpeech || backend.transcribing || backend.routing
         || backend.actions.pending || backend.choices.length > 0 || backend.control.pending || backend.placement.dragging
     readonly property bool localDone: !card.entry.stopped && !card.hasError
         && card.current.provider === qsTr("On Device")

@@ -91,35 +91,41 @@ private slots:
         QVERIFY(window);
         window->show();
         QVERIFY(QTest::qWaitForWindowExposed(window));
+        auto *panels = window->property("panelWindow").value<QQuickWindow *>();
+        QVERIFY(panels && !panels->isVisible());
+        const auto bubble = window->geometry();
         QTest::mouseClick(window, Qt::RightButton);
         QCOMPARE(backend.state(), Backend::Editing);
+        QVERIFY(QTest::qWaitForWindowActive(panels));
+        QCOMPARE(window->geometry(), bubble);
         for (char key : QByteArray("discard this"))
-            QTest::keyClick(window, key);
+            QTest::keyClick(panels, key);
         if (useSendButton)
-            QTest::mouseClick(window, Qt::RightButton, {}, QPoint(window->width() / 2, 20));
+            QTest::mouseClick(window, Qt::RightButton);
         else
-            QTest::keyClick(window, Qt::Key_Escape);
+            QTest::keyClick(panels, Qt::Key_Escape);
         QCOMPARE(backend.state(), Backend::Idle);
 
         QTest::mouseClick(window, Qt::RightButton);
+        QVERIFY(QTest::qWaitForWindowActive(panels));
         for (char key : QByteArray("open chromium"))
-            QTest::keyClick(window, key);
+            QTest::keyClick(panels, key);
         if (!useSendButton) {
-            auto *draft = window->activeFocusItem();
+            auto *draft = panels->activeFocusItem();
             QVERIFY(draft);
             QQuickItem *picker = nullptr;
-            for (auto *item : window->findChildren<QQuickItem *>())
+            for (auto *item : panels->findChildren<QQuickItem *>())
                 if (item->isVisible() && item->property("confirming").isValid())
                     picker = item;
             QVERIFY(picker);
-            window->contentItem()->ensurePolished();
-            QTest::mouseClick(window, Qt::LeftButton, {}, picker->mapToScene(picker->boundingRect().center()).toPoint());
-            QTest::keyClick(window, Qt::Key_End);
-            QTest::keyClick(window, Qt::Key_Return);
+            panels->contentItem()->ensurePolished();
+            QTest::mouseClick(panels, Qt::LeftButton, {}, picker->mapToScene(picker->boundingRect().center()).toPoint());
+            QTest::keyClick(panels, Qt::Key_End);
+            QTest::keyClick(panels, Qt::Key_Return);
             QVERIFY(picker->property("confirming").toBool());
-            QTest::keyClick(window, Qt::Key_Escape);
+            QTest::keyClick(panels, Qt::Key_Escape);
             QCOMPARE(backend.state(), Backend::Editing);
-            QCOMPARE(window->activeFocusItem(), draft);
+            QCOMPARE(panels->activeFocusItem(), draft);
             QCOMPARE(draft->property("text").toString(), "open chromium");
             QVERIFY(!backend.assistant()->available());
             QVERIFY(QFile::remove(QDir::home().filePath("bin/grok")));
@@ -128,10 +134,10 @@ private slots:
         QSignalSpy launched(&files, &QFileSystemWatcher::directoryChanged);
         QSignalSpy changes(&backend, &Backend::changed);
         if (useSendButton) {
-            QTest::keyClick(window, Qt::Key_Tab);
-            QTest::keyClick(window, Qt::Key_Space);
+            QTest::keyClick(panels, Qt::Key_Tab);
+            QTest::keyClick(panels, Qt::Key_Space);
         } else {
-            QTest::keyClick(window, Qt::Key_Return);
+            QTest::keyClick(panels, Qt::Key_Return);
         }
         if (backend.routing())
             QVERIFY(changes.wait());
@@ -318,8 +324,10 @@ private slots:
         QVERIFY(QTest::qWaitForWindowExposed(overlay));
         QTest::mouseClick(overlay, Qt::RightButton);
         QCOMPARE(backend.state(), Backend::Editing);
-        QTest::keyClick(overlay, Qt::Key_Tab);
-        QTest::keyClick(overlay, Qt::Key_Space);
+        auto *panels = overlay->property("panelWindow").value<QQuickWindow *>();
+        QVERIFY(QTest::qWaitForWindowActive(panels));
+        QTest::keyClick(panels, Qt::Key_Tab);
+        QTest::keyClick(panels, Qt::Key_Space);
         QVERIFY(window->isVisible());
         QCOMPARE(overlay->property("settings").value<QQuickWindow *>(), window);
         QCOMPARE(warnings.size(), 0);
@@ -422,7 +430,7 @@ printf '{"status":"transcript","text":"%s"}\n' "$(/usr/bin/wc -c < /dev/stdin)")
         QVERIFY(overlay);
         overlay->show();
         QVERIFY(QTest::qWaitForWindowExposed(overlay));
-        const QPoint bubble(overlay->width() / 2, 27);
+        const QPoint bubble(26, 27);
 
         QTest::mousePress(overlay, Qt::LeftButton, {}, bubble);
         QThread::msleep(450);
@@ -432,11 +440,35 @@ printf '{"status":"transcript","text":"%s"}\n' "$(/usr/bin/wc -c < /dev/stdin)")
         QVERIFY(!backend.dictating());
         backend.cancel();
 
-        QTRY_COMPARE(overlay->width(), 52);
+        bool dictated = false;
+        connect(&backend, &Backend::changed, this, [&] { dictated |= backend.dictating(); });
         QTest::mousePress(overlay, Qt::LeftButton, {}, bubble);
-        QTRY_VERIFY(backend.dictating());
-        QTest::mouseRelease(overlay, Qt::LeftButton, {}, QPoint(overlay->width() / 2, 27));
+        QTRY_VERIFY(dictated);
+        QTest::mouseRelease(overlay, Qt::LeftButton, {}, bubble);
         backend.cancel();
+    }
+
+    void clicksKeepListeningOnlyWhenAModelCanTellRequestsFromTalkInTheRoom() {
+        QVERIFY(tool("hex", "exit 1"));
+        QVERIFY(tool("pw-record", "exec /usr/bin/cat"));
+        Backend backend;
+        auto *settings = backend.preferences();
+        backend.toggle();
+        QCOMPARE(backend.state(), Backend::Listening);
+        QVERIFY(!backend.continuous());
+        backend.cancel();
+
+        const auto model = QDir::home().filePath("bin/hex");
+        QVERIFY(settings->save({{"llamaServerPath", model}, {"decisionModelPath", model}}));
+        backend.toggle();
+        QVERIFY(backend.continuous());
+        QVERIFY(settings->setValue("continuousListening", false));
+        QVERIFY(!backend.listening());
+        backend.toggle();
+        QCOMPARE(backend.state(), Backend::Listening);
+        QVERIFY(!backend.continuous());
+        backend.cancel();
+        QVERIFY(QFile::remove(QDir::home().filePath("hexpert/config.json")));
     }
 
     void cancelledSpeechCannotLaunch() {
