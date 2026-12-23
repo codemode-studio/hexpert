@@ -193,7 +193,7 @@ public enum Prompts {
     /// A spoken or typed request for the assistant session, with the time so "today" and "tomorrow" resolve.
     public static func task(
         _ text: String, at date: Date, requestID: String? = nil, interrupted: String? = nil, localPrep: String? = nil,
-        answering: String? = nil, continuing: String? = nil, during: [String] = [], withdrawn: Bool = false, localSince: [String] = [], screenContext: String? = nil, openWindows: [String] = [],
+        answering: String? = nil, continuing: String? = nil, during: [String] = [], cutOff: String? = nil, withdrawn: Bool = false, localSince: [String] = [], screenContext: String? = nil, openWindows: [String] = [],
         requestedWindow: String? = nil, privateMode: Bool = false, connector: Bool = false
     ) -> String {
         let text = answering.map { "You asked: “\($0)”\nTheir answer: \(text)" }
@@ -205,10 +205,10 @@ public enum Prompts {
                 request first, then finish the earlier one if it isn't done.
                 """ }
             ?? (interrupted == nil && !withdrawn && !connector && !during.isEmpty ? """
-                You were still working on: \(during.map { "“\($0)”" }.joined(separator: " and then "))
+                You were still working on: \(during.map { "“\($0)”" }.joined(separator: " and then "))\(cutOffNote(cutOff))
                 Then they said: \(text)
                 If that corrects, replaces or stops the earlier request, follow the new words. If it's a separate request, do it \
-                first, then finish the earlier one from where it stopped and cover both in your reply. Check what is already done \
+                first, then finish the earlier one from where it stopped, in the same reply. Check what is already done \
                 and never repeat a step whose outcome is uncertain.
                 """ : text)
         let scope = connector ? """
@@ -255,6 +255,11 @@ public enum Prompts {
             Current request
             \(text)
             """
+    }
+
+    private static func cutOffNote(_ reply: String?) -> String {
+        guard let reply, !reply.isEmpty else { return "" }
+        return "\nThey only saw your reply up to here, so it isn't finished: “…\(reply.suffix(300))”"
     }
 
     /// `instructions` carries the call's instructions when they changed since the provider last saw them.

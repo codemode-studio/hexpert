@@ -517,7 +517,7 @@ struct PermissionPolicyTests {
             read -r new
             echo '{"id":2,"result":{"sessionId":"s"}}'
             read -r prompt
-            echo '{"method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Partial"}}}}'
+            echo '{"method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","messageId":"a","content":{"type":"text","text":"Partial"}}}}'
             read -r correction
             echo "$correction" >> "$0"
             id=3
@@ -542,9 +542,10 @@ struct PermissionPolicyTests {
                 echo "$next" >> "$0"
                 id=5
             else
+                echo '{"method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","messageId":"a","content":{"type":"text","text":" leftover"}}}}'
                 echo '{"id":4,"result":{"outcome":"'$1'"}}'
             fi
-            echo '{"method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Updated"}}}}'
+            echo '{"method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","messageId":"b","content":{"type":"text","text":"Updated"}}}}'
             echo '{"id":'$id',"result":{"stopReason":"end_turn"}}'
             while read -r extra; do echo "$extra" >> "$0"; done
             """#
@@ -746,6 +747,7 @@ struct AssistantConversationTests {
         let prompt = Prompts.task("And in Lisbon?", at: .now, during: third.unfinished)
         #expect(prompt.contains("“Plan the launch” and then “What time is it in Tokyo?”\nThen they said: And in Lisbon?"))
         #expect(!Prompts.task("And in Lisbon?", at: .now, during: third.unfinished, withdrawn: true).contains("Plan the launch"))
+        #expect(Prompts.task("And in Lisbon?", at: .now, during: ["Tell a story"], cutOff: "Marta climbed the").contains("so it isn't finished: “…Marta climbed the”"))
         #expect(conversation.finish(third.id, at: .now) == ["Then book the train"])
     }
 

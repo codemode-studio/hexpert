@@ -835,6 +835,10 @@ enum ProbeResult: Equatable {
         connectAssistant()
     }
 
+    private func hasBackup(for spec: AgentSpec) -> Bool {
+        config.assistant == nil && config.assistantAgent(skipping: activeLimitedProviders.union([spec.id])) != nil
+    }
+
     private func selectBackup(after spec: AgentSpec) -> Bool {
         guard config.assistant == nil, assistantAgent == spec else { return false }
         let until = Date.now.addingTimeInterval(Self.limitCooldown)
@@ -936,7 +940,8 @@ enum ProbeResult: Equatable {
                 guard !Task.isCancelled else { return await session.stop() }
                 assistant = session
                 let options = try await session.start(
-                    cwd: ConfigFile.workspace, mcpServers: servers, probeModels: true)
+                    cwd: ConfigFile.workspace, mcpServers: servers, probeModels: true,
+                    limit: hasBackup(for: spec) ? .seconds(60) : .seconds(180))
                 remember(options, byModel: await session.modelOptions, replaceAllModels: true, for: spec)
                 await knowledgeLoad?.value
                 guard !Task.isCancelled, assistant === session else { return }
@@ -1833,6 +1838,13 @@ enum ProbeResult: Equatable {
         } else {
             review = nil
         }
+        func cutOffReply() -> String? {
+            guard let prior, let card = cards.first(where: { $0.id == prior.id }), !card.privateMode else { return nil }
+            return switch card.answers[prior.agent] {
+            case .streaming(let text), .stopped(let text): text
+            default: nil
+            }
+        }
         func bindSession() throws -> AgentSession {
             guard !Task.isCancelled, assistantRequest?.id == card.id else { throw AgentError.cancelled }
             if let startupFailure { throw startupFailure }
@@ -1885,7 +1897,7 @@ enum ProbeResult: Equatable {
             }
             var prompt = Prompts.task(
                 text, at: date, requestID: requestID, interrupted: recovering ? request.lastSubmitted : nil,
-                localPrep: retrying == nil ? localPrep : nil, answering: answering, continuing: continuing, during: request.unfinished, withdrawn: withdrawn, localSince: since,
+                localPrep: retrying == nil ? localPrep : nil, answering: answering, continuing: continuing, during: request.unfinished, cutOff: cutOffReply(), withdrawn: withdrawn, localSince: since,
                 privateMode: config.privateMode || card.privateMode, connector: connector)
             await previous?.value
             if assistantState == .starting { await assistantStartup?.value }
@@ -1913,7 +1925,7 @@ enum ProbeResult: Equatable {
                     let allowVisualsNow = canUseVisualGrounding()
                     prompt = Prompts.task(
                         text, at: date, requestID: requestID, interrupted: recovering ? request.lastSubmitted : nil,
-                        localPrep: retrying == nil ? localPrep : nil, answering: answering, continuing: continuing, during: request.unfinished, withdrawn: withdrawn,
+                        localPrep: retrying == nil ? localPrep : nil, answering: answering, continuing: continuing, during: request.unfinished, cutOff: cutOffReply(), withdrawn: withdrawn,
                         localSince: isPrivateNow ? [] : since,
                         screenContext: allowVisualsNow ? visuals.screenContext : nil,
                         openWindows: allowVisualsNow ? visuals.openWindows : [],

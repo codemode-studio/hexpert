@@ -161,6 +161,10 @@ public actor AgentSession {
     private var steeringID: Int?
     private var turnRequestID: Int?
     private var producedOutput = false
+    /// The message the reply is being read from, and one a correction cut off, whose remaining text still arrives.
+    private var messageID: String?
+    private var cutOffMessageID: String?
+    private var requestLimit = Duration.seconds(60)
     private enum ReplyPosition { case start, text, afterTool }
     private var replyPosition = ReplyPosition.start
     private var turn: AsyncThrowingStream<Update, any Error>.Continuation? {
@@ -238,7 +242,13 @@ public actor AgentSession {
     }
 
     /// Opens the session and applies the spec's option values the agent offers. Returns the session's options.
-    public func start(cwd: URL, mcpServers: [MCPServer], probeModels: Bool = false) async throws -> [SessionOption] {
+    /// Fails when the agent takes longer than `limit` to answer any step.
+    public func start(
+        cwd: URL, mcpServers: [MCPServer], probeModels: Bool = false, limit: Duration = .seconds(60)
+    ) async throws -> [SessionOption] {
+        let usualLimit = requestLimit
+        requestLimit = limit
+        defer { requestLimit = usualLimit }
         Task { await self.readLoop() }
         let initialized = try await request(
             "initialize",
@@ -409,6 +419,7 @@ public actor AgentSession {
                 turn = continuation
                 activity = ToolActivity()
                 mcpCalls.removeAll()
+                cutOffMessageID = messageID
             }
             try Task.checkCancellation()
             switch result["outcome"] {
@@ -475,9 +486,10 @@ public actor AgentSession {
         if let exitError { throw exitError }
         let id = takeID()
         let steering = method == "_session/steering"
+        let limit = requestLimit
         if steering { steeringID = id }
         let timeout = Task {
-            try? await Task.sleep(for: .seconds(steering ? 3 : 60))
+            try? await Task.sleep(for: steering ? .seconds(3) : limit)
             guard !Task.isCancelled, pending[id] != nil else { return }
             stop(with: .exited(steering ? "The correction wasn’t confirmed. Check the result before retrying." : "The provider didn’t respond to \(method)."))
         }
@@ -634,6 +646,9 @@ public actor AgentSession {
         guard turn != nil, let update else { return }
         switch update["sessionUpdate"]?.stringValue {
         case "agent_message_chunk":
+            let id = update["messageId"]?.stringValue
+            if let id, id == cutOffMessageID { return }
+            messageID = id
             producedOutput = true
             if update["content"]?["type"] == "text", let text = update["content"]?["text"]?.stringValue, !text.isEmpty {
                 guard repliesOnly, !replying else { return deliver(text) }
