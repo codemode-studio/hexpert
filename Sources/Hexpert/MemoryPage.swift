@@ -92,6 +92,7 @@ struct MemoryPage: View {
             }
             .labelStyle(.iconOnly)
             .buttonStyle(.borderless)
+            .foregroundStyle(.red)
         }
     }
 
@@ -149,19 +150,25 @@ private struct SourceRow: View {
     let documents: [KnowledgeDocument]?
 
     var body: some View {
-        Toggle(isOn: Binding(get: { source.enabled }, set: { on in update { $0.enabled = on } })) {
-            HStack(spacing: SettingsRow.spacing) {
-                SettingsTile(symbol: isFolder ? "folder.fill" : "doc.text.fill", color: color, size: SettingsRow.iconWidth)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(name(source)).lineLimit(1)
-                    Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                }
+        HStack(spacing: SettingsRow.spacing) {
+            SettingsTile(symbol: isFolder ? "folder.fill" : "doc.text.fill", color: color, size: SettingsRow.iconWidth)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(name(source)).lineLimit(1)
+                Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
-            .frame(minHeight: SettingsRow.height)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Button("Remove \(name(source)) from Memory", systemImage: "trash", action: remove)
+                .labelStyle(.iconOnly)
+                .buttonStyle(.borderless)
+                .foregroundStyle(.red)
+                .help("Remove from Memory")
+            Toggle("Use \(name(source))", isOn: Binding(get: { source.enabled }, set: { on in update { $0.enabled = on } }))
+                .labelsHidden()
         }
+        .frame(minHeight: SettingsRow.height)
         .contextMenu {
             Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
-            Button("Remove Source", role: .destructive) { remove() }
+            Button("Remove from Memory", role: .destructive, action: remove)
         }
     }
 
