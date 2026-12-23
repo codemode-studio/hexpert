@@ -1,5 +1,6 @@
 #pragma once
 
+#include "audiometer.h"
 #include "speechsegments.h"
 #include <QProcess>
 #include <QTimer>
@@ -17,6 +18,7 @@ public:
     void discardPending();
     void cancel();
     bool active() const { return m_recorder != nullptr; }
+    QVector3D voice() const { return m_meter.bands(); }
     bool speaking() const { return m_segments.speaking(); }
     bool heardSpeech() const { return m_heard || !m_queue.isEmpty(); }
     bool drained() const { return m_ending && m_closed && m_queue.isEmpty(); }
@@ -34,6 +36,7 @@ private:
     QTimer m_idle;
     QTimer m_watchdog;
     SpeechSegments m_segments;
+    AudioMeter m_meter;
     QList<QByteArray> m_queue;
     bool m_ending = false;
     bool m_closed = false;

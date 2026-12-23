@@ -68,8 +68,9 @@
         <file alias="status-listening.svg">../../Support/Icons/status-listening.svg</file>
         <file alias="status-bars.svg">../../Support/Icons/status-bars.svg</file>
         <file alias="idle.png">../../public/bubble-idle.png</file>
-        <file alias="listening.png">../../public/bubble-listening.png</file>
-        <file alias="transcribing.png">../../public/bubble-transcribing.png</file>
+        <file>bubble-glass.png</file>
+        <file>bubble-glow.png</file>
+        <file>BubbleWave.qml</file>
         <file alias="sounds/minimal-on.wav">../../Support/Sounds/minimal-on.wav</file>
         <file alias="sounds/minimal-off.wav">../../Support/Sounds/minimal-off.wav</file>
         <file alias="sounds/question.wav">../../Support/Sounds/question.wav</file>

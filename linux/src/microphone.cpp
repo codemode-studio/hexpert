@@ -12,6 +12,7 @@ constexpr qsizetype pauseFrameBytes = pauseFrameSamples * 2;
 constexpr int pauseMinVoiceFrames = 15; // 300 ms of voice
 constexpr int pauseQuietFrames = 10;    // 200 ms trailing pause (matches Mac SpeechPreview)
 constexpr float pauseMinPeak = 0.015f;
+constexpr int briefPressMs = 1000;
 }
 
 Microphone::Microphone(QObject *parent) : QObject(parent) {
@@ -88,6 +89,8 @@ Microphone::Standby Microphone::takeStandby(const QString &device) {
 void Microphone::start(const QString &device, int limitSeconds) {
     m_standbyFailed = false;
     m_failedDevice.clear();
+    m_meter = {};
+    m_started.start();
     const int clampedSeconds = limitSeconds > 0 ? std::min(limitSeconds, maxLimitSeconds) : 0;
     const qint64 limitBytes = qint64(clampedSeconds > 0 ? clampedSeconds : Speech::dictationSeconds) * Speech::rate * 2;
     if (!m_active && m_standby && m_process && m_process->state() != QProcess::NotRunning && m_device == device) {
@@ -215,6 +218,7 @@ void Microphone::readActive(bool final) {
         if (n <= 0)
             break;
         available -= n;
+        m_meter.ingest(QByteArrayView(buf, n));
         if (m_limitBytes <= 0)
             continue;
         const qint64 room = m_limitBytes - m_capturedBytes;
@@ -319,6 +323,8 @@ void Microphone::handleFinished(QProcess *process, int code, QProcess::ExitStatu
     }
     if (ok)
         emit captured(pcm);
+    else if (stopRequested && pcm.isEmpty() && m_started.elapsed() < briefPressMs)
+        emit failed(tr("No speech detected."));
     else
         emit failed(tr("Could not record audio. Check the microphone."));
 }

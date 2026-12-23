@@ -91,6 +91,7 @@ public:
     Q_INVOKABLE void submit(const QString &text);
     Q_INVOKABLE void selectAction(int index);
     Q_INVOKABLE void cancel();
+    Q_INVOKABLE QVector3D voice() const { return continuous() ? m_listener.voice() : m_microphone.voice(); }
     Q_INVOKABLE void copyText(const QString &text);
     Settings *preferences() { return &m_settings; }
     Assistant *assistant() { return &m_assistant; }

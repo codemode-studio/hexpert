@@ -1,8 +1,10 @@
 #pragma once
 
+#include "audiometer.h"
 #include "speech.h"
 
 #include <QByteArray>
+#include <QElapsedTimer>
 #include <QObject>
 #include <QProcess>
 #include <QString>
@@ -27,6 +29,7 @@ public:
     void finish();
     void cancel();
     bool active() const { return m_active; }
+    QVector3D voice() const { return m_meter.bands(); }
     Standby takeStandby(const QString &device);
 
 signals:
@@ -60,6 +63,8 @@ private:
     } m_pause;
     QByteArray m_preRoll;
     QByteArray m_pcm;
+    AudioMeter m_meter;
+    QElapsedTimer m_started;
     qint64 m_limitBytes = 0;
     qint64 m_capturedBytes = 0;
     bool m_active = false;

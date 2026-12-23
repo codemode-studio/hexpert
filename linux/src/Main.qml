@@ -166,19 +166,18 @@ ApplicationWindow {
             : win.busy ? qsTr("Cancel") : backend.editing ? qsTr("Dismiss") : qsTr("Talk to Hexpert")
         Accessible.onPressAction: backend.toggle()
 
-        Image {
+        BubbleWave {
             anchors.centerIn: parent
-            source: backend.listening ? "qrc:/listening.png" : win.busy ? "qrc:/transcribing.png" : "qrc:/idle.png"
-            width: 90
-            height: 86
-            mipmap: true
+            listening: backend.listening
+            hearing: backend.listening && (!backend.continuous || backend.hearingSpeech)
+            transcribing: win.busy
         }
         OverlayDragArea {
             bubble: true
             acceptedButtons: Qt.LeftButton | Qt.RightButton
-            pressAndHoldInterval: 350
-            onPressAndHold: mouse => {
-                if (!dragged && mouse.button === Qt.LeftButton && win.free && !backend.listening) {
+            holds: true
+            onHeldDown: {
+                if (win.free && !backend.listening) {
                     held = true
                     backend.dictate()
                 }

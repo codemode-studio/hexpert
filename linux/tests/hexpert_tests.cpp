@@ -22,6 +22,8 @@
 #include <QTemporaryDir>
 #include <QTcpServer>
 #include <QTcpSocket>
+#include <QThread>
+#include <QtEndian>
 #include <QTest>
 #include <QSignalSpy>
 
@@ -401,6 +403,40 @@ printf '{"status":"transcript","text":"%s"}\n' "$(/usr/bin/wc -c < /dev/stdin)")
         transcriber.recognize(start + pause + start, model, {});
         QVERIFY(words.wait());
         QCOMPARE(words.takeFirst().first().toString(), "38444");
+    }
+
+    void clickingTheBubbleTalksToTheAssistantEvenAfterAStall() {
+        QVERIFY(tool("hex", "exit 1"));
+        QVERIFY(tool("pw-record", "exec /usr/bin/cat"));
+        Theme theme;
+        Translator translator;
+        Backend backend;
+        ReplyText replyText;
+        QQmlApplicationEngine engine;
+        engine.rootContext()->setContextProperty("replyText", &replyText);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.load(QUrl("qrc:/Main.qml"));
+        auto *overlay = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
+        QVERIFY(overlay);
+        overlay->show();
+        QVERIFY(QTest::qWaitForWindowExposed(overlay));
+        const QPoint bubble(overlay->width() / 2, 27);
+
+        QTest::mousePress(overlay, Qt::LeftButton, {}, bubble);
+        QThread::msleep(450);
+        QCoreApplication::processEvents();
+        QTest::mouseRelease(overlay, Qt::LeftButton, {}, bubble);
+        QCOMPARE(backend.state(), Backend::Listening);
+        QVERIFY(!backend.dictating());
+        backend.cancel();
+
+        QTRY_COMPARE(overlay->width(), 52);
+        QTest::mousePress(overlay, Qt::LeftButton, {}, bubble);
+        QTRY_VERIFY(backend.dictating());
+        QTest::mouseRelease(overlay, Qt::LeftButton, {}, QPoint(overlay->width() / 2, 27));
+        backend.cancel();
     }
 
     void cancelledSpeechCannotLaunch() {
@@ -1412,6 +1448,28 @@ printf '{"status":"transcript","text":"%s"}\n' "$(/usr/bin/wc -c < /dev/stdin)")
         QVERIFY(!backend.continuous());
         backend.cancel();
         QVERIFY(QFile::remove(QDir::home().filePath("hexpert/config.json")));
+    }
+
+    void voiceMeterRestsInAQuietRoomAndMovesABarPerPartOfTheVoice() {
+        AudioMeter meter;
+        const auto hear = [&](double hertz, double level, double seconds) {
+            QByteArray pcm;
+            for (int i = 0; i < Speech::rate * seconds; ++i) {
+                const auto sample = qToLittleEndian(qint16(std::sin(2 * M_PI * hertz * i / Speech::rate) * level * 32767));
+                pcm.append(reinterpret_cast<const char *>(&sample), 2);
+            }
+            for (qsizetype at = 0; at < pcm.size(); at += 683)
+                meter.ingest(QByteArrayView(pcm).sliced(at, std::min<qsizetype>(683, pcm.size() - at)));
+            return meter.bands();
+        };
+        auto bands = hear(180, 0.0005, 1);
+        QVERIFY(std::max({bands.x(), bands.y(), bands.z()}) < 0.1);
+        bands = hear(180, 0.1, 0.15);
+        QVERIFY(bands.x() > 0.8 && bands.z() < 0.5);
+        bands = hear(180, 0, 0.2);
+        QVERIFY(std::max({bands.x(), bands.y(), bands.z()}) < 0.2);
+        bands = hear(6000, 0.05, 0.15);
+        QVERIFY(bands.z() > 0.8 && bands.x() < 0.5);
     }
 
     void detectsQuieterSpeakerEchoAcrossFragmentedAudio() {

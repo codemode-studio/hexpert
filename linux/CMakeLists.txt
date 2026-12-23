@@ -47,7 +47,7 @@ add_library(hexpert_core STATIC
     src/autostart.cpp src/setupneeds.cpp src/spokenanswer.cpp src/sending.cpp src/monitor.cpp src/monitors.cpp src/habits.cpp src/chimes.cpp src/knowledge.cpp
     src/integrations.cpp src/actionjob.cpp src/overlayposition.cpp src/windowdriver.cpp src/webfield.cpp src/clipboard.cpp
     src/settings.cpp src/tray.cpp src/backend.cpp src/apps.cpp src/theme.cpp src/translator.cpp src/vocabulary.cpp
-    src/speech.cpp src/speechcatalog.cpp src/hexservice.cpp src/modelstore.cpp src/transcriber.cpp src/listener.cpp src/microphone.cpp
+    src/speech.cpp src/speechcatalog.cpp src/hexservice.cpp src/modelstore.cpp src/transcriber.cpp src/listener.cpp src/audiometer.cpp src/microphone.cpp
     src/history.cpp src/agentsession.cpp src/assistant.cpp src/providers.cpp src/providerregistry.cpp src/texttarget.cpp src/desktop.cpp
     src/meeting.cpp src/meetingarchive.cpp src/speechsegments.cpp src/decisionstore.cpp src/router.cpp src/download.cpp
     src/control.cpp src/commands.cpp src/hexfollower.cpp src/routinglog.cpp src/filepicker.h src/portalfilepicker.cpp)

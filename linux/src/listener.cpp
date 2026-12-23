@@ -19,6 +19,7 @@ void Listener::start(const QString &microphone, int sleepSeconds, Microphone *st
     cancel();
     m_ending = false;
     m_closed = false;
+    m_meter = {};
     auto adopted = standby ? standby->takeStandby(microphone) : Microphone::Standby{};
     auto *recorder = adopted.process ? adopted.process : new QProcess(this);
     recorder->setParent(this);
@@ -66,6 +67,7 @@ void Listener::read(bool final) {
 }
 
 void Listener::ingest(const QByteArray &audio, bool final) {
+    m_meter.ingest(audio);
     const auto chunks = m_segments.feed("command", audio, final);
     const bool hearing = m_segments.speaking() || (m_heard && chunks.isEmpty());
     const bool changed = m_heard != hearing;

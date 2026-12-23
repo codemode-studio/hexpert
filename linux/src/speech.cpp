@@ -53,7 +53,12 @@ void record(QProcess &process, const QString &microphone, int limit, bool system
         args << "--properties" << "{ stream.capture.sink = true }";
     else if (!microphone.isEmpty())
         args << "--target" << microphone;
-    process.start("pw-record", args << "-");
+    args << "-";
+    // pw-record holds back 128 ms of sound at a time when its output is a pipe.
+    if (QStandardPaths::findExecutable("stdbuf").isEmpty() || QStandardPaths::findExecutable("pw-record").isEmpty())
+        process.start("pw-record", args);
+    else
+        process.start("stdbuf", QStringList{"-o0", "pw-record"} + args);
 }
 
 QByteArray wavHeader(quint32 bytes) {
