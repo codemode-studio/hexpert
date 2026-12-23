@@ -119,7 +119,7 @@ struct OverlayView: View {
             return nil
         }
         guard !meeting, !engaged, !readingHovered, !awaitingInput, !interaction.dragging,
-            case .result(let card, _, let answer) = glance, answer.isFinished,
+            case .result(let card, _, let answer) = glance, answer.isFinished, !card.unprompted,
             interaction.openedReply != card.id
         else { return nil }
         let delay: Duration = answer.isStopped
@@ -1454,6 +1454,7 @@ private struct Tray: View {
                 .padding([.vertical, .trailing], 4)
                 .background(Color.primary.opacity(0.12), in: .capsule)
                 if inMeeting { providers }
+                if !coordinator.monitor.monitors.isEmpty { MonitorMenu(coordinator: coordinator) }
                 if canShowAnswer { IconButton(symbol: "text.bubble", size: 26, label: "Show Answer", action: showAnswer) }
                 if inMeeting || !followUp {
                     IconButton(symbol: "gearshape", size: 26, label: "Settings", action: openSettings)
@@ -1491,6 +1492,28 @@ private struct Tray: View {
         if coordinator.meeting != nil { coordinator.ask(.custom(text)) } else { coordinator.askAssistant(text) }
         question = ""
         typing.wrappedValue = false
+    }
+}
+
+/// What Hexpert is watching or has scheduled, each with a way to stop it.
+private struct MonitorMenu: View {
+    let coordinator: Coordinator
+
+    var body: some View {
+        Menu {
+            Section("Stop Monitoring") {
+                ForEach(coordinator.monitor.monitors) { monitor in
+                    Button(coordinator.config.display(monitor.title), systemImage: monitor.symbol) { coordinator.monitor.stop(monitor.id) }
+                }
+            }
+        } label: {
+            Image(systemName: "eye").frame(width: 26, height: 26).contentShape(.rect)
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .accessibilityLabel("Monitoring")
+        .islandTip("Monitoring")
     }
 }
 

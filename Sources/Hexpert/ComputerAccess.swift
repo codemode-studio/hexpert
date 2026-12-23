@@ -118,6 +118,16 @@ enum ComputerAccess: String, CaseIterable, LocalizedError {
         }
     }
 
+    /// A window with its title as it is now, also when it's minimized or on another desktop. Nil once it's closed.
+    static func latest(_ window: ComputerWindow) -> ComputerWindow? {
+        guard let app = NSRunningApplication(processIdentifier: window.pid), app.bundleIdentifier == window.bundleID, !app.isTerminated,
+            let item = (CGWindowListCopyWindowInfo([.optionIncludingWindow], window.id) as? [[String: Any]])?.first,
+            item[kCGWindowOwnerPID as String] as? pid_t == window.pid
+        else { return nil }
+        if app.buildsAccessibilityOnRequest { app.requestAccessibilityTree() }
+        return window.retitled(item[kCGWindowName as String] as? String ?? window.title)
+    }
+
     @concurrent static func windows(for settings: ComputerUseSettings, screenshot: Bool) async throws -> [ComputerWindow] {
         try await listWindows(screenshot: screenshot) { settings.allows($0) }
     }

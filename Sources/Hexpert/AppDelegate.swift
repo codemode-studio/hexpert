@@ -134,6 +134,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let stop = menu.addItem(withTitle: "Stop Request", action: #selector(stopRequest(_:)), keyEquivalent: "")
             stop.representedObject = requestID
         }
+        for monitor in coordinator.monitor.monitors {
+            let title = coordinator.config.display(monitor.title)
+            menu.addItem(withTitle: "Stop Monitoring “\(title)”", action: #selector(stopMonitoring(_:)), keyEquivalent: "").representedObject = monitor.id
+        }
         if coordinator.config.meetingsEnabled, coordinator.config.setupComplete {
             menu.addItem(.separator())
             if coordinator.meeting == nil || coordinator.recordingPhase != .idle {
@@ -212,6 +216,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func stopRequest(_ item: NSMenuItem) {
         if let id = item.representedObject as? UUID { coordinator.stopAssistantRequest(id) }
+    }
+
+    @objc private func stopMonitoring(_ item: NSMenuItem) {
+        if let id = item.representedObject as? Monitor.ID { coordinator.monitor.stop(id) }
     }
 
     @objc private func toggleRecording() {

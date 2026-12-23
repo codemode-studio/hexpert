@@ -29,6 +29,7 @@ Treat these as defaults. When one gets in the way of the task, say which and why
 - **meeting** means a recording in Hexpert, or a call followed through the separate Hex app when enabled. Both produce a rolling transcript.
 - **Them** and **You** are transcript speakers: system audio is everyone else, the microphone is the user.
 - **primer** means the first prompt of a provider session (profile, instructions, and enabled knowledge).
+- **monitor** means something Hexpert keeps doing after a turn ends (`MonitorEngine`, run by `MonitorRunner`): watching a window for a sign, or running a scheduled task. Checks are local; only news wakes the assistant.
 - **request** means a spoken or typed command sent to the local router/assistant, or a meeting question sent to enabled providers. Each reply is an **attempt**.
 - **card** means one request and its answers in the island.
 - **preset** means a built-in set of meeting instructions (`InstructionPreset`).
@@ -37,7 +38,7 @@ Treat these as defaults. When one gets in the way of the task, say which and why
 ## Sharp edges
 
 1. **Killing by pattern.** Never `pkill`, `killall`, or kill a PID found by name. The user's installed `/Applications/Hexpert.app` (`dev.donnes.hexpert`) is usually running with its own agents and `llama-server`. Start dev builds with `&`, keep `$!`, and stop only that PID.
-2. **Writing the live state.** Every build reads and writes `~/.config/hexpert/config.json` (auto-reloaded by the running app), `notes/`, `~/Library/Application Support/Hexpert/{history,meetings,engine,decision,providers}/`, `~/Library/Logs/Hexpert/`, and `~/Library/Caches/Hexpert/`. Run dev builds with `CFFIXED_USER_HOME=<scratch folder>` so all state stays isolated. Never edit real config or history to test.
+2. **Writing the live state.** Every build reads and writes `~/.config/hexpert/config.json` (auto-reloaded by the running app), `notes/`, `~/Library/Application Support/Hexpert/{history,meetings,engine,decision,providers}/` and `monitors.json`, `~/Library/Logs/Hexpert/`, and `~/Library/Caches/Hexpert/`. Run dev builds with `CFFIXED_USER_HOME=<scratch folder>` so all state stays isolated. Never edit real config or history to test.
 3. **Starting a real meeting.** Recording in Hexpert or following Hex can start the user's cloud providers on their quota and write to History. Ask before recording; use a fake provider or simulated meeting instead.
 4. **Taking the user's screen.** Posting real mouse or keyboard events moves the user's cursor and types into their work. Drive dev builds with `cua-driver` or read-only Accessibility queries, and capture windows with `screencapture -l <window id>`, never full-screen captures. Settings and Set Up Hexpert activate the app and take focus, so ask before opening them while the user works.
 5. **Publishing a release.** `gh workflow run release.yml` signs, notarizes, and publishes an update to every installed copy. Run it only when asked. Add `-f test_build=true` for a signed build that isn't published, instead of compiling on the user's Mac. Use `scripts/release <version>` for local ad-hoc DMG builds.

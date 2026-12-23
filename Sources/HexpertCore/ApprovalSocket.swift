@@ -13,6 +13,7 @@ public final class ApprovalListener: Sendable {
         path: String, isActive: @escaping @Sendable (String) async -> Bool = { _ in false },
         ask: @escaping @Sendable (UserQuestion) async -> Bool = { _ in false },
         learn: @escaping @Sendable (HabitChange) async throws -> Habit? = { _ in throw ToolError("Hexpert can't save habits here.") },
+        monitor: @escaping @Sendable (MonitorRequest) async throws -> String = { _ in throw ToolError("Hexpert can't monitor anything here.") },
         decide: @escaping @Sendable (ApprovalRequest) async throws -> Bool
     ) throws {
         listener = try LocalListener(path: path) { data in
@@ -24,6 +25,9 @@ public final class ApprovalListener: Sendable {
             }
             if let change = try? JSONDecoder().decode(HabitChange.self, from: data) {
                 return ["learned": try await learn(change).map { .string($0.id) } ?? .null]
+            }
+            if let request = try? JSONDecoder().decode(MonitorRequest.self, from: data) {
+                return ["monitor": .string(try await monitor(request))]
             }
             let request = try JSONDecoder().decode(ApprovalRequest.self, from: data)
             return ["approved": .bool(try await decide(request))]
@@ -174,7 +178,7 @@ final class LocalListener: Sendable {
 }
 
 /// Asks the Hexpert app listening at `path`, and waits for the user's answer.
-public struct SocketApprover: Approver, HabitLearner {
+public struct SocketApprover: Approver, HabitLearner, MonitorKeeper {
     let path: String
 
     public init(path: String) {
@@ -191,5 +195,10 @@ public struct SocketApprover: Approver, HabitLearner {
 
     @concurrent package func learn(_ change: HabitChange) async throws -> String? {
         try await LocalListener.request(change, at: path)["learned"]?.stringValue
+    }
+
+    @concurrent package func monitor(_ request: MonitorRequest) async throws -> String {
+        guard let reply = try await LocalListener.request(request, at: path)["monitor"]?.stringValue else { throw ToolError("Hexpert didn't respond.") }
+        return reply
     }
 }

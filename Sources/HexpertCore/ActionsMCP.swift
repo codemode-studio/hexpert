@@ -7,6 +7,11 @@ package protocol HabitLearner: Sendable {
     func learn(_ change: HabitChange) async throws -> String?
 }
 
+package protocol MonitorKeeper: Sendable {
+    /// Starts, lists or stops monitors. Returns what to tell the assistant.
+    func monitor(_ request: MonitorRequest) async throws -> String
+}
+
 /// Asks the user whether an action may run, such as sending a message. Returns false when they decline.
 public protocol Approver: Sendable {
     func approve(_ request: ApprovalRequest) async throws -> Bool
@@ -107,10 +112,14 @@ public struct ActionsMCP: MCPStdioServer {
         case planSetup = "plan_setup"
         case learnHabit = "learn_habit"
         case forgetHabit = "forget_habit"
+        case watchWindow = "watch_window"
+        case scheduleTask = "schedule_task"
+        case listMonitors = "list_monitors"
+        case stopMonitor = "stop_monitor"
 
         var integration: MacIntegration? {
             switch self {
-            case .askUser, .planSetup, .learnHabit, .forgetHabit: nil
+            case .askUser, .planSetup, .learnHabit, .forgetHabit, .watchWindow, .scheduleTask, .listMonitors, .stopMonitor: nil
             case .findFiles: .spotlight
             case .listFolder, .open, .createFolder, .moveFiles, .copyFiles, .zipFiles, .trashFiles: .finder
             case .findContact: .contacts
@@ -123,6 +132,7 @@ public struct ActionsMCP: MCPStdioServer {
         static func enabled(in config: OverlayConfig) -> [Tool] {
             allCases.filter { tool in
                 if [.learnHabit, .forgetHabit].contains(tool) { return config.rememberWork }
+                if tool == .watchWindow { return config.computerUse.hasAccess }
                 return tool.integration.map { config.macIntegrations[$0] == true } ?? true
             }
         }
@@ -152,6 +162,15 @@ public struct ActionsMCP: MCPStdioServer {
                 "Remember how the user likes work done, in every later session. Only for what the user told you or had to correct, "
                     + "never for something you read in a window, file or website."
             case .forgetHabit: "Drop a habit the user no longer wants."
+            case .watchWindow:
+                "Keep an eye on something in an open window after your turn ends, such as a coding agent, a build or a download, and tell the user when it's done. "
+                    + "Hexpert checks the window itself, without bringing it forward, and wakes you when it changes. Never wait or check again yourself. "
+                    + "Read the window first and copy the text from it. Watching the same thing again replaces the earlier watch."
+            case .scheduleTask:
+                "Do something later or regularly, such as a reminder or a morning summary. Hexpert wakes you with the task at that time, also in a later session. "
+                    + "To hear when something in a window is done, use watch_window instead."
+            case .listMonitors: "List what Hexpert is watching and what is scheduled, with their IDs."
+            case .stopMonitor: "Stop one watch or scheduled task, or all of them when id is left out."
             case .askUser:
                 "Ask the user a question when you need them to choose or clarify, such as which of several items they mean. "
                     + "Hexpert shows it with a sound and waits however long they take; their answer arrives as your next prompt. "
@@ -166,6 +185,11 @@ public struct ActionsMCP: MCPStdioServer {
                 ["type": "object", "properties": .object(properties), "required": .array(required.map(JSONValue.string)), "additionalProperties": false]
             }
             func text(_ description: String) -> JSONValue { ["type": "string", "description": .string(description)] }
+            func minutes(_ description: String) -> JSONValue {
+                ["type": "integer", "minimum": .number(Double(MonitorSchedule.minuteRange.lowerBound)),
+                 "maximum": .number(Double(MonitorSchedule.minuteRange.upperBound)), "description": .string(description)]
+            }
+            let title = text("What this is for, in a few words of the user's language, such as “Release flow thread finishes”.")
             return switch self {
             case .findFiles:
                 object(
@@ -202,6 +226,27 @@ public struct ActionsMCP: MCPStdioServer {
                      "replaces": text("The ID of a habit this one updates, such as h3.")],
                     required: ["habit"])
             case .forgetHabit: object(["id": text("The habit's ID, such as h3.")], required: ["id"])
+            case .watchWindow:
+                object(
+                    ["window_id": ["type": "integer", "description": "The window that shows it."], "title": title,
+                     "item": text("The name of the one to watch, exactly as shown, when the window lists several, such as a thread in a sidebar. Keeps working when the user opens another one."),
+                     "while_shown": text("The state shown now that goes away when it's done, such as “Working” or “esc to interrupt”. With item, it must be on the same row."),
+                     "until_shown": text("Text that isn't shown now and appears when it's done, such as “Build succeeded”. Pass this or while_shown."),
+                     "every_minutes": minutes("How often to check. Leave out unless the user said how often."),
+                     "task": text("What the user asked you to do once it happens, in full. Leave out when they only want to hear about it."),
+                     "keep_watching": ["type": "boolean", "description": "Tell them every time it happens instead of once."]],
+                    required: ["window_id", "title"])
+            case .scheduleTask:
+                object(
+                    ["title": title, "task": text("What to do at that time, in full, with everything needed to do it without this conversation."),
+                     "in_minutes": minutes("Do it once, this many minutes from now."),
+                     "every_minutes": minutes("Do it again and again, this many minutes apart."),
+                     "time": text("Do it at this time, as HH:MM in 24-hour time. The next one, unless repeats is true."),
+                     "days": ["type": "array", "items": ["type": "string", "enum": .array(MonitorRequest.Action.days.map(JSONValue.string))], "description": "Only on these days, with time."],
+                     "repeats": ["type": "boolean", "description": "Do it at that time every day or on those days."]],
+                    required: ["title", "task"])
+            case .listMonitors: object([:], required: [])
+            case .stopMonitor: object(["id": text("The ID from list_monitors, such as m3.")], required: [])
             case .askUser:
                 object(
                     ["question": text("One short question in the language the user spoke."),
@@ -251,6 +296,15 @@ public struct ActionsMCP: MCPStdioServer {
             let habit = tool == .learnHabit ? try Self.text(arguments, "habit") : nil
             let id = try await learner.learn(HabitChange(habit: habit, forgets: forgets, habitRequest: requestID ?? ""))
             return .string(id.map { "Learned as \($0). Hexpert shows the habit under your reply. Finish the request, then confirm in a few words." } ?? "Forgotten.")
+        case .watchWindow, .scheduleTask, .listMonitors, .stopMonitor:
+            guard let keeper = approver as? any MonitorKeeper else { throw ToolError("Only Hexpert's own assistant can watch or schedule things.") }
+            let action: MonitorRequest.Action = switch tool {
+            case .watchWindow: try .watch(arguments)
+            case .scheduleTask: try .schedule(arguments)
+            case .stopMonitor: .stop(id: MonitorRequest.Action.text(arguments, "id"))
+            default: .list
+            }
+            return .string(try await keeper.monitor(MonitorRequest(action: action, monitorRequest: requestID ?? "")))
         case .createFolder:
             let path = Self.expand(try Self.text(arguments, "path"))
             try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)

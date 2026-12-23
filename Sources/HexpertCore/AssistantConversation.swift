@@ -7,6 +7,8 @@ package struct AssistantConversation {
         /// What the user asked, and the requests this one arrived on top of, which the provider hasn't finished.
         fileprivate let text: String
         package let unfinished: [String]
+        /// Off for work Hexpert starts itself, where nobody asked for an action.
+        fileprivate let usesTools: Bool
         package fileprivate(set) var started = false
         package fileprivate(set) var suspended = false
         package fileprivate(set) var activity: String?
@@ -51,9 +53,9 @@ package struct AssistantConversation {
         return waiting.map(\.text)
     }
 
-    package mutating func begin(_ id: UUID, agent: String, text: String = "", replacing prior: Request? = nil) -> Request {
+    package mutating func begin(_ id: UUID, agent: String, text: String = "", usesTools: Bool = true, replacing prior: Request? = nil) -> Request {
         let unfinished = prior.map { ($0.unfinished + [$0.text]).filter { !$0.isEmpty }.suffix(4) } ?? []
-        let request = Request(id: id, agent: agent, text: text, unfinished: Array(unfinished), lastSubmitted: prior?.agent == agent ? prior?.lastSubmitted : nil)
+        let request = Request(id: id, agent: agent, text: text, unfinished: Array(unfinished), usesTools: usesTools, lastSubmitted: prior?.agent == agent ? prior?.lastSubmitted : nil)
         current = request
         return request
     }
@@ -100,7 +102,7 @@ package struct AssistantConversation {
 
     package func allowsTools(_ id: String?) -> Bool {
         guard let current else { return false }
-        return current.started && !current.suspended && current.toolID == id
+        return current.usesTools && current.started && !current.suspended && current.toolID == id
     }
 
     /// Requests queued behind this one stay queued when it completed or a correction replaced it. Otherwise they

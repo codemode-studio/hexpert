@@ -2,7 +2,7 @@ import Carbon.HIToolbox
 import Foundation
 import OSLog
 
-package struct ComputerWindow: Equatable, Sendable {
+package struct ComputerWindow: Codable, Equatable, Sendable {
     package let id: UInt32
     package let pid: Int32
     package let bundleID: String
@@ -35,6 +35,10 @@ package struct ComputerWindow: Equatable, Sendable {
         title.replacing(/(?i)\s*[-–—|·]?\s*\d+\+?\s+(?:new|unread)\s+(?:items?|messages?|notifications?)/, with: "")
             .replacing(/^(?:[\s*•●!]|\(\d+\+?\))+/, with: "")
             .trimmingCharacters(in: .whitespaces)
+    }
+
+    package func retitled(_ title: String) -> ComputerWindow {
+        ComputerWindow(id: id, pid: pid, bundleID: bundleID, app: app, title: title, isElectron: isElectron, isTerminal: isTerminal)
     }
 
     func isSameWindow(as other: ComputerWindow) -> Bool {

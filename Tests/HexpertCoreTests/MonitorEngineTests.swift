@@ -1,0 +1,152 @@
+import Foundation
+import Testing
+
+@testable import HexpertCore
+
+struct MonitorEngineTests {
+    let start = Date(timeIntervalSince1970: 1_800_000_000)
+    let window = ComputerWindow(id: 91, pid: 700, bundleID: "com.example.agents", app: "Agents", title: "Agents")
+    let working = WindowContent(tree: "- [0] AXWindow \"Agents\"\n  - [1] AXButton (Release flow, Working)")
+
+    func watch(minutes: Int = 5) throws -> Monitor.Trigger {
+        .window(try WindowWatch(.init(windowID: 91, item: "Release flow", sign: .disappears("Working"), minutes: minutes), in: window, showing: working))
+    }
+
+    func at(_ minutes: Double) -> Date { start.addingTimeInterval(minutes * 60) }
+
+    @Test func `a change is told once, after a second look, and only when it holds`() throws {
+        var engine = MonitorEngine()
+        let id = try engine.add(watch(), title: "Done", task: nil, repeats: false, at: start).id
+        #expect(engine.due(at: at(4.9)).isEmpty)
+        #expect(engine.due(at: at(5)).map(\.id) == [id])
+        let working = engine.observe(id, .window(.waiting, showing: ""), at: at(5))
+        let blip = engine.observe(id, .window(.happened, showing: "a"), at: at(10))
+        #expect(engine.due(at: at(10.2)).count == 1)
+        let back = engine.observe(id, .window(.waiting, showing: ""), at: at(10.2))
+        let first = engine.observe(id, .window(.happened, showing: "b"), at: at(15.2))
+        #expect([working, blip, back, first] == [nil, nil, nil, nil])
+        let news = engine.observe(id, .window(.happened, showing: "c"), at: at(15.4))
+        #expect(news == .happened(showing: "c"))
+        let last = engine.finish(id, .happened(showing: "c"), .told)
+        #expect(last == nil)
+        #expect(engine.monitors.isEmpty)
+    }
+
+    @Test func `a repeating watch waits for the work to start again before it tells again`() throws {
+        var engine = MonitorEngine()
+        let id = try engine.add(watch(minutes: 1), title: "Done", task: nil, repeats: true, at: start).id
+        var told: [Int] = []
+        for minute in 1...12 {
+            let check: WindowWatch.Check = (4...6).contains(minute) || minute == 1 ? .waiting : .happened
+            for second in [0, 0.2] {
+                if let news = engine.observe(id, .window(check, showing: ""), at: at(Double(minute) + second)) {
+                    told.append(minute)
+                    _ = engine.finish(id, news, .told)
+                }
+            }
+        }
+        #expect(told == [2, 7])
+        #expect(engine.monitors.count == 1)
+    }
+
+    @Test func `a watch says once that it lost sight, and stops when the window closes or the assistant keeps finding it unfinished`() throws {
+        var engine = MonitorEngine()
+        let id = try engine.add(watch(minutes: 10), title: "Done", task: nil, repeats: false, at: start).id
+        let news = (1...8).map { engine.observe(id, .window(.outOfView, showing: ""), at: at(Double($0) * 10)) }
+        #expect(news == [nil, nil, .lost, nil, nil, nil, nil, nil])
+        _ = engine.finish(id, .lost, .told)
+        #expect(engine.monitors.count == 1)
+
+        let early = (1...10).map { _ in engine.finish(id, .happened(showing: ""), .nothingYet) }
+        #expect(early == Array(repeating: nil, count: 9) + [.gaveUp])
+        #expect(engine.monitors.isEmpty)
+
+        let other = try engine.add(watch(), title: "Done", task: nil, repeats: true, at: start).id
+        #expect(engine.observe(other, .closed, at: at(5)) == .closed)
+        _ = engine.finish(other, .closed, .told)
+        #expect(engine.monitors.isEmpty)
+    }
+
+    @Test func `schedules keep their pace, skip a missed time and end after one run or repeated failures`() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try #require(TimeZone(identifier: "America/Sao_Paulo"))
+        func date(_ day: Int, _ hour: Int, _ minute: Int = 0) throws -> Date {
+            try #require(calendar.date(from: DateComponents(year: 2026, month: 12, day: day, hour: hour, minute: minute)))
+        }
+        // 23 December 2026 is a Wednesday.
+        let weekdays = MonitorSchedule.daily(hour: 9, minute: 0, weekdays: [2, 3, 4, 5, 6])
+        #expect(try weekdays.next(after: date(23, 8), in: calendar) == date(23, 9))
+        #expect(try weekdays.next(after: date(25, 9), in: calendar) == date(28, 9))
+        #expect(try weekdays.isMissed(due: date(23, 9), at: date(23, 9, 5)) == false)
+        #expect(try weekdays.isMissed(due: date(23, 9), at: date(23, 18)))
+        let friday = try MonitorRequest.Action.schedule(
+            ["title": "Report", "task": "Send it", "time": "17:30", "days": ["friday"]], at: date(23, 8), calendar: calendar)
+        #expect(try friday == .start(.schedule(.once(date(25, 17, 30))), title: "Report", task: "Send it", repeats: false))
+
+        var engine = MonitorEngine()
+        let often = try engine.add(.schedule(.every(minutes: 5)), title: "Inbox", task: "Check it", repeats: true, at: start).id
+        let once = try engine.add(.schedule(.once(at(20))), title: "Call Ana", task: "Remind me", repeats: false, at: start).id
+        let late = engine.observe(often, .due, at: at(60))
+        #expect(late == .due)
+        #expect(engine.monitors.first?.nextCheck == at(65))
+        let overdue = engine.observe(once, .due, at: at(60))
+        #expect(overdue == .due)
+        #expect(engine.monitors.count == 2)
+        _ = engine.finish(once, .due, .told)
+        let failures = (1...3).map { _ in engine.finish(often, .due, .failed) }
+        #expect(failures == [nil, nil, .gaveUp])
+        #expect(engine.monitors.isEmpty)
+    }
+
+    @Test func `the assistant's calls reach the engine and survive a restart`() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "monitor-\(UUID().uuidString.prefix(8))")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let config = ConfigStore(url: folder.appending(path: "config.json"))
+        let store = MonitorStore(url: folder.appending(path: "support/monitors.json"))
+        let listener = try ApprovalListener(path: folder.appending(path: "s").path, monitor: { [working, window, start] request in
+            guard case .start(let trigger, let title, let task, let repeats) = request.action else { return "\(request.action) \(request.monitorRequest)" }
+            var engine = MonitorEngine(try store.load())
+            let checked: Monitor.Trigger = switch trigger {
+            case .window(let plan): .window(try WindowWatch(plan, in: window, showing: working))
+            case .schedule(let schedule): .schedule(schedule)
+            }
+            let added = try engine.add(checked, title: title, task: task, repeats: repeats, at: start)
+            try store.save(engine.monitors)
+            return added.id
+        }) { _ in false }
+        defer { listener.stop() }
+        let server = ActionsMCP(version: "1", approver: SocketApprover(path: listener.path), store: config)
+
+        let watched: JSONValue = [
+            "window_id": 91, "title": "Release flow finishes", "item": "Release flow", "while_shown": "Working", "every_minutes": 5, "request": "r1",
+        ]
+        #expect(try await server.call("watch_window", arguments: watched) == "m1")
+        #expect(try await server.call("schedule_task", arguments: ["title": "Inbox", "task": "Check it", "every_minutes": 30, "request": "r1"]) == "m2")
+        #expect(try await server.call("watch_window", arguments: watched) == "m3")
+        #expect(try store.load().map(\.id) == ["m2", "m3"])
+        #expect(try store.load().map(\.nextCheck) == [at(30), at(5)])
+        #expect(try await server.call("stop_monitor", arguments: ["id": "m2", "request": "r2"]) == "stop(id: Optional(\"m2\")) r2")
+        for invalid: JSONValue in [
+            ["window_id": 91, "title": "Both", "while_shown": "a", "until_shown": "b"], ["window_id": 91, "title": "Fast", "while_shown": "a", "every_minutes": 0],
+        ] {
+            await #expect(throws: ToolError.self) { try await server.call("watch_window", arguments: invalid) }
+        }
+
+        #expect(!server.tools.contains { $0["name"] == "watch_window" })
+        #expect(server.tools.contains { $0["name"] == "schedule_task" })
+        var enabled = try config.load()
+        enabled.computerUse.enabled = true
+        enabled.computerUse.autonomy = .autonomous
+        try config.save(enabled)
+        #expect(server.tools.contains { $0["name"] == "watch_window" })
+    }
+
+    @Test func `reporting on a watch can't use tools`() {
+        var conversation = AssistantConversation()
+        let report = conversation.begin(UUID(), agent: "codex", usesTools: false)
+        conversation.start(report.id)
+        let authorized = conversation.authorizeTool(report.toolID)
+        #expect(!authorized)
+    }
+}

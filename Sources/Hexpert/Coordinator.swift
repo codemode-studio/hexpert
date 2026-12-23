@@ -35,6 +35,8 @@ struct Card: Identifiable {
     var answers: [String: Answer]
     var voice: HistoryEvent.Attempt.Speech?
     var privateMode = false
+    /// Hexpert spoke up on its own, so the user may not be there to read it.
+    var unprompted = false
     var desktopRequest: DecisionResult.DesktopRequest?
     /// The request only asks to open or switch to something.
     var navigates = false
@@ -170,6 +172,7 @@ enum ProbeResult: Equatable {
     var speechIssue: SpeechIssue?
     private(set) var approvals: [Approval] = []
     private(set) var habits = ConfigFile.habits.load()
+    let monitor = MonitorRunner()
     /// This meeting's requests, oldest first.
     private(set) var cards: [Card] = []
     /// Each provider's session options (model, effort), as it last reported them.
@@ -392,6 +395,7 @@ enum ProbeResult: Equatable {
         startApprovals()
         startMeetingListener()
         watchCalendar()
+        startMonitor()
         Task {
             do { try await MeetingArchive.standard.recoverInterrupted() }
             catch { recordingIssue = "Couldn't recover a recording. \(error.localizedDescription)" }
@@ -1882,7 +1886,8 @@ enum ProbeResult: Equatable {
         connector: Bool = false,
         desktopHint: Bool = false,
         desktopRequest: DecisionResult.DesktopRequest? = nil,
-        navigates: Bool = false
+        navigates: Bool = false,
+        wake: Wake? = nil
     ) {
         lastRequestAt = .now
         repeatable = nil
@@ -1897,8 +1902,8 @@ enum ProbeResult: Equatable {
         if retrying == nil { refreshAfterErasing() }
         let spec = assistantAgent
         let id = spec?.id ?? "assistant"
-        let card = retrying ?? Card(meeting: assistantLog(), request: .task(text), answers: [id: .waiting], voice: voice,
-                                    privateMode: config.privateMode, desktopRequest: desktopRequest, navigates: navigates)
+        let card = retrying ?? Card(meeting: assistantLog(), request: .task(wake?.title ?? text), answers: [id: .waiting], voice: voice,
+                                    privateMode: config.privateMode, unprompted: wake != nil, desktopRequest: desktopRequest, navigates: navigates)
         if let index = cards.lastIndex(where: { $0.id == card.id }) {
             cards[index].answers = [id: .waiting]
         } else {
@@ -1920,7 +1925,7 @@ enum ProbeResult: Equatable {
             previous?.cancel()
             endAssistantRequest(prior.id, completed: pendingQuestion?.requestID == prior.toolID, replaced: true)
         }
-        let request = conversation.begin(card.id, agent: id, text: card.privateMode ? "" : text, replacing: prior)
+        let request = conversation.begin(card.id, agent: id, text: card.privateMode ? "" : text, usesTools: wake?.report == nil, replacing: prior)
         let since = config.privateMode ? [] : localSince.filter { ContinuousClock.now - $0.at < .seconds(600) }.map(\.text)
         localSince = []
         let date = Date.now
@@ -1995,7 +2000,7 @@ enum ProbeResult: Equatable {
             let habits = config.rememberWork && !connector ? habits : []
             let reminders = config.rememberWork && !connector && !config.privateMode && !card.privateMode && Prompts.saysToSendIt(text)
                 ? Prompts.sendReminders(text, after: await finishedRequests(), since: ConfigFile.habits.changedAt) : 0
-            var prompt = Prompts.task(
+            var prompt = wake?.report ?? Prompts.task(
                 text, at: date, requestID: requestID, interrupted: recovering ? request.lastSubmitted : nil,
                 localPrep: retrying == nil ? localPrep : nil, answering: answering, continuing: continuing, during: request.unfinished, cutOff: cutOffReply(), withdrawn: withdrawn, localSince: since,
                 habits: habits, sendReminders: reminders, privateMode: config.privateMode || card.privateMode, connector: connector)
@@ -2008,7 +2013,7 @@ enum ProbeResult: Equatable {
             var completed = false
             do {
                 var session = try bindSession()
-                let desktop = !connector && config.computerUse.hasAccess
+                let desktop = !connector && wake?.report == nil && config.computerUse.hasAccess
                     && (desktopHint || card.desktopRequest?.needsDesktop == true || isDesktopTask(text, apps: apps))
                 // Switching models makes the provider read the whole session again, and a follow-up to work in an app
                 // belongs with the model that did it.
@@ -2028,14 +2033,16 @@ enum ProbeResult: Equatable {
                     guard !Task.isCancelled, assistantRequest?.id == card.id else { throw AgentError.cancelled }
                     let isPrivateNow = config.privateMode || card.privateMode
                     let allowVisualsNow = canUseVisualGrounding()
-                    prompt = Prompts.task(
-                        text, at: date, requestID: requestID, interrupted: recovering ? request.lastSubmitted : nil,
-                        localPrep: retrying == nil ? localPrep : nil, answering: answering, continuing: continuing, during: request.unfinished, cutOff: cutOffReply(), withdrawn: withdrawn,
-                        localSince: isPrivateNow ? [] : since,
-                        screenContext: allowVisualsNow ? visuals.screenContext : nil,
-                        openWindows: allowVisualsNow ? visuals.openWindows : [],
-                        requestedWindow: desktop && allowVisualsNow ? card.desktopRequest?.contextWindow : nil,
-                        habits: habits, sendReminders: reminders, privateMode: isPrivateNow, connector: connector)
+                    if wake?.report == nil {
+                        prompt = Prompts.task(
+                            text, at: date, requestID: requestID, interrupted: recovering ? request.lastSubmitted : nil,
+                            localPrep: retrying == nil ? localPrep : nil, answering: answering, continuing: continuing, during: request.unfinished, cutOff: cutOffReply(), withdrawn: withdrawn,
+                            localSince: isPrivateNow ? [] : since,
+                            screenContext: allowVisualsNow ? visuals.screenContext : nil,
+                            openWindows: allowVisualsNow ? visuals.openWindows : [],
+                            requestedWindow: desktop && allowVisualsNow ? card.desktopRequest?.contextWindow : nil,
+                            habits: habits, sendReminders: reminders, privateMode: isPrivateNow, connector: connector)
+                    }
                     updates = try await session.redirect(prompt, image: allowVisualsNow ? visuals.image : nil, review: review)
                 } catch is AgentSession.UnsentCorrection {
                     guard !Task.isCancelled, assistant === session else { throw AgentError.cancelled }
@@ -2049,15 +2056,17 @@ enum ProbeResult: Equatable {
                     guard !Task.isCancelled, assistantRequest?.id == card.id else { throw AgentError.cancelled }
                     let retryPrivate = config.privateMode || card.privateMode
                     let retryAllowVisuals = canUseVisualGrounding()
-                    prompt = Prompts.task(
-                        text, at: date, requestID: requestID, interrupted: request.lastSubmitted,
-                        localPrep: retrying == nil ? localPrep : nil, continuing: continuing, withdrawn: withdrawn,
-                        localSince: retryPrivate ? [] : since,
-                        screenContext: retryAllowVisuals ? retryVisuals.screenContext : nil,
-                        openWindows: retryAllowVisuals ? retryVisuals.openWindows : [],
-                        requestedWindow: desktop && retryAllowVisuals ? card.desktopRequest?.contextWindow : nil,
-                        habits: habits, sendReminders: reminders, privateMode: retryPrivate,
-                        connector: connector)
+                    if wake?.report == nil {
+                        prompt = Prompts.task(
+                            text, at: date, requestID: requestID, interrupted: request.lastSubmitted,
+                            localPrep: retrying == nil ? localPrep : nil, continuing: continuing, withdrawn: withdrawn,
+                            localSince: retryPrivate ? [] : since,
+                            screenContext: retryAllowVisuals ? retryVisuals.screenContext : nil,
+                            openWindows: retryAllowVisuals ? retryVisuals.openWindows : [],
+                            requestedWindow: desktop && retryAllowVisuals ? card.desktopRequest?.contextWindow : nil,
+                            habits: habits, sendReminders: reminders, privateMode: retryPrivate,
+                            connector: connector)
+                    }
                     updates = try await session.prompt(prompt, image: retryAllowVisuals ? retryVisuals.image : nil, review: review)
                 }
                 conversation.submitted(text, for: card.id)
@@ -2081,7 +2090,9 @@ enum ProbeResult: Equatable {
                 endAssistantRequest(card.id)
                 if selectBackup(after: spec) {
                     connectAssistant()
-                    if allowRetry, prior == nil, !active.usedTools, !connector, localPrep == nil {
+                    if allowRetry, let wake {
+                        if !active.usedTools { dispatchToAssistant(text, focused: nil, retrying: card, wake: wake) }
+                    } else if allowRetry, prior == nil, !active.usedTools, !connector, localPrep == nil {
                         askAssistant(text, focused: focused, voice: voice, retrying: card)
                     }
                 } else {
@@ -2095,6 +2106,91 @@ enum ProbeResult: Equatable {
                 connectAssistant()
             }
         }
+    }
+
+    // MARK: - Monitoring
+
+    /// Work Hexpert starts itself. With a report prompt the assistant only writes the news and can't use tools.
+    private struct Wake {
+        let title: String
+        var report: String?
+    }
+
+    private var isQuiet: Bool {
+        assistantRequest == nil && localTurn == nil && pendingQuestion == nil && approvals.isEmpty && speech == .idle
+            && voicePhase == .hidden && inFlightContinuousDecision == nil && meeting == nil && recordingPhase == .idle
+    }
+
+    private func startMonitor() {
+        monitor.settings = { [weak self] in self?.config.computerUse ?? .init() }
+        monitor.waitUntilQuiet = { [weak self] in
+            while let self, !self.isQuiet, !Task.isCancelled { try? await Task.sleep(for: .seconds(1)) }
+        }
+        monitor.wake = { [weak self] monitor, news in await self?.wake(for: monitor, news) ?? .failed }
+        monitor.resume()
+    }
+
+    private func changeMonitors(_ change: MonitorRequest) async throws -> String {
+        guard let request = assistantRequest, conversation.authorizeTool(change.monitorRequest) else { throw CancellationError() }
+        switch change.action {
+        case .start(let trigger, let title, let task, let repeats):
+            let isPrivate = config.privateMode || cards.last { $0.id == request.id }?.privateMode == true
+            let started = try await monitor.start(trigger, title: title, task: task, repeats: repeats, saves: !isPrivate)
+            guard conversation.allowsTools(change.monitorRequest) else {
+                monitor.stop(started.id)
+                throw CancellationError()
+            }
+            return "Started \(started.summary()). Hexpert wakes you when it's time, also after your turn ends. Confirm in a few words and end your turn."
+        case .list:
+            return monitor.monitors.isEmpty ? "Nothing is being watched or scheduled." : monitor.monitors.map { $0.summary() }.joined(separator: "\n")
+        case .stop(let id):
+            let stopped = monitor.monitors.filter { id == nil || $0.id == id }
+            guard !stopped.isEmpty || id == nil else { throw HexEngineError(message: "There's no monitor \(id ?? ""). Check list_monitors.") }
+            for each in stopped { monitor.stop(each.id) }
+            return stopped.isEmpty ? "Nothing was running." : "Stopped: \(stopped.map(\.title).joined(separator: "; "))."
+        }
+    }
+
+    /// Hands news to the assistant, or shows it directly when no provider is needed or available.
+    private func wake(for monitor: Monitor, _ news: MonitorEngine.News) async -> MonitorEngine.Outcome {
+        let ready = assistantState == .ready || assistantState == .starting
+        switch (news, monitor.trigger) {
+        case (.happened(let content), .window(let watch)) where ready && monitor.task == nil && !config.privateMode:
+            let report = Prompts.watched(watch, title: monitor.title, showing: content, at: .now)
+            dispatchToAssistant(monitor.title, focused: nil, wake: Wake(title: monitor.title, report: report))
+        case (.happened, _), (.due, _):
+            guard ready, let task = monitor.task else { fallthrough }
+            dispatchToAssistant(Prompts.planned(monitor, task: task), focused: focusedWindow(), wake: Wake(title: monitor.title))
+        default:
+            tell(monitor, news)
+            return .told
+        }
+        guard let id = cards.last?.id else { return .failed }
+        while assistantRequest?.id == id, let turn = assistantTurn { await turn.value }
+        switch cards.last(where: { $0.id == id })?.answers.values.first {
+        case .abstained: return pendingQuestion == nil ? .nothingYet : .told
+        case .done, .unconfirmed:
+            chimes.play(.question)
+            showOverlay()
+            return .told
+        case .stopped: return .told
+        default:
+            tell(monitor, news)
+            return .failed
+        }
+    }
+
+    private func tell(_ monitor: Monitor, _ news: MonitorEngine.News) {
+        let message = monitor.message(for: news)
+        var card = Card(
+            meeting: assistantLog(), request: .task(monitor.title), answers: ["Hexpert": .done(message)], privateMode: config.privateMode,
+            unprompted: true)
+        card.arrived = ["Hexpert"]
+        cards.append(card)
+        record(.request(.init(id: card.id, request: card.request, reasons: [], agents: ["Hexpert"])), meeting: card.meeting, privateMode: card.privateMode)
+        finish(.done(message), card: card, agent: "Hexpert", prompt: "", options: [:], text: message, firstWords: nil, asked: .now)
+        chimes.play(.question)
+        showOverlay()
     }
 
     /// Moves a request nobody has been sent yet to the backup that opened before the provider it was made for.
@@ -2308,6 +2404,9 @@ enum ProbeResult: Equatable {
                 await MainActor.run { self?.showQuestion(question) ?? false }
             }, learn: { [weak self] change in
                 try await MainActor.run { try self?.learn(change) }
+            }, monitor: { [weak self] request in
+                guard let self else { throw CancellationError() }
+                return try await self.changeMonitors(request)
             }) { [weak self] request in
                 try await self?.requestApproval(request, fromAssistant: true) ?? false
             }
@@ -3672,6 +3771,7 @@ enum ProbeResult: Equatable {
     }
 
     func shutdown() {
+        monitor.shutdown()
         cancelLocalTurn()
         stopContinuousAssistant()
         microphone.stopStandby()

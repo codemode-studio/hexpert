@@ -74,6 +74,16 @@ While Hexpert is working and for three minutes afterward, d1 also knows a conver
 - Clicking outside a reply hides it while work continues. Right-click the bubble and choose **Show Answer** to reopen it.
 - Choose **Stop Recording** in the menu bar to end a meeting recording separately.
 
+## Keep an eye on things
+
+Ask “Monitor this thread and tell me when it’s ready” or “Let me know when that build finishes”. Hexpert keeps checking the window after it replies, every minute unless you say how often, without bringing the window forward. When it’s done, Hexpert plays a sound and shows the outcome, which stays until you dismiss it. Add what should happen next, like “and then ask it to open the PR”, and Hexpert does that too. Say “every time” to keep watching.
+
+The window has to stay open. Hexpert recognizes the thread, tab or row you meant, so you can open another one in a list that still shows it. If it’s out of view for half an hour, Hexpert tells you once and keeps checking. Watching needs **Computer Use**.
+
+For something later or regular, say “Remind me in 20 minutes to call Ana” or “Every weekday at 9, summarize my open pull requests”. Hexpert has to be running. A one-time task it missed runs when Hexpert is back, and a daily time missed by more than ten minutes waits for the next one.
+
+News waits while you’re speaking, in a meeting or in the middle of another request. Monitors continue after Hexpert restarts, except those you start in Private Mode. To stop one, say “Stop watching that”, right-click the bubble and click the eye, or use the menu bar.
+
 ## Pick up where you left off
 
 Hexpert remembers what you were working on after you quit, update or switch providers. Ask “What were we working on?”, “Back to the launch page” or “What did we decide about the deadline?”. Each new session starts with your recent requests from **History** and what came of them, including corrections and anything that was stopped or failed. That covers roughly your last 50 requests in detail and older ones in brief. If something is further back, Hexpert says it doesn’t have it.
