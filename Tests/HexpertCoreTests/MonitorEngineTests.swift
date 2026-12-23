@@ -67,6 +67,32 @@ struct MonitorEngineTests {
         #expect(engine.monitors.isEmpty)
     }
 
+    @Test func `opening Hexpert checks every watch right away and drops what went stale while it was closed`() throws {
+        var saved = MonitorEngine()
+        let watched = try saved.add(watch(minutes: 60), title: "Thread", task: nil, repeats: false, at: start).id
+        let reminder = try saved.add(.schedule(.once(at(30))), title: "Call Ana", task: "Remind me", repeats: false, at: start).id
+        let inbox = try saved.add(.schedule(.every(minutes: 600)), title: "Inbox", task: "Check it", repeats: true, at: start).id
+
+        var soon = MonitorEngine(saved.monitors)
+        let kept = soon.relaunch(at: at(10))
+        #expect(kept.isEmpty)
+        #expect(soon.due(at: at(10)).map(\.id) == [watched])
+
+        var later = MonitorEngine(saved.monitors)
+        let stillFresh = later.relaunch(at: at(120))
+        #expect(stillFresh.isEmpty)
+        #expect(Set(later.due(at: at(120)).map(\.id)) == [watched, reminder])
+        let late = later.observe(reminder, .due, at: at(120))
+        #expect(late == .missed)
+        _ = later.finish(reminder, .missed, .told)
+        #expect(later.monitors.map(\.id) == [watched, inbox])
+
+        var nextWeek = MonitorEngine(saved.monitors)
+        let outdated = nextWeek.relaunch(at: at(7 * 1_440))
+        #expect(outdated.map(\.id) == [watched, reminder])
+        #expect(nextWeek.monitors.map(\.id) == [inbox])
+    }
+
     @Test func `schedules keep their pace, skip a missed time and end after one run or repeated failures`() throws {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = try #require(TimeZone(identifier: "America/Sao_Paulo"))

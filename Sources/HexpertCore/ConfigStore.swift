@@ -31,6 +31,7 @@ public struct ConfigStore: Sendable {
         var setup = OverlayConfig.defaults(name: OverlayConfig.systemFirstName)
         setup.computerUse.enabled = true
         setup.computerUse.autonomy = .autonomous
+        setup.openAtLogin = true
         try save(setup)
         return setup
     }

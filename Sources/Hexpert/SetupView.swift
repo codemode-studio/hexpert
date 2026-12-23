@@ -57,6 +57,7 @@ struct SetupView: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
+                Toggle("Open at Login", isOn: coordinator.binding(\.openAtLogin))
                 StepRow(status: coordinator.config.name.isEmpty ? .todo : .done, title: "Your Name") {
                     TextField("Your Name", text: coordinator.binding(\.name)).labelsHidden().textFieldStyle(.roundedBorder).frame(width: 180)
                 }

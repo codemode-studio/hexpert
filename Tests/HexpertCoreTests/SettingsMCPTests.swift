@@ -68,7 +68,7 @@ final class SettingsMCPTests {
         let result = try await call(
             "update_settings",
             [
-                "privateMode": true, "facts": "Notice period: 30 days", "preset": "engineering-interview", "autoSuggest": false, "rememberWork": false, "assistant": "codex",
+                "privateMode": true, "facts": "Notice period: 30 days", "preset": "engineering-interview", "autoSuggest": false, "rememberWork": false, "openAtLogin": true, "assistant": "codex",
                 "preferredAssistant": "claude",
                 "macIntegrations": ["mail": false],
                 "computerUse": ["enabled": true, "allowedApps": ["com.apple.Terminal", "com.apple.systempreferences"], "allowInteraction": false],
@@ -84,6 +84,7 @@ final class SettingsMCPTests {
         expected.preset = "engineering-interview"
         expected.autoSuggest = false
         expected.rememberWork = false
+        expected.openAtLogin = true
         expected.assistant = "codex"
         expected.preferredAssistant = "claude"
         expected.talkKey = try #require(TalkKey(key: "F5", modifiers: []))

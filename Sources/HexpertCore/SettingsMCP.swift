@@ -165,6 +165,7 @@ public struct SettingsMCP: MCPStdioServer {
                         "rememberWork": flag("Give each new assistant session the user's recent assistant requests and results from History, so it can continue earlier work after a restart. Not shared in private mode."),
                         "autoSuggest": flag("Suggest an answer whenever the other side asks a question."),
                         "privateMode": flag("Mask sensitive details in the overlay and History."),
+                        "openAtLogin": flag("Open Hexpert when the user logs in to their Mac."),
                         "hideFromSharing": flag("Keep the overlay out of screen shares and recordings."),
                         "allSpaces": flag("Show the overlay on every desktop Space."),
                         "position": [
@@ -360,6 +361,7 @@ public struct SettingsMCP: MCPStdioServer {
         case "rememberWork": config.rememberWork = try flag()
         case "autoSuggest": config.autoSuggest = try flag()
         case "privateMode": config.privateMode = try flag()
+        case "openAtLogin": config.openAtLogin = try flag()
         case "hideFromSharing": config.hideFromSharing = try flag()
         case "allSpaces": config.allSpaces = try flag()
         case "position":
@@ -451,6 +453,7 @@ public struct SettingsMCP: MCPStdioServer {
             "rememberWork": .bool(config.rememberWork),
             "autoSuggest": .bool(config.autoSuggest),
             "privateMode": .bool(config.privateMode),
+            "openAtLogin": .bool(config.openAtLogin),
             "hideFromSharing": .bool(config.hideFromSharing),
             "allSpaces": .bool(config.allSpaces),
             "position": .string(config.position.rawValue),

@@ -17,7 +17,7 @@ For other agents, run `/Applications/Hexpert.app/Contents/MacOS/Hexpert` with th
 | --- | --- |
 | `plan_setup` | Suggests checks for a `goals` array containing `dictation`, `software`, `creative`, `office`, `research` or `meetings`. Also available through `Hexpert actions`. Returns only relevant settings and makes no changes. |
 | `get_settings` | Reads `agents` (provider IDs, names and enabled states), `assistant`, `preferredAssistant`, speech, `privateMode`, Mac integrations, `computerUse`, profile, knowledge, meeting, preset and overlay settings |
-| `update_settings` | Changes only the supplied settings, including `assistant` (a provider ID or `null` for Automatic), `preferredAssistant` (provider ID Automatic tries first, or `null` for the first enabled provider), `privateMode`, `localRouting`, `routingLog`, `routingAudio`, `decisionModelPath`, `llamaServerPath`, `talkKey`, `dictationKey`, `overlayKey`, `suggestKey`, `recordKey`, `talkMode`, `speechModel`, `speechLanguage`, `turnOffMicWhenIdle`, `autoSleepListening`, `autoSleepSeconds`, `computerUse`, `meetingsEnabled`, `meetingReminders`, `autoSuggest`, `searchMeetings`, `rememberWork` and `followHexMeetings`. For example, `{"macIntegrations":{"messages":false}}` disables Messages and preserves the other switches |
+| `update_settings` | Changes only the supplied settings, including `assistant` (a provider ID or `null` for Automatic), `preferredAssistant` (provider ID Automatic tries first, or `null` for the first enabled provider), `privateMode`, `openAtLogin`, `localRouting`, `routingLog`, `routingAudio`, `decisionModelPath`, `llamaServerPath`, `talkKey`, `dictationKey`, `overlayKey`, `suggestKey`, `recordKey`, `talkMode`, `speechModel`, `speechLanguage`, `turnOffMicWhenIdle`, `autoSleepListening`, `autoSleepSeconds`, `computerUse`, `meetingsEnabled`, `meetingReminders`, `autoSuggest`, `searchMeetings`, `rememberWork` and `followHexMeetings`. For example, `{"macIntegrations":{"messages":false}}` disables Messages and preserves the other switches |
 | `add_knowledge` | Adds files or folders to the knowledge base |
 | `remove_knowledge` | Removes files or folders from the knowledge base |
 | `write_note` | Saves a Markdown note, such as research about the company, to `~/.config/hexpert/notes/` and adds that folder to the knowledge base |
@@ -37,6 +37,8 @@ For language detection, pass a compatible model and language together, for examp
 Use distinct shortcuts for `talkKey`, `dictationKey`, `overlayKey`, `suggestKey` and `recordKey`, for example `{"dictationKey":{"key":"V","modifiers":["control","option"]},"talkMode":"hold"}`. For a modifier-only shortcut use `{"dictationKey":{"key":"Modifiers","modifiers":["control","command"]}}`. The mode can be `hold` or `toggle`. If your existing assistant shortcut is ⌃⌥V, dictation defaults to ⌃⌥D.
 
 `{"rememberWork":false}` stops new assistant sessions from receiving your recent requests, their results and learned habits, and stops Hexpert from learning new ones. It defaults to `true`.
+
+`{"openAtLogin":true}` opens Hexpert when you log in. New setups start with it on, and existing `config.json` files without it keep it off. If you turn Hexpert off in System Settings › General › Login Items, it stays off until you allow it there.
 
 `{"routingLog":true}` records every local routing decision to `~/Library/Application Support/Hexpert/routing/` on this Mac. It defaults to `false` and writes nothing while `privateMode` is on. Add `"routingAudio":true` to keep the audio of spoken requests too.
 

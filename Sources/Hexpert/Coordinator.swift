@@ -3,6 +3,7 @@ import AVFoundation
 import Foundation
 import HexpertCore
 import Observation
+import ServiceManagement
 import os
 
 enum AgentState: Equatable {
@@ -35,8 +36,8 @@ struct Card: Identifiable {
     var answers: [String: Answer]
     var voice: HistoryEvent.Attempt.Speech?
     var privateMode = false
-    /// Hexpert spoke up on its own, so the user may not be there to read it.
-    var unprompted = false
+    /// When Hexpert spoke up on its own, so the user may be away or in the middle of something.
+    var unpromptedAt: ContinuousClock.Instant?
     var desktopRequest: DecisionResult.DesktopRequest?
     /// The request only asks to open or switch to something.
     var navigates = false
@@ -171,6 +172,8 @@ enum ProbeResult: Equatable {
     var assistantListening: Bool { continuousVoice != .off }
     var speechIssue: SpeechIssue?
     private(set) var approvals: [Approval] = []
+    private(set) var loginItemNeedsApproval = false
+    private(set) var loginItemIssue: String?
     private(set) var habits = ConfigFile.habits.load()
     let monitor = MonitorRunner()
     /// This meeting's requests, oldest first.
@@ -393,6 +396,7 @@ enum ProbeResult: Equatable {
 
     func run() async {
         startApprovals()
+        syncLoginItem()
         startMeetingListener()
         watchCalendar()
         startMonitor()
@@ -469,6 +473,23 @@ enum ProbeResult: Equatable {
         apply(changed)
     }
 
+    /// Makes the system's login item match the setting. One the user turned off in System Settings stays off until they allow it there.
+    func syncLoginItem() {
+        guard config.setupComplete else { return }
+        let item = SMAppService.mainApp
+        do {
+            switch (config.openAtLogin, item.status) {
+            case (true, .notRegistered), (true, .notFound): try item.register()
+            case (false, .enabled), (false, .requiresApproval): try item.unregister()
+            default: break
+            }
+            loginItemIssue = nil
+        } catch {
+            loginItemIssue = error.localizedDescription
+        }
+        loginItemNeedsApproval = config.openAtLogin && item.status == .requiresApproval
+    }
+
     /// Picks up changes other programs, such as the MCP server, made to the config file.
     private func reloadChangedConfig() {
         let modified = ConfigFile.store.modified
@@ -542,6 +563,7 @@ enum ProbeResult: Equatable {
             if !old.setupComplete { startEngine() }
             startAssistant()
         }
+        if config.openAtLogin != old.openAtLogin || config.setupComplete != old.setupComplete { syncLoginItem() }
         configDidChange(config)
     }
 
@@ -1903,7 +1925,7 @@ enum ProbeResult: Equatable {
         let spec = assistantAgent
         let id = spec?.id ?? "assistant"
         let card = retrying ?? Card(meeting: assistantLog(), request: .task(wake?.title ?? text), answers: [id: .waiting], voice: voice,
-                                    privateMode: config.privateMode, unprompted: wake != nil, desktopRequest: desktopRequest, navigates: navigates)
+                                    privateMode: config.privateMode, unpromptedAt: wake.map { _ in .now }, desktopRequest: desktopRequest, navigates: navigates)
         if let index = cards.lastIndex(where: { $0.id == card.id }) {
             cards[index].answers = [id: .waiting]
         } else {
@@ -2117,7 +2139,7 @@ enum ProbeResult: Equatable {
     }
 
     private var isQuiet: Bool {
-        assistantRequest == nil && localTurn == nil && pendingQuestion == nil && approvals.isEmpty && speech == .idle
+        assistantRequest == nil && localTurn == nil && approvals.isEmpty && speech == .idle
             && voicePhase == .hidden && inFlightContinuousDecision == nil && meeting == nil && recordingPhase == .idle
     }
 
@@ -2127,6 +2149,11 @@ enum ProbeResult: Equatable {
             while let self, !self.isQuiet, !Task.isCancelled { try? await Task.sleep(for: .seconds(1)) }
         }
         monitor.wake = { [weak self] monitor, news in await self?.wake(for: monitor, news) ?? .failed }
+        monitor.tellOutdated = { [weak self] outdated in
+            self?.tell(
+                "Outdated monitors",
+                "Hexpert was closed for more than a day, so it stopped monitoring: \(outdated.map(\.title).joined(separator: "; ")).")
+        }
         monitor.resume()
     }
 
@@ -2154,6 +2181,7 @@ enum ProbeResult: Equatable {
     /// Hands news to the assistant, or shows it directly when no provider is needed or available.
     private func wake(for monitor: Monitor, _ news: MonitorEngine.News) async -> MonitorEngine.Outcome {
         let ready = assistantState == .ready || assistantState == .starting
+        let earlierQuestion = pendingQuestion?.requestID
         switch (news, monitor.trigger) {
         case (.happened(let content), .window(let watch)) where ready && monitor.task == nil && !config.privateMode:
             let report = Prompts.watched(watch, title: monitor.title, showing: content, at: .now)
@@ -2168,8 +2196,9 @@ enum ProbeResult: Equatable {
         guard let id = cards.last?.id else { return .failed }
         while assistantRequest?.id == id, let turn = assistantTurn { await turn.value }
         switch cards.last(where: { $0.id == id })?.answers.values.first {
-        case .abstained: return pendingQuestion == nil ? .nothingYet : .told
+        case .abstained: return pendingQuestion?.requestID == earlierQuestion ? .nothingYet : .told
         case .done, .unconfirmed:
+            if let index = cards.lastIndex(where: { $0.id == id }) { cards[index].unpromptedAt = .now }
             chimes.play(.question)
             showOverlay()
             return .told
@@ -2181,10 +2210,13 @@ enum ProbeResult: Equatable {
     }
 
     private func tell(_ monitor: Monitor, _ news: MonitorEngine.News) {
-        let message = monitor.message(for: news)
+        tell(monitor.title, monitor.message(for: news))
+    }
+
+    private func tell(_ title: String, _ message: String) {
         var card = Card(
-            meeting: assistantLog(), request: .task(monitor.title), answers: ["Hexpert": .done(message)], privateMode: config.privateMode,
-            unprompted: true)
+            meeting: assistantLog(), request: .task(title), answers: ["Hexpert": .done(message)], privateMode: config.privateMode,
+            unpromptedAt: .now)
         card.arrived = ["Hexpert"]
         cards.append(card)
         record(.request(.init(id: card.id, request: card.request, reasons: [], agents: ["Hexpert"])), meeting: card.meeting, privateMode: card.privateMode)

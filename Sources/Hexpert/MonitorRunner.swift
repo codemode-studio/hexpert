@@ -12,6 +12,8 @@ import Observation
     /// Returns once news wouldn't interrupt anything.
     @ObservationIgnored var waitUntilQuiet: () async -> Void = {}
     @ObservationIgnored var wake: (Monitor, MonitorEngine.News) async -> MonitorEngine.Outcome = { _, _ in .failed }
+    /// Tells the user what was dropped because Hexpert was closed for too long.
+    @ObservationIgnored var tellOutdated: ([Monitor]) -> Void = { _ in }
     @ObservationIgnored private let store = ConfigFile.monitors
     @ObservationIgnored private let logger = Logger(subsystem: "dev.donnes.hexpert", category: "monitor")
     @ObservationIgnored private var sweep: Task<Void, Never>?
@@ -19,7 +21,12 @@ import Observation
 
     func resume() {
         do { engine = MonitorEngine(try store.load()) }
-        catch { logger.error("Couldn't load monitors: \(error.localizedDescription, privacy: .public)") }
+        catch { return logger.error("Couldn't load monitors: \(error.localizedDescription, privacy: .public)") }
+        let outdated = engine.relaunch(at: .now)
+        if !outdated.isEmpty {
+            save()
+            tellOutdated(outdated)
+        }
         run()
     }
 

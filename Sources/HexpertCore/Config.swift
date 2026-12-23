@@ -136,6 +136,7 @@ public struct OverlayConfig: Codable, Sendable, Equatable {
     public var autoSuggest: Bool
     public var privateMode: Bool
     public var hideFromSharing: Bool
+    public var openAtLogin: Bool
     public var allSpaces: Bool
     public var position: OverlayPosition
     public var hexPath: String
@@ -200,6 +201,7 @@ public struct OverlayConfig: Codable, Sendable, Equatable {
             autoSuggest: true,
             privateMode: false,
             hideFromSharing: true,
+            openAtLogin: false,
             allSpaces: true,
             position: .topCenter,
             hexPath: "/Applications/Hex.app/Contents/MacOS/hex",
@@ -291,6 +293,7 @@ extension OverlayConfig {
         autoSuggest = try value(.autoSuggest, defaults.autoSuggest)
         privateMode = try value(.privateMode, defaults.privateMode)
         hideFromSharing = try value(.hideFromSharing, defaults.hideFromSharing)
+        openAtLogin = try value(.openAtLogin, defaults.openAtLogin)
         allSpaces = try value(.allSpaces, defaults.allSpaces)
         position = try value(.position, defaults.position)
         hexPath = try value(.hexPath, defaults.hexPath)

@@ -13,7 +13,7 @@ Hexpert bundles the [Hex](https://anoma.ly/hex/) speech engine. You don't need t
 1. In **Set Up Hexpert**, download the on-device speech model and the **recommended `d1-2B` local decision model** (1.1 GB) for instant offline Mac control.
 2. Review **Microphone**, **Accessibility** and **Screen & System Audio Recording**. With **Computer Use** on, choose **Autonomous** for hands-free control or **Supervised** to select apps and approve each action.
 3. Optionally enable your ACP providers (sign in first if needed, e.g. `claude auth login` or `codex login`) and choose **Check**.
-4. Enter your name and choose **Start with Autonomous Control** or **Start Using Hexpert**, depending on your selection.
+4. Turn off **Open at Login** if you’d rather open Hexpert yourself. Enter your name and choose **Start with Autonomous Control** or **Start Using Hexpert**, depending on your selection.
 
 ## Shortcuts
 
@@ -80,9 +80,9 @@ Ask “Monitor this thread and tell me when it’s ready” or “Let me know wh
 
 The window has to stay open. Hexpert recognizes the thread, tab or row you meant, so you can open another one in a list that still shows it. If it’s out of view for half an hour, Hexpert tells you once and keeps checking. Watching needs **Computer Use**.
 
-For something later or regular, say “Remind me in 20 minutes to call Ana” or “Every weekday at 9, summarize my open pull requests”. Hexpert has to be running. A one-time task it missed runs when Hexpert is back, and a daily time missed by more than ten minutes waits for the next one.
+For something later or regular, say “Remind me in 20 minutes to call Ana” or “Every weekday at 9, summarize my open pull requests”. Hexpert has to be running, so keep **Open at Login** on in **Settings → Assistant**. A one-time task that is up to an hour late still runs, and Hexpert tells you about one it missed. A daily time missed by more than ten minutes waits for the next one.
 
-News waits while you’re speaking, in a meeting or in the middle of another request. Monitors continue after Hexpert restarts, except those you start in Private Mode. To stop one, say “Stop watching that”, right-click the bubble and click the eye, or use the menu bar.
+News waits while you’re speaking, in a meeting or in the middle of another request. Monitors continue after Hexpert restarts, except those you start in Private Mode. When it opens, it checks every watched window right away. If it was closed for more than a day, it stops outdated watches and one-time tasks and tells you which ones. To stop one, say “Stop watching that”, right-click the bubble and click the eye, or use the menu bar.
 
 ## Pick up where you left off
 

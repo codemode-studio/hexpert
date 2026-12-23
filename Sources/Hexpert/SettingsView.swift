@@ -1,5 +1,6 @@
 import AppKit
 import HexpertCore
+import ServiceManagement
 import SwiftUI
 
 enum SettingsPage: Identifiable {
@@ -58,7 +59,7 @@ enum SettingsPage: Identifiable {
 
     var keywords: String {
         switch self {
-        case .assistant: "name about profile provider preferred fallback default model private mode privacy screen sharing spaces position overlay general keyboard shortcuts hotkey stop escape automatic local routing log voice recordings audio decision model d1 llama"
+        case .assistant: "name about profile provider preferred fallback default model private mode privacy screen sharing spaces position overlay general open at login startup launch keyboard shortcuts hotkey stop escape automatic local routing log voice recordings audio decision model d1 llama"
         case .integrations: "actions permissions finder files spotlight search contacts mail messages imessage shortcuts automation"
         case .computer: "cua accessibility screen recording screenshots cursor allowed apps click type scroll permissions controls"
         case .meetings: "hex recording microphone system audio calendar reminders video join earlier search suggest automatically keyboard shortcuts hotkey"
@@ -341,6 +342,18 @@ private struct AssistantPage: View {
                     }
                 }
             }
+            Section("General") {
+                Toggle(isOn: coordinator.binding(\.openAtLogin)) {
+                    RowLabel("Open at Login", symbol: "power", detail: coordinator.loginItemIssue)
+                }
+                if coordinator.loginItemNeedsApproval {
+                    LabeledContent {
+                        Button("Open System Settings", action: SMAppService.openSystemSettingsLoginItems)
+                    } label: {
+                        RowLabel("Turned off in System Settings", symbol: "exclamationmark.triangle")
+                    }
+                }
+            }
             Section("Profile") {
                 TextField(text: coordinator.binding(\.name)) { RowLabel("Name", symbol: "person") }
                 VStack(alignment: .leading, spacing: 8) {
@@ -367,7 +380,11 @@ private struct AssistantPage: View {
                 Toggle(isOn: coordinator.binding(\.allSpaces)) { RowLabel("Show on every Space and over full-screen apps", symbol: "square.on.square") }
             }
         }
-        .onAppear { coordinator.ensureOptionsLoaded() }
+        .onAppear {
+            coordinator.ensureOptionsLoaded()
+            coordinator.syncLoginItem()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in coordinator.syncLoginItem() }
     }
 }
 

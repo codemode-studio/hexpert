@@ -119,7 +119,7 @@ struct OverlayView: View {
             return nil
         }
         guard !meeting, !engaged, !readingHovered, !awaitingInput, !interaction.dragging,
-            case .result(let card, _, let answer) = glance, answer.isFinished, !card.unprompted,
+            case .result(let card, _, let answer) = glance, answer.isFinished, card.unpromptedAt == nil,
             interaction.openedReply != card.id
         else { return nil }
         let delay: Duration = answer.isStopped
@@ -205,7 +205,9 @@ struct OverlayView: View {
             if coordinator.speechIssue != nil { coordinator.speechIssue = nil } else { coordinator.clearRecordingIssue() }
         } else if bodySection == .reminder {
             coordinator.dismissReminder()
-        } else if case .result(let card, _, _) = glance {
+        } else if case .result(let card, _, let answer) = glance {
+            // A click meant for another app shouldn't take away news the user hasn't had time to read.
+            if let shown = card.unpromptedAt, .now - shown < OverlayMessage.autoDismissDelay(for: answer.bodyText) { return }
             if attached { expired = card.id } else { collapse() }
         } else if showsTray || bodySection == .answer || choosingPreset {
             collapse()

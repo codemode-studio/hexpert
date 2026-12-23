@@ -14,7 +14,7 @@ final class ConfigStoreTests {
         let store = ConfigStore(url: root.appending(path: "config.json"))
         #expect(try !store.load().computerUse.enabled)
         var setup = try store.loadForLaunch()
-        #expect(!setup.setupComplete && setup.computerUse.enabled && setup.computerUse.autonomy == .autonomous)
+        #expect(!setup.setupComplete && setup.openAtLogin && setup.computerUse.enabled && setup.computerUse.autonomy == .autonomous)
         #expect(!setup.computerUse.allows("com.apple.passwords"))
         #expect(try store.load() == setup)
         setup.computerUse.enabled = false
@@ -30,7 +30,7 @@ final class ConfigStoreTests {
         let legacy = try store.loadForLaunch()
         #expect(MacIntegration.allCases.allSatisfy { legacy.macIntegrations[$0] == true })
         #expect(legacy.meetingsEnabled && !legacy.meetingReminders && !legacy.followHexMeetings)
-        #expect(!legacy.computerUse.enabled && legacy.computerUse.allowedApps.isEmpty)
+        #expect(!legacy.openAtLogin && !legacy.computerUse.enabled && legacy.computerUse.allowedApps.isEmpty)
         #expect(legacy.talkKey == .standard && legacy.dictationKey == .dictation)
         #expect(!legacy.routingLog && !legacy.routingAudio)
         #expect(!legacy.autoSleepListening && legacy.autoSleepSeconds == OverlayConfig.defaultAutoSleepSeconds)

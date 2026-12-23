@@ -31,7 +31,8 @@ package enum MonitorSchedule: Codable, Sendable, Equatable {
     case daily(hour: Int, minute: Int, weekdays: [Int])
 
     package static let minuteRange = 1...10_080
-    private static let missedGrace: TimeInterval = 600
+    private static let dailyGrace: TimeInterval = 600
+    private static let onceGrace: TimeInterval = 3_600
 
     package func next(after date: Date, in calendar: Calendar = .current) -> Date? {
         switch self {
@@ -45,9 +46,13 @@ package enum MonitorSchedule: Codable, Sendable, Equatable {
         }
     }
 
-    /// A morning summary makes no sense in the evening, so a daily time missed while the Mac slept is skipped.
+    /// A morning summary makes no sense in the evening, so work whose time passed while the Mac slept or Hexpert was closed doesn't run.
     func isMissed(due: Date, at now: Date) -> Bool {
-        if case .daily = self { now.timeIntervalSince(due) > Self.missedGrace } else { false }
+        switch self {
+        case .every: false
+        case .daily: now.timeIntervalSince(due) > Self.dailyGrace
+        case .once: now.timeIntervalSince(due) > Self.onceGrace
+        }
     }
 }
 
@@ -62,9 +67,9 @@ package struct MonitorEngine: Sendable {
     package enum News: Equatable {
         case due
         case happened(showing: String)
-        case lost, closed, blocked, gaveUp
+        case lost, missed, closed, blocked, gaveUp
 
-        fileprivate var ends: Bool { [.closed, .blocked, .gaveUp].contains(self) }
+        fileprivate var ends: Bool { [.missed, .closed, .blocked, .gaveUp].contains(self) }
     }
 
     package enum Outcome { case told, nothingYet, failed }
@@ -76,10 +81,30 @@ package struct MonitorEngine: Sendable {
     private static let patience = 30
     private static let earlyLimit = 10
     private static let failureLimit = 3
+    /// A window unseen for this long has moved on, so whatever it shows now says nothing about what the user was waiting for.
+    private static let staleAfter: TimeInterval = 86_400
 
     package private(set) var monitors: [Monitor]
 
     package init(_ monitors: [Monitor] = []) { self.monitors = monitors }
+
+    /// Makes every watched window due right away after Hexpert was closed, and returns what it dropped because it was closed for too long.
+    package mutating func relaunch(at now: Date) -> [Monitor] {
+        let outdated = monitors.filter { monitor in
+            switch monitor.trigger {
+            case .window: now.timeIntervalSince(monitor.nextCheck) > Self.staleAfter
+            case .schedule(.once): now.timeIntervalSince(monitor.nextCheck) > Self.staleAfter
+            case .schedule: false
+            }
+        }
+        monitors.removeAll { monitor in outdated.contains { $0.id == monitor.id } }
+        for index in monitors.indices {
+            guard case .window = monitors[index].trigger else { continue }
+            monitors[index].nextCheck = now
+            monitors[index].confirming = false
+        }
+        return outdated
+    }
 
     package func due(at now: Date) -> [Monitor] {
         monitors.filter { $0.nextCheck <= now }.sorted { $0.nextCheck < $1.nextCheck }
@@ -114,7 +139,9 @@ package struct MonitorEngine: Sendable {
             let due = monitors[index].nextCheck
             // Until the run is over, a one-time task stays planned in case Hexpert quits halfway.
             monitors[index].nextCheck = schedule.next(after: now) ?? now.addingTimeInterval(600)
-            return schedule.isMissed(due: due, at: now) ? nil : .due
+            guard schedule.isMissed(due: due, at: now) else { return .due }
+            if case .once = schedule { return .missed }
+            return nil
         case .window(let watch):
             monitors[index].nextCheck = now.addingTimeInterval(TimeInterval(watch.plan.minutes * 60))
             switch observation {
@@ -177,6 +204,7 @@ extension Monitor {
         case (.lost, .window(let watch)): "\(title): it hasn't been in view in \(watch.window.app) for a while. Hexpert keeps checking in case it comes back."
         case (.closed, .window(let watch)): "\(title): its \(watch.window.app) window was closed, so Hexpert stopped watching."
         case (.blocked, .window(let watch)): "\(title): Hexpert may no longer use \(watch.window.app), so it stopped watching."
+        case (.missed, _): "\(title): the time for this passed while Hexpert was closed or your Mac was asleep, so it didn't run."
         case (.gaveUp, _): "\(title): Hexpert stopped, because it didn't work several times in a row."
         default: "\(title): it's time."
         }
