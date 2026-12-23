@@ -11,9 +11,9 @@ You'll need macOS 26 or later on Apple silicon. You can run Hexpert **100% local
 Hexpert bundles the [Hex](https://anoma.ly/hex/) speech engine. You don't need to install or open Hex to use speech or record meetings.
 
 1. In **Set Up Hexpert**, download the on-device speech model and the **recommended `d1-2B` local decision model** (1.1 GB) for instant offline Mac control.
-2. Review **Microphone**, **Accessibility** and **Screen & System Audio Recording**. With **Computer Use** on, choose **Autonomous** for hands-free control or **Supervised** to select apps and approve each action.
+2. Review **Microphone**, **Accessibility** and **Screen & System Audio Recording**. With **Let Hexpert Use Your Apps** on, choose **Hands-Free**, or **Ask First** to select apps and approve each action.
 3. Optionally enable your ACP providers (sign in first if needed, e.g. `claude auth login` or `codex login`) and choose **Check**.
-4. Turn off **Open at Login** if you’d rather open Hexpert yourself. Enter your name and choose **Start with Autonomous Control** or **Start Using Hexpert**, depending on your selection.
+4. Turn off **Open at Login** if you’d rather open Hexpert yourself. Enter your name and choose **Start Hands-Free** or **Start Using Hexpert**, depending on your selection.
 
 ## Shortcuts
 
@@ -26,11 +26,11 @@ Hexpert bundles the [Hex](https://anoma.ly/hex/) speech engine. You don't need t
 | ⌃⌥R | Start or stop recording a meeting |
 | ⌃⌥O | Show or hide the overlay |
 
-Open **Settings → Speech** from the menu bar to change the voice shortcuts, microphone, model or language, turn off the microphone when not dictating (off by default to keep a 250 ms warm buffer so the first syllable isn't clipped), or enable **Stop listening when idle** with a custom timeout for continuous listening (off by default). Both voice shortcuts use the same mode, either **Hold to Talk** or **Press to Start and Stop**. Change **Show or Hide Overlay** under **Assistant**, and **Start or Stop Recording** and **Suggest Now** under **Meetings**.
+Open **Settings → Voice** from the menu bar to change the voice shortcuts, microphone, model or language, turn off the microphone when not dictating (off by default to keep a 250 ms warm buffer so the first syllable isn't clipped), or enable **Stop Listening When Idle** with a custom timeout for continuous listening (off by default). Both voice shortcuts use the same mode, either **Hold to Talk** or **Press to Start and Stop**. Change **Show or Hide Overlay** under **Assistant**, and **Start or Stop Recording** and **Suggest Now** under **Meetings**.
 
-To use **⌃⌘** for dictation, click the shortcut next to **Dictate Text**, hold Control and Command together in either order, then release. In Hold mode, releasing either key ends dictation, and pressing another key (such as **⌃⌘F** or **⌃⌘Space**) cancels instead of dictating. In Toggle mode, release the pair cleanly to toggle. Allow Accessibility in **Speech** for modifier-only shortcuts in other apps and pasting dictation. A single modifier or bare typing key assigned globally can interfere with other apps.
+To use **⌃⌘** for dictation, click the shortcut next to **Dictate Text**, hold Control and Command together in either order, then release. In Hold mode, releasing either key ends dictation, and pressing another key (such as **⌃⌘F** or **⌃⌘Space**) cancels instead of dictating. In Toggle mode, release the pair cleanly to toggle. Allow Accessibility in **Settings** for modifier-only shortcuts in other apps and pasting dictation. A single modifier or bare typing key assigned globally can interfere with other apps.
 
-**Speech → Language** lists languages across speech models. Choose **Auto** for language detection. Hexpert keeps your current model when it supports your choice, otherwise it prefers an installed model and asks before downloading a new one. At startup, Hexpert automatically seeds the on-device speech engine with your Mac’s distinctive app names, distinctive terms from open non-protected window titles (outside Private Mode), any existing vocabulary from Hex (`~/Library/Application Support/Hex/settings.json`), and pronunciations learned when you confirm a **Did you mean…?** prompt in the island (not saved in Private Mode).
+**Voice → Language** lists languages across speech models. Choose **Auto** for language detection. Hexpert keeps your current model when it supports your choice, otherwise it prefers an installed model and asks before downloading a new one. At startup, Hexpert automatically seeds the on-device speech engine with your Mac’s distinctive app names, distinctive terms from open non-protected window titles (outside Private Mode), any existing vocabulary from Hex (`~/Library/Application Support/Hex/settings.json`), and pronunciations learned when you confirm a **Did you mean…?** prompt in the island (not saved in Private Mode).
 
 ## Ask for something
 
@@ -40,7 +40,7 @@ Drag the bubble anywhere. Drop it near a corner or the top center of the screen 
 
 ## Keep listening
 
-Click the bubble to start continuous listening and click again to stop. While quiet or when only background noise is present, the bubble keeps a soft red glow without showing **Listening…**, and shows **Listening…** only when it hears speech. The label stays put while you pause mid-sentence, until Hexpert has understood the request. Optionally enable **Stop listening when idle** in **Settings → Speech** to automatically stop continuous listening after a chosen period of silence.
+Click the bubble to start continuous listening and click again to stop. While quiet or when only background noise is present, the bubble keeps a soft red glow without showing **Listening…**, and shows **Listening…** only when it hears speech. The label stays put while you pause mid-sentence, until Hexpert has understood the request. Optionally enable **Stop Listening When Idle** in **Settings → Voice → Advanced** to automatically stop continuous listening after a chosen period of silence.
 
 While listening, you can keep talking as Hexpert works: a request Hexpert can do itself runs right away, or waits until the assistant stops using the screen, and when the assistant asks you something, your next reply answers it. When the question lists choices, say its number, like “Option 2” or “the second one”, or its label. Opening an app by name, like “Open T3 Code”, still happens right away instead of answering. If you only asked to open something and your choice is on screen, Hexpert clicks it without waiting for the provider.
 
@@ -62,7 +62,7 @@ While Hexpert is working and for three minutes afterward, d1 also knows a conver
 
 **To ask something else mid-task**, just ask. If it isn’t a correction, Hexpert answers it and then finishes what it was doing.
 
-**To teach Hexpert how you work**, tell it, like “From now on, send replies to Ana without showing me first”, or correct it the same way twice. It saves a short habit, shows **Learned** under its reply and follows it in every later session. Habits never skip an approval. Say “Forget that” to drop one, or erase it in **Settings → Knowledge Base**. Hexpert doesn’t learn in Private Mode or with **Remember Between Sessions** off.
+**To teach Hexpert how you work**, tell it, like “From now on, send replies to Ana without showing me first”, or correct it the same way twice. It saves a short habit, shows **Learned** under its reply and follows it in every later session. Habits never skip an approval. Say “Forget that” to drop one, or erase it in **Settings → Memory**. Hexpert doesn’t learn in Private Mode or with **Remember Between Sessions** off.
 
 **To do something again**, say “Again” or “One more time” within three minutes. Hexpert repeats a scroll right away. For other requests it asks before sending, posting, buying or deleting anything twice.
 
@@ -78,9 +78,9 @@ While Hexpert is working and for three minutes afterward, d1 also knows a conver
 
 Ask “Monitor this thread and tell me when it’s ready” or “Let me know when that build finishes”. Hexpert keeps checking the window after it replies, every minute unless you say how often, without bringing the window forward. When it’s done, Hexpert plays a sound and shows the outcome, which stays until you dismiss it. Add what should happen next, like “and then ask it to open the PR”, and Hexpert does that too. Say “every time” to keep watching.
 
-The window has to stay open. Hexpert recognizes the thread, tab or row you meant, so you can open another one in a list that still shows it. If it’s out of view for half an hour, Hexpert tells you once and keeps checking. Watching needs **Computer Use**.
+The window has to stay open. Hexpert recognizes the thread, tab or row you meant, so you can open another one in a list that still shows it. If it’s out of view for half an hour, Hexpert tells you once and keeps checking. Watching needs **Let Hexpert Use Your Apps** in **Settings → Mac Control**.
 
-For something later or regular, say “Remind me in 20 minutes to call Ana” or “Every weekday at 9, summarize my open pull requests”. Hexpert has to be running, so keep **Open at Login** on in **Settings → Assistant**. A one-time task that is up to an hour late still runs, and Hexpert tells you about one it missed. A daily time missed by more than ten minutes waits for the next one.
+For something later or regular, say “Remind me in 20 minutes to call Ana” or “Every weekday at 9, summarize my open pull requests”. Hexpert has to be running, so keep **Open at Login** on in **Settings → General**. A one-time task that is up to an hour late still runs, and Hexpert tells you about one it missed. A daily time missed by more than ten minutes waits for the next one.
 
 News waits while you’re speaking, in a meeting or in the middle of another request. Monitors continue after Hexpert restarts, except those you start in Private Mode. When it opens, it checks every watched window right away. If it was closed for more than a day, it stops outdated watches and one-time tasks and tells you which ones. To stop one, say “Stop watching that”, right-click the bubble and click the eye, or use the menu bar.
 
@@ -90,13 +90,13 @@ Hexpert remembers what you were working on after you quit, update or switch prov
 
 After five idle minutes, Hexpert starts a fresh session if the assistant has handled 32 requests or read at least 4 MB of window data. Your earlier work carries over.
 
-To see what Hexpert remembers, choose **Show Earlier Work** in **Settings → Knowledge Base**. Erase one request with its trash button, or choose **Erase All** to delete every assistant request and reply from History. Meetings stay. Erasing can’t be undone. Turn off **Remember Between Sessions** to keep sessions separate without deleting anything. Private Mode requests are never carried over.
+To see what Hexpert remembers, choose **Show…** next to **Earlier Work** in **Settings → Memory**. Erase one request with its trash button, or choose **Erase All** to delete every assistant request and reply from History. Meetings stay. Erasing can’t be undone. Turn off **Remember Between Sessions** to keep sessions separate without deleting anything. Private Mode requests are never carried over.
 
 ## Dictate text
 
 Hold **⌃⌥V** anywhere and speak. Allow microphone access when macOS asks. If you released the shortcut during the permission prompt, hold it again. You can also hold the bubble to dictate and release to finish. If you start with **Dictate** in the bubble’s right-click controls or **Dictate Text** in the menu bar, click the bubble to finish. Press **Esc** twice to cancel.
 
-With Accessibility access in **Settings → Speech**, Hexpert pastes your words at the cursor in the active app (restoring your clipboard afterward for text inputs). Otherwise, or in password fields and non-editable views, it copies the transcript to the clipboard. Hexpert never pastes into password fields or presses Send.
+With Accessibility access, Hexpert pastes your words at the cursor in the active app (restoring your clipboard afterward for text inputs). Otherwise, or in password fields and non-editable views, it copies the transcript to the clipboard. Hexpert never pastes into password fields or presses Send.
 
 While continuous listening is on, say “Type this”, “Type what I’m going to say” or “Write this in T3 Code” and keep talking. Hexpert switches to the named app first, then types each phrase into the selected text box until you say “Done”, stay quiet for 30 seconds, press **Esc** twice or click the bubble. “Stop” or “Cancel” ends it without typing those words, and “Stop listening” or “Quit Hexpert” still work. If you switch apps or no text box is selected, Hexpert stops dictating and leaves the last words on the clipboard. It never presses Send. Say “Scratch that” to erase the last phrase, or “Scratch everything I just said” to erase all you dictated since you started, and keep talking. Hexpert erases only words it typed itself, and only while they’re still right before the cursor.
 

@@ -19,7 +19,7 @@ enum ShortcutSlot: CaseIterable, Hashable {
         switch self {
         case .talk: "Talk to Hexpert"
         case .dictation: "Dictate Text"
-        case .overlay: "Show or Hide Overlay"
+        case .overlay: "Show or Hide"
         case .suggest: "Suggest Now"
         case .record: "Start or Stop Recording"
         }
@@ -36,7 +36,7 @@ enum ShortcutSlot: CaseIterable, Hashable {
     }
 }
 
-struct SpeechPage: View {
+struct VoicePage: View {
     private enum SleepUnit: Hashable {
         case seconds, minutes
 
@@ -56,11 +56,13 @@ struct SpeechPage: View {
     @State private var inputs = AudioInput.all()
     @State private var deviceObserver: AudioDeviceObserver?
     @State private var sleepUnit: SleepUnit = .minutes
+    @Environment(SetupStatus.self) private var status
 
     var body: some View {
         let recording = coordinator.recordingPhase != .idle || coordinator.speech != .idle
         Form {
-            Section("Speech Recognition") {
+            SetupSection(page: .voice, coordinator: coordinator)
+            Section {
                 Picker(selection: microphone) {
                     Text("System Default").tag(String?.none)
                     ForEach(inputs) { Text($0.name).tag(String?.some($0.id)) }
@@ -68,24 +70,6 @@ struct SpeechPage: View {
                     RowLabel("Microphone", symbol: "mic")
                 }
                 .disabled(recording)
-                Toggle(isOn: coordinator.binding(\.turnOffMicWhenIdle)) {
-                    RowLabel(
-                        "Turn off the mic when not dictating",
-                        symbol: "mic.slash",
-                        detail: "The mic opens only while you dictate. The first moment can be clipped.")
-                }
-                .disabled(recording)
-                Picker(selection: model) {
-                    if current == nil {
-                        Text(coordinator.speechModelName).tag(coordinator.config.speechModel)
-                    }
-                    ForEach(models) { model in
-                        Text(model.installed ? model.name : "\(model.name) · \(size(model))").tag(model.id)
-                    }
-                } label: {
-                    RowLabel("Model", symbol: "waveform")
-                }
-                .disabled(models.isEmpty || recording)
                 Picker(selection: language) {
                     if models.contains(where: \.detectsLanguage) || coordinator.config.speechLanguage == "auto" {
                         Text("Auto").tag("auto")
@@ -97,25 +81,40 @@ struct SpeechPage: View {
                     RowLabel("Language", symbol: "character.bubble")
                 }
                 .disabled(recording)
-                LabeledContent {
-                    switch coordinator.engineState {
-                    case .ready: Label("Ready", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
-                    case .off: Button("Load Speech Model") { coordinator.startEngine() }
-                    case .failed: Button("Try Again") { coordinator.startEngine() }
-                    case .downloading(let fraction): ProgressView(value: fraction).frame(width: 120)
-                    case .starting, .loading: ProgressView().controlSize(.small)
-                    }
+            }
+            Section("Shortcuts") {
+                ShortcutRecorderRow(coordinator: coordinator, slot: .talk)
+                ShortcutRecorderRow(coordinator: coordinator, slot: .dictation)
+                Picker(selection: coordinator.binding(\.talkMode)) {
+                    Text("Hold to Talk").tag(TalkMode.hold)
+                    Text("Press to Start and Stop").tag(TalkMode.toggle)
                 } label: {
-                    RowLabel("Status", symbol: "checkmark.seal", detail: coordinator.engineState == .ready || coordinator.engineState == .off
-                        ? nil : coordinator.engineState.detail(model: coordinator.speechModelName))
+                    RowLabel("Shortcut Behavior", symbol: "hand.raised")
+                }
+                if !status.accessibility, !coordinator.config.computerUse.enabled {
+                    LabeledContent { AllowButton(need: .accessibility) } label: {
+                        RowLabel("Paste Dictation into Apps", symbol: "accessibility", detail: pasteHint)
+                    }
                 }
             }
-            Section("Continuous Listening") {
+            .disabled(coordinator.speech != .idle)
+            AdvancedSection {
+                Picker(selection: model) {
+                    if current == nil {
+                        Text(coordinator.speechModelName).tag(coordinator.config.speechModel)
+                    }
+                    ForEach(models) { model in
+                        Text(model.installed ? model.name : "\(model.name) · \(size(model))").tag(model.id)
+                    }
+                } label: {
+                    RowLabel(
+                        "Speech Model", symbol: "waveform",
+                        detail: [.starting, .loading].contains(coordinator.engineState) ? coordinator.engineState.detail(model: coordinator.speechModelName) : nil)
+                }
+                .disabled(models.isEmpty || recording)
                 Toggle(isOn: coordinator.binding(\.autoSleepListening)) {
                     RowLabel(
-                        "Stop listening when idle",
-                        symbol: "moon.zzz",
-                        detail: "Automatically turn off continuous listening after a period of silence.")
+                        "Stop Listening When Idle", symbol: "moon.zzz")
                 }
                 if coordinator.config.autoSleepListening {
                     LabeledContent {
@@ -138,26 +137,12 @@ struct SpeechPage: View {
                         RowLabel("Sleep after", symbol: "timer")
                     }
                 }
-            }
-            Section("Shortcuts") {
-                ShortcutRecorderRow(coordinator: coordinator, slot: .talk)
-                ShortcutRecorderRow(coordinator: coordinator, slot: .dictation)
-                Picker(selection: coordinator.binding(\.talkMode)) {
-                    Text("Hold to Talk").tag(TalkMode.hold)
-                    Text("Press to Start and Stop").tag(TalkMode.toggle)
-                } label: {
-                    RowLabel("Recording Mode", symbol: "hand.raised")
+                Toggle(isOn: coordinator.binding(\.turnOffMicWhenIdle)) {
+                    RowLabel(
+                        "Turn Off Microphone Between Uses", symbol: "mic.slash",
+                        detail: "The first moment of speech can be clipped.")
                 }
-            }
-            .disabled(coordinator.speech != .idle)
-            Section {
-                PermissionRow(permission: .accessibility)
-            } footer: {
-                if hasModifierOnlyShortcut {
-                    Text("Allow Accessibility to use modifier-only shortcuts in other apps and paste dictation into the active app.")
-                } else {
-                    Text("Accessibility lets Hexpert paste dictation into the active app. Otherwise it copies the text to the clipboard.")
-                }
+                .disabled(recording)
             }
         }
         .onAppear {
@@ -180,8 +165,11 @@ struct SpeechPage: View {
         }
     }
 
-    private var hasModifierOnlyShortcut: Bool {
-        ShortcutSlot.allCases.contains { coordinator.config[keyPath: $0.keyPath].keyCode == nil }
+    private var pasteHint: String {
+        let needsModifiers = ShortcutSlot.allCases.contains { coordinator.config[keyPath: $0.keyPath].keyCode == nil }
+        return needsModifiers
+            ? "Needs Accessibility, as does your modifier-only shortcut in other apps. Until then, dictation goes to the clipboard."
+            : "Needs Accessibility. Until then, dictation goes to the clipboard."
     }
 
     private var microphone: Binding<String?> {
@@ -390,5 +378,17 @@ struct KeyCaps: View {
             }
         }
         .accessibilityElement(children: .combine)
+    }
+}
+
+extension EngineState {
+    func detail(model: String) -> String {
+        switch self {
+        case .off, .ready: "\(model), on this Mac"
+        case .starting: "Starting \(model)"
+        case .downloading(let fraction): "Downloading \(model) · \(fraction.formatted(.percent.precision(.fractionLength(0))))"
+        case .loading: "Loading \(model)"
+        case .failed(let message): message
+        }
     }
 }

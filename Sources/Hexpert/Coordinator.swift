@@ -127,7 +127,7 @@ enum ProbeResult: Equatable {
 @MainActor final class Coordinator: Approver {
     private(set) var config: OverlayConfig
     private(set) var hasRoutingLog = FileManager.default.fileExists(atPath: ConfigFile.routing.path)
-    var settingsPage: SettingsPage? = .assistant
+    var settingsPage: SettingsPage? = .general
     private(set) var meeting: HexMeeting?
     private(set) var recordingPhase = RecordingPhase.idle
     private(set) var recordingIssue: String?
@@ -2790,7 +2790,7 @@ enum ProbeResult: Equatable {
                     throw HexEngineError(message: "Hexpert can't use the microphone. Allow it in System Settings › Privacy & Security › Microphone.")
                 }
                 guard engineState == .ready else {
-                    throw HexEngineError(message: "The speech model isn’t ready. Check Settings › Speech.")
+                    throw HexEngineError(message: "The speech model isn’t ready. Check Settings › Voice.")
                 }
                 try startSpeechCapture(since: startedAt)
             } catch {
@@ -3319,7 +3319,7 @@ enum ProbeResult: Equatable {
                     throw HexEngineError(message: "Hexpert can't use the microphone. Allow it in System Settings › Privacy & Security › Microphone.")
                 }
                 guard engineState == .ready else {
-                    throw HexEngineError(message: "The speech model isn’t ready. Check Settings › Speech.")
+                    throw HexEngineError(message: "The speech model isn’t ready. Check Settings › Voice.")
                 }
                 if permission == .notDetermined && stopWhenListening {
                     cancelSpeech()
@@ -3438,7 +3438,7 @@ enum ProbeResult: Equatable {
             }
             guard !Task.isCancelled, samples.count > WAV.sampleRate / 4 else { return }
             guard let engine, engineState == .ready else {
-                speechIssue = SpeechIssue(message: "The speech model isn’t ready. Check Settings › Speech.")
+                speechIssue = SpeechIssue(message: "The speech model isn’t ready. Check Settings › Voice.")
                 return
             }
             do {
@@ -3863,7 +3863,7 @@ extension Coordinator {
         let language = config.speechLanguage
         do {
             guard let engine, engineState == .ready else {
-                throw HexEngineError(message: "The speech model isn't ready. Check Settings › Speech.")
+                throw HexEngineError(message: "The speech model isn't ready. Check Settings › Voice.")
             }
             guard await AVCaptureDevice.requestAccess(for: .audio) else {
                 throw HexEngineError(message: "Allow Hexpert to use the microphone in System Settings › Privacy & Security.")

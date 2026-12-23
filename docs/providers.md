@@ -4,11 +4,11 @@ Hexpert does the everyday things itself. For everything else it talks to an AI a
 
 ## Add a provider
 
-Hexpert supports Claude, Codex, Grok Build, Antigravity, Gemini CLI and GitHub Copilot. For more providers, search the [ACP Registry](https://agentclientprotocol.com/get-started/registry) from **Add Provider** in setup or **Settings → Providers**.
+Hexpert supports Claude, Codex, Grok Build, Antigravity, Gemini CLI and GitHub Copilot. For more providers, search the [ACP Registry](https://agentclientprotocol.com/get-started/registry) from **Add Provider** in setup or **Settings → Assistant**.
 
 For a registry agent, choose **Add**, review its source and version, then choose **Connect**. Only connect agents you trust. They run under your Mac account. Hexpert uses the listed package version and checks native downloads against the registry's SHA-256 checksum. If the registry supplies no checksum for a binary, Hexpert looks for a copy you already have.
 
-For registry agents, **Connect** opens an ACP session without a prompt or tools. New providers start switched off. Enable a provider to use it, choose its model and reasoning level when available, or refresh its status. Choose **Remove Provider** in the detail pane to disconnect it.
+For registry agents, **Connect** opens an ACP session without a prompt or tools. New providers start switched off. Turn a provider on to use it. Open its row in **Settings → Assistant** to choose its model and reasoning level, check its connection again or remove it.
 
 ## Set up Hexpert for your work
 
@@ -16,10 +16,10 @@ Ask the assistant “Help me set up Hexpert for coding and dictation.” The `pl
 
 | Goal | Where to start | First check |
 | --- | --- | --- |
-| Dictation | Choose the language, microphone and shortcut in **Speech**. | Dictate a sentence in an empty document with Computer Use off. |
+| Dictation | Choose the language, microphone and shortcut in **Voice**. | Dictate a sentence in an empty document with Computer Use off. |
 | Software development | Choose a signed-in provider. Connect your project tool, such as T3 Code, to that provider. | Ask it to list projects using MCP before starting a coding thread. |
 | Game development and streaming | Check the editor version and review connector permissions for Blender, Unreal or a voice service. | Read the current scene or list available voices. |
-| Office work | Enable the Mac integrations you need. Check the account and workspace for a connected app such as Slack. | Find a channel or preview a spreadsheet change before writing. |
+| Office work | Turn on the built-in apps you need in **Mac Control**. Check the account and workspace for a connected app such as Slack. | Find a channel or preview a spreadsheet change before writing. |
 | Research and shopping | Use local routing for a site search, or a provider with search access for comparisons. | Confirm the market, currency and source links before choosing an item. |
 | Meetings | Review the enabled providers and shared knowledge in **Settings**. | Check the microphone and system audio permissions before a recording. |
 

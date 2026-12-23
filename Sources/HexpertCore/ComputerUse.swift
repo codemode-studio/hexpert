@@ -1999,7 +1999,7 @@ package struct ComputerWindow: Codable, Equatable, Sendable {
             state?["screenshot_frame_valid"] == true,
             let image = result["content"]?.arrayValue?.first(where: { $0["type"] == "image" }),
             image["mimeType"] == "image/jpeg", let data = image["data"]?.stringValue, !data.isEmpty, data.utf8.count < 4_000_000
-        else { throw ToolError("Couldn't capture that window. Check Screen Recording in Settings › Computer Use.") }
+        else { throw ToolError("Couldn't capture that window. Check Screen Recording in Settings › Mac Control.") }
         captureSizes[window.id] = Data(base64Encoded: data).flatMap(WindowPixels.size) ?? .zero
         if let cid = state?["capture_id"]?.stringValue, !cid.isEmpty {
             lastCaptureID[window.id] = cid

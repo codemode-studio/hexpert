@@ -351,7 +351,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func makeSettingsWindow() -> NSWindow {
         let window = NSWindow()
         window.sharingType = coordinator.config.hideFromSharing ? .none : .readOnly
-        let host = NSHostingController(rootView: SettingsView(coordinator: coordinator) { [weak window] in window?.title = $0 })
+        let host = NSHostingController(rootView: SettingsView(
+            coordinator: coordinator, checkForUpdates: { [weak self] in self?.checkForUpdates() }, showTitle: { [weak window] in window?.title = $0 }))
         host.sceneBridgingOptions = [.toolbars]
         window.contentViewController = host
         window.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]

@@ -177,7 +177,7 @@ extension WindowContent {
         arguments["max_elements"] = .number(Double(maxElements))
         let state = try await driver.call("get_window_state", arguments: arguments)["structuredContent"]
         guard let state, state["window_id"] == window.target["window_id"], let tree = state["tree_markdown"]?.stringValue else {
-            throw ToolError("Couldn't read that window. Check Accessibility in Settings › Computer Use.")
+            throw ToolError("Couldn't read that window. Check Accessibility in Settings › Mac Control.")
         }
         return WindowContent(tree: tree, isComplete: state["truncated"] != true)
     }

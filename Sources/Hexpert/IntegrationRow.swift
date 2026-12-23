@@ -2,25 +2,8 @@ import AppKit
 import HexpertCore
 import SwiftUI
 
-struct MacIntegrationsPage: View {
-    let coordinator: Coordinator
-
-    var body: some View {
-        Form {
-            Section {
-                ForEach(MacIntegration.allCases, id: \.self) { integration in
-                    IntegrationRow(integration: integration, enabled: Binding(
-                        get: { coordinator.config.macIntegrations[integration] == true },
-                        set: { enabled in coordinator.update { $0.macIntegrations[integration] = enabled } }))
-                }
-            } footer: {
-                Text("Testing Mail or Messages may open the app. macOS may ask for access.")
-            }
-        }
-    }
-}
-
-private struct IntegrationRow: View {
+/// A Mac app Hexpert works with directly, with its switch and whatever keeps it from working.
+struct IntegrationRow: View {
     let integration: MacIntegration
     @Binding var enabled: Bool
     @State private var access: MacIntegration.Access?
@@ -35,22 +18,24 @@ private struct IntegrationRow: View {
             HStack(spacing: SettingsRow.spacing) {
                 icon
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(integration.name).fontWeight(.semibold)
+                    Text(integration.name)
                     Text(actions).font(.caption).foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                if enabled { status.font(.caption).fixedSize() }
-                Button("Test") { result = .running }
-                    .accessibilityLabel("Test \(integration.name)")
-                    .disabled(!enabled || result == .running)
+                if result == .running {
+                    ProgressView().controlSize(.small)
+                } else if enabled, access == .notRequested {
+                    Button("Allow…") { result = .running }.accessibilityLabel("Allow \(integration.name)")
+                }
                 Toggle(integration.name, isOn: $enabled)
                     .toggleStyle(.switch)
                     .labelsHidden()
             }
             if enabled, let problem {
-                Text(problem).font(.callout).foregroundStyle(.secondary).padding(.leading, SettingsRow.iconWidth + SettingsRow.spacing)
+                Text(problem).font(.callout).foregroundStyle(.orange).padding(.leading, SettingsRow.iconWidth + SettingsRow.spacing)
             }
         }
+        .contextMenu { Button("Test") { result = .running }.disabled(!enabled || result == .running) }
         .task(id: enabled) {
             result = nil
             await refreshAccess()
@@ -95,25 +80,6 @@ private struct IntegrationRow: View {
         case .mail: "Draft emails with attachments"
         case .messages: "Send iMessages with approval"
         case .shortcuts: "Run shortcuts with approval"
-        }
-    }
-
-    @ViewBuilder private var status: some View {
-        switch result {
-        case .running: ProgressView().controlSize(.small)
-        case .passed: Label(access == .limited ? "Limited" : "Passed", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
-        case .failed:
-            Label(access == .denied || access == .restricted ? "Blocked" : "Failed", systemImage: "exclamationmark.triangle.fill")
-                .foregroundStyle(.orange)
-        case nil:
-            switch access {
-            case .allowed: Text("Allowed").foregroundStyle(.secondary)
-            case .limited: Text("Limited").foregroundStyle(.secondary)
-            case .notRequested: Text("Needs Access").foregroundStyle(.secondary)
-            case .denied, .restricted: Text("Blocked").foregroundStyle(.orange)
-            case .appClosed: Text("App Closed").foregroundStyle(.secondary)
-            case nil: EmptyView()
-            }
         }
     }
 

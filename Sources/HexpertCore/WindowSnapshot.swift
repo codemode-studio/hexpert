@@ -22,7 +22,7 @@ struct WindowSnapshot {
         guard let state, state["pid"] == window.target["pid"], state["window_id"] == window.target["window_id"],
             var tree = state["tree_markdown"]?.stringValue ?? state["tree_diff"]?.stringValue,
             var rawElements = state["elements"]?.arrayValue
-        else { throw ToolError("Couldn't read that window. Check Accessibility in Settings › Computer Use.") }
+        else { throw ToolError("Couldn't read that window. Check Accessibility in Settings › Mac Control.") }
         self.window = window
         self.query = query
         if window.isTerminal, !rawElements.contains(where: { $0["role"] == "AXTextArea" }) {

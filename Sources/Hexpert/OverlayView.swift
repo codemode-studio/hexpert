@@ -1353,10 +1353,10 @@ private struct PresetList: View {
             ForEach(InstructionPreset.all) { row($0) }
             Button {
                 done()
-                coordinator.settingsPage = .presets
+                coordinator.settingsPage = .meetings
                 openSettings()
             } label: {
-                Text("Edit Meeting Presets…")
+                Text("Edit Instructions…")
                     .foregroundStyle(secondaryText)
                     .padding(.leading, 34)
                     .frame(maxWidth: .infinity, minHeight: 30, alignment: .leading)

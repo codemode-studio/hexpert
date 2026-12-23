@@ -83,7 +83,7 @@ public struct ActionsMCP: MCPStdioServer {
 
     func requireEnabled(_ integration: MacIntegration) throws {
         guard try store.load().macIntegrations[integration] == true else {
-            throw ToolError("\(integration.name) is off in Settings › Mac Integrations.")
+            throw ToolError("\(integration.name) is off in Settings › Mac Control.")
         }
     }
 

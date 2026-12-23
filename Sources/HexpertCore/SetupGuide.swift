@@ -18,7 +18,7 @@ enum SetupGoal: String, CaseIterable {
         case .dictation:
             let shortcut = config.dictationKey.symbols.joined()
             let tryIt = config.talkMode == .hold ? "Hold \(shortcut) while speaking." : "Press \(shortcut) once to start and again to stop."
-            return "Check the speech model and microphone in Settings → Speech. In a blank document, try dictation. \(tryIt) Accessibility enables insertion. Dictation works offline without a provider or Computer Use."
+            return "Check the speech model and microphone in Settings → Voice. In a blank document, try dictation. \(tryIt) Accessibility enables insertion. Dictation works offline without a provider or Computer Use."
         case .software:
             return "Ask which coding environment and project to use. Check its MCP connection in the chosen provider by listing projects. Confirm the project and scope before starting a thread or editing code."
         case .creative:
@@ -31,7 +31,7 @@ enum SetupGoal: String, CaseIterable {
                 : "Local routing is off in Settings → Assistant. For online research, check the provider's search connection and confirm the region and currency. Stop before checkout."
         case .meetings:
             return config.meetingsEnabled
-                ? "Check the microphone in Settings → Speech and verify system audio permission. Review enabled providers and shared knowledge before recording. Never start a recording to test setup."
+                ? "Check the microphone in Settings → Voice and verify system audio permission. Review enabled providers and shared knowledge before recording. Never start a recording to test setup."
                 : "Meetings are off. Review Settings → Meetings, the enabled providers and what will be shared before enabling them."
         }
     }
@@ -57,7 +57,7 @@ enum SetupGoal: String, CaseIterable {
             result["enabledProviders"] = .array(config.agents.filter(\.enabled).map { .string($0.name) })
             result["providerCheck"] = .string(config.assistantAgent.map {
                 "Settings currently select \($0.name). Verify sign-in and each required connection separately. Ask before connecting another account."
-            } ?? "No provider is enabled. Ask which service the user prefers, then guide them through Settings → Providers and sign-in.")
+            } ?? "No provider is enabled. Ask which service the user prefers, then guide them through Settings → Assistant and sign-in.")
         }
         if checks[office.rawValue] != nil {
             result["enabledIntegrations"] = .array(MacIntegration.allCases.filter { config.macIntegrations[$0] == true }.map { .string($0.name) })

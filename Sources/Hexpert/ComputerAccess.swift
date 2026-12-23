@@ -13,7 +13,7 @@ enum ComputerAccess: String, CaseIterable, LocalizedError {
     static let helper = Bundle.main.bundleURL.appending(path: "Contents/Helpers/cua-driver")
 
     nonisolated var errorDescription: String? {
-        "Allow \(rawValue) for Hexpert in Settings › Computer Use."
+        "Allow \(rawValue) for Hexpert in Settings › Mac Control."
     }
 
     var granted: Bool {

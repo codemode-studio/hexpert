@@ -43,7 +43,7 @@ actor MeetingCapture {
             if let error {
                 continuation.finish(throwing: HexEngineError(message: error))
             } else if !receivedMicrophoneFrames && elapsed >= WAV.sampleRate {
-                continuation.finish(throwing: HexEngineError(message: "No microphone audio arrived. Check the input in Settings › Speech."))
+                continuation.finish(throwing: HexEngineError(message: "No microphone audio arrived. Check the input in Settings › Voice."))
             } else {
                 continuation.finish()
             }

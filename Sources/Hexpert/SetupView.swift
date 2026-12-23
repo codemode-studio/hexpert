@@ -44,7 +44,7 @@ struct SetupView: View {
             } header: {
                 Text("Permissions for Full Mac Control")
             } footer: {
-                Text("Supervised asks before each action. Autonomous works across apps without asking every time. Both exclude password fields and security apps.")
+                Text("Ask First checks with you before each action. Hands-Free works across apps without asking every time. Both exclude password fields and security apps.")
             }
             Section("Providers & Profile") {
                 providersRow
@@ -218,22 +218,22 @@ struct SetupView: View {
             if !settings.enabled {
                 "Opt in to let Hexpert navigate, click, scroll, and drive apps across your Mac."
             } else if settings.autonomy == .autonomous {
-                ComputerUsePage.stopHint
+                MacControlPage.stopHint
             } else if settings.allowedApps.isEmpty {
-                "Supervised mode: choose apps Hexpert can control (or switch to Autonomous for full desktop control)."
+                "Choose the apps Hexpert can use, or switch to Hands-Free for all of them."
             } else {
-                "Supervised mode: \(settings.allowedApps.count) app\(settings.allowedApps.count == 1 ? "" : "s") allowed."
+                "Asks first in \(settings.allowedApps.count) app\(settings.allowedApps.count == 1 ? "" : "s")."
             }
-        return StepRow(status: status, title: "Computer Use", detail: detail) {
-            Toggle("Enable Computer Use", isOn: coordinator.binding(\.computerUse.enabled))
+        return StepRow(status: status, title: "Let Hexpert Use Your Apps", detail: detail) {
+            Toggle("Let Hexpert Use Your Apps", isOn: coordinator.binding(\.computerUse.enabled))
                 .toggleStyle(.switch)
                 .labelsHidden()
         } below: {
             if settings.enabled {
                 HStack(spacing: 10) {
                     Picker("Mode", selection: coordinator.binding(\.computerUse.autonomy)) {
-                        Text("Supervised").tag(ComputerUseSettings.Autonomy.supervised)
-                        Text("Autonomous").tag(ComputerUseSettings.Autonomy.autonomous)
+                        Text("Ask First").tag(ComputerUseSettings.Autonomy.supervised)
+                        Text("Hands-Free").tag(ComputerUseSettings.Autonomy.autonomous)
                     }
                     .labelsHidden()
                     .pickerStyle(.segmented)
@@ -337,7 +337,7 @@ struct SetupView: View {
 
     private var startTitle: String {
         let settings = coordinator.config.computerUse
-        return settings.enabled && settings.autonomy == .autonomous ? "Start with Autonomous Control" : "Start Using Hexpert"
+        return settings.enabled && settings.autonomy == .autonomous ? "Start Hands-Free" : "Start Using Hexpert"
     }
 
     private var ready: Bool {
