@@ -473,21 +473,24 @@ enum ProbeResult: Equatable {
         apply(changed)
     }
 
-    /// Makes the system's login item match the setting. One the user turned off in System Settings stays off until they allow it there.
-    func syncLoginItem() {
-        guard config.setupComplete else { return }
+    /// Registers the login item when the setting is on, and removes it only when the user just turned the setting off.
+    /// One added in System Settings turns the setting on, and one turned off there stays off until they allow it again.
+    func syncLoginItem(changed: Bool = false) {
+        // An isolated test build shares its bundle ID with the installed app, so it would change the user's real login item.
+        guard config.setupComplete, ProcessInfo.processInfo.environment["CFFIXED_USER_HOME"] == nil else { return }
         let item = SMAppService.mainApp
         do {
-            switch (config.openAtLogin, item.status) {
-            case (true, .notRegistered), (true, .notFound): try item.register()
-            case (false, .enabled), (false, .requiresApproval): try item.unregister()
-            default: break
+            if config.openAtLogin, [.notRegistered, .notFound].contains(item.status) {
+                try item.register()
+            } else if !config.openAtLogin, changed, [.enabled, .requiresApproval].contains(item.status) {
+                try item.unregister()
             }
             loginItemIssue = nil
         } catch {
             loginItemIssue = error.localizedDescription
         }
         loginItemNeedsApproval = config.openAtLogin && item.status == .requiresApproval
+        if !changed, !config.openAtLogin, item.status == .enabled { update { $0.openAtLogin = true } }
     }
 
     /// Picks up changes other programs, such as the MCP server, made to the config file.
@@ -563,7 +566,9 @@ enum ProbeResult: Equatable {
             if !old.setupComplete { startEngine() }
             startAssistant()
         }
-        if config.openAtLogin != old.openAtLogin || config.setupComplete != old.setupComplete { syncLoginItem() }
+        if config.openAtLogin != old.openAtLogin || config.setupComplete != old.setupComplete {
+            syncLoginItem(changed: config.openAtLogin != old.openAtLogin)
+        }
         configDidChange(config)
     }
 
