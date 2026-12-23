@@ -8,6 +8,7 @@ ColumnLayout {
     readonly property var picker: backend.filePicker
     readonly property bool allowed: Boolean(prefs && prefs.values.meetingsEnabled && !prefs.values.privateMode)
     readonly property bool remindersEnabled: Boolean(prefs && prefs.values.meetingReminders)
+    readonly property bool needed: backend.setup.missing.includes("calendar")
     readonly property string selectedPath: prefs && prefs.values.calendarPath ? prefs.values.calendarPath : ""
     property bool picking: false
     property bool portalError: false
@@ -72,9 +73,8 @@ ColumnLayout {
 
     SettingsGroup {
         SettingRow {
-            label: qsTr("Remind me 1 minute before video calls")
+            label: qsTr("Remind Me Before Video Calls")
             symbol: "history"
-            detail: qsTr("Reads only the local .ics file or folder you choose. Never starts recording automatically.")
             SettingSwitch {
                 objectName: "calendarRemindersSwitch"
                 Accessible.name: parent.label
@@ -87,11 +87,13 @@ ColumnLayout {
                 }
             }
         }
-        SettingRule { visible: section.remindersEnabled }
+        SettingRule { visible: chosen.visible }
         SettingRow {
-            visible: section.remindersEnabled
+            id: chosen
+            visible: section.remindersEnabled && !section.needed
             label: qsTr("Local Calendar")
-            detail: section.selectedPath ? section.selectedPath : qsTr("No .ics file or folder selected.")
+            detail: section.selectedPath
+            symbol: "knowledge"
             ActionButton {
                 objectName: "chooseFileButton"
                 text: qsTr("Choose File")
@@ -104,7 +106,6 @@ ColumnLayout {
             }
             ActionButton {
                 objectName: "clearCalendarButton"
-                visible: !!section.selectedPath
                 text: qsTr("Clear")
                 onClicked: {
                     section.portalError = false
@@ -129,12 +130,12 @@ ColumnLayout {
 
     InlineText {
         objectName: "calendarProblemLabel"
-        visible: section.remindersEnabled && !section.selectionError && Boolean(section.calendar && section.calendar.problem)
+        visible: section.remindersEnabled && !section.needed && !section.selectionError && Boolean(section.calendar && section.calendar.problem)
         text: section.calendar ? section.calendar.problem : ""
     }
 
     Rectangle {
-        visible: section.remindersEnabled
+        visible: section.remindersEnabled && section.portalError
         Layout.fillWidth: true
         implicitHeight: Math.max(54, dropLabel.implicitHeight + 24)
         color: drop.containsDrag ? Qt.alpha(theme.accent, 0.12) : "transparent"

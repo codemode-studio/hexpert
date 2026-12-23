@@ -16,7 +16,7 @@ class Desktop : public QObject {
 public:
     explicit Desktop(Settings &settings);
     ~Desktop() override;
-    bool configure(bool force = false);
+    Q_INVOKABLE bool configure(bool force = false);
     void setInterruptible(bool active);
     void event(const QByteArray &name);
     static QJsonObject shortcuts();

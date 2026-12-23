@@ -77,36 +77,10 @@ void Actions::refreshApplications() {
 void Actions::refreshIntegrations() {
     if (m_loadingIntegrations)
         return;
-    ++m_refresh;
     m_loadingIntegrations = true;
     QtConcurrent::run(Integrations::status).then(this, [this](const QJsonObject &status) {
         m_loadingIntegrations = false;
         m_integrations = status.toVariantMap();
-        emit integrationsChanged();
-    });
-}
-
-void Actions::testIntegration(const QString &key) {
-    if (m_loadingIntegrations || !m_integrations.contains(key) || !m_settings.section("macIntegrations")[key].toBool())
-        return;
-    auto entry = m_integrations[key].toMap();
-    if (entry["testing"].toBool())
-        return;
-    entry.insert("testing", true);
-    entry.remove("result");
-    m_integrations.insert(key, entry);
-    emit integrationsChanged();
-    QtConcurrent::run(Integrations::test, key).then(this, [this, key, refresh = m_refresh](const QJsonObject &result) {
-        if (refresh != m_refresh)
-            return;
-        auto entry = m_integrations[key].toMap();
-        const bool ready = result["ok"].toBool();
-        entry.remove("testing");
-        entry.insert("available", ready);
-        entry.insert("result", ready
-            ? (result["code"] == "missing_optional" ? tr("Limited") : tr("Ready"))
-            : result["error"].toString());
-        m_integrations.insert(key, entry);
         emit integrationsChanged();
     });
 }

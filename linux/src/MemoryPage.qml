@@ -15,8 +15,10 @@ ColumnLayout {
     readonly property int totalTokens: kb.tokens + factsTokens + instructionsTokens
     spacing: 10
 
-    function sourceColor(index) {
-        return Qt.hsla((theme.accent.hslHue + 0.34 + index * 0.21) % 1, 0.56, theme.light ? 0.42 : 0.67, 1)
+    function short(tokens) {
+        const text = tokens < 1000 ? tokens.toLocaleString(Qt.locale(), "f", 0)
+            : (tokens / 1000).toLocaleString(Qt.locale(), "f", tokens % 1000 < 50 || tokens >= 100000 ? 0 : 1) + "k"
+        return "\u2066" + text + "\u2069"
     }
 
     function sourceDetail(item) {
@@ -31,59 +33,12 @@ ColumnLayout {
         const parts = [item.path]
         if (item.isFolder)
             parts.push(item.files === 1 ? qsTr("1 file") : qsTr("%1 files").arg(item.files))
-        parts.push(qsTr("%1 tokens").arg(item.tokens.toLocaleString(Qt.locale(), "f", 0)))
+        parts.push(qsTr("%1 tokens").arg(short(item.tokens)))
         if (item.truncated)
             parts.push(qsTr("Trimmed"))
-        return parts.join(" · ")
+        return parts.map(part => "\u2068" + part + "\u2069").join(" · ")
     }
 
-    SettingsGroup {
-        SettingRow {
-            label: qsTr("Estimated context size")
-            detail: page.kb.loading ? qsTr("Reading sources…") : qsTr("%1 of %2 tokens")
-                .arg(page.totalTokens.toLocaleString(Qt.locale(), "f", 0))
-                .arg(page.contextBudget.toLocaleString(Qt.locale(), "f", 0))
-        }
-        Rectangle {
-            id: meter
-            Layout.fillWidth: true
-            Layout.leftMargin: 14
-            Layout.rightMargin: 14
-            Layout.bottomMargin: 12
-            implicitHeight: 6
-            color: Qt.alpha(theme.foreground, 0.12)
-            clip: true
-            readonly property real scalePerToken: width / page.contextBudget
-            Row {
-                height: parent.height
-                Rectangle {
-                    height: parent.height
-                    width: page.instructionsTokens * meter.scalePerToken
-                    color: theme.accent
-                }
-                Rectangle {
-                    height: parent.height
-                    width: page.factsTokens * meter.scalePerToken
-                    color: theme.foreground
-                }
-                Repeater {
-                    model: page.kb.sources
-                    Rectangle {
-                        required property int index
-                        required property var modelData
-                        height: parent.height
-                        width: (modelData.tokens || 0) * meter.scalePerToken
-                        color: page.sourceColor(index)
-                    }
-                }
-            }
-        }
-    }
-    InlineText {
-        text: page.kb.truncated
-            ? qsTr("Some source text was omitted. Providers receive up to 96 KB of documents.")
-            : qsTr("Enabled documents and profile details are included in new provider conversations.")
-    }
     function choose(urls) {
         portalError.visible = false
         confirm.paths = prefs.localPaths(urls)
@@ -91,6 +46,8 @@ ColumnLayout {
         if (confirm.paths.length)
             confirm.open()
     }
+    Heading { id: facts; text: qsTr("Quick Facts") }
+    SettingEditor { field: "facts"; title: facts.text }
     Connections {
         target: backend.filePicker
         function onSelected(urls) { page.choose(urls) }
@@ -107,17 +64,20 @@ ColumnLayout {
         text: qsTr("The desktop file chooser is unavailable. Drop files or folders here.")
         visible: false
     }
-    RowLayout {
+    GridLayout {
         Layout.fillWidth: true
+        columns: page.width < 480 ? 1 : 2
         Heading { text: qsTr("Files and Folders") }
-        ActionButton {
-            visible: page.kb.sources.length > 0
-            enabled: !page.kb.loading
-            text: qsTr("Refresh")
-            onClicked: page.kb.reload()
+        RowLayout {
+            ActionButton {
+                visible: page.kb.sources.length > 0
+                enabled: !page.kb.loading
+                text: qsTr("Refresh")
+                onClicked: page.kb.reload()
+            }
+            ActionButton { text: qsTr("Add Files"); onClicked: backend.filePicker.open(false) }
+            ActionButton { text: qsTr("Add Folder"); onClicked: backend.filePicker.open(true) }
         }
-        ActionButton { text: qsTr("Add Files"); onClicked: backend.filePicker.open(false) }
-        ActionButton { text: qsTr("Add Folder"); onClicked: backend.filePicker.open(true) }
     }
     InlineText {
         id: problem
@@ -139,13 +99,6 @@ ColumnLayout {
                     label: source.modelData.name || source.modelData.path
                     symbol: source.modelData.isFolder ? "knowledge" : "presets"
                     detail: page.sourceDetail(source.modelData)
-                    Rectangle {
-                        implicitWidth: 8
-                        implicitHeight: 8
-                        radius: theme.radius > 0 ? 2 : 0
-                        color: source.modelData.enabled
-                            ? page.sourceColor(source.index) : Qt.alpha(theme.foreground, 0.24)
-                    }
                     SettingSwitch {
                         Accessible.name: parent.label
                         checked: source.modelData.enabled
@@ -187,10 +140,20 @@ ColumnLayout {
             }
         }
     }
+    InlineText {
+        visible: page.totalTokens > 0
+        color: page.totalTokens > page.contextBudget || page.kb.truncated ? theme.warning : Qt.alpha(theme.foreground, 0.74)
+        text: page.kb.truncated
+            ? qsTr("Some source text was omitted. Providers receive up to 96 KB of documents.")
+            : qsTr("%1 of %2 tokens used").arg(page.short(page.totalTokens)).arg(page.short(page.contextBudget))
+    }
+    property bool forgotten: false
+    Habits {}
     SettingsGroup {
         SettingRow {
             label: qsTr("Remember Between Sessions")
             detail: qsTr("Share recent requests and results from History with your assistant.")
+            symbol: "history"
             SettingSwitch {
                 Accessible.name: parent.label
                 enabled: !page.prefs.values.privateMode
@@ -198,21 +161,21 @@ ColumnLayout {
                 onToggled: page.prefs.setValue("rememberWork", checked)
             }
         }
-        SettingRule { visible: forgetRow.visible }
+        SettingRule { visible: earlier.visible }
         SettingRow {
-            id: forgetRow
+            id: earlier
             visible: page.prefs.values.rememberWork && !page.prefs.values.privateMode
-            label: ""
-            ActionButton { text: qsTr("Earlier Work"); onClicked: previous.open() }
+            label: qsTr("Earlier Work")
+            symbol: "list"
+            ActionButton { text: qsTr("Show"); Accessible.name: qsTr("Show %1").arg(earlier.label); onClicked: previous.open() }
             ActionButton {
                 enabled: !backend.assistant.busy && !page.forgotten
-                text: qsTr("Forget Earlier Work")
+                text: qsTr("Forget")
+                Accessible.name: qsTr("Forget Earlier Work")
                 onClicked: page.forgotten = backend.assistant.forget()
             }
         }
     }
-    property bool forgotten: false
-    Habits {}
     EarlierWork { id: previous }
     Connections {
         target: page.prefs
@@ -226,10 +189,6 @@ ColumnLayout {
         function onRequested() { page.forgotten = false }
     }
     InlineText { text: backend.history.problem; visible: !!text }
-    Heading { id: facts; text: qsTr("Facts") }
-    SettingEditor { field: "facts"; title: facts.text }
-    Heading { id: instructions; text: qsTr("Your Instructions") }
-    SettingEditor { field: "instructions"; title: instructions.text }
     ConfirmDialog {
         id: confirm
         property var paths: []

@@ -69,7 +69,7 @@ ApplicationWindow {
     readonly property bool nameReady: nameField.text.trim().length > 0
     readonly property bool canStart: speechReady && nameReady && (hasReadyProvider || decisionReady)
     readonly property string startTitle: access.mode === "autonomous"
-        ? qsTr("Start with Autonomous Control") : qsTr("Start Using Hexpert")
+        ? qsTr("Start Hands-Free") : qsTr("Start Using Hexpert")
     readonly property bool popupOpen: speechConfirm.visible || decisionConfirm.visible
         || providerConsent.visible || registry.visible || access.popupOpen
 
@@ -197,15 +197,15 @@ ApplicationWindow {
                     Heading { text: qsTr("On-Device Models") }
                     ActionButton {
                         subtle: true
-                        text: qsTr("Speech")
-                        onClicked: win.openSettings("speech")
+                        text: qsTr("Settings")
+                        onClicked: win.openSettings("voice")
                     }
                 }
 
                 SettingsGroup {
                     SettingRow {
                         label: qsTr("Speech Model")
-                        symbol: "assistant"
+                        symbol: "wave"
                         detail: {
                             if (win.speechInstalling) {
                                 const active = win.speechStore.available.find(item => item.id === win.speechStore.installing)
@@ -318,7 +318,7 @@ ApplicationWindow {
                     SettingRow {
                         id: decisionRow
                         visible: win.decisionStore.supported || win.router.custom || win.decisionStore.installing
-                        label: win.router.custom ? qsTr("Local Decision Model") : "d1-2B"
+                        label: win.router.custom ? qsTr("Local Model") : "d1-2B"
                         symbol: "chip"
                         detail: win.decisionStore.installing
                             ? qsTr("Installing… %1%").arg(Math.round(win.decisionStore.progress * 100))
@@ -372,11 +372,11 @@ ApplicationWindow {
 
                 RowLayout {
                     Layout.fillWidth: true
-                    Heading { text: qsTr("Keyboard Shortcuts") }
+                    Heading { text: qsTr("Shortcuts") }
                     ActionButton {
                         subtle: true
                         text: qsTr("Settings")
-                        onClicked: win.openSettings("assistant")
+                        onClicked: win.openSettings("voice")
                     }
                 }
 
@@ -397,16 +397,16 @@ ApplicationWindow {
                         SettingRule {}
                         ShortcutRow { label: qsTr("Talk to Hexpert"); action: "talkKey" }
                         SettingRule {}
-                        ShortcutRow { label: qsTr("Dictate"); action: "dictationKey" }
+                        ShortcutRow { label: qsTr("Dictate Text"); action: "dictationKey" }
                         SettingRule {}
-                        ShortcutRow { label: qsTr("Toggle Overlay"); action: "overlayKey" }
+                        ShortcutRow { label: qsTr("Show or Hide"); action: "overlayKey" }
                         SettingRule {}
                         SettingRow {
-                            label: qsTr("Voice Shortcuts")
+                            label: qsTr("Shortcut Behavior")
                             SettingsPicker {
                                 Layout.preferredWidth: Math.min(248, win.width * 0.42)
                                 Accessible.name: parent.label
-                                model: [{value: "toggle", label: qsTr("Press to Toggle")}, {value: "hold", label: qsTr("Hold to Talk")}]
+                                model: [{value: "hold", label: qsTr("Hold to Talk")}, {value: "toggle", label: qsTr("Press to Start and Stop")}]
                                 selection: win.prefs.values.talkMode
                                 onActivated: win.prefs.setValue("talkMode", currentValue)
                             }
@@ -428,7 +428,7 @@ ApplicationWindow {
                     ActionButton {
                         subtle: true
                         text: qsTr("Settings")
-                        onClicked: win.openSettings("providers")
+                        onClicked: win.openSettings("assistant")
                     }
                 }
 
@@ -452,7 +452,7 @@ ApplicationWindow {
                                 ActionButton {
                                     visible: providerRow.modelData.enabled && !providerRow.modelData.connecting
                                     enabled: win.providersEditable
-                                    text: qsTr("Check")
+                                    text: qsTr("Check Again")
                                     onClicked: win.agent.check(providerRow.modelData.id)
                                 }
                                 SettingSwitch {

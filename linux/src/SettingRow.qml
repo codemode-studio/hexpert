@@ -8,6 +8,7 @@ RowLayout {
     property string symbol: ""
     property string logo: ""
     property string detail: ""
+    property color tint: theme.foreground
     Layout.fillWidth: true
     Layout.leftMargin: 14
     Layout.rightMargin: 14
@@ -16,6 +17,7 @@ RowLayout {
     Glyph {
         visible: !!setting.symbol
         symbol: setting.symbol
+        ink: setting.tint
     }
     ProviderLogo {
         visible: !!setting.logo

@@ -6,8 +6,16 @@
         <file>AutonomyConsent.qml</file>
         <file>OverlayDragArea.qml</file>
         <file>AssistantPage.qml</file>
+        <file>AdvancedSection.qml</file>
+        <file>DisclosureRow.qml</file>
+        <file>GeneralPage.qml</file>
+        <file>LabsPage.qml</file>
+        <file>SegmentedPicker.qml</file>
+        <file>SetupSection.qml</file>
+        <file>SetupStatus.qml</file>
+        <file>ShortcutProblem.qml</file>
         <file>CalendarSettings.qml</file>
-        <file>ComputerUsePage.qml</file>
+        <file>ControlPage.qml</file>
         <file>ConfirmDialog.qml</file>
         <file>EarlierWork.qml</file>
         <file>GlassPanel.qml</file>
@@ -16,8 +24,8 @@
         <file>Heading.qml</file>
         <file>HistoryPage.qml</file>
         <file>InlineText.qml</file>
-        <file>IntegrationsPage.qml</file>
-        <file>KnowledgePage.qml</file>
+        <file>BuiltInApps.qml</file>
+        <file>MemoryPage.qml</file>
         <file>Main.qml</file>
         <file>MeetingReminder.qml</file>
         <file>MeetingsPage.qml</file>
@@ -25,14 +33,14 @@
         <file>PanelScroll.qml</file>
         <file>PanelScrollBar.qml</file>
         <file>PopupBackground.qml</file>
-        <file>PresetsPage.qml</file>
+        <file>MeetingInstructions.qml</file>
         <file>ProviderLogo.qml</file>
         <file>PresetPicker.qml</file>
         <file>MeetingBar.qml</file>
         <file>ProviderConsent.qml</file>
         <file>ProviderOptions.qml</file>
         <file>ProviderPicker.qml</file>
-        <file>ProvidersPage.qml</file>
+        <file>ProviderList.qml</file>
         <file>ReadingPane.qml</file>
         <file>RegistrySheet.qml</file>
         <file>ReplyCard.qml</file>
@@ -48,7 +56,7 @@
         <file>SetupWindow.qml</file>
         <file>ProviderLoginHint.qml</file>
         <file>ShortcutRow.qml</file>
-        <file>SpeechPage.qml</file>
+        <file>VoicePage.qml</file>
         <file alias="providers/claude.svg">../../Support/Icons/claude.svg</file>
         <file alias="providers/codex.svg">../../Support/Icons/codex.svg</file>
         <file alias="providers/agy.svg">../../Support/Icons/agy.svg</file>

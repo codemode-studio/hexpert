@@ -1,5 +1,4 @@
 import QtQuick
-import QtQuick.Controls
 import QtQuick.Layouts
 
 ColumnLayout {
@@ -8,11 +7,9 @@ ColumnLayout {
     readonly property var store: prefs.modelStore
     readonly property bool busy: backend.listening || backend.transcribing || backend.meeting.active
     spacing: 10
-    onVisibleChanged: if (visible) prefs.refreshSpeech()
-    Component.onCompleted: if (visible) prefs.refreshSpeech()
     Component.onDestruction: languageConfirm.close()
 
-    Heading { text: qsTr("Speech Recognition") }
+    SetupSection { page: "voice" }
     SettingsGroup {
         SettingRow {
             label: qsTr("Microphone")
@@ -23,22 +20,6 @@ ColumnLayout {
                 selection: page.prefs.microphone
                 model: [{value: "", label: qsTr("System Default")}].concat(page.prefs.inputs)
                 onActivated: page.prefs.microphone = currentValue
-            }
-        }
-        SettingRule {}
-        SettingRow {
-            label: qsTr("Model")
-            symbol: "assistant"
-            SettingsPicker {
-                id: modelPicker
-                Accessible.name: parent.label
-                enabled: !page.busy && page.prefs.models.length > 0
-                selection: page.prefs.speechModel
-                emptyLabel: selection ? qsTr("Unavailable") : qsTr("Select a model")
-                model: page.prefs.defaultModel
-                    ? [{value: "", label: qsTr("Default (%1)").arg(page.prefs.defaultModel)}].concat(page.prefs.models)
-                    : page.prefs.models
-                onActivated: page.prefs.speechModel = currentValue
             }
         }
         SettingRule {}
@@ -70,39 +51,11 @@ ColumnLayout {
         }
         SettingRule {}
         SettingRow {
-            label: qsTr("Status")
-            symbol: "status"
-            Label {
-                Layout.maximumWidth: page.width * 0.55
-                wrapMode: Text.Wrap
-                textFormat: Text.PlainText
-                text: page.store.installing ? qsTr("Installing…")
-                    : page.prefs.modelStatus === "loading" ? qsTr("Checking…")
-                    : page.prefs.modelStatus === "empty" ? qsTr("No speech models installed.")
-                    : page.prefs.modelStatus === "error" ? qsTr("Could not list speech models.")
-                    : modelPicker.currentIndex < 0 || (!page.prefs.speechModel && !page.prefs.defaultModel)
-                        ? qsTr("No model selected") : qsTr("Installed")
-            }
-        }
-    }
-    Heading { text: qsTr("Listening") }
-    SettingsGroup {
-        SettingRow {
-            label: qsTr("Turn Off Microphone When Idle")
-            detail: qsTr("When off, Hexpert keeps the last 250 ms of audio in memory to catch the start of a phrase.")
-            SettingSwitch {
-                Accessible.name: parent.label
-                enabled: !page.prefs.values.privateMode
-                checked: page.prefs.values.privateMode || page.prefs.values.turnOffMicWhenIdle
-                onToggled: page.prefs.setValue("turnOffMicWhenIdle", checked)
-            }
-        }
-        SettingRule {}
-        SettingRow {
             id: handsFree
             readonly property bool available: page.prefs.values.localRouting && !page.prefs.values.privateMode
             label: qsTr("Keep Listening Between Requests")
-            detail: !available ? qsTr("Turn on Fast Local Actions and turn off Private Mode.")
+            symbol: "wave"
+            detail: !available ? qsTr("Turn on “Handle Simple Commands on This Computer” and turn off Private Mode.")
                 : qsTr("The microphone stays on until you stop. Recognized requests can go to your provider.")
             SettingSwitch {
                 Accessible.name: parent.label
@@ -111,11 +64,94 @@ ColumnLayout {
                 onToggled: page.prefs.setValue("continuousListening", checked)
             }
         }
+    }
+    Heading { text: qsTr("Shortcuts") }
+    SettingsGroup {
+        SettingRow {
+            label: qsTr("Global Shortcuts")
+            symbol: "keyboard"
+            SettingSwitch {
+                Accessible.name: parent.label
+                checked: page.prefs.values.shortcutsEnabled
+                onToggled: page.prefs.setValue("shortcutsEnabled", checked)
+            }
+        }
+        ColumnLayout {
+            visible: page.prefs.values.shortcutsEnabled
+            Layout.fillWidth: true
+            spacing: 0
+            SettingRule {}
+            ShortcutRow { label: qsTr("Talk to Hexpert"); action: "talkKey" }
+            SettingRule {}
+            ShortcutRow { label: qsTr("Dictate Text"); action: "dictationKey" }
+            SettingRule {}
+            SettingRow {
+                label: qsTr("Shortcut Behavior")
+                SettingsPicker {
+                    Accessible.name: parent.label
+                    model: [{value: "hold", label: qsTr("Hold to Talk")}, {value: "toggle", label: qsTr("Press to Start and Stop")}]
+                    selection: page.prefs.values.talkMode
+                    onActivated: page.prefs.setValue("talkMode", currentValue)
+                }
+            }
+            SettingRule {}
+            SettingRow {
+                label: ""
+                ActionButton { text: qsTr("Restore Default Shortcuts"); onClicked: backend.desktop.restore() }
+            }
+        }
+    }
+    ShortcutProblem {}
+    AdvancedSection {
+        SettingRule {}
+        SettingRow {
+            label: qsTr("Speech Model")
+            symbol: "wave"
+            SettingsPicker {
+                id: modelPicker
+                Accessible.name: parent.label
+                enabled: !page.busy && page.prefs.models.length > 0
+                selection: page.prefs.speechModel
+                emptyLabel: selection ? qsTr("Unavailable") : qsTr("Select a model")
+                model: page.prefs.defaultModel
+                    ? [{value: "", label: qsTr("Default (%1)").arg(page.prefs.defaultModel)}].concat(page.prefs.models)
+                    : page.prefs.models
+                onActivated: page.prefs.speechModel = currentValue
+            }
+        }
+        Repeater {
+            model: page.store.available
+            ColumnLayout {
+                id: modelRow
+                required property var modelData
+                required property int index
+                readonly property bool activeJob: page.store.installing === modelData.id
+                Layout.fillWidth: true
+                spacing: 0
+                SettingRule {}
+                SettingRow {
+                    label: modelRow.modelData.name
+                    detail: modelRow.activeJob ? qsTr("Downloading…") : modelRow.modelData.size
+                    ActionButton {
+                        enabled: modelRow.activeJob || (!page.busy && !page.store.installing)
+                        text: modelRow.activeJob ? qsTr("Cancel") : modelRow.modelData.managed ? qsTr("Remove") : qsTr("Download")
+                        onClicked: {
+                            if (modelRow.activeJob)
+                                page.store.cancel()
+                            else {
+                                confirm.item = modelRow.modelData
+                                confirm.open()
+                            }
+                        }
+                    }
+                }
+            }
+        }
         SettingRule { visible: sleepRow.visible }
         SettingRow {
             id: sleepRow
             visible: handsFree.available && page.prefs.values.continuousListening
-            label: qsTr("Stop After Silence")
+            label: qsTr("Stop Listening When Idle")
             SettingSwitch {
                 Accessible.name: parent.label
                 enabled: !page.busy
@@ -131,7 +167,7 @@ ColumnLayout {
             onSecondsChanged: if (seconds % 60) minutes = false
             visible: sleepRow.visible && page.prefs.values.autoSleepListening
             enabled: !page.busy
-            label: qsTr("Idle Time")
+            label: qsTr("Stop After")
             PanelField {
                 id: amount
                 Accessible.name: duration.label
@@ -177,46 +213,25 @@ ColumnLayout {
                 }
             }
         }
-    }
-    Heading { text: qsTr("Speech Models"); visible: page.store.available.length > 0 }
-    InlineText { visible: !!text; text: page.store.problem }
-    SettingsGroup {
-        visible: page.store.available.length > 0
-        Repeater {
-            model: page.store.available
-            ColumnLayout {
-                id: modelRow
-                required property var modelData
-                required property int index
-                readonly property bool activeJob: page.store.installing === modelData.id
-                Layout.fillWidth: true
-                spacing: 0
-                SettingRule { visible: modelRow.index > 0 }
-                SettingRow {
-                    label: modelRow.modelData.name
-                    detail: modelRow.activeJob ? qsTr("Installing…") : modelRow.modelData.size
-                    ActionButton {
-                        enabled: modelRow.activeJob || (!page.busy && !page.store.installing)
-                        text: modelRow.activeJob ? qsTr("Cancel") : modelRow.modelData.managed ? qsTr("Remove") : qsTr("Install")
-                        onClicked: {
-                            if (modelRow.activeJob)
-                                page.store.cancel()
-                            else {
-                                confirm.item = modelRow.modelData
-                                confirm.open()
-                            }
-                        }
-                    }
-                }
+        SettingRule {}
+        SettingRow {
+            label: qsTr("Turn Off Microphone Between Uses")
+            detail: qsTr("The first moment of speech can be clipped.")
+            SettingSwitch {
+                Accessible.name: parent.label
+                enabled: !page.prefs.values.privateMode
+                checked: page.prefs.values.privateMode || page.prefs.values.turnOffMicWhenIdle
+                onToggled: page.prefs.setValue("turnOffMicWhenIdle", checked)
             }
         }
     }
+    InlineText { visible: !!text && !backend.setup.missing.includes("speechModel"); text: page.store.problem }
     ConfirmDialog {
         id: confirm
         property var item: ({name: "", size: ""})
-        title: item.managed ? qsTr("Remove %1?").arg(item.name) : qsTr("Install %1?").arg(item.name)
+        title: item.managed ? qsTr("Remove %1?").arg(item.name) : qsTr("Download %1?").arg(item.name)
         body: item.managed ? qsTr("This deletes Hexpert’s local copy.") : qsTr("Hex will download %1 for Hexpert.").arg(item.size)
-        acceptLabel: item.managed ? qsTr("Remove") : qsTr("Install")
+        acceptLabel: item.managed ? qsTr("Remove") : qsTr("Download")
         onAccepted: if (!page.busy) item.managed ? page.store.remove(item.id) : page.store.install(item.id)
     }
     ConfirmDialog {

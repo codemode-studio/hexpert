@@ -58,6 +58,7 @@ public:
     QString speechLanguage() const { return m_config.value("speechLanguage").toString(); }
     bool saveFailed() const { return m_saveFailed; }
     QVariantList inputs() const { return m_inputs; }
+    bool withoutMicrophone() const { return m_inputsRead && m_inputs.isEmpty(); }
     QVariantList models() const { return m_models; }
     QVariantList languages() const;
     Q_INVOKABLE QVariantMap speechLanguagePlan(const QString &language) const;
@@ -91,6 +92,7 @@ private:
     QJsonValue m_catalogModels;
     QString m_catalogDefault;
     QVariantList m_inputs;
+    bool m_inputsRead = false;
     QVariantList m_models;
     QHash<QString, QStringList> m_languages;
     struct SpeechModelInfo {

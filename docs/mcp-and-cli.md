@@ -12,15 +12,15 @@ On [Omarchy](linux.md), use the absolute path to `linux/build/hexpert` with the 
 | `update_settings` | Patch typed settings in `$XDG_CONFIG_HOME/hexpert/config.json` (normally `~/.config/hexpert/config.json`). Select an enabled `assistant` or pass `null` for Automatic. Install models in Settings. |
 | `add_knowledge`, `remove_knowledge`, `write_note` | Update local text or PDF sources. Create a Markdown note or replace a note with the same title. Enabled sources go to providers. |
 | `meeting_status`, `record_meeting`, `stop_meeting` | Available with `meetingsEnabled` on and `privateMode` off. |
-| `list_meetings`, `get_transcript`, `search_transcripts` | Also require `searchMeetings` (**Allow Transcript Search**). This applies to the CLI as well. |
+| `list_meetings`, `get_transcript`, `search_transcripts` | Also require `searchMeetings` (**Let Providers Search Past Meetings**). This applies to the CLI as well. |
 
 Linux starts with `localRouting` and `hideFromSharing` on. Providers, `shortcutsEnabled`, `rememberWork`, `continuousListening`, `routingLog`, `routingAudio`, `meetingsEnabled`, `followHexMeetings`, `autoSuggest` and `searchMeetings` start off. Set `talkMode` to `"toggle"` or `"hold"`. For continuous listening, `autoSleepListening` defaults to true and `autoSleepSeconds` accepts 10–3600. The settings server can configure desktop access. Only the in-app assistant receives desktop tools, scoped to an active request.
 
 | Linux setting | Meaning |
 | --- | --- |
 | `talkKey`, `dictationKey`, `overlayKey`, `suggestKey`, `recordKey` | Use distinct bindings with `shortcutsEnabled`. A single right-side modifier uses an empty modifier list, e.g. `{"key":"Right Ctrl","modifiers":[]}`. Right Alt, Right Shift and Right Super also work. For chords, use `control`, `option` (Alt), `shift` and `command` (Super), e.g. `{"key":"Left","modifiers":["control","option"]}`. |
-| `computerUse` | Off by default. Patch `enabled`, `autonomy` (`supervised` or `autonomous`), `allowedApps` (exact desktop filenames), `allowInteraction`, `showCursor`, `model`, `effort` or `fastMode`. Ask before enabling or widening access. |
-| `macIntegrations` | Shared config keys `finder`, `spotlight`, `contacts`, `mail`, `messages` and `shortcuts` switch the corresponding Linux integrations on or off. |
+| `computerUse` | Off by default. Patch `enabled`, `autonomy` (`supervised` for **Ask First** or `autonomous` for **Hands-Free**), `allowedApps` (exact desktop filenames), `allowInteraction`, `showCursor`, `model`, `effort` or `fastMode`. Ask before enabling or widening access. |
+| `macIntegrations` | Shared config keys `finder`, `spotlight`, `contacts`, `mail`, `messages` and `shortcuts` switch the matching **Built-in Apps** on or off. |
 | `allSpaces`, `position` | Show on all workspaces by default. Choose `topLeft`, `topCenter`, `topRight`, `bottomLeft`, `bottomCenter` or `bottomRight`. The UI saves manual placement in `launcherCenter` and `detachedAt`. |
 | `hiddenProviders` | Built-in IDs to skip when scanning installed CLIs. Pass an empty list to show them again. Explicit `agents` entries still take precedence. |
 | `decisionModelPath`, `llamaServerPath` | Use an absolute path to a readable GGUF and an installed `llama-server` on the launcher’s PATH or the managed server. Use `null` to reset either override. Set other executable paths directly in `config.json`. |

@@ -60,7 +60,7 @@ ColumnLayout {
             SettingRow {
                 label: row.modelData.title
                 detail: page.entrySummary(row.modelData)
-                symbol: row.modelData.meeting || row.modelData.external ? "meetings" : "assistant"
+                symbol: row.modelData.meeting || row.modelData.external ? "meetings" : "wave"
                 ActionButton {
                     text: qsTr("Open")
                     Accessible.name: qsTr("Open %1").arg(row.modelData.title)

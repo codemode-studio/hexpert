@@ -10,6 +10,7 @@ ColumnLayout {
     readonly property bool canAsk: session.sharing && !!session.transcript
     spacing: 10
 
+    SetupSection { page: "meetings"; onChooseCalendar: folder => calendar.openPicker(folder) }
     SettingsGroup {
         SettingRow {
             label: qsTr("Meetings")
@@ -20,40 +21,6 @@ ColumnLayout {
                 enabled: !page.session.active
                 checked: page.prefs.values.meetingsEnabled
                 onToggled: page.prefs.setValue("meetingsEnabled", checked)
-            }
-        }
-        SettingRule { visible: page.allowed }
-        SettingRow {
-            visible: page.allowed
-            label: qsTr("Follow Recordings in Hex")
-            detail: page.session.followProblem
-            SettingSwitch {
-                Accessible.name: parent.label
-                enabled: !page.session.active || page.session.following
-                checked: page.prefs.values.followHexMeetings
-                onToggled: page.prefs.setValue("followHexMeetings", checked)
-            }
-        }
-        SettingRule { visible: page.allowed }
-        SettingRow {
-            visible: page.allowed
-            label: qsTr("Suggest Answers Automatically")
-            detail: qsTr("Only during recordings where you share the transcript.")
-            SettingSwitch {
-                Accessible.name: parent.label
-                checked: page.prefs.values.autoSuggest
-                onToggled: page.prefs.setValue("autoSuggest", checked)
-            }
-        }
-        SettingRule { visible: page.allowed }
-        SettingRow {
-            visible: page.allowed
-            label: qsTr("Allow Transcript Search")
-            detail: qsTr("Let MCP clients and the CLI read saved meeting transcripts.")
-            SettingSwitch {
-                Accessible.name: parent.label
-                checked: page.prefs.values.searchMeetings
-                onToggled: page.prefs.setValue("searchMeetings", checked)
             }
         }
     }
@@ -77,7 +44,6 @@ ColumnLayout {
             onClicked: if (page.session.start(titleField.text)) titleField.clear()
         }
     }
-    CalendarSettings {}
     SettingsGroup {
         visible: page.allowed && !!page.session.title
         SettingRow {
@@ -173,15 +139,50 @@ ColumnLayout {
         visible: !!page.session.title && !page.session.transcript
         text: page.session.active ? qsTr("Listening…") : qsTr("No speech detected.")
     }
-    Heading {
-        visible: page.prefs.values.meetingsEnabled && page.prefs.values.shortcutsEnabled
-        text: qsTr("Keyboard Shortcuts")
-    }
-    SettingsGroup {
-        visible: page.prefs.values.meetingsEnabled && page.prefs.values.shortcutsEnabled
-        ShortcutRow { label: qsTr("Record Meeting"); action: "recordKey" }
-        SettingRule {}
-        ShortcutRow { label: qsTr("Suggest an answer"); action: "suggestKey" }
+    CalendarSettings { id: calendar }
+    ColumnLayout {
+        visible: Boolean(page.prefs.values.meetingsEnabled)
+        Layout.fillWidth: true
+        spacing: 10
+        SettingsGroup {
+            SettingRow {
+                label: qsTr("Suggest Answers Automatically")
+                symbol: "chat"
+                detail: qsTr("Only during recordings where you share the transcript.")
+                SettingSwitch {
+                    Accessible.name: parent.label
+                    checked: page.prefs.values.autoSuggest
+                    onToggled: page.prefs.setValue("autoSuggest", checked)
+                }
+            }
+        }
+        MeetingInstructions {}
+        Heading { text: qsTr("Shortcuts") }
+        SettingsGroup {
+            ShortcutRow { label: qsTr("Start or Stop Recording"); action: "recordKey" }
+            SettingRule {}
+            ShortcutRow { label: qsTr("Suggest Now"); action: "suggestKey" }
+        }
+        ShortcutProblem {}
+        SettingsGroup {
+            Layout.topMargin: 8
+            SettingRow {
+                label: qsTr("Recordings and Transcripts")
+                symbol: "wave"
+                ActionButton { text: qsTr("Show in Files"); onClicked: backend.history.openRecordings() }
+            }
+            SettingRule {}
+            SettingRow {
+                label: qsTr("Let Providers Search Past Meetings")
+                symbol: "search"
+                SettingSwitch {
+                    Accessible.name: parent.label
+                    checked: page.prefs.values.searchMeetings
+                    onToggled: page.prefs.setValue("searchMeetings", checked)
+                }
+            }
+        }
+        InlineText { visible: !!text; text: backend.history.problem }
     }
     ConfirmDialog {
         id: skip

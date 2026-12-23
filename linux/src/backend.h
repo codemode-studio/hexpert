@@ -19,6 +19,7 @@
 #include "control.h"
 #include "listener.h"
 #include "microphone.h"
+#include "setupneeds.h"
 #include "chimes.h"
 #include <QElapsedTimer>
 #include <QFutureWatcher>
@@ -47,6 +48,7 @@ class Backend : public QObject {
     Q_PROPERTY(FilePicker *filePicker READ filePicker CONSTANT)
     Q_PROPERTY(ProviderRegistry *registry READ registry CONSTANT)
     Q_PROPERTY(Control *control READ control CONSTANT)
+    Q_PROPERTY(SetupNeeds *setup READ setup CONSTANT)
     Q_PROPERTY(bool editing READ editing NOTIFY changed)
     Q_PROPERTY(bool editingMeeting READ editingMeeting NOTIFY changed)
     Q_PROPERTY(bool listening READ listening NOTIFY changed)
@@ -104,6 +106,7 @@ public:
     FilePicker *filePicker() { return &m_picker; }
     ProviderRegistry *registry() { return &m_registry; }
     Control *control() { return &m_control; }
+    SetupNeeds *setup() { return &m_setup; }
     Q_INVOKABLE void requestQuit();
     void toggleMeeting();
 
@@ -180,6 +183,7 @@ private:
     Meeting m_meeting{m_settings, m_history};
     Calendar m_calendar{m_settings, m_meeting};
     Autostart m_autostart{m_settings};
+    SetupNeeds m_setup{m_settings, m_assistant, m_router, m_desktop};
     Control m_control{m_settings, m_meeting};
     bool m_quitting = false;
     bool m_sleeping = false;

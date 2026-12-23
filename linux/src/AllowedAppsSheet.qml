@@ -6,9 +6,8 @@ SettingsSheet {
     id: sheet
     readonly property var prefs: backend.preferences
     readonly property var cu: prefs.values.computerUse || ({})
-    readonly property var allowedIds: Array.isArray(cu.allowedApps) ? cu.allowedApps : []
-    readonly property var applications: backend.actions && Array.isArray(backend.actions.applications)
-        ? backend.actions.applications : []
+    readonly property var allowedIds: cu.allowedApps || []
+    readonly property var applications: backend.actions.applications
     readonly property string query: search.text.trim().toLocaleLowerCase()
     readonly property var matches: {
         const items = applications.filter(item => {

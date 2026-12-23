@@ -225,6 +225,29 @@ private slots:
         QCOMPARE(backend.state(), Backend::Result);
     }
 
+    void onlyWhatAnEnabledFeatureIsMissingCountsAsSetup() {
+        auto config = Settings::defaults().toVariantMap();
+        SetupNeeds::Ready ready;
+        QCOMPARE(SetupNeeds::missing(config, ready), QStringList({"hex", "microphone", "provider"}));
+        ready.hex = true;
+        QCOMPARE(SetupNeeds::missing(config, ready), QStringList({"speechModel", "microphone", "provider"}));
+
+        ready.speechModel = ready.microphone = ready.localModel = true;
+        QVERIFY(SetupNeeds::missing(config, ready).isEmpty());
+        config["localRouting"] = false;
+        QCOMPARE(SetupNeeds::missing(config, ready), QStringList("provider"));
+        ready.provider = true;
+        QVERIFY(SetupNeeds::missing(config, ready).isEmpty());
+
+        config["computerUse"] = QVariantMap{{"enabled", true}};
+        config["meetingReminders"] = true;
+        QCOMPARE(SetupNeeds::missing(config, ready), QStringList({"stopKey", "accessibility"}));
+        config["meetingsEnabled"] = true;
+        QCOMPARE(SetupNeeds::missing(config, ready), QStringList({"stopKey", "accessibility", "calendar"}));
+        config["privateMode"] = true;
+        ready.stopKey = ready.accessibility = true;
+        QVERIFY(SetupNeeds::missing(config, ready).isEmpty());
+    }
     void settingsOpensFromTrayWithoutHex() {
         Theme theme;
         Translator translator;
@@ -252,12 +275,30 @@ private slots:
         QVERIFY(QTest::qWaitForWindowExposed(window));
         QVERIFY(!window->transientParent());
         QVERIFY(!overlay->isVisible());
+        QTRY_VERIFY(backend.setup()->missing().contains("hex"));
+        for (int page = Qt::Key_1; page <= Qt::Key_7; ++page)
+            QTest::keyClick(window, static_cast<Qt::Key>(page), Qt::ControlModifier);
+        QCOMPARE(window->property("currentPage").toString(), QStringLiteral("labs"));
+        QVERIFY(backend.preferences()->setValue("computerUse", QJsonObject{
+            {"enabled", true}, {"allowedApps", QJsonArray{"one.desktop", "two.desktop"}}}));
+        window->setProperty("selected", "control");
+        QStringList allowed;
+        std::function<void(QQuickItem *)> read = [&](QQuickItem *item) {
+            if (item->property("appName").isValid())
+                allowed.append(item->property("appName").toString());
+            for (auto *child : item->childItems())
+                read(child);
+        };
+        read(window->contentItem());
+        QCOMPARE(allowed, QStringList({"one.desktop", "two.desktop"}));
+        QVERIFY(backend.preferences()->setValue("computerUse", QJsonObject{{"enabled", false}}));
+        QTest::keyClick(window, Qt::Key_1, Qt::ControlModifier);
         QTest::keyClick(window, Qt::Key_F, Qt::ControlModifier);
         for (char key : QByteArray("microphone"))
             QTest::keyClick(window, key);
-        QVERIFY(window->property("speechPage").toBool());
+        QVERIFY(window->property("currentPage") == "voice");
         QTest::keyClick(window, Qt::Key_Escape);
-        QVERIFY(!window->property("speechPage").toBool());
+        QVERIFY(window->property("currentPage") != "voice");
         for (auto *item : window->findChildren<QQuickItem *>())
             if (item->property("field") == "about")
                 item->forceActiveFocus();

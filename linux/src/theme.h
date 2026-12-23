@@ -17,6 +17,7 @@ class Theme : public QObject {
     Q_PROPERTY(QColor foreground READ foreground NOTIFY changed)
     Q_PROPERTY(QColor border READ border NOTIFY changed)
     Q_PROPERTY(QColor field READ field NOTIFY changed)
+    Q_PROPERTY(QColor warning READ warning NOTIFY changed)
     Q_PROPERTY(QColor focus READ focus NOTIFY changed)
     Q_PROPERTY(QColor focusBorder READ focusBorder NOTIFY changed)
     Q_PROPERTY(int borderWidth READ borderWidth NOTIFY changed)
@@ -35,6 +36,7 @@ public:
     QColor foreground() const { return color("foreground"); }
     QColor border() const { return color("border"); }
     QColor field() const { return color("field"); }
+    QColor warning() const { return color("warning"); }
     QColor focus() const { return color("focus"); }
     QColor focusBorder() const { return color("focusBorder"); }
     int borderWidth() const { return m_borderWidth; }

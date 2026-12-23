@@ -22,6 +22,7 @@ public:
     Q_INVOKABLE bool eraseRequest(const QString &day, const QString &request);
     Q_INVOKABLE bool eraseAllAssistant();
     Q_INVOKABLE bool openRecordingFolder(const QString &id);
+    Q_INVOKABLE bool openRecordings();
     QString recordingFolder(const QString &id) const;
     static QString meetingDirectory(const QString &id);
     static QString transcriptPath(const QString &id);
@@ -58,6 +59,7 @@ signals:
 
 private:
     bool fail(const QString &message);
+    bool openFolder(const QString &path);
     void clearProblem();
     const Settings &m_settings;
     QVariantList m_entries;

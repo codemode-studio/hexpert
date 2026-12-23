@@ -17,34 +17,21 @@ ColumnLayout {
     }
     onShowPresetChanged: if (showPreset) previewScroll.contentY = 0
 
+    Heading { text: qsTr("Instructions") }
     SettingsGroup {
         SettingRow {
             label: qsTr("Preset")
             symbol: "presets"
-            detail: page.selectedPreset
-                ? String(page.selectedPreset.summary || "")
-                : (page.selectedId ? "" : qsTr("Only your own instructions"))
+            detail: String(page.selectedPreset?.summary || "")
             PresetPicker { id: presetPicker }
         }
         SettingRule { visible: Boolean(page.selectedPreset) }
-        SettingRow {
+        DisclosureRow {
             id: previewRow
             visible: Boolean(page.selectedPreset)
-            label: page.selectedName
-                ? qsTr("%1 Instructions").arg(page.selectedName)
-                : qsTr("Preset Instructions")
-            ActionButton {
-                id: togglePreview
-                text: page.showPreset ? qsTr("Hide") : qsTr("Show")
-                Accessible.name: page.selectedName
-                    ? (page.showPreset
-                        ? qsTr("Hide %1 Instructions").arg(page.selectedName)
-                        : qsTr("Show %1 Instructions").arg(page.selectedName))
-                    : text
-                Accessible.checkable: true
-                Accessible.checked: page.showPreset
-                onClicked: page.showPreset = !page.showPreset
-            }
+            label: qsTr("%1 Instructions").arg(page.selectedName)
+            expanded: page.showPreset
+            onClicked: page.showPreset = !page.showPreset
         }
         Rectangle {
             id: previewFrame
@@ -125,8 +112,20 @@ ColumnLayout {
                 }
             }
         }
+        SettingRule {}
+        DisclosureRow {
+            id: own
+            label: qsTr("Your Instructions")
+            onClicked: expanded = !expanded
+        }
+        SettingEditor {
+            visible: own.expanded
+            field: "instructions"
+            title: own.label
+            Layout.leftMargin: 14
+            Layout.rightMargin: 14
+            Layout.bottomMargin: 12
+            Layout.minimumHeight: 150
+        }
     }
-
-    Heading { id: instructions; text: qsTr("Your Instructions") }
-    SettingEditor { field: "instructions"; title: instructions.text; Layout.minimumHeight: 150 }
 }

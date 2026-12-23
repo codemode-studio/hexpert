@@ -46,6 +46,18 @@ double luminance(const QColor &c) {
     return .2126 * linear(c.redF()) + .7152 * linear(c.greenF()) + .0722 * linear(c.blueF());
 }
 
+QColor readable(const QColor &ink, const QColor &text, const QColor &background) {
+    const double behind = luminance(background);
+    for (float share = 0; share < 1; share += .1f) {
+        const QColor mixed = QColor::fromRgbF(ink.redF() + (text.redF() - ink.redF()) * share,
+            ink.greenF() + (text.greenF() - ink.greenF()) * share, ink.blueF() + (text.blueF() - ink.blueF()) * share);
+        const double front = luminance(mixed);
+        if ((std::max(front, behind) + .05) / (std::min(front, behind) + .05) >= 4.5)
+            return mixed;
+    }
+    return text;
+}
+
 }
 
 Theme::Theme()
@@ -265,6 +277,7 @@ void Theme::reload() {
     const auto popupAlpha = finiteAlpha("popups.background-alpha");
     colors["background"] = paint("popups.background", background, "popups.background-alpha");
     colors["foreground"] = text;
+    colors["warning"] = readable(colors.value("orange", QColor("#e8954a")), text, colors["background"]);
     colors["border"] = paint("popups.border", accent, "popups.border-alpha");
     colors["field"] = paint("controls.normal-color", text, "controls.normal-fill-alpha", 0.12);
     colors["focus"] = paint("controls.focus-color", text, "controls.focus-fill-alpha", 0.12);

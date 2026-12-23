@@ -4,9 +4,16 @@ SettingRow {
     id: row
     required property string action
     property bool invalid: false
+    readonly property bool registered: Boolean(backend.preferences.values.shortcutsEnabled)
     detail: invalid ? qsTr("Use a unique shortcut with Ctrl, Alt or Super, a function key, or a right-side modifier.") : ""
     ActionButton {
+        visible: !row.registered
+        text: qsTr("Turn On Shortcuts")
+        onClicked: backend.preferences.setValue("shortcutsEnabled", true)
+    }
+    ActionButton {
         id: binding
+        visible: row.registered
         property bool capturing: false
         property int heldKey: 0
         property int heldScan: 0

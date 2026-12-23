@@ -290,8 +290,16 @@ QString History::recordingFolder(const QString &id) const {
 
 bool History::openRecordingFolder(const QString &id) {
     const auto dir = recordingFolder(id);
-    if (dir.isEmpty()) return false;
-    if (!QDesktopServices::openUrl(QUrl::fromLocalFile(dir)))
+    return !dir.isEmpty() && openFolder(dir);
+}
+
+bool History::openRecordings() {
+    const auto dir = Storage::root() + "/meetings";
+    return Storage::ensureDirectory(dir) && openFolder(dir);
+}
+
+bool History::openFolder(const QString &path) {
+    if (!QDesktopServices::openUrl(QUrl::fromLocalFile(path)))
         return fail(tr("Could not open the recording folder."));
     clearProblem();
     return true;

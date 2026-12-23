@@ -18,11 +18,15 @@ class SpeechLanguageTest : public QObject {
     Q_PROPERTY(bool transcribing READ no CONSTANT)
     Q_PROPERTY(bool dictating READ no CONSTANT)
     Q_PROPERTY(QVariantMap meeting READ meeting CONSTANT)
+    Q_PROPERTY(QVariantMap setup READ setup CONSTANT)
+    Q_PROPERTY(QVariantMap desktop READ desktop CONSTANT)
 public:
     Settings settings;
     Settings *preferences() { return &settings; }
     bool no() const { return false; }
     QVariantMap meeting() const { return {{"active", false}}; }
+    QVariantMap setup() const { return {{"missing", QStringList{}}}; }
+    QVariantMap desktop() const { return {{"problem", QString{}}, {"labels", QVariantMap{}}}; }
 private slots:
     void languageWorkflowMatchesMacParity() {
         QQuickStyle::setStyle("Material");
@@ -48,7 +52,7 @@ private slots:
         QVERIFY(s.speechLanguagePlan("auto").value("action") == "download" && !s.speechLanguagePlan("auto").value("size").toString().isEmpty());
         QQmlApplicationEngine engine; QSignalSpy warnings(&engine, &QQmlEngine::warnings);
         engine.rootContext()->setContextProperty("backend", this); engine.rootContext()->setContextProperty("theme", &theme); engine.rootContext()->setContextProperty("translator", &translator);
-        const auto qml = QFINDTESTDATA("../src/SpeechPage.qml");
+        const auto qml = QFINDTESTDATA("../src/VoicePage.qml");
         engine.loadData("import QtQuick\nimport QtQuick.Controls\nApplicationWindow{width:700;height:600;visible:true;property alias l:l;"
             "Loader{id:l;anchors.fill:parent;source:'" + QUrl::fromLocalFile(qml).toString().toUtf8() + "'}}", QUrl::fromLocalFile(qml));
         auto *loader = engine.rootObjects().first()->property("l").value<QObject *>();

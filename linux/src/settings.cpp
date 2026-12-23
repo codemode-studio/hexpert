@@ -96,7 +96,8 @@ Settings::Settings() {
     connect(&m_devices, &QProcess::finished, this, [this](int code, QProcess::ExitStatus status) {
         const auto nodes = QJsonDocument::fromJson(m_devices.readAllStandardOutput()).array();
         m_inputs.clear();
-        if (!code && status == QProcess::NormalExit) {
+        m_inputsRead = !code && status == QProcess::NormalExit;
+        if (m_inputsRead) {
             for (const QJsonValue node : nodes) {
                 const auto props = node["info"]["props"];
                 const auto name = props["node.name"].toString();

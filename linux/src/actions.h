@@ -61,7 +61,6 @@ public:
     QJsonObject tools() const;
     Q_INVOKABLE void refreshApplications();
     Q_INVOKABLE void refreshIntegrations();
-    Q_INVOKABLE void testIntegration(const QString &key);
     Q_INVOKABLE void answer(const QString &text);
     Q_INVOKABLE void review();
     Q_INVOKABLE void approve();
@@ -94,7 +93,6 @@ private:
     QVariantMap m_integrations;
     bool m_loadingApps = false;
     bool m_loadingIntegrations = false;
-    int m_refresh = 0;
     QJsonObject m_integrationTools;
     InputGuard m_guard;
     std::function<void()> m_whenStill;

@@ -12,9 +12,8 @@ ColumnLayout {
     readonly property bool allowInteraction: cu.allowInteraction !== false
     readonly property bool showCursor: cu.showCursor !== false
     readonly property bool hideFromSharing: Boolean(prefs.values.hideFromSharing)
-    readonly property var allowedApps: Array.isArray(cu.allowedApps) ? cu.allowedApps : []
-    readonly property var applications: backend.actions && Array.isArray(backend.actions.applications)
-        ? backend.actions.applications : []
+    readonly property var allowedApps: cu.allowedApps || []
+    readonly property var applications: backend.actions.applications
     readonly property var enabledProviders: agent.providers.filter(item => item.enabled)
     readonly property var activeProvider: enabledProviders.find(item => item.active)
     readonly property var providerOptions: activeProvider?.options || []
@@ -24,7 +23,7 @@ ColumnLayout {
         ["thought_level", "reasoning_effort", "effort"].includes(opt.category))
     readonly property var speedOption: selectedOptions.find(opt => opt.category === "speed")
     readonly property var allModels: modelOption
-        ? (Array.isArray(modelOption.models) ? modelOption.models : (modelOption.choices || []))
+        ? (modelOption.models || modelOption.choices || [])
         : []
     readonly property string selectedModel: {
         const saved = cu.model || ""
@@ -99,10 +98,11 @@ ColumnLayout {
         }
     }
 
+    SetupSection { page: "control" }
     SettingsGroup {
         SettingRow {
-            label: qsTr("Enable Computer Use")
-            symbol: "monitor"
+            label: qsTr("Let Hexpert Use Your Apps")
+            symbol: "pointer"
             SettingSwitch {
                 Accessible.name: parent.label
                 checked: page.cuEnabled
@@ -117,61 +117,30 @@ ColumnLayout {
                 }
             }
         }
-        SettingRule {}
+        SettingRule { visible: page.cuEnabled }
         SettingRow {
-            label: qsTr("Control Mode")
+            visible: page.cuEnabled
+            label: qsTr("When Hexpert Acts")
             symbol: "bolt"
-            SettingsPicker {
-                id: autonomyPicker
+            SegmentedPicker {
                 Accessible.name: parent.label
-                enabled: page.cuEnabled
                 selection: page.autonomous ? "autonomous" : "supervised"
                 model: [
-                    {value: "supervised", label: qsTr("Supervised")},
-                    {value: "autonomous", label: qsTr("Autonomous (Hands-Free)")}
+                    {value: "supervised", label: qsTr("Ask First")},
+                    {value: "autonomous", label: qsTr("Hands-Free")}
                 ]
-                onActivated: index => {
-                    const mode = valueAt(index)
-                    if (mode === "autonomous" && !page.autonomous)
+                onPicked: value => {
+                    if (value === "autonomous")
                         autonomousConfirm.open()
-                    else if (mode === "supervised" && page.autonomous)
-                        page.setComputerUse({autonomy: mode})
-                    currentIndex = Qt.binding(() => model.findIndex(item => item.value === selection))
-                }
-            }
-        }
-        SettingRule {}
-        SettingRow {
-            label: qsTr("Allow Interaction")
-            symbol: "keyboard"
-            SettingSwitch {
-                Accessible.name: parent.label
-                enabled: page.cuEnabled
-                checked: page.allowInteraction
-                onToggled: {
-                    if (!page.setComputerUse({allowInteraction: checked}))
-                        checked = Qt.binding(() => page.allowInteraction)
-                }
-            }
-        }
-        SettingRule {}
-        SettingRow {
-            label: qsTr("Show Assistant Cursor")
-            symbol: "visible"
-            detail: page.hideFromSharing ? qsTr("Unavailable while Hide from screen sharing is on.") : ""
-            SettingSwitch {
-                Accessible.name: parent.label
-                enabled: page.cuEnabled && page.allowInteraction && !page.hideFromSharing
-                checked: page.showCursor && !page.hideFromSharing
-                onToggled: {
-                    if (!page.setComputerUse({showCursor: checked}))
-                        checked = Qt.binding(() => page.showCursor && !page.hideFromSharing)
+                    else
+                        page.setComputerUse({autonomy: value})
                 }
             }
         }
     }
 
     InlineText {
+        visible: page.cuEnabled
         text: page.autonomous
             ? (page.allowInteraction
                 ? qsTr("Move the pointer or press Esc twice to stop at any time. Password fields and password managers stay off limits.")
@@ -181,15 +150,50 @@ ColumnLayout {
                 : qsTr("Reads allowed apps only. Asks before sharing a screenshot."))
     }
 
-    InlineText { text: backend.desktop.problem; visible: !!text }
-    InlineText { visible: page.saveFailed; text: qsTr("Could not update Computer Use settings.") }
+    InlineText { visible: page.saveFailed; text: qsTr("Could not save this change.") }
 
-    Heading {
-        visible: page.hasProviderOptions
-        text: qsTr("Model & Speed")
+    RowLayout {
+        Layout.fillWidth: true
+        visible: page.cuEnabled && !page.autonomous
+        Heading { text: qsTr("Allowed Apps") }
+        ActionButton {
+            text: qsTr("Add Apps")
+            onClicked: appSheet.open()
+        }
+    }
+    InlineText {
+        visible: page.cuEnabled && !page.autonomous && !page.allowedApps.length
+        text: qsTr("Add the apps Hexpert can use.")
     }
     SettingsGroup {
-        visible: page.hasProviderOptions
+        visible: page.cuEnabled && !page.autonomous && page.allowedApps.length > 0
+        Repeater {
+            model: page.allowedApps
+            ColumnLayout {
+                id: appRow
+                required property string modelData
+                required property int index
+                readonly property var info: page.appInfo(modelData)
+                readonly property string appName: info && info.name ? info.name : modelData
+                Layout.fillWidth: true
+                spacing: 0
+                SettingRule { visible: appRow.index > 0 }
+                SettingRow {
+                    label: appRow.appName
+                    detail: appRow.info || !page.applications.length ? "" : qsTr("Not installed")
+                    ActionButton {
+                        text: qsTr("Remove")
+                        Accessible.name: qsTr("Remove %1").arg(appRow.appName)
+                        onClicked: page.removeAllowedApp(appRow.modelData)
+                    }
+                }
+            }
+        }
+    }
+
+    AdvancedSection {
+        visible: page.cuEnabled
+        SettingRule { visible: page.hasProviderOptions }
         SettingRow {
             id: modelRow
             visible: Boolean(page.modelOption)
@@ -197,7 +201,7 @@ ColumnLayout {
             symbol: "chip"
             SettingsPicker {
                 Accessible.name: parent.label
-                enabled: page.cuEnabled && !page.agent.busy
+                enabled: !page.agent.busy
                 selection: page.selectedModel
                 model: page.modelChoices
                 onActivated: page.setComputerUse({model: currentValue || null})
@@ -211,7 +215,7 @@ ColumnLayout {
             symbol: "list"
             SettingsPicker {
                 Accessible.name: parent.label
-                enabled: page.cuEnabled && !page.agent.busy
+                enabled: !page.agent.busy
                 selection: page.selectedEffort
                 model: page.effortChoices
                 onActivated: page.setComputerUse({effort: currentValue || null})
@@ -226,7 +230,7 @@ ColumnLayout {
             symbol: "bolt"
             SettingsPicker {
                 Accessible.name: parent.label
-                enabled: page.cuEnabled && !page.agent.busy
+                enabled: !page.agent.busy
                 selection: page.cu.fastMode !== false ? "fast" : "standard"
                 model: [
                     {value: "fast", label: qsTr("Fast")},
@@ -235,61 +239,37 @@ ColumnLayout {
                 onActivated: page.setComputerUse({fastMode: currentValue === "fast"})
             }
         }
-    }
-
-    RowLayout {
-        Layout.fillWidth: true
-        visible: !page.autonomous
-        Heading { text: qsTr("Allowed Apps") }
-        ActionButton {
-            text: qsTr("Add Apps")
-            onClicked: appSheet.open()
+        SettingRule {}
+        SettingRow {
+            label: qsTr("Click and Type")
+            symbol: "keyboard"
+            SettingSwitch {
+                Accessible.name: parent.label
+                checked: page.allowInteraction
+                onToggled: {
+                    if (!page.setComputerUse({allowInteraction: checked}))
+                        checked = Qt.binding(() => page.allowInteraction)
+                }
+            }
         }
-    }
-    InlineText {
-        visible: !page.autonomous && !page.allowedApps.length
-        text: qsTr("No apps allowed yet. Add apps to use Supervised mode.")
-    }
-    SettingsGroup {
-        visible: !page.autonomous && page.allowedApps.length > 0
-        Repeater {
-            model: page.allowedApps
-            ColumnLayout {
-                id: appRow
-                required property string modelData
-                required property int index
-                readonly property var info: page.appInfo(modelData)
-                readonly property string appName: info && info.name ? info.name : modelData
-                Layout.fillWidth: true
-                spacing: 0
-                SettingRule { visible: appRow.index > 0 }
-                SettingRow {
-                    label: appRow.appName
-                    detail: appRow.info
-                        ? (appRow.info.running ? qsTr("Running") + " · " + appRow.modelData : appRow.modelData)
-                        : qsTr("Not installed")
-                    ActionButton {
-                        text: qsTr("Remove")
-                        Accessible.name: qsTr("Remove %1").arg(appRow.appName)
-                        onClicked: page.removeAllowedApp(appRow.modelData)
-                    }
+        SettingRule { visible: cursor.visible }
+        SettingRow {
+            id: cursor
+            visible: !page.hideFromSharing
+            label: qsTr("Show Hexpert’s Cursor")
+            symbol: "pointer"
+            SettingSwitch {
+                Accessible.name: parent.label
+                enabled: page.allowInteraction
+                checked: page.showCursor
+                onToggled: {
+                    if (!page.setComputerUse({showCursor: checked}))
+                        checked = Qt.binding(() => page.showCursor)
                 }
             }
         }
     }
-
-    Heading {
-        visible: page.autonomous
-        text: qsTr("App Scope")
-    }
-    SettingsGroup {
-        visible: page.autonomous
-        SettingRow {
-            label: qsTr("All Non-Protected Apps")
-            symbol: "lock"
-            detail: qsTr("Password managers, keyrings and authentication prompts stay off limits.")
-        }
-    }
+    BuiltInApps {}
 
     AllowedAppsSheet { id: appSheet }
 

@@ -22,7 +22,7 @@ Item {
         case "check": return "M5 12l5 5 9-10"
         case "chevron": return "M9 5l7 7-7 7"
         case "note": return "M9 18h6 M10 21h4 M12 3a6 6 0 0 0-4 10.5V15h8v-1.5A6 6 0 0 0 12 3Z"
-        case "assistant": return "M4 10v4M8 7v10M12 4v16M16 8v8M20 11v2"
+        case "wave": return "M4 10v4M8 7v10M12 4v16M16 8v8M20 11v2"
         case "providers": return circle(12, 5, 2.5) + circle(5, 18, 2.5) + circle(19, 18, 2.5) + "M10.8 7.2L6.2 15.8M13.2 7.2l4.6 8.6M7.5 18h9"
         case "knowledge": return round ? "M3 8Q3 6 5 6H10L12 8H19Q21 8 21 10V17Q21 19 19 19H5Q3 19 3 17Z" : "M3 6h7l2 2h9v11H3z"
         case "meetings": return (round ? "M5 6H13Q15 6 15 8V16Q15 18 13 18H5Q3 18 3 16V8Q3 6 5 6Z" : "M3 6h12v12H3z") + "M15 10l6-3v10l-6-3"
@@ -35,8 +35,6 @@ Item {
         case "chip": return "M5 5h14v14H5z M9 9h6v6H9z M9 2v3 M15 2v3 M9 19v3 M15 19v3 M2 9h3 M2 15h3 M19 9h3 M19 15h3"
         case "log": return "M3 4h18v16H3z M6 8h1 M10 8h8 M6 12h1 M10 12h8 M6 16h1 M10 16h8"
         case "visible": return "M2 12Q12 -4 22 12Q12 28 2 12 M15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0"
-        case "integrations": return round ? "M9 3v5m6-5v5M5 8h14M7 8v4q0 5 5 5t5-5V8m-5 9v4" : "M9 3v5m6-5v5M5 8h14M7 8v8h10V8m-5 8v5"
-        case "computer":
         case "monitor": return (round ? "M5 4h14q2 0 2 2v10q0 2-2 2H5q-2 0-2-2V6q0-2 2-2z" : "M3 4h18v14H3z") + "M9 21h6 M12 18v3"
         case "lock": return "M5 10h14v11H5z M8 10V7a4 4 0 0 1 8 0v3 M12 14v3"
         case "hide": return "M3 3l18 18 M3 8l-1 4q5 8 13 6 M8 6q9-3 14 6l-3 4"
@@ -45,7 +43,10 @@ Item {
         case "person": return "M16 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0 M4 21v-1a8 6 0 0 1 16 0v1"
         case "speech": return "M9 5a3 3 0 0 1 6 0v7a3 3 0 0 1-6 0z M5 11v1a7 7 0 0 0 14 0v-1 M12 19v3 M9 22h6"
         case "language": return "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0 M3 12h18 M12 3q-8 9 0 18q8-9 0-18"
-        case "status": return "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0 M8 12l3 3 5-6"
+        case "sparkle": return "M10 4q1 7 8 8-7 1-8 8-1-7-8-8 7-1 8-8Z M19 3v4 M17 5h4"
+        case "pointer": return "M5 3l14 8-6 2-2 6Z M13.5 13.5l5 5"
+        case "memory": return "M12 5.5a3 3 0 0 0-5.8.6A3.8 3.8 0 0 0 4 12a3.8 3.8 0 0 0 2.6 6A3 3 0 0 0 12 18.5Z M12 5.5a3 3 0 0 1 5.8.6A3.8 3.8 0 0 1 20 12a3.8 3.8 0 0 1-2.6 6A3 3 0 0 1 12 18.5Z M8 10.5q2 0 2 2 M16 10.5q-2 0-2 2"
+        case "labs": return "M9 3h6 M10 3v6L4.5 18.5a1.7 1.7 0 0 0 1.5 2.5h12a1.7 1.7 0 0 0 1.5-2.5L14 9V3 M7.5 14.5h9"
         default: return ""
         }
     }

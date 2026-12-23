@@ -95,11 +95,11 @@ InlineText {
         if (!key || !needsLogin(spec))
             return ""
         if (key === "claude")
-            return qsTr("Run claude auth login in a terminal, then choose Check.")
+            return qsTr("Run claude auth login in a terminal, then choose Check Again.")
         if (key === "codex")
-            return qsTr("Run codex login in a terminal, then choose Check.")
+            return qsTr("Run codex login in a terminal, then choose Check Again.")
         if (key === "grok")
-            return qsTr("Run grok in a terminal to sign in, then choose Check.")
+            return qsTr("Run grok in a terminal to sign in, then choose Check Again.")
         return ""
     }
     visible: !!text

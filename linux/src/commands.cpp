@@ -142,7 +142,7 @@ Reply writeNote(Settings &settings, const QJsonObject &args) {
         || !Storage::write(file.filePath(), text.toUtf8()))
         return failed("Could not save the note.");
     if (!settings.updateKnowledge({notes}, false))
-        return failed("The note was saved, but the notes folder could not be added to Knowledge Base.");
+        return failed("The note was saved, but the notes folder could not be added to Memory.");
     return {configuration(settings), {}};
 }
 
@@ -162,8 +162,8 @@ Reply plan(const Settings &settings, const QJsonObject &args) {
         return failed("Choose at least one setup goal.");
     const QJsonObject guidance{
         {"dictation", "Select a microphone and model in Speech. Test Dictate in an editable document. No provider is needed."},
-        {"software", "Choose a provider for coding questions. Review Computer Use and allow only the apps you need."},
-        {"creative", "Set up a provider and add reference text in Knowledge Base with the user's permission."},
+        {"software", "Choose a provider for coding questions. Review App Control and allow only the apps you need."},
+        {"creative", "Set up a provider and add reference text in Memory with the user's permission."},
         {"office", "Use enabled desktop integrations where applicable. Check the text before sending it in another app."},
         {"research", values["localRouting"].toBool() ? "Check the local decision model in Assistant, confirm provider search and stop before checkout." : "Local routing is off in Assistant. Check provider search and stop before checkout."},
         {"meetings", values["meetingsEnabled"].toBool() ? "Check the microphone in Speech and review enabled providers and shared knowledge. Never start a recording to test setup." : "Meetings are off. Review Meetings, enabled providers and shared knowledge before enabling them."}
@@ -190,7 +190,7 @@ Reply plan(const Settings &settings, const QJsonObject &args) {
         result.insert("enabledProviders", enabled);
         const auto provider = selectedProvider(providers, values);
         result.insert("providerCheck", provider.isEmpty()
-            ? QStringLiteral("No provider is enabled. Ask which service the user prefers, then guide them through Settings → Providers and sign-in.")
+            ? QStringLiteral("No provider is enabled. Ask which service the user prefers, then guide them through Settings → Assistant and sign-in.")
             : QStringLiteral("Settings currently select %1. Verify sign-in and each required connection separately. Ask before connecting another account.").arg(provider));
     }
     if (checks.contains("office")) {
