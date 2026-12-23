@@ -345,7 +345,15 @@ pub fn build_payload(req: &DecideRequest, selected: &[usize]) -> Value {
         }
         None => String::new(),
     };
-    let replied = if req.recent_assistant_reply || req.in_conversation || req.assistant_busy { "\nThe assistant just replied to the speaker." } else { "" };
+    let replied = if req.recent_assistant_reply || req.in_conversation || req.assistant_busy {
+        match (&req.last_request, &req.last_reply) {
+            (Some(asked), Some(reply)) => format!("\nThe speaker just asked the assistant: “{asked}”\nThe assistant replied: “{reply}”"),
+            (Some(asked), None) => format!("\nThe speaker just asked the assistant: “{asked}”"),
+            _ => "\nThe assistant just replied to the speaker.".to_string(),
+        }
+    } else {
+        String::new()
+    };
     let asked = if req.awaiting_answer { "\nThe assistant just asked the speaker a question." } else { "" };
     // A long explanation says what it wants at the start or the end, and d1's context is small.
     const MAX_CHARS: usize = 1600;
@@ -394,31 +402,27 @@ pub fn build_payload(req: &DecideRequest, selected: &[usize]) -> Value {
 fn audience_question() -> Value {
     obj([
         ("type", Value::String("choice".into())),
-        ("instructions", Value::String("The microphone is always on. Who is the speaker talking to?".into())),
+        ("instructions", Value::String("The microphone is always on in a home. Is the speaker talking to the computer assistant or to a person?".into())),
         ("criteria", obj([
-            ("assistant", Value::String("The computer assistant: a request, command or question for it, including asking it to message, reply to or contact someone.".into())),
-            ("someone_else", Value::String("Speaking directly to another person who is present, small talk, thinking aloud, or filler.".into())),
+            ("assistant", Value::String("The computer assistant: a question or command it can handle, telling it to message or ask someone by name, or a follow-up to its last reply, however short.".into())),
+            ("someone_else", Value::String("A person in the room: asking whether they saw, did, heard or called something or someone, or about what they want, feel, hold or are, such as food, keys, doors, chores, plans or greetings. Also small talk, thinking aloud, or filler.".into())),
         ])),
     ])
 }
 
-const MIN_ADDRESSED: f64 = 0.66;
+/// How sure d1 must be that speech is for Hexpert to pass it to the agent, and to act on the desktop itself.
+const MIN_HEARD: f64 = 0.4;
+const MIN_ADDRESSED: f64 = 0.5;
 
 /// Validates a `/v1/systemone` response in deterministic Rust code before authorizing a local action.
 pub fn interpret_response(resp: &Value, req: &DecideRequest, selected: &[usize]) -> Option<(Action, f64)> {
-    const MIN_LIKELY_ADDRESSED: f64 = 0.5;
-    const MAX_IGNORE_WHEN_LIKELY: f64 = 0.3;
     let answers = resp.get("answers")?;
     let route = answers.get("route")?;
     let (route_label, route_prob) = top_choice(route)?;
     let handoff = if (req.continuous_mode || req.awaiting_answer) && !crate::rules::names_hexpert(&req.text) {
         let addressed = answers.get("audience").and_then(|a| probability(a, "assistant")).unwrap_or(0.0);
         if addressed < MIN_ADDRESSED && route_label != "stop_action" {
-            let in_conversation = req.awaiting_answer || req.recent_assistant_reply;
-            let likely = in_conversation
-                && addressed >= MIN_LIKELY_ADDRESSED
-                && probability(route, "ignore").is_some_and(|ignore| ignore <= MAX_IGNORE_WHEN_LIKELY);
-            return Some(if likely { (Action::Delegate, addressed) } else { (Action::Ignore, 1.0 - addressed) });
+            return Some(if addressed >= MIN_HEARD { (Action::Delegate, addressed) } else { (Action::Ignore, 1.0 - addressed) });
         }
         (addressed >= MIN_ADDRESSED).then_some((Action::Delegate, addressed))
     } else {
@@ -427,7 +431,7 @@ pub fn interpret_response(resp: &Value, req: &DecideRequest, selected: &[usize])
     interpret_action(answers, req, selected, &route_label, route_prob).or(handoff)
 }
 
-/// Mid-conversation speech d1 finds only likely, not clearly, meant for Hexpert reaches the agent but never drives the desktop.
+/// Speech d1 finds only likely, not clearly, meant for Hexpert reaches the agent but never drives the desktop.
 pub fn is_tentative_handoff(routed: &Option<(Action, f64)>) -> bool {
     matches!(routed, Some((Action::Delegate, addressed)) if *addressed < MIN_ADDRESSED)
 }

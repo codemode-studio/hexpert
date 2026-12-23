@@ -207,6 +207,10 @@ public actor AgentSession {
         process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
         process.arguments = [spec.command] + spec.args
         process.environment = environment.merging(codexConfig.map { ["CODEX_CONFIG": $0] } ?? [:]) { _, new in new }
+        // Claude holds its first reply for every MCP server the user set up, 30 seconds for one that never answers.
+        if spec.args.contains(where: { $0.contains("claude-agent-acp") }), environment["MCP_TIMEOUT"] == nil {
+            process.environment?["MCP_TIMEOUT"] = "10000"
+        }
         let stdin = Pipe()
         let stdout = Pipe()
         process.standardInput = stdin

@@ -411,6 +411,7 @@ public actor DecisionEngine {
         assistantBusy: Bool = false,
         recentAssistantReply: Bool = false,
         inConversation: Bool = false,
+        lastExchange: (request: String, reply: String?)? = nil,
         awaitingAnswer: Bool = false,
         latest: String? = nil,
         settled: Bool = false,
@@ -434,6 +435,10 @@ public actor DecisionEngine {
             "awaitingAnswer": .bool(awaitingAnswer),
             "macIntegrations": .array(MacIntegration.allCases.filter { macIntegrations[$0] == true }.map { .string($0.rawValue) }),
         ]
+        if inConversation, let lastExchange {
+            paramsDict["lastRequest"] = .string(String(lastExchange.request.prefix(200)))
+            paramsDict["lastReply"] = lastExchange.reply.map { .string(String($0.prefix(200))) }
+        }
         if let latest { paramsDict["latest"] = .string(latest) }
         if settled { paramsDict["settled"] = true }
         if let windowTitle, !windowTitle.isEmpty {

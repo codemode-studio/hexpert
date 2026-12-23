@@ -7,10 +7,10 @@ use crate::types::{Action, DecideRequest, Decision};
 const LONG_WORDS: usize = 20;
 const UNFINISHED_SECONDS: f64 = 5.0;
 const LONG_SECONDS: f64 = 3.0;
-/// How sure d1 must be that speech is for Hexpert to wait for more of it, or to ask about it. People talking nearby
-/// score below 0.45.
-const MIN_WAIT: f64 = 0.35;
-const MIN_ASK: f64 = 0.5;
+/// How sure d1 must be that speech is for Hexpert to wait for more of it, or to ask about it. A long story told to
+/// someone nearby scores below 0.2.
+const MIN_WAIT: f64 = 0.22;
+const MIN_ASK: f64 = 0.22;
 
 #[derive(Debug, PartialEq)]
 pub enum Next {
@@ -70,12 +70,12 @@ mod tests {
         let trailing = |routed| reviewed("look into the latest interactions and", false, Action::Ignore, "rules", 1.0, routed);
         assert_eq!(trailing(Some((Action::Delegate, 0.7))), Some(Next::Wait(UNFINISHED_SECONDS)));
         assert_eq!(trailing(Some((Action::Ignore, 0.5))), Some(Next::Wait(UNFINISHED_SECONDS)));
-        assert_eq!(trailing(Some((Action::Ignore, 0.68))), None);
+        assert_eq!(trailing(Some((Action::Ignore, 0.85))), None);
         assert_eq!(trailing(None), None);
         assert_eq!(reviewed("stop", false, Action::Ignore, "rules", 1.0, Some((Action::Delegate, 0.9))), None);
 
         assert_eq!(reviewed(long, true, Action::Ignore, "systemone", 0.38, None), Some(Next::Ask));
-        assert_eq!(reviewed(long, true, Action::Ignore, "systemone", 0.57, None), None);
+        assert_eq!(reviewed(long, true, Action::Ignore, "systemone", 0.85, None), None);
         assert_eq!(reviewed("figure out if that makes sense", true, Action::Ignore, "systemone", 0.38, None), None);
     }
 }

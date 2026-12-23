@@ -773,22 +773,17 @@ mod tests {
             assert!(matches!(systemone::interpret_response(&response, &request, &[0]), Some((Action::Delegate, _))));
         }
 
-        let follow_up = |ignore: f64| obj([("answers", obj([
-            ("route", obj([
-                ("choice", Value::String("open_app".into())),
-                ("probabilities", obj([("open_app", Value::Number(0.98 - ignore)), ("ignore", Value::Number(ignore))])),
-            ])),
+        let spoken_to = |assistant: f64| obj([("answers", obj([
+            ("route", obj([("choice", Value::String("open_app".into())), ("confidence", Value::Number(0.98))])),
             ("app", obj([("choice", Value::String("app_0".into())), ("confidence", Value::Number(0.98))])),
-            ("audience", obj([("probabilities", obj([("assistant", Value::Number(0.55))]))])),
+            ("audience", obj([("probabilities", obj([("assistant", Value::Number(assistant))]))])),
         ]))]);
         let mut likely = req("Open OpenCode for Marta");
         likely.continuous_mode = true;
-        assert!(matches!(systemone::interpret_response(&follow_up(0.02), &likely, &[0]), Some((Action::Ignore, _))));
-        likely.recent_assistant_reply = true;
-        let heard = systemone::interpret_response(&follow_up(0.02), &likely, &[0]);
+        assert!(matches!(systemone::interpret_response(&spoken_to(0.35), &likely, &[0]), Some((Action::Ignore, _))));
+        let heard = systemone::interpret_response(&spoken_to(0.45), &likely, &[0]);
         assert!(matches!(heard, Some((Action::Delegate, _))), "{heard:?}");
         assert!(systemone::is_tentative_handoff(&heard));
-        assert!(matches!(systemone::interpret_response(&follow_up(0.4), &likely, &[0]), Some((Action::Ignore, _))));
     }
 
     #[test]
@@ -1651,6 +1646,20 @@ mod tests {
             assert_eq!(rules::decide(&cont(text, false, false)), None, "idle: {text}");
         }
         assert_eq!(rules::decide(&conversing("She called again.")), None);
+    }
+
+    #[test]
+    fn d1_sees_what_the_conversation_was_about() {
+        let state = |extra: &str| {
+            let json = format!(r#"{{"text":"And in Portuguese?","continuousMode":true{extra}}}"#);
+            let request = DecideRequest::from_json(&parse(&json).unwrap()).unwrap();
+            systemone::build_payload(&request, &[]).get("state").and_then(Value::as_str).unwrap().to_string()
+        };
+        let asked = r#","inConversation":true,"lastRequest":"Write a\n tagline""#;
+        assert!(state(asked).ends_with("The speaker just asked the assistant: “Write a tagline”"));
+        assert!(state(&format!(r#"{asked},"lastReply":"Big ideas.""#)).ends_with("tagline”\nThe assistant replied: “Big ideas.”"));
+        assert!(state(r#","inConversation":true"#).ends_with("The assistant just replied to the speaker."));
+        assert!(!state(r#","lastRequest":"Write a tagline""#).contains("tagline"));
     }
 
     #[test]

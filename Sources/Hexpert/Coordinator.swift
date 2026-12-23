@@ -139,6 +139,8 @@ enum ProbeResult: Equatable {
     }
     private(set) var assistantState = AgentState.off
     private static let limitCooldown: TimeInterval = 600
+    /// How long a provider gets to open before a backup starts beside it. Most open within five seconds.
+    private static let headStart = Duration.seconds(10)
     private var limitedProviders: [String: Date] = [:]
     private var startupFailure: (any Error)?
     private var activeLimitedProviders: Set<String> {
@@ -835,8 +837,26 @@ enum ProbeResult: Equatable {
         connectAssistant()
     }
 
-    private func hasBackup(for spec: AgentSpec) -> Bool {
-        config.assistant == nil && config.assistantAgent(skipping: activeLimitedProviders.union([spec.id])) != nil
+    private func backup(for spec: AgentSpec) -> AgentSpec? {
+        config.assistant == nil ? config.assistantAgent(skipping: activeLimitedProviders.union([spec.id])) : nil
+    }
+
+    private struct OpenedAssistant: Sendable {
+        let spec: AgentSpec
+        let session: AgentSession
+        let options: [SessionOption]
+    }
+
+    private func openAssistant(_ spec: AgentSpec, tools: [String], servers: [MCPServer]) async throws -> OpenedAssistant {
+        let session = try await makeSession(spec, log: "\(spec.id)-assistant", tools: tools, ownServers: servers, repliesOnly: true)
+        do {
+            let options = try await session.start(cwd: ConfigFile.workspace, mcpServers: servers, probeModels: true, limit: .seconds(180))
+            try Task.checkCancellation()
+            return OpenedAssistant(spec: spec, session: session, options: options)
+        } catch {
+            await session.stop()
+            throw error
+        }
     }
 
     private func selectBackup(after spec: AgentSpec) -> Bool {
@@ -934,15 +954,26 @@ enum ProbeResult: Equatable {
         if approvalListener == nil { tools = [] }
         let started = ContinuousClock.now
         assistantStartup = Task {
+            var spec = spec
             do {
                 let servers = tools.isEmpty ? [] : actionServers
-                let session = try await makeSession(spec, log: "\(spec.id)-assistant", tools: tools, ownServers: servers, repliesOnly: true)
+                let (first, second, allowed) = (spec, backup(for: spec), tools)
+                let opened = try await ProviderRace.open(
+                    { try await self.openAssistant(first, tools: allowed, servers: servers) },
+                    backup: second.map { second in { try await self.openAssistant(second, tools: allowed, servers: servers) } },
+                    after: { try await Task.sleep(for: Self.headStart) })
+                let session = opened.session
                 guard !Task.isCancelled else { return await session.stop() }
+                if opened.spec != spec {
+                    logger.info("Assistant \(opened.spec.id, privacy: .public) opened before \(spec.id, privacy: .public)")
+                    guard selectBackup(after: spec), assistantAgent == opened.spec else {
+                        await session.stop()
+                        return connectAssistant()
+                    }
+                    spec = opened.spec
+                }
                 assistant = session
-                let options = try await session.start(
-                    cwd: ConfigFile.workspace, mcpServers: servers, probeModels: true,
-                    limit: hasBackup(for: spec) ? .seconds(60) : .seconds(180))
-                remember(options, byModel: await session.modelOptions, replaceAllModels: true, for: spec)
+                remember(opened.options, byModel: await session.modelOptions, replaceAllModels: true, for: spec)
                 await knowledgeLoad?.value
                 guard !Task.isCancelled, assistant === session else { return }
                 let knowledge = config.knowledge.filter(\.enabled).flatMap { knowledgeDocuments[$0.id] ?? [] }
@@ -1192,6 +1223,7 @@ enum ProbeResult: Equatable {
             let sinceReply = lastAssistantReplyAt.map { ContinuousClock.now - $0 }
             let recentReply = sinceReply.map { $0 < .seconds(20) } ?? false
             let inConversation = busy || sinceReply.map { $0 < .seconds(180) } ?? false
+            let exchange = lastExchange()
             if !continuousMode { localActivity = "Thinking…" }
             if continuousMode, !ContinuousUtteranceMerger.isUrgentStop(text) {
                 let now = ContinuousClock.now
@@ -1252,7 +1284,7 @@ enum ProbeResult: Equatable {
                         allowLocalBatch: config.computerUse.autonomy == .autonomous,
                         recordingActive: recordingActive, meetingsEnabled: meetingsEnabled,
                         continuousMode: continuousMode, assistantBusy: busy, recentAssistantReply: recentReply,
-                        inConversation: inConversation,
+                        inConversation: inConversation, lastExchange: exchange,
                         awaitingAnswer: question != nil, latest: settled ? nil : latest, settled: settled, macIntegrations: config.macIntegrations,
                         matchesWindow: matchesWindow)
                     let routingID = UUID()
@@ -1387,7 +1419,8 @@ enum ProbeResult: Equatable {
             repeatable = answer.completed && outcome.isRepeatable ? outcome : nil
             lastAssistantReplyAt = .now
             let latency = ContinuousClock.now - started
-            var card = Card(meeting: assistantLog(), request: .task(text), answers: ["local": answer], voice: voice)
+            var card = Card(
+                meeting: assistantLog(), request: .task(text), answers: ["local": answer], voice: voice, privateMode: config.privateMode)
             card.arrived = ["local"]
             card.latency = ["local": latency]
             cards.append(card)
@@ -1901,6 +1934,7 @@ enum ProbeResult: Equatable {
                 privateMode: config.privateMode || card.privateMode, connector: connector)
             await previous?.value
             if assistantState == .starting { await assistantStartup?.value }
+            var spec = handOver(card.id, from: spec)
             conversation.start(card.id)
             var failure: (any Error)?
             var producedOutput = false
@@ -1937,6 +1971,7 @@ enum ProbeResult: Equatable {
                     connectAssistant()
                     await assistantStartup?.value
                     session = try bindSession()
+                    spec = handOver(card.id, from: spec)
                     await applyAssistantOptions(to: session, spec: spec, forDesktop: desktop, preserveEffort: complexDesktop)
                     guard !Task.isCancelled, assistantRequest?.id == card.id else { throw AgentError.cancelled }
                     let retryVisuals = try await gatherVisuals(for: session, desktop: desktop)
@@ -1955,7 +1990,7 @@ enum ProbeResult: Equatable {
                     updates = try await session.prompt(prompt, image: retryAllowVisuals ? retryVisuals.image : nil, review: review)
                 }
                 conversation.submitted(text, for: card.id)
-                let outcome = await stream(prompt, to: session, card: card, agent: id, asked: asked, assistantUpdates: updates)
+                let outcome = await stream(prompt, to: session, card: card, agent: spec.id, asked: asked, assistantUpdates: updates)
                 failure = outcome.error
                 producedOutput = outcome.producedOutput
                 completed = outcome.answer.completed || (outcome.answer == .abstained && pendingQuestion?.requestID == request.toolID)
@@ -1965,7 +2000,7 @@ enum ProbeResult: Equatable {
                 let answer: Answer
                 if Task.isCancelled || Self.isCancellation(error) { answer = .stopped("") }
                 else { answer = .failed(error.localizedDescription) }
-                finish(answer, card: card, agent: id, prompt: prompt, options: spec.options, text: "", firstWords: nil, asked: asked)
+                finish(answer, card: card, agent: spec.id, prompt: prompt, options: spec.options, text: "", firstWords: nil, asked: asked)
             }
             if let failure, !Self.isCancellation(failure), !Task.isCancelled,
                 let active = assistantRequest, active.id == card.id, !active.suspended, config.assistant == nil {
@@ -1989,6 +2024,14 @@ enum ProbeResult: Equatable {
                 connectAssistant()
             }
         }
+    }
+
+    /// Moves a request nobody has been sent yet to the backup that opened before the provider it was made for.
+    private func handOver(_ id: UUID, from spec: AgentSpec) -> AgentSpec {
+        guard assistantState == .ready, let ready = assistantAgent, ready.id != spec.id, assistantRequest?.id == id else { return spec }
+        conversation.reassign(id, to: ready.id)
+        if let index = cards.firstIndex(where: { $0.id == id }) { cards[index].answers = [ready.id: .waiting] }
+        return ready
     }
 
     private func isDesktopTask(_ text: String, apps: [DecisionApp]?) -> Bool {
@@ -2131,6 +2174,19 @@ enum ProbeResult: Equatable {
             id, at: .now, completed: completed && !blocked && !request.suspended && !Task.isCancelled, replaced: replaced))
         guard !replaced else { return }
         startNextQueuedRequest()
+    }
+
+    /// The latest assistant request and what it has answered so far.
+    private func lastExchange() -> (request: String, reply: String?)? {
+        guard !config.privateMode, let card = cards.last(where: { $0.meeting == assistantLog() }), !card.privateMode,
+            case .task(let asked) = card.request else { return nil }
+        let reply = card.answers.values.lazy.compactMap { answer -> String? in
+            switch answer {
+            case .streaming(let text), .done(let text), .stopped(let text): text
+            default: nil
+            }
+        }.first
+        return (asked, reply)
     }
 
     private func startNextQueuedRequest() {

@@ -52,6 +52,9 @@ pub struct DecideRequest {
     pub recent_assistant_reply: bool,
     /// The speaker and the assistant exchanged something in the last few minutes.
     pub in_conversation: bool,
+    /// What the speaker last asked the assistant and what it answered, while that conversation is still going.
+    pub last_request: Option<String>,
+    pub last_reply: Option<String>,
     pub awaiting_answer: bool,
     /// The newest phrase, when `text` joins it to earlier ones.
     pub latest: Option<String>,
@@ -115,6 +118,10 @@ impl DecideRequest {
             .and_then(Value::as_bool)
             .unwrap_or(false);
         let in_conversation = v.get("inConversation").and_then(Value::as_bool).unwrap_or(false);
+        let said = |key: &str, limit: usize| {
+            v.get(key).and_then(Value::as_str).map(|s| s.split_whitespace().collect::<Vec<_>>().join(" "))
+                .filter(|s| !s.is_empty()).map(|s| s.chars().take(limit).collect::<String>())
+        };
         let awaiting_answer = v.get("awaitingAnswer").and_then(Value::as_bool).unwrap_or(false);
         Ok(Self {
             text,
@@ -134,6 +141,8 @@ impl DecideRequest {
             assistant_busy,
             recent_assistant_reply,
             in_conversation,
+            last_request: said("lastRequest", 200),
+            last_reply: said("lastReply", 200),
             awaiting_answer,
             latest: v.get("latest").and_then(Value::as_str).map(|s| crate::rules::strip_leading_filler(s).to_string())
                 .filter(|s| !s.is_empty()),

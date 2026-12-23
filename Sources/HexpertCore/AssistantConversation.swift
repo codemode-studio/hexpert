@@ -3,7 +3,7 @@ import Foundation
 package struct AssistantConversation {
     package struct Request {
         package let id: UUID
-        package let agent: String
+        package fileprivate(set) var agent: String
         /// What the user asked, and the requests this one arrived on top of, which the provider hasn't finished.
         fileprivate let text: String
         package let unfinished: [String]
@@ -61,6 +61,11 @@ package struct AssistantConversation {
     package mutating func start(_ id: UUID) {
         guard current?.id == id else { return }
         current?.started = true
+    }
+
+    package mutating func reassign(_ id: UUID, to agent: String) {
+        guard current?.id == id else { return }
+        current?.agent = agent
     }
 
     package mutating func submitted(_ text: String, for id: UUID) {
