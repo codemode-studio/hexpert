@@ -18,6 +18,6 @@ Item {
     Glyph {
         anchors.centerIn: parent
         visible: !logo.file
-        symbol: "providers"
+        symbol: logo.provider === "local" ? "bolt" : "providers"
     }
 }

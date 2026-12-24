@@ -20,6 +20,10 @@ Item {
         case "send": return "M12 20V4M5 11l7-7 7 7"
         case "picker": return "M6.5 9l5.5-5.5L17.5 9 M6.5 15l5.5 5.5 5.5-5.5"
         case "more": return circle(5, 12, 0.8) + circle(12, 12, 0.8) + circle(19, 12, 0.8)
+        case "close": return "M6 6l12 12M18 6L6 18"
+        case "back": return "M15 5l-7 7 7 7"
+        case "pause": return "M9 5v14M15 5v14"
+        case "warning": return "M12 3L2 20h20Z M12 9v5 M12 17v.2"
         case "check": return "M5 12l5 5 9-10"
         case "chevron": return "M9 5l7 7-7 7"
         case "note": return "M9 18h6 M10 21h4 M12 3a6 6 0 0 0-4 10.5V15h8v-1.5A6 6 0 0 0 12 3Z"

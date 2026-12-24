@@ -938,7 +938,7 @@ QVariantMap Assistant::card() const {
     QVariantList responses;
     for (const auto &id : active()) {
         const auto &attempt = m_attempts[id];
-        responses.append(QVariantMap{{"provider", m_local ? tr("On Device") : m_sessions.contains(id) ? m_sessions[id]->name() : id},
+        responses.append(QVariantMap{{"id", m_local ? QStringLiteral("local") : id}, {"provider", m_local ? tr("On Device") : m_sessions.contains(id) ? m_sessions[id]->name() : id},
             {"answer", attempt.text}, {"error", attempt.error}, {"firstWords", attempt.firstWords}, {"done", attempt.done}});
     }
     return {{"question", m_question}, {"responses", responses}, {"stopped", m_stopped}, {"learned", m_learned}};

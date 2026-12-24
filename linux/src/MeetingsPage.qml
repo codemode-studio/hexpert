@@ -117,7 +117,6 @@ ColumnLayout {
             agent: page.agent
             embedded: true
             visible: !!page.agent.question
-            onFollowUp: question.forceActiveFocus()
         }
     }
     RowLayout {

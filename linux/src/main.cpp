@@ -5,6 +5,7 @@
 #include <QKeySequence>
 #include <QLockFile>
 #include <QStandardPaths>
+#include <QPointer>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickStyle>
@@ -132,7 +133,6 @@ int main(int argc, char *argv[]) {
             surface->setActivateOnShow(false);
             surface->setKeyboardInteractivity(Layer::KeyboardInteractivityNone);
         }
-        auto *layer = Layer::get(panels);
         QObject::connect(backend.actions(), &Actions::highlighted, cursor, [cursor, window, &backend](QRectF bounds) {
             if (!window->isVisible() || backend.preferences()->hideFromSharing() || bounds.isEmpty()
                 || !backend.actions()->policy()["showCursor"].toBool())
@@ -155,17 +155,26 @@ int main(int argc, char *argv[]) {
         auto *pointer = new PointerWatch(&app);
         window->installEventFilter(pointer);
         panels->installEventFilter(pointer);
-        const auto relax = [layer, panels, pointer, &backend] {
-            if (pointer->over && panels->isActive() && backend.state() == Backend::Editing)
-                layer->setKeyboardInteractivity(Layer::KeyboardInteractivityOnDemand);
+        reply->installEventFilter(pointer);
+        const auto field = [window, panels, reply, &backend]() -> QQuickWindow * {
+            return backend.state() != Backend::Editing ? nullptr : window->property("followingUp").toBool() ? reply : panels;
+        };
+        const auto relax = [field, pointer] {
+            if (auto *typing = field(); typing && pointer->over && typing->isActive())
+                Layer::get(typing)->setKeyboardInteractivity(Layer::KeyboardInteractivityOnDemand);
         };
         pointer->entered = relax;
-        QObject::connect(panels, &QWindow::activeChanged, panels, relax);
-        QObject::connect(&backend, &Backend::changed, panels, [layer, relax, &backend, editing = false]() mutable {
-            const bool now = backend.state() == Backend::Editing;
-            if (std::exchange(editing, now) == now)
+        for (auto *panel : {panels, reply})
+            QObject::connect(panel, &QWindow::activeChanged, panel, relax);
+        QObject::connect(&backend, &Backend::changed, panels, [field, relax, held = QPointer<QQuickWindow>()]() mutable {
+            auto *now = field();
+            if (held == now)
                 return;
-            layer->setKeyboardInteractivity(now ? Layer::KeyboardInteractivityExclusive : Layer::KeyboardInteractivityNone);
+            if (held)
+                Layer::get(held)->setKeyboardInteractivity(Layer::KeyboardInteractivityNone);
+            if (now)
+                Layer::get(now)->setKeyboardInteractivity(Layer::KeyboardInteractivityExclusive);
+            held = now;
             relax();
         });
         QObject::connect(&theme, &Theme::customEvent, backend.desktop(), &Desktop::event);

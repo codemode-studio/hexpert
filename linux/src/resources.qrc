@@ -45,6 +45,9 @@
         <file>ReadingPane.qml</file>
         <file>RegistrySheet.qml</file>
         <file>ReplyCard.qml</file>
+        <file>RequestField.qml</file>
+        <file>IconButton.qml</file>
+        <file>StatusPill.qml</file>
         <file>SettingEditor.qml</file>
         <file>SettingRow.qml</file>
         <file>SettingRule.qml</file>

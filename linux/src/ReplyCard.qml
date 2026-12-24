@@ -1,16 +1,18 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import QtQuick.Templates as T
 
 GlassPanel {
     id: card
     required property var agent
     property bool embedded: false
+    property bool followingUp: false
+    property bool engaged: false
     property int offset: 0
     property int providerIndex: 0
     property bool revealed: false
     property bool full: false
-    property bool autoDismiss: !embedded
     readonly property bool hovered: cardHover.hovered
     readonly property string answer: masked ? "" : current.answer || ""
     readonly property var formatted: replyText.format(answer)
@@ -25,192 +27,144 @@ GlassPanel {
     readonly property var replies: entry.responses || []
     readonly property var current: replies[providerIndex] || replies[0] || ({})
     readonly property bool latest: offset === 0
-    readonly property real targetWidth: Screen.width > 0 ? Math.min(490, Math.max(260, Screen.width - 20)) : 490
-    readonly property real contentWidth: Math.max(0, (card.width > 0 ? card.width : card.targetWidth) - 28)
+    readonly property bool expanded: embedded || isMeeting || revealed || engaged || followingUp || !latest || Boolean(entry.stopped)
+    readonly property int inset: 16
+    readonly property real maximumWidth: Screen.width > 0 ? Math.min(420, Math.max(260, Screen.width - 20)) : 420
     readonly property real maxScrollHeight: Screen.height > 0 ? Math.min(360, Math.max(120, Screen.height * 0.42)) : 360
     readonly property bool isMeeting: agent === backend.meeting.assistant || backend.meeting.active
     readonly property bool userBusy: backend.editing || backend.hearingSpeech || backend.transcribing || backend.routing
         || backend.actions.pending || backend.choices.length > 0 || backend.control.pending || backend.placement.dragging
-    readonly property bool localDone: !card.entry.stopped && !card.hasError
-        && card.current.provider === qsTr("On Device")
+    readonly property bool localDone: !card.entry.stopped && !card.hasError && card.current.id === "local"
     readonly property bool completed: !card.agent.busy && (Boolean(card.current.done) || Boolean(card.entry.stopped))
         && (Boolean(card.entry.stopped) || !!card.current.answer || !!card.current.error || card.hasLearned)
-    readonly property bool shouldAutoDismiss: card.autoDismiss && !card.embedded && card.visible
-        && !card.isMeeting && !card.masked && !card.revealed && card.latest && !card.full
+    readonly property bool shouldAutoDismiss: !card.embedded && card.visible
+        && !card.isMeeting && !card.masked && !card.revealed && card.latest && !card.full && !card.engaged
         && !card.hovered && card.completed && card.agent.queuedCount === 0 && !card.userBusy
-    readonly property bool shortReply: !!bodyHtml && !longAnswer && !hasNote && !hasError && !hasLearned
-        && answer.length <= 120 && !bodyHtml.includes("<br>")
-    readonly property real controlsWidth: {
-        const buttons = [showReplyButton, primaryActionButton, retryButton, copyButton]
-        let total = 0
-        let count = 0
-        for (let i = 0; i < buttons.length; ++i) {
-            if (buttons[i].visible) {
-                total += buttons[i].implicitWidth
-                ++count
-            }
-        }
-        return count > 0 ? total + (count - 1) * 6 : 0
-    }
-    readonly property bool inlineControls: card.shortReply && card.contentWidth > 0
-        && card.controlsWidth > 0
-        && (shortProbe.implicitWidth + card.controlsWidth + 12 <= card.contentWidth)
 
-    onAgentChanged: { offset = 0; providerIndex = 0; revealed = false; full = false; resetScroll() }
-    onVisibleChanged: if (!visible) revealed = false
+    signal dismiss()
+    signal followUp()
+    signal submitted(string text)
+
     function resetScroll() {
         if (scroll.contentItem instanceof Flickable)
             (scroll.contentItem as Flickable).contentY = 0
     }
-    onOffsetChanged: { revealed = false; providerIndex = 0; full = false; resetScroll() }
+    function responseTime(seconds) {
+        return seconds < 0.001 ? "<1ms" : seconds < 1 ? Math.round(seconds * 1000) + "ms"
+            : seconds.toLocaleString(Qt.locale(translator.language), "f", 1) + "s"
+    }
+    onAgentChanged: { offset = 0; providerIndex = 0; revealed = false; full = false; resetScroll() }
+    onVisibleChanged: if (!visible) { revealed = false; engaged = false; offset = 0 }
+    onOffsetChanged: { providerIndex = 0; full = false; resetScroll() }
     onProviderIndexChanged: { full = false; resetScroll() }
     Connections {
         target: card.agent
         function onRequested() {
             card.revealed = false
+            card.engaged = false
             card.full = false
             card.offset = 0
             card.providerIndex = 0
             card.resetScroll()
         }
     }
-    signal dismiss()
-    signal followUp()
 
     color: embedded ? Qt.alpha(theme.foreground, 0.05) : theme.panelBackground
     border.color: !embedded && backend.placement && backend.placement.willAttach ? theme.accent : theme.border
-    implicitWidth: targetWidth
-    implicitHeight: body.implicitHeight + 28
+    implicitWidth: expanded || hasError || hasLearned || hasNote || longAnswer ? maximumWidth
+        : Math.min(maximumWidth, Math.ceil(probe.implicitWidth) + 2 * inset + 1)
+    implicitHeight: body.implicitHeight
     LayoutMirroring.enabled: Qt.locale(translator.language).textDirection === Qt.RightToLeft
     LayoutMirroring.childrenInherit: true
 
     HoverHandler {
         id: cardHover
+        onHoveredChanged: if (!hovered && !card.embedded) leaving.restart()
     }
-
+    // Waits a moment, so the controls don't flicker when the pointer brushes past the edge.
+    Timer {
+        id: leaving
+        interval: 350
+        onTriggered: if (!card.hovered && !card.followingUp) card.engaged = false
+    }
+    onFollowingUpChanged: if (!followingUp) leaving.restart()
     Timer {
         running: card.shouldAutoDismiss
         interval: card.entry.stopped || card.localDone ? 3000
             : replyText.autoDismissDelayMs(card.current.answer || card.current.error || "", card.hasError)
         onTriggered: if (card.shouldAutoDismiss) card.dismiss()
     }
-
     Label {
-        id: shortProbe
+        id: probe
         visible: false
         textFormat: Text.RichText
-        text: card.shortReply ? card.bodyHtml : ""
+        text: card.expanded ? "" : card.bodyHtml
         font.pixelSize: theme.textSize + 1
     }
 
+    component Grab: OverlayDragArea {
+        enabled: !card.embedded
+        onClicked: if (!dragged) card.engaged = true
+        cursorShape: dragged ? Qt.ClosedHandCursor : card.expanded ? Qt.OpenHandCursor : Qt.PointingHandCursor
+    }
+    Grab {}
+
     ColumnLayout {
         id: body
-        anchors.fill: parent
-        anchors.margins: 14
-        spacing: 9
+        anchors.left: parent.left
+        anchors.right: parent.right
+        spacing: 0
 
         RowLayout {
+            visible: card.expanded
             Layout.fillWidth: true
-            ActionButton {
-                visible: card.agent.cards.length > 1
-                text: "‹"
-                Accessible.name: qsTr("Previous Question")
-                enabled: card.offset + 1 < card.agent.cards.length
-                onClicked: card.offset++
-            }
-            ActionButton {
-                visible: card.agent.cards.length > 1
-                text: "›"
-                Accessible.name: qsTr("Next Question")
-                enabled: card.offset > 0
-                onClicked: card.offset--
+            Layout.leftMargin: card.inset
+            Layout.rightMargin: 8
+            Layout.topMargin: 8
+            spacing: 7
+            Glyph {
+                visible: Boolean(backend.preferences.values.privateMode)
+                symbol: "lock"
+                implicitWidth: 15
+                ink: Qt.alpha(theme.foreground, 0.76)
             }
             Label {
                 Layout.fillWidth: true
                 Layout.minimumWidth: 0
-                font.pixelSize: theme.textSize
-                font.weight: Font.DemiBold
-                color: theme.foreground
-                textFormat: Text.PlainText
+                Layout.minimumHeight: 26
+                verticalAlignment: Text.AlignVCenter
                 horizontalAlignment: Text.AlignLeft
-                text: card.current.provider || ""
-                elide: Text.ElideRight
-                OverlayDragArea { enabled: !card.embedded }
-            }
-            Label {
-                font.pixelSize: Math.max(12, theme.textSize - 1)
-                color: Qt.alpha(theme.foreground, 0.75)
-                Layout.minimumWidth: 0
-                Layout.maximumWidth: Math.max(60, card.contentWidth * 0.36)
                 textFormat: Text.PlainText
+                text: card.masked ? "" : card.entry.question || ""
                 elide: Text.ElideRight
-                text: card.entry.stopped ? qsTr("Stopped")
-                    : card.latest && !card.current.done && card.agent.busy && card.agent.activity ? card.agent.activity
-                    : card.current.firstWords >= 0 ? qsTr("%1 s to first words").arg(card.current.firstWords.toFixed(2))
-                    : card.latest && !card.current.done && card.agent.busy ? qsTr("Thinking…") : ""
-            }
-            Label {
-                visible: card.latest && card.agent.queuedCount > 0
-                Layout.minimumWidth: 0
-                Layout.maximumWidth: Math.max(60, card.contentWidth * 0.28)
+                maximumLineCount: 1
+                color: Qt.alpha(theme.foreground, 0.76)
                 font.pixelSize: theme.textSize
-                color: theme.foreground
-                textFormat: Text.PlainText
-                elide: Text.ElideRight
-                text: qsTr("Queued · %1").arg(card.agent.queuedCount)
+                font.weight: Font.Medium
             }
-            ActionButton {
+            IconButton {
                 visible: !card.embedded
+                symbol: "close"
                 text: qsTr("Dismiss")
-                subtle: true
                 onClicked: card.dismiss()
             }
         }
 
-        RowLayout {
-            visible: card.replies.length > 1
+        Item {
             Layout.fillWidth: true
-            Repeater {
-                model: card.replies.length > 1 ? card.replies.length : 0
-                ActionButton {
-                    required property int index
-                    Layout.fillWidth: true
-                    Layout.minimumWidth: 0
-                    Layout.preferredWidth: 1
-                    text: card.replies[index]?.provider || ""
-                    primary: index === card.providerIndex
-                    onClicked: card.providerIndex = index
-                }
-            }
-        }
-
-        InlineText {
-            visible: !card.masked && !!card.entry.question
-            text: card.masked ? "" : card.entry.question || ""
-            maximumLineCount: 3
-            elide: Text.ElideRight
-        }
-
-        GridLayout {
-            id: contentAndControls
-            Layout.fillWidth: true
-            columns: card.inlineControls ? 2 : 1
-            columnSpacing: 12
-            rowSpacing: 9
+            Layout.leftMargin: card.inset
+            Layout.rightMargin: 4
+            Layout.topMargin: card.expanded ? 4 : 12
+            Layout.bottomMargin: showFull.visible ? 4 : 12
+            visible: !!card.bodyHtml || card.hasNote || card.hasLearned || card.hasError
+            implicitHeight: Math.min(blocksColumn.implicitHeight, card.maxScrollHeight)
 
             PanelScroll {
                 id: scroll
-                Layout.fillWidth: true
-                Layout.alignment: card.inlineControls ? Qt.AlignVCenter : Qt.AlignTop
-                Layout.preferredHeight: card.inlineControls
-                    ? Math.max(26, blocksColumn.implicitHeight)
-                    : Math.min(Math.max(26, blocksColumn.implicitHeight), card.maxScrollHeight)
-                ScrollBar.vertical.policy: card.inlineControls ? ScrollBar.AlwaysOff : ScrollBar.AsNeeded
-                visible: !!card.bodyHtml || card.hasNote || card.hasLearned || card.hasError
-
+                anchors.fill: parent
                 ColumnLayout {
                     id: blocksColumn
-                    width: Math.max(0, scroll.availableWidth - (card.inlineControls ? 0 : 12))
+                    width: Math.max(0, scroll.availableWidth - card.inset + 4)
                     spacing: 8
                     Label {
                         visible: !!text
@@ -268,59 +222,144 @@ GlassPanel {
                         }
                     }
 
-                    InlineText {
-                        text: card.masked ? "" : card.current.error || ""
-                        visible: !!text
-                        maximumLineCount: 5
-                        elide: Text.ElideRight
+                    RowLayout {
+                        visible: card.hasError
+                        spacing: 8
+                        Glyph {
+                            Layout.alignment: Qt.AlignTop
+                            symbol: "warning"
+                            ink: theme.warning
+                        }
+                        InlineText {
+                            text: card.masked ? "" : card.current.error || ""
+                            color: theme.foreground
+                            maximumLineCount: 5
+                            elide: Text.ElideRight
+                        }
                     }
                 }
             }
+            Grab { visible: !card.expanded }
+        }
 
-            ActionButton {
-                visible: card.longAnswer
-                text: card.full ? qsTr("Show less") : qsTr("Show full reply")
-                subtle: true
-                onClicked: { card.full = !card.full; card.resetScroll() }
+        ActionButton {
+            id: showFull
+            visible: card.longAnswer
+            Layout.leftMargin: card.inset - leftPadding
+            Layout.bottomMargin: 8
+            text: card.full ? qsTr("Show less") : qsTr("Show full reply")
+            subtle: true
+            onClicked: { card.full = !card.full; card.resetScroll() }
+        }
+
+        RowLayout {
+            visible: card.expanded
+            Layout.fillWidth: true
+            Layout.leftMargin: 8
+            Layout.rightMargin: 8
+            Layout.bottomMargin: 8
+            spacing: 4
+            Repeater {
+                model: card.masked ? 0 : card.replies.length
+                T.Button {
+                    id: chip
+                    required property int index
+                    readonly property var reply: card.replies[index] || ({})
+                    readonly property bool selected: index === card.providerIndex
+                    leftPadding: 8
+                    rightPadding: 8
+                    implicitHeight: 26
+                    implicitWidth: implicitContentWidth + leftPadding + rightPadding
+                    Accessible.name: reply.provider || ""
+                    onClicked: card.providerIndex = index
+                    background: Rectangle {
+                        radius: height / 2
+                        color: Qt.alpha(theme.foreground, chip.selected ? 0.12 : chip.hovered ? 0.08 : 0)
+                        border.color: chip.visualFocus ? theme.accent : "transparent"
+                    }
+                    contentItem: Row {
+                        spacing: 5
+                        ProviderLogo {
+                            anchors.verticalCenter: parent.verticalCenter
+                            provider: chip.reply.id || ""
+                        }
+                        Label {
+                            anchors.verticalCenter: parent.verticalCenter
+                            visible: !!text
+                            text: card.entry.stopped ? qsTr("Stopped")
+                                : chip.reply.firstWords >= 0 ? card.responseTime(chip.reply.firstWords) : ""
+                            textFormat: Text.PlainText
+                            color: Qt.alpha(theme.foreground, chip.selected ? 1 : 0.76)
+                            font.pixelSize: theme.textSize
+                        }
+                    }
+                    HoverHandler { cursorShape: Qt.PointingHandCursor }
+                }
             }
+            Item { Layout.fillWidth: true }
+            IconButton {
+                visible: card.agent.cards.length > 1
+                symbol: "back"
+                text: qsTr("Previous Question")
+                enabled: card.offset + 1 < card.agent.cards.length
+                onClicked: card.offset++
+            }
+            Label {
+                visible: card.agent.cards.length > 1
+                text: qsTr("%1 of %2").arg(card.agent.cards.length - card.offset).arg(card.agent.cards.length)
+                color: Qt.alpha(theme.foreground, 0.76)
+                font.pixelSize: theme.textSize
+            }
+            IconButton {
+                visible: card.agent.cards.length > 1
+                symbol: "chevron"
+                text: qsTr("Next Question")
+                enabled: card.offset > 0
+                onClicked: card.offset--
+            }
+        }
 
-            Flow {
-                id: controlsFlow
-                Layout.fillWidth: !card.inlineControls
-                Layout.preferredWidth: card.inlineControls ? card.controlsWidth : -1
-                Layout.alignment: card.inlineControls ? (Qt.AlignVCenter | Qt.AlignRight) : Qt.AlignLeft
-                spacing: 6
+        RequestField {
+            id: followUpField
+            visible: !card.embedded && card.expanded && !card.masked
+            Layout.fillWidth: true
+            Layout.leftMargin: 8
+            Layout.rightMargin: 8
+            Layout.bottomMargin: 8
+            prompt: backend.meeting.active ? qsTr("Ask about this meeting") : qsTr("Ask a follow-up")
+            editing: card.followingUp
+            onEditRequested: card.followUp()
+            onSubmitted: text => card.submitted(text)
+        }
 
-                ActionButton {
-                    id: showReplyButton
-                    visible: card.masked
-                    width: !card.inlineControls && controlsFlow.width > 0 ? Math.min(implicitWidth, controlsFlow.width) : implicitWidth
-                    text: qsTr("Show Reply")
-                    primary: true
-                    onClicked: card.revealed = true
-                }
-                ActionButton {
-                    id: primaryActionButton
-                    visible: card.latest && (!card.masked || card.agent.busy)
-                    width: !card.inlineControls && controlsFlow.width > 0 ? Math.min(implicitWidth, controlsFlow.width) : implicitWidth
-                    primary: true
-                    text: card.agent.busy ? qsTr("Stop") : qsTr("Follow Up")
-                    onClicked: card.agent.busy ? card.agent.stop() : card.followUp()
-                }
-                ActionButton {
-                    id: retryButton
-                    visible: card.latest && !card.masked && !card.agent.busy
-                    width: !card.inlineControls && controlsFlow.width > 0 ? Math.min(implicitWidth, controlsFlow.width) : implicitWidth
-                    text: qsTr("Retry")
-                    onClicked: card.agent.retry()
-                }
-                ActionButton {
-                    id: copyButton
-                    visible: !card.masked && !!card.current.answer
-                    width: !card.inlineControls && controlsFlow.width > 0 ? Math.min(implicitWidth, controlsFlow.width) : implicitWidth
-                    text: qsTr("Copy to Clipboard")
-                    onClicked: backend.copyText(card.current.answer)
-                }
+        Flow {
+            visible: card.embedded
+            Layout.fillWidth: true
+            Layout.leftMargin: card.inset
+            Layout.rightMargin: card.inset
+            Layout.bottomMargin: 14
+            spacing: 6
+            ActionButton {
+                visible: card.masked
+                text: qsTr("Show Reply")
+                primary: true
+                onClicked: card.revealed = true
+            }
+            ActionButton {
+                visible: card.latest && card.agent.busy
+                primary: true
+                text: qsTr("Stop")
+                onClicked: card.agent.stop()
+            }
+            ActionButton {
+                visible: card.latest && !card.masked && !card.agent.busy
+                text: qsTr("Retry")
+                onClicked: card.agent.retry()
+            }
+            ActionButton {
+                visible: !card.masked && !!card.current.answer
+                text: qsTr("Copy to Clipboard")
+                onClicked: backend.copyText(card.current.answer)
             }
         }
     }

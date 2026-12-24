@@ -72,7 +72,6 @@
   "The provider declined this request.": "The provider declined this request.",
   "The provider returned no text.": "The provider returned no text.",
   "Enable a provider in Settings to ask a question.": "Enable a provider in Settings to ask a question.",
-  "%1 s to first words": "%1 s to first words",
   "About You": "About You",
   "Add": "Add",
   "Answers": "Answers",
@@ -87,7 +86,6 @@
   "Enable": "Enable",
   "Enable %1?": "Enable %1?",
   "Files and Folders": "Files and Folders",
-  "Follow Up": "Follow Up",
   "Hex will download %1 for Hexpert.": "Hex will download %1 for Hexpert.",
   "History": "History",
   "Install": "Install",
@@ -406,7 +404,6 @@
   "Your Name": "Your Name",
   "“%1”": "“%1”",
   "On Device": "On Device",
-  "Stop · %1": "Stop · %1",
   "Click in %1?": "Click in %1?",
   "Press a key in %1?": "Press a key in %1?",
   "Replace text in %1?": "Replace text in %1?",
@@ -656,5 +653,10 @@
   "Check Now": "Check Now",
   "Run Now": "Run Now",
   "Show Full Task": "Show Full Task",
-  "Show Less": "Show Less"
+  "Show Less": "Show Less",
+  "Controlling %1": "Controlling %1",
+  "Controlling an app": "Controlling an app",
+  "Responding…": "Responding…",
+  "Ask a follow-up": "Ask a follow-up",
+  "%1 of %2": "%1 of %2"
 }

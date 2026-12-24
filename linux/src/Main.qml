@@ -13,7 +13,9 @@ ApplicationWindow {
     property alias panelWindow: panels
     property alias responseWindow: response
     property alias cursorWindow: indicator
-    readonly property Item pinned: !backend.editing ? null : prompt.visible ? prompt : glance.visible ? glance : null
+    property bool followingUp: false
+    readonly property bool editing: backend.editing && !followingUp
+    readonly property Item pinned: !win.editing ? null : prompt.visible ? prompt : glance.visible ? glance : null
     readonly property Item panel: approval.visible ? approval : prompt.visible && !pinned ? prompt : card.visible ? card
         : dictation.visible ? dictation : glance.visible ? glance : reminder.visible ? reminder : recording.visible ? recording : null
     width: 52
@@ -23,7 +25,7 @@ ApplicationWindow {
     property bool showReply: false
     property var replyAgent: backend.assistant
     readonly property bool bottom: !backend.placement.below
-    readonly property bool working: showReply && replyAgent.busy && !replyAgent.answer
+    readonly property bool working: showReply && replyAgent.busy
     readonly property bool driving: !!backend.actions.activity
     readonly property bool locked: showReply && backend.preferences.values.privateMode && !reply.revealed
     readonly property bool free: !expanded && !approval.visible && !backend.manualCopy && !prompt.visible
@@ -61,8 +63,21 @@ ApplicationWindow {
             settings.showNormal()
         settings.requestActivate()
     }
+    function followUp() {
+        if (backend.editing)
+            backend.cancel()
+        followingUp = true
+        backend.edit(replyAgent === backend.assistant)
+        if (!backend.editing)
+            followingUp = false
+    }
+    Connections {
+        target: backend.actions
+        function onChanged() { if (win.followingUp && backend.actions.needsAnswer) backend.cancel() }
+    }
     Connections {
         target: backend
+        function onChanged() { if (win.followingUp && !backend.editing) win.followingUp = false }
         function onSettingsRequested() { win.showSettings() }
         function onSetupRequested() { win.showSetup() }
         function onReplyRequested(agent) {
@@ -144,7 +159,7 @@ ApplicationWindow {
             onClicked: mouse => {
                 if (held || dragged || backend.control.pending) return
                 if (mouse.button === Qt.RightButton) {
-                    if (win.expanded)
+                    if (win.expanded || backend.editing)
                         backend.cancel()
                     else
                         backend.edit()
@@ -158,22 +173,8 @@ ApplicationWindow {
     }
 
     readonly property bool busy: backend.transcribing || backend.routing
-    readonly property bool expanded: backend.editing || busy || backend.message.length > 0 ||
+    readonly property bool expanded: win.editing || busy || backend.message.length > 0 ||
         backend.hearingSpeech || (backend.continuous && backend.dictating)
-
-    component IconButton: T.Button {
-        id: control
-        padding: 3
-        implicitWidth: 26
-        implicitHeight: 26
-        Accessible.name: text
-        background: Rectangle {
-            radius: width / 2
-            color: theme.foreground
-            opacity: control.down ? 0.2 : control.hovered || control.visualFocus ? 0.12 : 0
-        }
-        HoverHandler { cursorShape: Qt.PointingHandCursor }
-    }
 
     Window {
         id: indicator
@@ -204,11 +205,12 @@ ApplicationWindow {
         title: "Hexpert"
         transientParent: null
         color: "transparent"
-        flags: Qt.FramelessWindowHint | Qt.Window | Qt.WindowDoesNotAcceptFocus
+        flags: Qt.FramelessWindowHint | Qt.Window
+        onActiveChanged: if (!active && win.followingUp) backend.cancel()
         visible: win.visible && win.showReply && !win.locked && !win.editorMenu.visible && !providerMenu.confirming && !recording.confirming && !!reply.agent.question &&
             (!reply.agent.busy || !!reply.agent.answer)
-        width: reply.implicitWidth
-        height: reply.implicitHeight
+        width: Math.max(1, reply.implicitWidth)
+        height: Math.max(1, reply.implicitHeight)
         Material.theme: theme.light ? Material.Light : Material.Dark
         Material.accent: theme.accent
         Material.foreground: theme.foreground
@@ -216,16 +218,21 @@ ApplicationWindow {
         ReplyCard {
             id: reply
             agent: win.replyAgent
-            onDismiss: { win.showReply = false; revealed = false }
+            followingUp: win.followingUp
+            onDismiss: {
+                if (win.followingUp)
+                    backend.cancel()
+                win.showReply = false
+            }
             onFollowUp: {
-                if (agent === backend.assistant)
-                    backend.edit(true)
-                else if (backend.meeting.active)
-                    backend.edit()
+                if (agent === backend.assistant || backend.meeting.active)
+                    win.followUp()
                 else
                     backend.meetingRequested()
             }
+            onSubmitted: text => backend.submit(text)
         }
+        Shortcut { sequence: "Escape"; onActivated: backend.cancel() }
     }
 
     ApplicationWindow {
@@ -245,7 +252,7 @@ ApplicationWindow {
         Material.foreground: theme.foreground
 
         onActiveChanged: {
-            if (!active && backend.editing)
+            if (!active && win.editing)
                 backend.cancel()
         }
 
@@ -272,30 +279,31 @@ ApplicationWindow {
 
         ActionPrompt {
             id: prompt
-            visible: backend.actions.pending && !(backend.editing && backend.actions.needsAnswer) && !approval.visible && !backend.manualCopy
+            visible: backend.actions.pending && !(win.editing && backend.actions.needsAnswer) && !approval.visible && !backend.manualCopy
             anchors.horizontalCenter: parent.horizontalCenter
             y: win.bottom && win.pinned ? panels.menuSpace + card.height + 8 : 0
         }
 
-        ActionButton {
+        StatusPill {
             id: glance
             anchors.horizontalCenter: parent.horizontalCenter
             y: win.bottom && win.pinned ? panels.menuSpace + card.height + 8 : 0
-            visible: (win.free || (backend.editing && !prompt.visible)) && (win.driving || win.working || (win.locked && !!win.replyAgent.question))
-            width: Math.min(implicitWidth, 320, Screen.width - 20)
-            text: backend.actions.waiting && !settling.running ? qsTr("Waiting for you to pause")
-                : win.driving ? (backend.preferences.values.privateMode ? qsTr("Stop Request")
-                : qsTr("Stop · %1").arg(backend.actions.activity))
-                : win.working ? (win.replyAgent.activity || qsTr("Thinking…")) : qsTr("Answer ready")
-            onClicked: {
-                if (win.driving)
-                    backend.assistant.stop()
-                else if (win.working)
-                    win.replyAgent.stop()
-                else
-                    reply.revealed = true
-            }
-            background: GlassPanel { radius: height / 2 }
+            visible: (win.free || (win.editing && !prompt.visible)) && (win.driving || win.working || (win.locked && !!win.replyAgent.question))
+            width: Math.min(implicitWidth, 400, Screen.width - 20)
+            readonly property bool waiting: backend.actions.waiting && !settling.running
+            readonly property bool hidden: backend.preferences.values.privateMode
+            driving: win.driving
+            moving: !win.driving && win.working
+            clickable: !win.driving && !win.working
+            symbol: win.driving ? (waiting ? "pause" : "pointer") : win.working ? "" : "lock"
+            provider: moving ? win.replyAgent.cards[0]?.responses[0]?.id || "" : ""
+            queued: moving && win.replyAgent.queuedCount ? qsTr("Queued · %1").arg(win.replyAgent.queuedCount) : ""
+            text: waiting ? qsTr("Waiting for you to pause")
+                : win.driving ? (hidden ? qsTr("Controlling an app") : qsTr("Controlling %1").arg(backend.actions.activity))
+                : win.working ? (win.replyAgent.activity || (win.replyAgent.answer ? qsTr("Responding…") : qsTr("Thinking…")))
+                : qsTr("Answer ready")
+            onStop: backend.assistant.stop()
+            onClicked: reply.revealed = true
             Timer { id: settling; interval: 600; running: backend.actions.waiting }
         }
 
@@ -506,10 +514,10 @@ ApplicationWindow {
                     placement: win.bottom ? "above" : "below"
                     popupGap: win.bottom ? 12 : card.height - 8 - height + 4
                     Layout.preferredWidth: 196
-                    onConfirmingChanged: if (!confirming && backend.editing) request.forceActiveFocus()
+                    onConfirmingChanged: if (!confirming && backend.editing) request.focusInput()
                     Connections {
                         target: win.editorMenu
-                        function onClosed() { if (backend.editing && !providerMenu.confirming) request.forceActiveFocus() }
+                        function onClosed() { if (backend.editing && !providerMenu.confirming) request.focusInput() }
                     }
                 }
                 ActionButton {
@@ -536,9 +544,9 @@ ApplicationWindow {
                 Item { visible: !backend.editingMeeting; Layout.fillWidth: true }
                 IconButton {
                     visible: !!card.currentAgent.question
+                    symbol: "chat"
                     text: qsTr("Show Last Answer")
                     onClicked: backend.replyRequested(card.currentAgent)
-                    contentItem: Glyph { symbol: "chat" }
                 }
                 ActionButton {
                     visible: !backend.editingMeeting
@@ -553,95 +561,25 @@ ApplicationWindow {
                 anchors.topMargin: 8 + card.contextHeight
                 spacing: 4
 
-                Rectangle {
+                RequestField {
+                    id: request
                     Layout.fillWidth: true
                     Layout.fillHeight: true
-                    radius: theme.radius
-                    color: request.activeFocus ? theme.focus : theme.field
-                    border.color: request.activeFocus ? theme.focusBorder : "transparent"
-
-                    T.TextField {
-                        id: request
-                        property bool waitingForReturn: false
-                        anchors.left: parent.left
-                        anchors.leftMargin: 12
-                        anchors.right: send.left
-                        anchors.rightMargin: 6
-                        anchors.verticalCenter: parent.verticalCenter
-                        height: parent.height
-                        color: theme.foreground
-                        selectionColor: theme.accent
-                        selectedTextColor: theme.accentForeground
-                        verticalAlignment: TextInput.AlignVCenter
-                        clip: true
-                        maximumLength: 1024
-                        font.pixelSize: theme.textSize
-                        Accessible.name: backend.actions.needsAnswer ? qsTr("Type Answer")
-                            : backend.editingMeeting ? qsTr("Ask about this meeting") : qsTr("Ask Hexpert")
-                        Label {
-                            anchors.fill: parent
-                            anchors.leftMargin: 2
-                            verticalAlignment: Text.AlignVCenter
-                            visible: !request.text.length && !request.preeditText.length
-                            text: request.Accessible.name
-                            font: request.font
-                            elide: Text.ElideRight
-                            opacity: 0.76
-                        }
-                        onVisibleChanged: {
-                            if (visible)
-                                forceActiveFocus()
-                            else
-                                clear()
-                        }
-                        onActiveFocusChanged: if (!activeFocus) waitingForReturn = false
-                        Keys.onPressed: event => {
-                            if (inputMethodComposing || (event.key !== Qt.Key_Return && event.key !== Qt.Key_Enter))
-                                return
-                            event.accepted = true
-                            if (!event.isAutoRepeat)
-                                waitingForReturn = send.enabled
-                        }
-                        Keys.onReleased: event => {
-                            if (!waitingForReturn || event.isAutoRepeat || (event.key !== Qt.Key_Return && event.key !== Qt.Key_Enter))
-                                return
-                            event.accepted = true
-                            waitingForReturn = false
-                            if (send.enabled)
-                                backend.submit(text)
-                        }
-                        onAccepted: if (send.enabled) backend.submit(text)
-                    }
-
-                    IconButton {
-                        id: send
-                        anchors.right: parent.right
-                        anchors.rightMargin: 4
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: qsTr("Send")
-                        enabled: request.text.trim().length > 0 && (!backend.editingMeeting || win.canAskMeeting)
-                        onClicked: backend.submit(request.text)
-                        background: Rectangle {
-                            radius: width / 2
-                            color: send.enabled ? theme.accent : Qt.alpha(theme.foreground, 0.23)
-                            opacity: send.down ? 0.7 : 1
-                        }
-                        contentItem: Glyph {
-                            symbol: "send"
-                            ink: send.enabled ? theme.accentForeground : Qt.alpha(theme.background, 1)
-                        }
-                    }
+                    prompt: backend.actions.needsAnswer ? qsTr("Type Answer")
+                        : backend.editingMeeting ? qsTr("Ask about this meeting") : qsTr("Ask Hexpert")
+                    canSend: !backend.editingMeeting || win.canAskMeeting
+                    onSubmitted: text => backend.submit(text)
                 }
 
                 IconButton {
+                    symbol: "settings"
                     text: qsTr("Settings")
                     onClicked: win.showSettings()
-                    contentItem: Glyph { symbol: "settings" }
                 }
                 IconButton {
+                    symbol: "power"
                     text: qsTr("Quit Hexpert")
                     onClicked: backend.requestQuit()
-                    contentItem: Glyph { symbol: "power" }
                 }
             }
         }

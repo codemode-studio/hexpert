@@ -330,12 +330,18 @@ void Actions::run(const QString &tool, QJsonObject arguments, Reply reply, Autho
     execute();
 }
 
+// An unverified window keeps its own class as its name, such as com.example.Notes.
+static QString windowLabel(const QJsonObject &window) {
+    const auto app = window.value("app").toString();
+    return window.value("desktopId").toString().isEmpty() ? app.section('.', -1, -1, QString::SectionSkipEmpty) : app;
+}
+
 void Actions::execute() {
     if (m_authorize || !tools().contains(m_tool))
         return finish({{"error", tr("This action is unavailable.")}});
     if (m_window.isEmpty() || ComputerUse::inspection(m_tool))
         return startWorker();
-    m_activity = m_window.value("app").toString();
+    m_activity = windowLabel(m_window);
     if (!drive([this] { startWorker(); }))
         finish({{"error", tr("Could not watch for mouse input.")}});
 }
@@ -360,7 +366,7 @@ void Actions::startWorker() {
     if (!busy())
         return;
     if (!m_window.isEmpty()) {
-        m_activity = m_window.value("app").toString();
+        m_activity = windowLabel(m_window);
         if (!ComputerUse::inspection(m_tool) && m_window.value("window_id") == m_readWindow) {
             for (const QJsonValue node : m_lastRead.value("controls").toArray()) {
                 const bool matches = m_args.contains("id") ? node["id"] == m_args.value("id")

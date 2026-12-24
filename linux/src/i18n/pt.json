@@ -72,7 +72,6 @@
   "The provider declined this request.": "O provedor recusou a solicitação.",
   "The provider returned no text.": "O provedor não retornou texto.",
   "Enable a provider in Settings to ask a question.": "Ative um provedor nos ajustes para fazer perguntas.",
-  "%1 s to first words": "Primeiras palavras em %1 s",
   "About You": "Sobre você",
   "Add": "Adicionar",
   "Answers": "Respostas",
@@ -87,7 +86,6 @@
   "Enable": "Ativar",
   "Enable %1?": "Ativar %1?",
   "Files and Folders": "Arquivos e pastas",
-  "Follow Up": "Continuar",
   "Hex will download %1 for Hexpert.": "O Hex baixará %1 para o Hexpert.",
   "History": "Histórico",
   "Install": "Instalar",
@@ -406,7 +404,6 @@
   "Your Name": "Seu nome",
   "“%1”": "“%1”",
   "On Device": "Neste dispositivo",
-  "Stop · %1": "Parar · %1",
   "Click in %1?": "Clicar em %1?",
   "Press a key in %1?": "Pressionar uma tecla em %1?",
   "Replace text in %1?": "Substituir o texto em %1?",
@@ -656,5 +653,10 @@
   "Check Now": "Verificar agora",
   "Run Now": "Executar agora",
   "Show Full Task": "Mostrar tarefa completa",
-  "Show Less": "Mostrar menos"
+  "Show Less": "Mostrar menos",
+  "Controlling %1": "Controlando %1",
+  "Controlling an app": "Controlando um app",
+  "Responding…": "Respondendo…",
+  "Ask a follow-up": "Continue a conversa",
+  "%1 of %2": "%1 de %2"
 }
