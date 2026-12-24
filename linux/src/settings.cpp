@@ -467,6 +467,7 @@ void Settings::loadModels(const QJsonValue &models, const QString &defaultName) 
             if (const auto code = value.toString(); !code.isEmpty() && code != "*" && code != "auto" && !supported.contains(code))
                 supported.append(code);
     }
+    const bool hasDefault = installedIds.contains(ModelStore::defaultId);
     for (const auto &model : usable) {
         const auto id = model["id"].toString();
         const bool isInstalled = installedIds.contains(id);
@@ -485,7 +486,8 @@ void Settings::loadModels(const QJsonValue &models, const QString &defaultName) 
             continue;
         m_models.append(option(id, info.name));
         m_languages.insert(id, codes);
-        if (model["selected"].toBool() || (!defaultName.isEmpty() && model["name"] == defaultName)) {
+        if (hasDefault ? id == ModelStore::defaultId
+                       : model["selected"].toBool() || (!defaultName.isEmpty() && model["name"] == defaultName)) {
             m_defaultModel = info.name;
             m_defaultModelId = id;
             m_languages.insert("", codes);

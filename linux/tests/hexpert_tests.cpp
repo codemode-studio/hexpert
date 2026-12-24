@@ -693,6 +693,30 @@ printf '{"status":"transcript","text":"%s"}\n' "$(/usr/bin/wc -c < /dev/stdin)")
         QCOMPARE(requests, QByteArrayList{"GET /models"});
     }
 
+    void parakeetIsTheDefaultOnceInstalledAndTheFirstOffered() {
+        const QByteArray models = R"([{"id":"another","name":"Another","source":"download","downloadBytes":5},
+            {"id":"whisper","name":"Whisper","installed":true,"selected":true,"languages":["*"]},
+            {"id":"parakeet_v3","name":"Parakeet v3","installed":INSTALLED,"source":"download","downloadBytes":5,
+             "languages":["en","pt"],"supportsLanguageDetection":true}])";
+        auto load = [&](Settings &settings, const QByteArray &installed) {
+            QSignalSpy catalog(&settings, &Settings::languagesChanged);
+            auto reply = models;
+            reply.replace("INSTALLED", installed).replace("\n", "");
+            if (!tool("hex", "echo '{\"models\":" + reply + "}'"))
+                return false;
+            settings.refreshSpeech();
+            return catalog.wait();
+        };
+        Settings settings;
+        QVERIFY(load(settings, "false"));
+        QCOMPARE(settings.modelInUse(), "whisper");
+        QCOMPARE(settings.modelStore()->available().first().toMap()["id"].toString(), "parakeet_v3");
+        QVERIFY(load(settings, "true"));
+        QCOMPARE(settings.modelInUse(), "parakeet_v3");
+        QCOMPARE(settings.defaultModel(), "Parakeet v3");
+        QCOMPARE(settings.languageInUse(), "auto");
+    }
+
     void theSpeechServiceIsToldWhichModelIsTheDefault() {
         QTcpServer server;
         QByteArrayList requests;

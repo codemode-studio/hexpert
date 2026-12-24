@@ -73,7 +73,8 @@ QJsonArray ModelStore::merge(const QJsonArray &catalog) {
             continue;
         const auto bytes = item["downloadBytes"].toInteger();
         const auto size = bytes > 0 ? QLocale().formattedDataSize(bytes, 1, QLocale::DataSizeSIFormat) : item["size"].toString();
-        m_available.append(QVariantMap{{"id", id}, {"name", item["name"].toString(id)}, {"size", size}, {"managed", managed}});
+        m_available.insert(id == defaultId ? 0 : m_available.size(),
+            QVariantMap{{"id", id}, {"name", item["name"].toString(id)}, {"size", size}, {"managed", managed}});
         if (!managed)
             m_downloads.insert(id, item.toObject());
     }

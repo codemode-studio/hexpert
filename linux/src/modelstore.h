@@ -14,6 +14,7 @@ class ModelStore : public QObject {
     Q_PROPERTY(QString problem READ problem NOTIFY changed)
 
 public:
+    static constexpr QLatin1String defaultId{"parakeet_v3"};
     ~ModelStore() override;
     static QString directory(const QString &id);
     static QProcessEnvironment environment(const QString &path);
