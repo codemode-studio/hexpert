@@ -199,6 +199,7 @@ Backend::Backend() : m_placement(m_settings, QGuiApplication::platformName() == 
     connect(&m_microphone, &Microphone::captured, this, &Backend::transcribe);
     connect(&m_microphone, &Microphone::failed, this, &Backend::report);
     connect(&m_listener, &Listener::ready, this, &Backend::nextPhrase);
+    connect(&m_assistant, &Assistant::changed, &m_listener, [this] { m_listener.stayAwake(m_assistant.busy()); });
     connect(&m_listener, &Listener::speechChanged, this, &Backend::changed);
     connect(&m_listener, &Listener::speechChanged, this, [this] {
         if (m_listener.speaking())

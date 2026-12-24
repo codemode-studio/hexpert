@@ -1,5 +1,6 @@
 #include <atspi/atspi.h>
 #include "windowdriver.h"
+#include "actionjob.h"
 #include "desktop.h"
 #include "webfield.h"
 
@@ -1940,6 +1941,7 @@ QJsonObject handleKey(const PinnedTarget &pinned, const AtspiWindowMatch &winMat
                          .arg(mods.join(QLatin1Char(' ')))
                          .arg(keyName);
 
+    const OwnInput input;
     QByteArray out;
     if (!runHyprctl({QStringLiteral("eval"), lua}, out, err, 600) || out != "ok") {
         return fail(err.isEmpty() ? QStringLiteral("Targeted key delivery failed.") : err);
@@ -2609,6 +2611,7 @@ bool focusedWebField(AtspiAccessible *field) {
 bool pressKey(const QString &address, qint64 pid, const QString &mods, const QString &key, int count) {
     if (!validAddress(address))
         return false;
+    const OwnInput input;
     // A layout without Latin letters has no "v" to find, so shortcuts fall back to the physical key.
     const auto physical = key == QStringLiteral("v") ? QStringLiteral("code:55")
         : key == QStringLiteral("a") ? QStringLiteral("code:38") : QString{};

@@ -34,7 +34,7 @@ namespace {
 constexpr qint64 maxReplyBytes = 3 * 1024 * 1024;
 constexpr qint64 maxEncodedBase64Bytes = maxReplyBytes - 1024;
 constexpr qint64 maxEncodedRawBytes = (maxEncodedBase64Bytes / 4) * 3;
-constexpr qint64 preferredPngRawBytes = 1024 * 1024;
+constexpr qint64 preferredPngRawBytes = 250 * 1024;
 constexpr uint32_t maxCaptureDim = 16384;
 constexpr uint64_t maxCaptureBufferBytes = 256ULL * 1024 * 1024;
 constexpr double maxZoomCoord = 32768.0;

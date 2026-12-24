@@ -663,6 +663,25 @@ signal.pause()
         listener.cancel();
     }
 
+    void listenerDoesNotFallAsleepWhileARequestIsRunning() {
+        QVERIFY(installPythonTool("pw-record", R"(
+import os, signal, time
+signal.signal(signal.SIGTERM, lambda s, f: os._exit(1))
+while True:
+    os.write(1, bytes(3200))
+    time.sleep(0.05)
+)"));
+        Listener listener;
+        QSignalSpy ready(&listener, &Listener::ready);
+        listener.stayAwake(true);
+        listener.start("mic.a", 1);
+        QVERIFY(!ready.wait(1400));
+        listener.stayAwake(false);
+        QVERIFY(ready.wait(3000));
+        QVERIFY(listener.drained());
+        listener.cancel();
+    }
+
     void listenerMismatchedStandbyTearsDownOldDeviceAndStartsClean() {
         const auto log = QDir::home().filePath("invocations.log");
         const auto readyA = QDir::home().filePath("a.ready");

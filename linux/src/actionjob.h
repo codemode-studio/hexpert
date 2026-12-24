@@ -4,6 +4,13 @@
 #include <QProcess>
 #include <QTimer>
 
+// Marks input Hexpert sends itself, so it is not mistaken for the user taking over.
+struct OwnInput {
+    OwnInput();
+    ~OwnInput();
+    bool allowed = false;
+};
+
 class ActionJob : public QObject {
     Q_OBJECT
 

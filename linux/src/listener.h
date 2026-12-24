@@ -15,6 +15,7 @@ public:
     ~Listener() override;
     void start(const QString &microphone, int sleepSeconds, Microphone *standby = nullptr);
     void finish();
+    void stayAwake(bool awake);
     void discardPending();
     void cancel();
     bool active() const { return m_recorder != nullptr; }
@@ -39,5 +40,6 @@ private:
     AudioMeter m_meter;
     QList<QByteArray> m_queue;
     bool m_ending = false;
+    bool m_awake = false;
     bool m_closed = false;
 };

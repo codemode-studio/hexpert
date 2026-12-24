@@ -113,6 +113,12 @@ void ActionJob::releasePointer(bool byUser) {
     std::fflush(stdout);
 }
 
+OwnInput::OwnInput() : allowed(ActionJob::claimPointer()) {}
+
+OwnInput::~OwnInput() {
+    ActionJob::releasePointer(false);
+}
+
 int ActionJob::worker() {
     isWorker = true;
     const auto parent = QFileInfo(QString("/proc/%1/exe").arg(getppid())).canonicalFilePath();

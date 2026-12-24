@@ -1,6 +1,7 @@
 #include "listener.h"
 #include "microphone.h"
 #include "speech.h"
+#include <utility>
 
 Listener::Listener() {
     m_idle.setSingleShot(true);
@@ -47,8 +48,9 @@ void Listener::start(const QString &microphone, int sleepSeconds, Microphone *st
         m_closed = true;
         read(true);
     });
-    if (sleepSeconds > 0)
-        m_idle.start(sleepSeconds * 1000);
+    m_idle.setInterval(sleepSeconds * 1000);
+    if (sleepSeconds > 0 && !m_awake)
+        m_idle.start();
     m_watchdog.start(6000);
     if (adopted.process) {
         if (!adopted.audio.isEmpty())
@@ -92,6 +94,16 @@ QByteArray Listener::takeAudio() {
 void Listener::discardPending() {
     m_voice = {};
     m_queue.clear();
+}
+
+// Waiting for an answer is not being idle.
+void Listener::stayAwake(bool awake) {
+    if (std::exchange(m_awake, awake) == awake || !m_recorder || m_ending || m_idle.interval() <= 0)
+        return;
+    if (awake)
+        m_idle.stop();
+    else
+        m_idle.start();
 }
 
 void Listener::finish() {

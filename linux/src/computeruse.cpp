@@ -96,7 +96,7 @@ QJsonObject tools(const QJsonObject &policy, bool gestures) {
     type.insert("expected_length", integer);
     type.insert("expected_caret", integer);
     if (autonomous(policy))
-        type.insert("submit", QJsonObject{{"type", "boolean"}, {"description", "Press Return once the text is confirmed in the field."}});
+        type.insert("submit", QJsonObject{{"type", "boolean"}, {"description", "Press Return once the text is confirmed in the field. Use it to send a message or run a search instead of looking for a button."}});
     add("computer_type", "Insert text into the focused editable control. To replace, supply the exact expected_text. Never handle secrets.",
         type, {"text"});
     add("computer_key", "Send one allowed key to the verified active window.", {{"key", text}, {"modifiers", strings}}, {"key"});

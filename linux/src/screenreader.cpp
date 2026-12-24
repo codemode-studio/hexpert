@@ -23,6 +23,9 @@ constexpr int grid = 8;
 constexpr int faintest = 215;
 constexpr int smallest = 4;
 constexpr int plain = 4;
+constexpr int smallestIcon = 9;
+constexpr int largestIcon = 34;
+constexpr int mostIcons = 40;
 constexpr int patternPercent = 65;
 constexpr int stripHeight = 240;
 constexpr int mostStrips = 6;
@@ -60,7 +63,9 @@ QImage sampled(const QSize &size, int reach, double share, Level level) {
 }
 
 // Dotted wallpapers read as thousands of tiny letters. Nothing smaller than a letter is kept.
-void removeSpecks(QImage &page, const QImage &texture) {
+// Also returns the shapes about the size of an icon.
+QList<QRect> removeSpecks(QImage &page, const QImage &texture) {
+    QList<QRect> shapes;
     const int width = page.width(), height = page.height();
     std::vector<uchar> seen(size_t(width) * height);
     std::vector<int> shape;
@@ -87,11 +92,14 @@ void removeSpecks(QImage &page, const QImage &texture) {
         if (right - left < smallest && bottom - top < smallest && near(texture, left, top) > plain)
             for (const int at : shape)
                 page.scanLine(at / width)[at % width] = 255;
+        else if (right - left < largestIcon && bottom - top < largestIcon && near(texture, left, top) <= plain)
+            shapes.append(QRect(QPoint(left, top), QPoint(right, bottom)));
     }
+    return shapes;
 }
 
 // Coloured buttons and dark themes read poorly, so each area is compared with its own background to get dark text on white.
-QImage legible(const QImage &image, int enlarge) {
+QImage legible(const QImage &image, int enlarge, QList<QRect> *shapes = nullptr) {
     const auto gray = image.convertToFormat(QImage::Format_Grayscale8);
     const auto background = sampled(gray.size(), 12, 0.5, [&](int x, int y) { return gray.constScanLine(y)[x]; });
     const auto difference = [&](int x, int y) { return qAbs(gray.constScanLine(y)[x] - near(background, x, y)); };
@@ -103,7 +111,9 @@ QImage legible(const QImage &image, int enlarge) {
         for (int x = 0; x < gray.width(); ++x)
             out[x] = 255 - std::clamp((difference(x, y) - near(dense, x, y) * patternPercent / 100) * contrast, 0, 255);
     }
-    removeSpecks(result, texture);
+    const auto found = removeSpecks(result, texture);
+    if (shapes)
+        *shapes = found;
     return result.scaled(result.size() * enlarge, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
 }
 
@@ -121,6 +131,42 @@ QStringList words(const QString &text) {
     static const QRegularExpression separator("[^\\p{L}\\p{N}]+");
     auto result = text.toCaseFolded().split(separator, Qt::SkipEmptyParts);
     result.removeIf([](const QString &word) { return word.size() < 3; });
+    return result;
+}
+
+// An icon is often drawn as separate strokes, so shapes that touch or nearly touch belong together.
+QList<ScreenReader::Line> icons(QList<QRect> shapes, const QList<ScreenReader::Line> &lines) {
+    shapes.removeIf([&](const QRect &shape) {
+        return std::any_of(lines.begin(), lines.end(), [&](const auto &line) { return line.box.adjusted(-2, -3, 2, 3).intersects(shape); });
+    });
+    for (bool merged = true; merged;) {
+        merged = false;
+        for (int i = 0; i < shapes.size(); ++i)
+            for (int j = shapes.size() - 1; j > i; --j)
+                if (shapes[i].adjusted(-3, -3, 3, 3).intersects(shapes[j])) {
+                    shapes[i] |= shapes.takeAt(j);
+                    merged = true;
+                }
+    }
+    QList<ScreenReader::Line> result;
+    for (const auto &shape : shapes) {
+        const int longest = std::max(shape.width(), shape.height()), shortest = std::min(shape.width(), shape.height());
+        if (shortest < smallestIcon || longest > largestIcon || longest > 2 * shortest || result.size() >= mostIcons)
+            continue;
+        QString place = "icon";
+        int nearest = 260;
+        for (const auto &line : lines) {
+            if (qAbs(line.box.center().y() - shape.center().y()) > 14)
+                continue;
+            const bool after = shape.left() >= line.box.right();
+            const int distance = after ? shape.left() - line.box.right() : line.box.left() - shape.right();
+            if (distance >= 0 && distance < nearest) {
+                nearest = distance;
+                place = QString("icon %1 \"%2\"").arg(after ? "right of" : "left of", line.text.left(40));
+            }
+        }
+        result.append({place, shape});
+    }
     return result;
 }
 
@@ -173,6 +219,7 @@ struct View {
     WindowDriver::PinnedTarget window;
     QImage image;
     QList<ScreenReader::Line> lines;
+    QList<ScreenReader::Line> symbols;
 
     QPoint onScreen(const QPoint &at) const {
         return {window.winX + at.x() * window.winW / image.width(), window.winY + at.y() * window.winH / image.height()};
@@ -190,7 +237,7 @@ struct View {
 bool look(const QJsonObject &window, View &view, QString &error) {
     if (!WindowCapture::image(window, view.window, view.image, &error))
         return false;
-    view.lines = ScreenReader::recognize(view.image, &error);
+    view.lines = ScreenReader::recognize(view.image, &error, &view.symbols);
     if (!error.isEmpty())
         return false;
     if (ScreenReader::asksForPassword(view.lines)) {
@@ -223,26 +270,30 @@ QJsonObject read(const View &view, const QJsonObject &args) {
     QJsonArray controls;
     QStringList text;
     bool truncated = false;
-    for (const auto &line : view.lines) {
-        text.append(line.text);
+    const auto add = [&](const ScreenReader::Line &line, const QString &role) {
         const auto folded = line.text.toCaseFolded();
         if (!wanted.isEmpty() && std::none_of(wanted.begin(), wanted.end(), [&](const QString &term) { return folded.contains(term.trimmed()); }))
-            continue;
+            return;
         if (controls.size() >= most) {
             truncated = true;
-            continue;
+            return;
         }
         const auto box = view.inWindow(line.box);
-        controls.append(QJsonObject{{"id", ScreenReader::controlId(view.image, line.box)}, {"name", line.text.left(200)},
-            {"role", "screen text"},
+        controls.append(QJsonObject{{"id", ScreenReader::controlId(view.image, line.box)}, {"name", line.text.left(200)}, {"role", role},
             {"bounds", QJsonObject{{"x", box.x()}, {"y", box.y()}, {"w", box.width()}, {"h", box.height()}}}});
+    };
+    for (const auto &icon : view.symbols)
+        add(icon, "icon");
+    for (const auto &line : view.lines) {
+        text.append(line.text);
+        add(line, "screen text");
     }
     const auto all = text.join('\n');
     return {{"ok", true}, {"source", "screen"}, {"window", view.window.summary()}, {"controls", controls},
             {"text", all.left(longest)}, {"truncated", truncated || all.size() > longest},
             {"note", "This app hides its controls, so this is text read from a picture of the window and may contain small mistakes. "
-                     "The same words can appear in several places, so use the picture to choose the right one. Icons have no text: click those "
-                     "with computer_click_point. computer_batch does not work here. Each action returns a new picture, so don't ask for "
+                     "The same words can appear in several places, so use the picture to choose the right one. Icons are listed by what they are "
+                     "next to: find the one you want in the picture and click it by id. Use computer_click_point for anything not listed. computer_batch does not work here. Each action returns a new picture, so don't ask for "
                      "another. Check in it that you are in the right place before sending anything."}};
 }
 
@@ -279,11 +330,12 @@ QJsonObject type(const QJsonObject &window, View &view, const QJsonObject &args)
 }
 }
 
-QList<ScreenReader::Line> ScreenReader::recognize(const QImage &image, QString *error) {
+QList<ScreenReader::Line> ScreenReader::recognize(const QImage &image, QString *error, QList<Line> *symbols) {
     if (error)
         error->clear();
     const int enlarge = image.width() > 3200 ? 1 : 2;
-    const auto page = legible(image, enlarge);
+    QList<QRect> shapes;
+    const auto page = legible(image, enlarge, symbols ? &shapes : nullptr);
     const int count = std::clamp(std::min(image.height() / stripHeight, QThread::idealThreadCount() / 2), 1, mostStrips);
     std::vector<Band> bands;
     for (int i = 0; i < count; ++i) {
@@ -327,6 +379,8 @@ QList<ScreenReader::Line> ScreenReader::recognize(const QImage &image, QString *
         collect(band.process->readAllStandardOutput(), band, lines);
     }
     std::stable_sort(lines.begin(), lines.end(), [](const Line &a, const Line &b) { return a.box.top() / 12 < b.box.top() / 12; });
+    if (symbols)
+        *symbols = icons(shapes, lines);
     return lines;
 }
 

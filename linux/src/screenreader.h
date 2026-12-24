@@ -13,7 +13,7 @@ struct Line {
     QRect box;
 };
 
-QList<Line> recognize(const QImage &image, QString *error = nullptr);
+QList<Line> recognize(const QImage &image, QString *error = nullptr, QList<Line> *symbols = nullptr);
 bool asksForPassword(const QList<Line> &lines);
 bool asksForPassword(const QImage &image, const QPoint &around);
 bool shows(const QList<Line> &lines, const QString &text);
