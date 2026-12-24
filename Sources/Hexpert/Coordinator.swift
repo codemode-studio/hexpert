@@ -141,7 +141,7 @@ enum ProbeResult: Equatable {
 
     var speechModelName: String {
         if let model = speechModels.first(where: { $0.id == config.speechModel }) { return model.name }
-        return config.speechModel == HexEngine.defaultModel ? "Parakeet Unified English" : config.speechModel
+        return config.speechModel == HexEngine.defaultModel ? "Parakeet v3" : config.speechModel
     }
     private(set) var assistantState = AgentState.off
     private static let limitCooldown: TimeInterval = 600

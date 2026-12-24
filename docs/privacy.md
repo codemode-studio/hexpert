@@ -38,7 +38,7 @@ To measure how well local routing handles your real requests, turn on **Log Rout
 | `~/Library/Application Support/Hexpert/monitors.json` | What Hexpert is watching and has scheduled, with window titles, except anything started in Private Mode |
 | `~/Library/Application Support/Hexpert/routing/` | Only with **Log Routing Decisions** on: one JSON Lines file per day with each request sent to the local router, its decision and the local action's outcome. With **Save Voice Recordings** on, `audio/` holds the last 500 spoken requests |
 | `~/Library/Application Support/Hexpert/meetings/<UUID>/` | `meeting.json`, `transcript.rolling.ndjson` and separate 16 kHz mono audio tracks in `microphone.wav` and `system.wav` |
-| `~/Library/Application Support/Hexpert/engine/` | Downloaded speech models (Parakeet Unified English is 731 MB), synced speech vocabulary (`settings.json`), auto-learned app pronunciation aliases (`learned-aliases.json`), and the engine's own logs |
+| `~/Library/Application Support/Hexpert/engine/` | Downloaded speech models (Parakeet v3 is 740 MB), synced speech vocabulary (`settings.json`), auto-learned app pronunciation aliases (`learned-aliases.json`), and the engine's own logs |
 | `~/Library/Application Support/Hexpert/decision/` | Optional local `llama-server` and `d1-2B` decision model (1.1 GB) downloaded from Settings for semantic local routing |
 | `~/Library/Application Support/Hexpert/providers/` | Native ACP executables downloaded after confirmation |
 | `~/Library/Caches/Hexpert/icons/` | ACP Registry icons |

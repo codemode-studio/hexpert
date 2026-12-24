@@ -105,7 +105,7 @@ struct SetupView: View {
             }
         return StepRow(status: status, title: "Download Speech Model", detail: coordinator.engineState.detail(model: coordinator.speechModelName)) {
             switch coordinator.engineState {
-            case .off: Button("Download 731 MB") { coordinator.startEngine() }.buttonStyle(.borderedProminent)
+            case .off: Button("Download 740 MB") { coordinator.startEngine() }.buttonStyle(.borderedProminent)
             case .failed: Button("Try Again") { coordinator.startEngine() }
             default: EmptyView()
             }

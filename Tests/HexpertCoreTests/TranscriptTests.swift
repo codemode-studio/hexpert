@@ -970,7 +970,7 @@ struct OverlayConfigTests {
         #expect(config.assistant == nil)
         #expect(config.preferredAssistant == nil)
         #expect(config.assistantAgent?.id == "agy")
-        #expect(config.speechModel == "parakeet_unified_en" && config.talkKey == .standard && config.talkMode == .hold)
+        #expect(config.speechModel == "parakeet_v3" && config.speechLanguage == "auto" && config.talkKey == .standard && config.talkMode == .hold)
     }
 
     @Test func `a talk key someone typed into the file that can't work falls back to the standard one`() throws {

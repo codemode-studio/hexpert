@@ -49,7 +49,7 @@ public actor HexEngine {
         }
     }
 
-    public static let defaultModel = "parakeet_unified_en"
+    public static let defaultModel = "parakeet_v3"
     /// What to offer for a model that takes any language, which the engine lists as "*".
     static let anyLanguage = ["en", "pt", "es", "fr", "de", "it", "nl", "pl", "uk", "ru", "ja", "ko", "zh", "hi", "ar"]
 
@@ -122,7 +122,7 @@ public actor HexEngine {
     }
 
     /// Downloads the model if needed and loads it, reporting progress on the way.
-    public func prepare(model: String = defaultModel, language: String = "en", progress: @Sendable (Progress) -> Void = { _ in }) async throws {
+    public func prepare(model: String = defaultModel, language: String = "auto", progress: @Sendable (Progress) -> Void = { _ in }) async throws {
         let (bytes, response) = try await session.bytes(for: request("/models/\(model)/prepare?language=\(language)", method: "POST"))
         try await Self.check(response, body: { try await Data(bytes.reduce(into: []) { $0.append($1) }) })
         for try await line in bytes.lines where line.hasPrefix("data:") {
@@ -157,7 +157,7 @@ public actor HexEngine {
 
     /// Transcribes one WAV recording with a prepared model. Serializes calls so Hex's small HTTP queue never overflows.
     public func transcribe(
-        _ wav: Data, model: String = defaultModel, language: String = "en", timeout: TimeInterval = 600, optional: Bool = false
+        _ wav: Data, model: String = defaultModel, language: String = "auto", timeout: TimeInterval = 600, optional: Bool = false
     ) async throws -> String {
         if optional {
             if transcribing || inFlight != nil { return "" }
