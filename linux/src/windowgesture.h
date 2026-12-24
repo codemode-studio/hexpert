@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QImage>
 #include <QJsonObject>
 #include <QPoint>
 #include <QString>
@@ -23,6 +24,7 @@ public:
     };
 
     static QString stamp(const QJsonObject &screenshot);
+    static QString stamp(const QImage &image);
     static bool sameAround(const QString &before, const QString &after, const QVector<QPoint> &points);
     static bool plan(const QString &tool, const QJsonObject &args, const Geometry &geometry,
                      Plan &out, QString *error = nullptr);

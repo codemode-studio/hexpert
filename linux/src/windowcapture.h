@@ -10,6 +10,8 @@ namespace WindowCapture {
 
 bool image(const QJsonObject &window, WindowDriver::PinnedTarget &pinned, QImage &out, QString *error,
            bool *hidden = nullptr, int *firstButtonY = nullptr);
+QImage forProvider(const QImage &image);
+QJsonObject encoded(const QImage &image);
 QJsonObject perform(const QJsonObject &window, const QString &tool, const QJsonObject &arguments);
 
 }

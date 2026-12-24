@@ -4,6 +4,7 @@
 #include "virtualpointer.h"
 #include "windowcapture.h"
 #include "windowdriver.h"
+#include "windowgesture.h"
 
 #include <QFile>
 #include <QJsonArray>
@@ -108,8 +109,10 @@ QImage legible(const QImage &image, int enlarge, QList<QRect> *shapes = nullptr)
     QImage result(gray.size(), QImage::Format_Grayscale8);
     for (int y = 0; y < gray.height(); ++y) {
         auto *out = result.scanLine(y);
-        for (int x = 0; x < gray.width(); ++x)
-            out[x] = 255 - std::clamp((difference(x, y) - near(dense, x, y) * patternPercent / 100) * contrast, 0, 255);
+        for (int x = 0; x < gray.width(); ++x) {
+            const int ink = 255 - std::clamp((difference(x, y) - near(dense, x, y) * patternPercent / 100) * contrast, 0, 255);
+            out[x] = ink > faintest ? 255 : ink;
+        }
     }
     const auto found = removeSpecks(result, texture);
     if (shapes)
@@ -272,7 +275,7 @@ QJsonObject read(const View &view, const QJsonObject &args) {
     bool truncated = false;
     const auto add = [&](const ScreenReader::Line &line, const QString &role) {
         const auto folded = line.text.toCaseFolded();
-        if (!wanted.isEmpty() && std::none_of(wanted.begin(), wanted.end(), [&](const QString &term) { return folded.contains(term.trimmed()); }))
+        if (role != "icon" && !wanted.isEmpty() && std::none_of(wanted.begin(), wanted.end(), [&](const QString &term) { return folded.contains(term.trimmed()); }))
             return;
         if (controls.size() >= most) {
             truncated = true;
@@ -291,10 +294,29 @@ QJsonObject read(const View &view, const QJsonObject &args) {
     const auto all = text.join('\n');
     return {{"ok", true}, {"source", "screen"}, {"window", view.window.summary()}, {"controls", controls},
             {"text", all.left(longest)}, {"truncated", truncated || all.size() > longest},
-            {"note", "This app hides its controls, so this is text read from a picture of the window and may contain small mistakes. "
-                     "The same words can appear in several places, so use the picture to choose the right one. Icons are listed by what they are "
-                     "next to: find the one you want in the picture and click it by id. Use computer_click_point for anything not listed. computer_batch does not work here. Each action returns a new picture, so don't ask for "
-                     "another. Check in it that you are in the right place before sending anything."}};
+            {"note", "This app hides its controls, so Hexpert reads its picture. Every icon has a yellow number in the picture, and items lists "
+                     "each number with every piece of text. Click or type into an item by passing its number as id. That is exact, so only "
+                     "use computer_click_point for a spot with no number. computer_batch does not work here. Each action returns "
+                     "a new picture with new numbers, so don't read again. Before sending anything check that you are in the right place."}};
+}
+
+// The worker has no fonts, and a number only needs a few pixels.
+void number(QImage &image, int value, const QPoint &at) {
+    static constexpr std::array<ushort, 10> digits{075557, 026227, 071747, 071717, 055711, 074717, 074757, 071111, 075757, 075717};
+    constexpr int dot = 2;
+    const auto text = QString::number(value);
+    const QRect label(QPoint(std::max(0, at.x()), std::max(0, at.y())), QSize(int(text.size()) * 4 * dot + dot, 7 * dot));
+    const auto fill = [&](const QRect &area, QRgb colour) {
+        const auto inside = area.intersected(image.rect());
+        for (int y = inside.top(); y <= inside.bottom(); ++y)
+            for (int x = inside.left(); x <= inside.right(); ++x)
+                image.setPixel(x, y, colour);
+    };
+    fill(label, qRgb(255, 212, 0));
+    for (int i = 0; i < text.size(); ++i)
+        for (int bit = 0; bit < 15; ++bit)
+            if (digits[text[i].digitValue()] >> (14 - bit) & 1)
+                fill({label.left() + dot + (i * 4 + bit % 3) * dot, label.top() + dot + bit / 3 * dot, dot, dot}, qRgb(0, 0, 0));
 }
 
 // Clicking and typing can rename a window. It stays the same window for the rest of the action.
@@ -425,6 +447,33 @@ QRect ScreenReader::locate(const QImage &image, const QString &id) {
 
 bool ScreenReader::owns(const QString &id) {
     return id.startsWith(prefix);
+}
+
+QJsonObject ScreenReader::picture(const QJsonObject &window) {
+    View view;
+    QString error;
+    if (!look(window, view, error))
+        return fail(error);
+    auto image = WindowCapture::forProvider(view.image).convertToFormat(QImage::Format_RGB32);
+    const double scale = double(image.width()) / view.image.width();
+    const auto stamp = WindowGesture::stamp(image);
+    QJsonArray controls;
+    const auto add = [&](const Line &line, const QString &role) {
+        const auto box = QRectF(line.box.x() * scale, line.box.y() * scale, line.box.width() * scale, line.box.height() * scale).toRect();
+        controls.append(QJsonObject{{"id", controlId(view.image, line.box)}, {"name", line.text.left(200)}, {"role", role},
+            {"bounds", QJsonObject{{"x", box.x()}, {"y", box.y()}, {"w", box.width()}, {"h", box.height()}}}});
+        return box;
+    };
+    for (const auto &icon : view.symbols)
+        number(image, int(controls.size()) + 1, add(icon, "icon").topLeft() - QPoint(5, 11));
+    for (const auto &line : view.lines)
+        if (controls.size() < 200)
+            add(line, "screen text");
+    auto result = WindowCapture::encoded(image);
+    result.insert("stamp", stamp);
+    result.insert("source", "screen");
+    result.insert("controls", controls);
+    return result;
 }
 
 bool ScreenReader::asksForPassword(const QImage &image, const QPoint &around) {

@@ -44,6 +44,7 @@ private:
     void cancelCall();
     void defer(bool question);
     void continueTurn();
+    QJsonObject withItems(QJsonObject answer);
     void finish(const QJsonObject &answer);
     Actions &m_actions;
     ComputerBatch m_batch{m_actions};
@@ -53,6 +54,7 @@ private:
     QString m_owner;
     QString m_request;
     QString m_ticket;
+    QStringList m_items;
     struct Followup {
         bool question;
         bool ended = false;

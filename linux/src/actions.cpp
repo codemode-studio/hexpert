@@ -533,9 +533,9 @@ void Actions::workerFinished(QJsonObject result) {
         return;
     if (m_tool != "computer_zoom" && result.contains("image") && !m_settings.privateMode()) {
         m_capturedWindow = ComputerUse::target(policy(), m_window.value("window_id").toString());
-        m_screenshot = WindowGesture::stamp(result);
+        m_screenshot = result.contains("stamp") ? result.take("stamp").toString() : WindowGesture::stamp(result);
     }
-    if (m_tool == "computer_read") {
+    if (m_tool == "computer_read" || result.contains("controls")) {
         m_lastRead = result;
         m_readWindow = m_window.value("window_id").toString();
     }

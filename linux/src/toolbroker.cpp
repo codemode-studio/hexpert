@@ -7,6 +7,7 @@
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QTimer>
+#include <QRegularExpression>
 #include <QUuid>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -112,6 +113,7 @@ QString ToolBroker::begin(const QString &id, const QString &request, const QStri
         end(m_owner, m_request);
     m_request = request;
     m_ticket = request;
+    m_items.clear();
     m_owner = id;
     m_connector = connector;
     m_used = false;
@@ -242,6 +244,12 @@ void ToolBroker::receive(QLocalSocket *socket) {
         return respond(socket, result("This action is unavailable for this request.", true));
     if (m_call || m_actions.busy())
         return respond(socket, result("Wait for the previous action.", true));
+    static const QRegularExpression numbered("\\A\\d{1,3}\\z");
+    if (const auto id = args.value("id").toVariant().toString(); numbered.match(id).hasMatch()) {
+        if (id.toInt() < 1 || id.toInt() > m_items.size())
+            return respond(socket, result("Choose a number from the latest items.", true));
+        args.insert("id", m_items.at(id.toInt() - 1));
+    }
     m_call = socket;
     m_used = true;
     emit waiting(m_owner, true);
@@ -280,7 +288,27 @@ void ToolBroker::continueTurn() {
                 reply["error"].toString());
 }
 
-void ToolBroker::finish(const QJsonObject &answer) {
+// Short numbers are easier for the assistant to pick than the long ids that let Hexpert check a spot is unchanged.
+QJsonObject ToolBroker::withItems(QJsonObject answer) {
+    if (answer.value("source") != "screen" || !answer.contains("controls"))
+        return answer;
+    m_items.clear();
+    QStringList lines;
+    for (const QJsonValue control : answer.take("controls").toArray()) {
+        m_items.append(control["id"].toString());
+        const auto box = control["bounds"].toObject();
+        lines.append(QString("%1 %2 at %3,%4").arg(m_items.size())
+            .arg(control["role"] == "icon" ? control["name"].toString() : '"' + control["name"].toString() + '"')
+            .arg(box["x"].toInt() + box["w"].toInt() / 2).arg(box["y"].toInt() + box["h"].toInt() / 2));
+    }
+    answer.remove("text");
+    answer.remove("source");
+    answer.insert("items", lines.join('\n'));
+    return answer;
+}
+
+void ToolBroker::finish(const QJsonObject &reply) {
+    const auto answer = withItems(reply);
     m_actions.releaseInput();
     if (m_followup) {
         m_followup->reply = answer;

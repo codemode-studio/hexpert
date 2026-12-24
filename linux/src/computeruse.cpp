@@ -148,24 +148,14 @@ QJsonObject withPicture(const QJsonObject &policy, const QString &tool, QJsonObj
     const auto current = target(policy, {});
     if (current.isEmpty())
         return result;
-    const auto picture = WindowCapture::perform(current, "computer_screenshot", {});
-    for (const auto *key : {"image", "mimeType", "width", "height"})
+    auto picture = WindowCapture::perform(current, "computer_screenshot", {{"near_only", true}});
+    if (picture.value("source") == "screen")
+        picture = ScreenReader::picture(current);
+    for (const auto *key : {"image", "mimeType", "width", "height", "source", "controls", "stamp"})
         if (picture.contains(key))
-            result.insert(key, picture[key]);
-    // Positions have to match the picture they come with.
-    const double scale = picture["width"].toDouble() / std::max(1, current["size"].toArray().at(0).toInt());
-    auto controls = result.value("controls").toArray();
-    if (scale <= 0 || controls.isEmpty())
-        return result;
-    for (auto control : controls) {
-        auto item = control.toObject();
-        auto bounds = item.value("bounds").toObject();
-        for (const auto &side : bounds.keys())
-            bounds.insert(side, qRound(bounds.value(side).toDouble() * scale));
-        item.insert("bounds", bounds);
-        control = item;
-    }
-    result.insert("controls", controls);
+            result.insert(key, picture.value(key));
+    if (picture.contains("error"))
+        result.insert("picture", picture.value("error"));
     return result;
 }
 

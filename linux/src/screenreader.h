@@ -20,5 +20,7 @@ bool shows(const QList<Line> &lines, const QString &text);
 QString controlId(const QImage &image, const QRect &box);
 QRect locate(const QImage &image, const QString &id);
 bool owns(const QString &id);
+// The window as the assistant sees it: a picture with numbered icons, and everything on it that can be clicked.
+QJsonObject picture(const QJsonObject &window);
 QJsonObject perform(const QJsonObject &window, const QString &tool, const QJsonObject &args);
 }

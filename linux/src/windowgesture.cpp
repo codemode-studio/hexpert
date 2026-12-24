@@ -360,7 +360,10 @@ QString WindowGesture::stamp(const QJsonObject &screenshot) {
     const auto encoded = screenshot.value(QStringLiteral("image")).toString();
     if (encoded.isEmpty() || encoded.size() > kMaxScreenshotBase64Chars)
         return {};
-    const auto image = QImage::fromData(QByteArray::fromBase64(encoded.toLatin1()));
+    return stamp(QImage::fromData(QByteArray::fromBase64(encoded.toLatin1())));
+}
+
+QString WindowGesture::stamp(const QImage &image) {
     if (image.isNull() || image.width() > kMaxImageDim || image.height() > kMaxImageDim)
         return {};
     const QSize cells((image.width() + kCell - 1) / kCell, (image.height() + kCell - 1) / kCell);

@@ -658,7 +658,7 @@ QJsonObject encodeBoundedImageReply(const QImage &target, int originalWidth, int
     };
 
     QByteArray encoded;
-    if (encodeImageBytes(target, "PNG", -1, encoded) && encoded.size() <= preferredPngRawBytes) {
+    if (encodeImageBytes(target, "PNG", 90, encoded) && encoded.size() <= preferredPngRawBytes) {
         const auto reply = makeReply(encoded, QStringLiteral("image/png"), target);
         if (!reply.isEmpty())
             return reply;
@@ -830,6 +830,16 @@ bool image(const QJsonObject &window, WindowDriver::PinnedTarget &pinned, QImage
     return false;
 }
 
+// Providers shrink larger pictures themselves and then answer with positions in a size Hexpert never sees.
+QImage forProvider(const QImage &image) {
+    return std::max(image.width(), image.height()) <= screenshotLimit ? image
+        : image.scaled(screenshotLimit, screenshotLimit, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+}
+
+QJsonObject encoded(const QImage &image) {
+    return encodeBoundedImageReply(image, image.width(), image.height());
+}
+
 QJsonObject perform(const QJsonObject &window, const QString &tool, const QJsonObject &arguments) {
     const bool isScreenshot = (tool == QStringLiteral("computer_screenshot"));
     const bool isZoom = (tool == QStringLiteral("computer_zoom"));
@@ -871,11 +881,13 @@ QJsonObject perform(const QJsonObject &window, const QString &tool, const QJsonO
     const int originalWidth = captured.width();
     const int originalHeight = captured.height();
 
-    // Providers shrink larger pictures themselves and then answer with positions in a size Hexpert never sees.
-    if (isScreenshot)
-        return encodeBoundedImageReply(std::max(originalWidth, originalHeight) <= screenshotLimit ? captured
-            : captured.scaled(screenshotLimit, screenshotLimit, Qt::KeepAspectRatio, Qt::SmoothTransformation),
-            originalWidth, originalHeight);
+    if (isScreenshot) {
+        auto reply = encodeBoundedImageReply(forProvider(captured), originalWidth, originalHeight);
+        reply.insert("ok", !reply.contains("error"));
+        if (hidden)
+            reply.insert("source", "screen");
+        return reply;
+    }
 
     if (isZoom) {
         const double scale = std::max(1.0, double(std::max(originalWidth, originalHeight)) / screenshotLimit);
