@@ -479,7 +479,19 @@ printf '{"status":"transcript","text":"%s"}\n' "$(/usr/bin/wc -c < /dev/stdin)")
         QVERIFY(overlay);
         overlay->show();
         QVERIFY(QTest::qWaitForWindowExposed(overlay));
-        const QPoint bubble(26, 27);
+        const auto picture = overlay->grabWindow().convertToFormat(QImage::Format_ARGB32);
+        const auto cut = [&](const QRect &edge) {
+            for (int y = edge.top(); y <= edge.bottom(); ++y)
+                for (int x = edge.left(); x <= edge.right(); ++x)
+                    if (picture.pixelColor(x, y).alpha() > 2)
+                        return true;
+            return false;
+        };
+        const int right = picture.width() - 1, bottom = picture.height() - 1;
+        QVERIFY(picture.pixelColor(picture.rect().center()).alpha() > 200);
+        QVERIFY2(!cut({0, 0, right + 1, 1}) && !cut({0, bottom, right + 1, 1}) && !cut({0, 0, 1, bottom + 1})
+            && !cut({right, 0, 1, bottom + 1}), "The bubble's shadow is cut off at the window's edge.");
+        const auto bubble = QRect({}, overlay->size()).center();
 
         QTest::mousePress(overlay, Qt::LeftButton, {}, bubble);
         QThread::msleep(450);

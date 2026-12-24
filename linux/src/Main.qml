@@ -18,8 +18,8 @@ ApplicationWindow {
     readonly property Item pinned: !win.editing ? null : prompt.visible ? prompt : glance.visible ? glance : null
     readonly property Item panel: approval.visible ? approval : prompt.visible && !pinned ? prompt : card.visible ? card
         : dictation.visible ? dictation : glance.visible ? glance : reminder.visible ? reminder : recording.visible ? recording : null
-    width: 52
-    height: 54
+    width: 90
+    height: 86
     readonly property var editorMenu: backend.editingMeeting ? meetingPreset.popup : providerMenu.popup
     readonly property bool canAskMeeting: backend.meeting.sharing && !!backend.meeting.transcript
     property bool showReply: false
@@ -133,8 +133,9 @@ ApplicationWindow {
     }
     Item {
         id: bubble
-        anchors.fill: parent
-        clip: true
+        anchors.centerIn: parent
+        width: 52
+        height: 54
         Accessible.role: Accessible.Button
         Accessible.name: backend.continuous ? qsTr("Stop Listening") : backend.listening ? qsTr("Finish Speaking")
             : win.busy ? qsTr("Cancel") : backend.editing ? qsTr("Dismiss") : qsTr("Talk to Hexpert")

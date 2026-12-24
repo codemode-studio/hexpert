@@ -11,6 +11,7 @@
 namespace {
 constexpr qreal kBubbleWidth = 52.0;
 constexpr qreal kBubbleHeight = 54.0;
+constexpr QMargins kShadow(19, 16, 19, 16);
 constexpr qreal kEdgeInset = 12.0;
 constexpr qreal kPanelGap = 2.0;
 constexpr qreal kGap = 8.0;
@@ -135,6 +136,8 @@ void OverlayPosition::attach(QWindow *bubble, QWindow *panel, QWindow *reply) {
             disconnect(window, nullptr, this, nullptr);
 
     m_bubble = bubble;
+    if (m_bubble)
+        m_bubble->setMask(QRect(kShadow.left(), kShadow.top(), int(kBubbleWidth), int(kBubbleHeight)));
     m_panel = panel;
     m_reply = reply;
     for (const auto &window : {m_bubble, m_panel, m_reply})
@@ -337,7 +340,7 @@ void OverlayPosition::applyDragDelta(const QPointF &delta) {
         m_bubbleCenter = nextCenter;
         if (nextRect != m_bubbleRect) {
             m_bubbleRect = nextRect;
-            applyLayer(m_bubble, m_bubbleRect, true);
+            applyLayer(m_bubble, m_bubbleRect.marginsAdded(kShadow), true);
             applyPanelGeometry(screenSize, bounds);
             stateChanged = true;
         }
@@ -491,7 +494,7 @@ void OverlayPosition::updateLayout() {
 void OverlayPosition::applyBubbleGeometry(const QRectF &bounds) {
     m_bubbleRect = bubbleAt(m_customBubble ? clampBubbleCenter(m_bubbleCenter, bounds)
                                            : presetBubbleCenter(m_preset, bounds));
-    applyLayer(m_bubble, m_bubbleRect, false);
+    applyLayer(m_bubble, m_bubbleRect.marginsAdded(kShadow), false);
 }
 
 void OverlayPosition::applyPanelGeometry(const QSizeF &screenSize, const QRectF &bounds) {
