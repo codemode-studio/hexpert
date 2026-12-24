@@ -3,6 +3,7 @@
 #include "appfocus.h"
 #include "computeruse.h"
 #include "localworkflow.h"
+#include "screenreader.h"
 #include "windowdriver.h"
 
 #include <QPointer>
@@ -584,7 +585,7 @@ bool ComputerBatch::parseArgs(const QJsonObject &args, Plan &plan, QString &erro
                 return false;
             }
             step.snapshot = hasStepSnap ? stepSnap : (switchedWindow ? QString{} : topSnapshot);
-            if (step.snapshot.isEmpty()) {
+            if (step.snapshot.isEmpty() && !ScreenReader::owns(step.controlId)) {
                 error = QStringLiteral("%1 with id or element requires snapshot.").arg(step.actionName);
                 return false;
             }
@@ -987,11 +988,40 @@ void ComputerBatch::runAction(const QString &tool, const QJsonObject &args,
         return finishError(err);
     m_stepInFlight = true;
     const quint64 gen = m_generation;
-    m_actions.run(tool, args, [self = QPointer<ComputerBatch>(this), gen, cb = std::move(cb)](const QJsonObject &reply) mutable {
+    m_actions.run(tool, args, [self = QPointer<ComputerBatch>(this), gen, read = tool == "computer_read", cb = std::move(cb)](const QJsonObject &reply) mutable {
         if (!self || !self->m_active || self->m_generation != gen)
             return;
         self->m_stepInFlight = false;
+        if (read && reply["source"] == "screen")
+            return self->runFromPicture();
         cb(reply);
+    });
+}
+
+// The app hides its controls, so the rest of the steps run on its picture in one action.
+void ComputerBatch::runFromPicture() {
+    QJsonArray steps;
+    for (const auto &step : m_steps.mid(m_stepIndex)) {
+        if (step.kind == StepKind::Menu || step.kind == StepKind::Focus)
+            break;
+        QJsonObject next{{"query", step.query}, {"id", step.controlId}, {"text", step.text},
+            {"replace", step.replace}, {"submit", step.submit}, {"key", step.key}, {"modifiers", QJsonArray::fromStringList(step.modifiers)},
+            {"direction", step.direction}, {"amount", step.amount}, {"ms", step.ms}};
+        next.insert("action", QStringList{"click", "type", "key", "scroll", "menu", "wait", "verify"}.value(int(step.kind)));
+        steps.append(next);
+    }
+    if (steps.isEmpty())
+        return finishError(QStringLiteral("This app hides its controls, so use its picture for this step."));
+    const int before = m_completed, left = int(m_steps.size()) - m_stepIndex - int(steps.size());
+    runAction(QStringLiteral("computer_batch"), {{"window_id", m_windowId}, {"steps", steps}}, [this, before, left](const QJsonObject &reply) {
+        if (!reply["ok"].toBool())
+            return finishError(replyError(reply, QStringLiteral("The steps stopped.")), false, reply["uncertain"].toBool());
+        auto answer = reply;
+        answer.insert("completed", before + reply["completed"].toInt());
+        answer.insert("steps", m_steps.size());
+        if (left && !answer.contains("stopped"))
+            answer.insert("stopped", "The next step isn't possible from a picture. Do it on its own.");
+        deliverReply(answer);
     });
 }
 
@@ -1064,6 +1094,8 @@ void ComputerBatch::run(const QJsonObject &args, std::function<void(QJsonObject)
         focusAndVerify(initialTarget, false);
         return;
     }
+    if (m_actions.readsPicture(m_windowId))
+        return runFromPicture();
     runNextStep();
 }
 

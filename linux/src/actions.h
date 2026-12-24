@@ -53,6 +53,9 @@ public:
     bool drive(std::function<void()> ready);
     void releaseInput();
     QString activity() const { return m_activity; }
+    void adopt(const QJsonObject &window, const QJsonObject &read);
+    static QString windowLabel(const QJsonObject &window);
+    bool readsPicture(const QString &windowId) const { return m_readWindow == windowId && m_lastRead["source"] == "screen"; }
     QJsonObject policy() const;
     bool canDrive() const;
     Monitors *monitors() { return &m_monitors; }

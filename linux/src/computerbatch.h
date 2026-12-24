@@ -85,6 +85,7 @@ private:
     void schedule(int delayMs, std::function<void()> cb);
 
     void runNextStep();
+    void runFromPicture();
     void completeStep(const QJsonObject &outcome);
     void finishSuccess();
     void finishRecovery(const QString &message, const QJsonObject &readReply = {}, bool uncertain = false);

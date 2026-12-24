@@ -6,12 +6,14 @@
 #include "windowdriver.h"
 #include "windowgesture.h"
 
+#include <QDeadlineTimer>
 #include <QFile>
 #include <QJsonArray>
 #include <QMap>
 #include <QProcess>
 #include <QRegularExpression>
 #include <QThread>
+#include <QtConcurrentMap>
 #include <sys/mman.h>
 #include <algorithm>
 #include <array>
@@ -28,8 +30,8 @@ constexpr int smallestIcon = 9;
 constexpr int largestIcon = 34;
 constexpr int mostIcons = 40;
 constexpr int patternPercent = 65;
-constexpr int stripHeight = 240;
-constexpr int mostStrips = 6;
+constexpr int stripHeight = 120;
+constexpr int mostStrips = 12;
 constexpr int signatureColumns = 6, signatureRows = 2, signatureTolerance = 26;
 constexpr auto prefix = "screen:";
 
@@ -44,12 +46,27 @@ uchar near(const QImage &map, int x, int y) {
     return map.constScanLine((y + grid / 2) / grid)[(x + grid / 2) / grid];
 }
 
+// Runs over the rows on every core.
+template <typename Row>
+void eachRow(int height, Row row) {
+    QList<int> starts;
+    const int step = std::max(1, height / (4 * QThread::idealThreadCount()));
+    for (int y = 0; y < height; y += step)
+        starts.append(y);
+    QtConcurrent::blockingMap(starts, [&](int start) {
+        for (int y = start; y < std::min(height, start + step); ++y)
+            row(y);
+    });
+}
+
 template <typename Level>
 QImage sampled(const QSize &size, int reach, double share, Level level) {
     QImage result(size.width() / grid + 1, size.height() / grid + 1, QImage::Format_Grayscale8);
-    std::vector<uchar> nearby;
-    for (int row = 0; row < result.height(); ++row) {
-        auto *out = result.scanLine(row);
+    auto *const rows = result.bits();
+    const auto stride = result.bytesPerLine();
+    eachRow(result.height(), [&](int row) {
+        std::vector<uchar> nearby;
+        auto *out = rows + row * stride;
         for (int column = 0; column < result.width(); ++column) {
             nearby.clear();
             for (int y = std::max(0, row * grid - reach); y < std::min(size.height(), row * grid + reach); y += reach / 4)
@@ -59,8 +76,37 @@ QImage sampled(const QSize &size, int reach, double share, Level level) {
             std::nth_element(nearby.begin(), at, nearby.end());
             out[column] = *at;
         }
-    }
+    });
     return result;
+}
+
+// A text cursor touches the last word and spoils it, and the side of a box reads as a bracket. No letter is that thin
+// for its height.
+void removeUprights(QImage &page) {
+    const int width = page.width(), height = page.height();
+    const auto ink = [&](int x, int y) { return x >= 0 && x < width && page.constScanLine(y)[x] <= faintest; };
+    QList<QRect> uprights;
+    for (int x = 0; x < width; ++x)
+        for (int y = 0; y < height; ++y) {
+            const int top = y;
+            while (y < height && ink(x, y))
+                ++y;
+            const int tall = y - top;
+            if (tall < 14)
+                continue;
+            const auto continues = [&](int column) {
+                int rows = 0;
+                for (int row = top; row < y; ++row)
+                    rows += ink(column, row);
+                return rows * 4 > tall;
+            };
+            const int across = 1 + continues(x - 1) + continues(x + 1) + continues(x - 2) + continues(x + 2);
+            if (across == 1 || (across == 2 && tall >= 18))
+                uprights.append({x, top, 1, tall});
+        }
+    for (const auto &line : uprights)
+        for (int row = line.top(); row <= line.bottom(); ++row)
+            page.scanLine(row)[line.x()] = 255;
 }
 
 // Dotted wallpapers read as thousands of tiny letters. Nothing smaller than a letter is kept.
@@ -107,13 +153,16 @@ QImage legible(const QImage &image, int enlarge, QList<QRect> *shapes = nullptr)
     const auto spread = [&](double share) { return sampled(gray.size(), 24, share, [&](int x, int y) { return uchar(difference(x, y)); }); };
     const auto texture = spread(0.75), dense = spread(0.6);
     QImage result(gray.size(), QImage::Format_Grayscale8);
-    for (int y = 0; y < gray.height(); ++y) {
-        auto *out = result.scanLine(y);
+    auto *const rows = result.bits();
+    const auto stride = result.bytesPerLine();
+    eachRow(gray.height(), [&](int y) {
+        auto *out = rows + y * stride;
         for (int x = 0; x < gray.width(); ++x) {
             const int ink = 255 - std::clamp((difference(x, y) - near(dense, x, y) * patternPercent / 100) * contrast, 0, 255);
             out[x] = ink > faintest ? 255 : ink;
         }
-    }
+    });
+    removeUprights(result);
     const auto found = removeSpecks(result, texture);
     if (shapes)
         *shapes = found;
@@ -295,9 +344,12 @@ QJsonObject read(const View &view, const QJsonObject &args) {
     return {{"ok", true}, {"source", "screen"}, {"window", view.window.summary()}, {"controls", controls},
             {"text", all.left(longest)}, {"truncated", truncated || all.size() > longest},
             {"note", "This app hides its controls, so Hexpert reads its picture. Every icon has a yellow number in the picture, and items lists "
-                     "each number with every piece of text. Click or type into an item by passing its number as id. That is exact, so only "
-                     "use computer_click_point for a spot with no number. computer_batch does not work here. Each action returns "
-                     "a new picture with new numbers, so don't read again. Before sending anything check that you are in the right place."}};
+                     "each number with every piece of text. Pass a number as id to click or type there. Only use computer_click_point for a "
+                     "spot with no number. Each call takes seconds, so send the whole task as one computer_batch, including steps on screens you "
+                     "can't see yet: name the text you expect there in query, such as a menu item or a field's placeholder. For example "
+                     "[{action: click, id: \"4\"}, {action: click, query: \"Blank document\"}, {action: type, query: \"Write something\", text: \"Hi\", submit: true}, "
+                     "{action: verify, text: \"Hi\"}]. Guessing is safe. Hexpert waits for each text and stops before a step whose text isn't there, "
+                     "then shows you the window. Each call returns a new picture with new numbers, so don't read again."}};
 }
 
 // The worker has no fonts, and a number only needs a few pixels.
@@ -449,18 +501,15 @@ bool ScreenReader::owns(const QString &id) {
     return id.startsWith(prefix);
 }
 
-QJsonObject ScreenReader::picture(const QJsonObject &window) {
-    View view;
-    QString error;
-    if (!look(window, view, error))
-        return fail(error);
+namespace {
+QJsonObject picture(const View &view) {
     auto image = WindowCapture::forProvider(view.image).convertToFormat(QImage::Format_RGB32);
     const double scale = double(image.width()) / view.image.width();
     const auto stamp = WindowGesture::stamp(image);
     QJsonArray controls;
-    const auto add = [&](const Line &line, const QString &role) {
+    const auto add = [&](const ScreenReader::Line &line, const QString &role) {
         const auto box = QRectF(line.box.x() * scale, line.box.y() * scale, line.box.width() * scale, line.box.height() * scale).toRect();
-        controls.append(QJsonObject{{"id", controlId(view.image, line.box)}, {"name", line.text.left(200)}, {"role", role},
+        controls.append(QJsonObject{{"id", ScreenReader::controlId(view.image, line.box)}, {"name", line.text.left(200)}, {"role", role},
             {"bounds", QJsonObject{{"x", box.x()}, {"y", box.y()}, {"w", box.width()}, {"h", box.height()}}}});
         return box;
     };
@@ -476,6 +525,55 @@ QJsonObject ScreenReader::picture(const QJsonObject &window) {
     return result;
 }
 
+// A spinner or a blinking caret never settles, so this only waits a moment.
+void settle(const QJsonObject &window) {
+    View now;
+    QImage before;
+    QString error;
+    for (int attempt = 0, still = 0; attempt < 12 && still < 2; ++attempt) {
+        QThread::msleep(70);
+        if (!WindowCapture::image(renamed(window), now.window, now.image, &error))
+            return;
+        still = !before.isNull() && !changed(before, now.image) ? still + 1 : 0;
+        before = now.image;
+    }
+}
+}
+
+QJsonObject ScreenReader::picture(const QJsonObject &window) {
+    View view;
+    QString error;
+    return look(window, view, error) ? ::picture(view) : fail(error);
+}
+
+int ScreenReader::find(const QList<Line> &lines, const QString &wanted, QString *error) {
+    const auto plain = [](const QString &text) {
+        static const QRegularExpression other("[^\\p{L}\\p{N}]+");
+        return text.toCaseFolded().replace(other, " ").trimmed();
+    };
+    const auto query = plain(wanted);
+    QList<int> whole, starts, inside;
+    for (int i = 0; i < lines.size(); ++i) {
+        const auto text = plain(lines[i].text);
+        if (text == query)
+            whole.append(i);
+        else if (text.startsWith(query + ' '))
+            starts.append(i);
+        else if ((' ' + text + ' ').contains(' ' + query + ' '))
+            inside.append(i);
+    }
+    for (const auto &matches : {whole, starts, inside}) {
+        if (matches.size() == 1)
+            return matches.first();
+        if (matches.size() > 1) {
+            *error = QString("“%1” is there %2 times. Pass the number of the right one.").arg(wanted).arg(matches.size());
+            return -1;
+        }
+    }
+    *error = QString("“%1” didn't appear.").arg(wanted);
+    return -1;
+}
+
 bool ScreenReader::asksForPassword(const QImage &image, const QPoint &around) {
     const QRect area(around - QPoint(280, 140), QSize(560, 280));
     return asksForPassword(recognize(image.copy(area.intersected(image.rect()))));
@@ -487,8 +585,15 @@ QJsonObject ScreenReader::perform(const QJsonObject &window, const QString &tool
     const auto id = args["id"].toString();
     if (!id.isEmpty() ? !WindowCapture::image(window, view.window, view.image, &error) : !look(window, view, error))
         return fail(error);
-    if (tool == "computer_read")
-        return read(view, args);
+    if (tool == "computer_read") {
+        auto result = read(view, args);
+        if (args["text_only"].toBool())
+            return result;
+        const auto shown = ::picture(view);
+        for (auto it = shown.begin(); it != shown.end(); ++it)
+            result.insert(it.key(), it.value());
+        return result;
+    }
     if (tool == "computer_key")
         return {{"ok", true}};
     if (tool == "computer_highlight") {
@@ -531,4 +636,58 @@ QJsonObject ScreenReader::perform(const QJsonObject &window, const QString &tool
     if (!WindowCapture::image(renamed(window), after.window, after.image, &error))
         return {{"ok", true}, {"window_changed", true}};
     return {{"ok", true}, {"window_changed", changed(view.image, after.image)}};
+}
+
+QJsonObject ScreenReader::steps(const QJsonObject &window, const QJsonArray &steps) {
+    int completed = 0;
+    const auto report = [&](const QString &problem, bool uncertain = false) {
+        QJsonObject result{{"ok", true}, {"completed", completed}, {"steps", steps.size()}};
+        if (!problem.isEmpty())
+            result.insert("stopped", problem);
+        if (uncertain)
+            result.insert("uncertain", true);
+        return result;
+    };
+    for (const QJsonValue value : steps) {
+        const auto step = value.toObject();
+        const auto action = step["action"].toString();
+        const auto wanted = action == "verify" ? step["text"].toString() : step["query"].toString();
+        QString error;
+        if (completed)
+            settle(window);
+        auto args = step;
+        if (!wanted.isEmpty()) {
+            QDeadlineTimer limit(3500);
+            View view;
+            int found = -1;
+            do {
+                // The window can be renamed at any moment, which a look reports as a change, so only the last one counts.
+                const bool looked = look(renamed(window), view, error);
+                if (!looked && (limit.hasExpired() || asksForPassword(view.lines)))
+                    return report(error);
+                if (!looked)
+                    continue;
+                error.clear();
+                found = action == "verify" ? (shows(view.lines, wanted) ? 0 : -1) : find(view.lines, wanted, &error);
+            } while (found < 0 && !limit.hasExpired());
+            if (found < 0)
+                return report(error.isEmpty() ? QString("“%1” didn't appear.").arg(wanted) : error);
+            if (action != "verify")
+                args.insert("id", controlId(view.image, view.lines[found].box));
+        }
+        if (action == "wait")
+            QThread::msleep(step["ms"].toInt());
+        else if (action != "verify") {
+            auto result = perform(renamed(window), "computer_" + action, args);
+            if (action == "key" && result["ok"].toBool())
+                result = WindowDriver::perform(renamed(window), "computer_key", args, true);
+            if (result["ok"].toBool() && step["submit"].toBool())
+                result = WindowDriver::perform(renamed(window), "computer_key", {{"key", "return"}}, true);
+            if (!result["ok"].toBool())
+                return report(result["error"].toString(), result["uncertain"].toBool());
+        }
+        ++completed;
+    }
+    settle(window);
+    return report({});
 }

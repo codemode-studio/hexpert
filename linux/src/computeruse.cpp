@@ -143,14 +143,21 @@ QJsonObject content(const QJsonObject &policy, const QJsonObject &window) {
 }
 
 QJsonObject withPicture(const QJsonObject &policy, const QString &tool, QJsonObject result) {
-    if (!result.value("ok").toBool() || !autonomous(policy) || !(gesture(tool) || result.value("source") == "screen"))
+    if (!result.value("ok").toBool() || result.contains("image") || !autonomous(policy) || !(gesture(tool) || result.value("source") == "screen"))
         return result;
-    const auto current = target(policy, {});
-    if (current.isEmpty())
-        return result;
-    auto picture = WindowCapture::perform(current, "computer_screenshot", {{"near_only", true}});
-    if (picture.value("source") == "screen")
-        picture = ScreenReader::picture(current);
+    QJsonObject picture;
+    // An action often renames its window a moment later, and a capture stops when that happens.
+    for (int attempt = 0; attempt < 4 && (attempt == 0 || picture.contains("error")); ++attempt) {
+        if (attempt)
+            QThread::msleep(150);
+        const auto current = target(policy, {});
+        if (current.isEmpty())
+            return result;
+        picture = result.value("source") == "screen" ? ScreenReader::picture(current)
+            : WindowCapture::perform(current, "computer_screenshot", {{"near_only", true}});
+        if (picture.value("source") == "screen" && !picture.contains("controls"))
+            picture = ScreenReader::picture(current);
+    }
     for (const auto *key : {"image", "mimeType", "width", "height", "source", "controls", "stamp"})
         if (picture.contains(key))
             result.insert(key, picture.value(key));
@@ -160,7 +167,8 @@ QJsonObject withPicture(const QJsonObject &policy, const QString &tool, QJsonObj
 }
 
 QJsonObject perform(const QJsonObject &policy, const QJsonObject &window, const QString &tool, const QJsonObject &args) {
-    if (window.isEmpty() || !tools(policy, gesture(tool)).contains(tool))
+    const bool batch = tool == "computer_batch" && autonomous(policy) && policy["allowInteraction"].toBool();
+    if (window.isEmpty() || (!batch && !tools(policy, gesture(tool)).contains(tool)))
         return {{"error", "Computer Use is unavailable."}};
     if (tool == "computer_focus" && !window.contains("window_id"))
         return AppFocus::launch(policy, window, args);
@@ -176,6 +184,11 @@ QJsonObject perform(const QJsonObject &policy, const QJsonObject &window, const 
     }
     if (!current["active"].toBool())
         return {{"error", "Only the active window can be used."}};
+    if (batch) {
+        auto result = ScreenReader::steps(current, args["steps"].toArray());
+        result.insert("source", "screen");
+        return result;
+    }
     if (capture(tool))
         return WindowCapture::perform(current, tool, args);
     if (gesture(tool)) {

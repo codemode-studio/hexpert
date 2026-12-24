@@ -1065,7 +1065,9 @@ void Backend::decide(const QString &phrase, bool settled) {
 void Backend::route(const Apps &apps, const QString &phrase, const QJsonObject &params) {
     m_router.decide(params, [this, apps, phrase, params](const QJsonObject &result) {
         const auto name = result["windowTarget"].toString(result["contextWindow"].toString());
-        const auto target = m_screen.matchingWindow(name, apps);
+        auto target = m_screen.matchingWindow(name, apps);
+        if (target.isEmpty() && name.isEmpty() && result["expectsInput"].toBool())
+            target = m_screen.mentionedWindow(params["text"].toString(), apps);
         if (params["checkWindow"].toBool() && result["source"] == "window" && target.isEmpty()) {
             auto retry = params;
             retry.remove("checkWindow");

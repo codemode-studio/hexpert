@@ -331,7 +331,7 @@ void Actions::run(const QString &tool, QJsonObject arguments, Reply reply, Autho
 }
 
 // An unverified window keeps its own class as its name, such as com.example.Notes.
-static QString windowLabel(const QJsonObject &window) {
+QString Actions::windowLabel(const QJsonObject &window) {
     const auto app = window.value("app").toString();
     return window.value("desktopId").toString().isEmpty() ? app.section('.', -1, -1, QString::SectionSkipEmpty) : app;
 }
@@ -532,6 +532,14 @@ void Actions::computerAction() {
         });
     }
     execute();
+}
+
+// What the assistant got with its request counts as its latest look at the window.
+void Actions::adopt(const QJsonObject &window, const QJsonObject &read) {
+    m_capturedWindow = window;
+    m_screenshot = read["stamp"].toString();
+    m_lastRead = read;
+    m_readWindow = window["window_id"].toString();
 }
 
 void Actions::workerFinished(QJsonObject result) {

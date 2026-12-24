@@ -19,6 +19,8 @@ public:
     void prepare();
     void clear();
     void addTo(QJsonObject &params, const Apps &apps);
+    // The window in front, when the request says its title or its app's name.
+    QJsonObject mentionedWindow(const QString &request, const Apps &apps) const;
     QJsonObject matchingWindow(const QString &name, const Apps &apps) const;
     static QString summarizeText(const QJsonObject &result);
 

@@ -93,17 +93,27 @@ void ToolBroker::readWindow(const QJsonObject &window, bool image, std::function
     if (m_connector || m_request.isEmpty() || !m_actions.canDrive() || !ComputerUse::autonomous(policy)
         || !window["active"].toBool() || !WindowDriver::isSafeWindowMetadata(window))
         return ready({});
-    connect(&m_snapshot, &ActionJob::finished, this, [this, window, policy, ready = std::move(ready)](const QJsonObject &result) {
+    if (image)
+        look(window, "computer_screenshot", {}, std::move(ready));
+    else
+        look(window, "computer_read", {{"max_controls", 32}, {"max_text", 2400}, {"text_only", true}}, std::move(ready));
+}
+
+// An app that hides its controls comes with its numbered picture, so the assistant can act on it right away.
+void ToolBroker::look(const QJsonObject &window, const QString &tool, const QJsonObject &args, std::function<void(QJsonObject)> ready) {
+    connect(&m_snapshot, &ActionJob::finished, this, [this, window, policy = m_actions.policy(), ready = std::move(ready)](const QJsonObject &result) {
         const auto current = ComputerUse::target(policy, window["window_id"].toString());
         if (!m_actions.canDrive() || m_actions.policy() != policy || !current["active"].toBool()
             || !WindowDriver::sameWindow(current, window) || result.contains("error"))
             return ready({});
-        ready(result);
+        if (result["source"] != "screen" || !result.contains("image"))
+            return ready(result);
+        if (!result.contains("controls"))
+            return look(window, "computer_read", {}, ready);
+        m_actions.adopt(current, result);
+        ready(withItems(result));
     }, Qt::SingleShotConnection);
-    if (image)
-        m_snapshot.start("computer_screenshot", {}, window, 2500);
-    else
-        m_snapshot.start("computer_read", {{"max_controls", 32}, {"max_text", 2400}, {"text_only", true}}, window, 2500);
+    m_snapshot.start(tool, args, window, 4000);
 }
 
 QString ToolBroker::begin(const QString &id, const QString &request, const QString &question, bool connector) {
@@ -121,8 +131,14 @@ QString ToolBroker::begin(const QString &id, const QString &request, const QStri
     if (connector)
         return "Use only the requested external connector. Each call needs the user's approval. "
                "Do not use Hexpert, shell, file, browser or desktop tools. Never retry a declined call.";
+    // Grok looks its tools up one search at a time, and each search costs seconds.
+    const QString known = id != "grok" || !m_actions.tools().contains("computer_batch") ? QString{}
+        : "\nThese tools are ready to call by their full name, without searching for them first: "
+          "hexpert-actions__computer_windows {request}, hexpert-actions__computer_read {request, window_id}, "
+          "hexpert-actions__computer_batch {request, window_id, steps: [{action: click, id or query}, "
+          "{action: type, query, text, submit}, {action: key, key, modifiers}, {action: verify, text}]}. Numbers in id are strings.";
     return "Request ID: " + request + "\nUse this ID as request in every hexpert-actions call this turn. "
-        "Use only these tools for actions. Ask for missing information with ask_user. Never repeat a refused or completed action." + guidance;
+        "Use only these tools for actions. Ask for missing information with ask_user. Never repeat a refused or completed action." + guidance + known;
 }
 
 void ToolBroker::reviewConnector(const QString &id, const QString &request, const QString &summary,
@@ -244,12 +260,29 @@ void ToolBroker::receive(QLocalSocket *socket) {
         return respond(socket, result("This action is unavailable for this request.", true));
     if (m_call || m_actions.busy())
         return respond(socket, result("Wait for the previous action.", true));
-    static const QRegularExpression numbered("\\A\\d{1,3}\\z");
-    if (const auto id = args.value("id").toVariant().toString(); numbered.match(id).hasMatch()) {
+    const auto numbered = [this](QJsonObject &target) {
+        static const QRegularExpression number("\\A\\d{1,3}\\z");
+        const auto id = target.value("id").toVariant().toString();
+        if (!number.match(id).hasMatch())
+            return true;
         if (id.toInt() < 1 || id.toInt() > m_items.size())
-            return respond(socket, result("Choose a number from the latest items.", true));
-        args.insert("id", m_items.at(id.toInt() - 1));
+            return false;
+        target.insert("id", m_items.at(id.toInt() - 1));
+        return true;
+    };
+    if (const auto window = args.value("window_id"); window.isDouble())
+        args.insert("window_id", QString::number(window.toInteger()));
+    auto steps = args.value("steps").toArray();
+    bool known = numbered(args);
+    for (auto step : steps) {
+        auto target = step.toObject();
+        known &= numbered(target);
+        step = target;
     }
+    if (!known)
+        return respond(socket, result("Choose a number from the latest items.", true));
+    if (!steps.isEmpty())
+        args.insert("steps", steps);
     m_call = socket;
     m_used = true;
     emit waiting(m_owner, true);

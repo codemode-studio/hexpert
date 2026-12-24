@@ -50,6 +50,24 @@ class ScreenReaderTests : public QObject {
     }
 
 private slots:
+    void readsTheWordNextToTheTextCursor() {
+        if (QStandardPaths::findExecutable("tesseract").isEmpty())
+            QSKIP("Needs tesseract");
+        QImage field(600, 120, QImage::Format_RGB32);
+        field.fill(QColor("#262b36"));
+        QPainter painter(&field);
+        painter.setRenderHint(QPainter::Antialiasing);
+        QFont font("sans-serif");
+        font.setPixelSize(15);
+        painter.setFont(font);
+        painter.setPen(Qt::white);
+        painter.drawText(30, 50, "Say hello.");
+        const int end = 30 + QFontMetrics(font).horizontalAdvance("Say hello.");
+        painter.fillRect(end - 1, 36, 1, 18, Qt::white);
+        painter.end();
+        QVERIFY2(names(ScreenReader::recognize(field)).join(' ').contains("Say hello"), qPrintable(names(ScreenReader::recognize(field)).join(" | ")));
+    }
+
     void readsPlainTextAndColouredButtonsInLightAndDarkThemes_data() {
         QTest::addColumn<QColor>("background");
         QTest::addColumn<QColor>("text");
@@ -114,6 +132,26 @@ private slots:
         const QList<ScreenReader::Line> lines{{"Please add a functlon that counts", {0, 0, 10, 10}}, {"the notes", {0, 20, 10, 10}}};
         QVERIFY(ScreenReader::shows(lines, "Please add a function that counts the notes"));
         QVERIFY(!ScreenReader::shows(lines, "Delete every weather page tomorrow morning"));
+    }
+
+    void findsTheLineAStepNames() {
+        const auto lines = [](const QStringList &texts) {
+            QList<ScreenReader::Line> result;
+            for (const auto &text : texts)
+                result.append({text, QRect(0, int(result.size()) * 20, 100, 16)});
+            return result;
+        };
+        const auto shown = lines({"New thread Ctrl+N", "Projects", "No project", "hexpert", "Ask anything, or type a command", "Open", "Open"});
+        QString problem;
+        QCOMPARE(ScreenReader::find(shown, "no project", &problem), 2);
+        QCOMPARE(ScreenReader::find(shown, "Ask anything", &problem), 4);
+        QCOMPARE(ScreenReader::find(shown, "New thread", &problem), 0);
+        QCOMPARE(ScreenReader::find(shown, "type a command", &problem), 4);
+        QCOMPARE(ScreenReader::find(shown, "Project", &problem), 2);
+        QCOMPARE(ScreenReader::find(shown, "Open", &problem), -1);
+        QVERIFY(problem.contains("2 times"));
+        QCOMPARE(ScreenReader::find(shown, "Settings", &problem), -1);
+        QVERIFY(problem.contains("didn't appear"));
     }
 };
 

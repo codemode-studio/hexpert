@@ -48,6 +48,8 @@ QString clampSuffix(const QString &text, int limit) {
     return text.mid(start).trimmed();
 }
 
+const QRegularExpression titleSeparator(QStringLiteral(R"(\s+[—–|·-]\s+)"));
+
 QString normalizedKey(const QString &raw) {
     const auto decomposed = raw.normalized(QString::NormalizationForm_D);
     QString out;
@@ -296,6 +298,24 @@ void ScreenContext::addTo(QJsonObject &params, const Apps &apps) {
         params.insert(QStringLiteral("screenText"), m_text);
 }
 
+QJsonObject ScreenContext::mentionedWindow(const QString &request, const Apps &apps) const {
+    if (!allowed() || !ComputerUse::autonomous(m_actions.policy()))
+        return {};
+    for (const auto &window : apps.targets(m_actions.policy())) {
+        if (!window[QStringLiteral("active")].toBool() || !WindowDriver::isSafeWindowMetadata(window))
+            continue;
+        auto names = window[QStringLiteral("title")].toString().split(titleSeparator, Qt::SkipEmptyParts);
+        names.append(Actions::windowLabel(window));
+        const auto said = normalizedKey(request);
+        const bool named = std::any_of(names.begin(), names.end(), [&](const QString &name) {
+            const auto key = normalizedKey(name);
+            return key.size() >= 4 && said.contains(key);
+        });
+        return named ? window : QJsonObject{};
+    }
+    return {};
+}
+
 QJsonObject ScreenContext::matchingWindow(const QString &name, const Apps &apps) const {
     if (name.isEmpty() || !allowed())
         return {};
@@ -305,7 +325,6 @@ QJsonObject ScreenContext::matchingWindow(const QString &name, const Apps &apps)
     const auto needle = normalizedKey(name);
     if (needle.isEmpty())
         return {};
-    static const QRegularExpression separator(QStringLiteral(R"(\s+[—–|·-]\s+)"));
     QJsonObject target;
     for (const auto &window : apps.targets(policy)) {
         if (!WindowDriver::isSafeWindowMetadata(window))
@@ -316,7 +335,7 @@ QJsonObject ScreenContext::matchingWindow(const QString &name, const Apps &apps)
             if (normalizedKey(title) == needle) {
                 matched = true;
             } else {
-                const auto parts = title.split(separator, Qt::SkipEmptyParts);
+                const auto parts = title.split(titleSeparator, Qt::SkipEmptyParts);
                 for (const auto &part : parts) {
                     if (normalizedKey(part) == needle) {
                         matched = true;
