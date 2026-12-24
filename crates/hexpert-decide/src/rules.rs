@@ -1139,7 +1139,7 @@ fn parse_plan_clause(
     }
 
     // 4. Multi-step UI creation/navigation ("start a new thread on Purpose Monorepo").
-    if let Some(steps) = extract_new_thread_steps(s) {
+    if let Some(steps) = extract_new_thread_steps(s, apps) {
         return Some(steps);
     }
 
@@ -1291,7 +1291,7 @@ fn extract_key_press_step(s: &str) -> Option<LocalStep> {
     })
 }
 
-fn extract_new_thread_steps(s: &str) -> Option<Vec<LocalStep>> {
+fn extract_new_thread_steps(s: &str, apps: &[AppInfo]) -> Option<Vec<LocalStep>> {
     const PREFIXES: &[&str] = &[
         "start a new thread ",
         "start new thread ",
@@ -1317,6 +1317,11 @@ fn extract_new_thread_steps(s: &str) -> Option<Vec<LocalStep>> {
         || project == "any project"
         || project == "a project"
         || project == "project"
+        || project.split(' ').any(|word| matches!(word, "without" | "sem"))
+        || apps.iter().any(|app| {
+            let name = normalize(app.name.split('(').next().unwrap_or_default());
+            !name.is_empty() && format!("{project} ").starts_with(&format!("{name} "))
+        })
     {
         return None;
     }

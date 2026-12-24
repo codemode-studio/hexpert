@@ -1767,6 +1767,27 @@ mod tests {
             })
         );
 
+        // Naming the app or a condition instead of a project needs the assistant's judgment.
+        for text in [
+            "Start a new thread in T3 Code without a project, and ask it to say hello.",
+            "Start a new thread in T3 Code, then press tab",
+            "Open T3 Code, start a new thread without a project",
+        ] {
+            let mut thread_req = req(text);
+            thread_req.apps.push(AppInfo {
+                id: "com.t3tools.t3code".into(),
+                name: "T3 Code (Nightly)".into(),
+                running: true,
+                background: false,
+                aliases: vec![],
+            });
+            let clicked_a_condition = match rules::decide(&thread_req) {
+                Some(Action::Plan { local_task, .. }) => local_task.iter().any(|step| matches!(step, LocalStep::ClickControl { .. })),
+                _ => false,
+            };
+            assert!(!clicked_a_condition, "{text}");
+        }
+
         let mut msg_req = req("Open Messages, pick the first Amor contact, and write a draft message saying Hey.");
         msg_req.apps.push(AppInfo {
             id: "com.apple.MobileSMS".into(),
