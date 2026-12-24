@@ -5,6 +5,7 @@
 #include "toolbroker.h"
 
 #include <QCoreApplication>
+#include <QDeadlineTimer>
 #include <QJsonDocument>
 #include <QMetaMethod>
 #include <QRegularExpression>
@@ -16,6 +17,7 @@
 #include <unistd.h>
 
 namespace {
+constexpr qint64 pipePiece = 4096;
 bool isEffortCategory(const QString &category) {
     return category == "thought_level" || category == "reasoning_effort" || category == "effort";
 }
@@ -837,7 +839,25 @@ void AgentSession::fail(const QString &error, bool usageLimited) {
 
 void AgentSession::write(QJsonObject message) {
     message.insert("jsonrpc", "2.0");
-    m_process->write(QJsonDocument(message).toJson(QJsonDocument::Compact) + '\n');
+    const auto bytes = QJsonDocument(message).toJson(QJsonDocument::Compact) + '\n';
+    m_process->write(bytes);
+    if (bytes.size() >= pipePiece)
+        exchange(100, [](QProcess &process) { return process.bytesToWrite() > 0 && process.waitForBytesWritten(20); });
+}
+
+// Once a user has many pipes open, Linux gives new ones 8 KB instead of 64 KB, and the app would draw a frame between
+// two pieces of a picture. This keeps a large message moving while the other side keeps up.
+void AgentSession::exchange(int limitMs, const std::function<bool(QProcess &)> &more) {
+    const QDeadlineTimer limit(limitMs);
+    {
+        const QSignalBlocker quiet(m_process);
+        while (!limit.hasExpired() && more(*m_process)) {
+        }
+    }
+    if (m_process->state() == QProcess::NotRunning)
+        QTimer::singleShot(0, m_process, [process = m_process] { emit process->finished(process->exitCode(), process->exitStatus()); });
+    else if (m_process->bytesAvailable())
+        QMetaObject::invokeMethod(this, &AgentSession::read, Qt::QueuedConnection);
 }
 
 void AgentSession::request(State state, const QString &method, const QJsonObject &params) {
@@ -1024,6 +1044,10 @@ void AgentSession::prompt(const QString &text, const QJsonObject &image) {
 
 void AgentSession::read() {
     auto *source = m_process;
+    if (!source)
+        return;
+    if (source->bytesAvailable() >= pipePiece && !source->canReadLine())
+        exchange(100, [](QProcess &process) { return !process.canReadLine() && process.waitForReadyRead(2); });
     while (source == m_process && source->canReadLine()) {
         const auto line = source->readLine(4194304);
         if (!line.endsWith('\n')) {

@@ -1237,9 +1237,9 @@ private slots:
 };
 
 int main(int argc, char **argv) {
-    if (argc == 2 && QByteArray(argv[1]) == "--action-worker") {
+    if (argc == 3 && QByteArray(argv[1]) == "--action-worker") {
         QCoreApplication worker(argc, argv);
-        return ActionJob::worker();
+        return ActionJob::worker(atoi(argv[2]));
     }
     QTemporaryDir base;
     if (!base.isValid())

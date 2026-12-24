@@ -8,6 +8,7 @@
 #include <QSet>
 #include <QTimer>
 #include <QVariantList>
+#include <functional>
 
 class ToolBroker;
 
@@ -96,6 +97,7 @@ private:
     void resetTurnOutputState(bool preserveCutOff);
     bool allowsMcpTool(const QString &server, const QString &tool) const;
     void read();
+    void exchange(int limitMs, const std::function<bool(QProcess &)> &more);
     bool updateOptions(const QJsonArray &options, bool replaceIfEmpty = true);
     void configure();
     bool stepPrepare(bool emitWhenDone);

@@ -70,7 +70,7 @@ QJsonObject sampleWindow(qint64 pid, const QString &cls, const QString &title,
     return win;
 }
 
-int runTestWorker() {
+int runTestWorker(int resultFd) {
     QFile input;
     if (!input.open(stdin, QIODevice::ReadOnly))
         return 1;
@@ -138,8 +138,8 @@ int runTestWorker() {
     } else {
         reply = {{"error", "Unavailable"}};
     }
-    std::puts(QJsonDocument(reply).toJson(QJsonDocument::Compact).constData());
-    return 0;
+    QFile result;
+    return result.open(resultFd, QIODevice::WriteOnly) && result.write(QJsonDocument(reply).toJson(QJsonDocument::Compact)) > 0 ? 0 : 1;
 }
 
 const QByteArray kFakeHyprctl = R"SH(#!/bin/sh
@@ -550,8 +550,8 @@ private slots:
 };
 
 int main(int argc, char **argv) {
-    if (argc > 1 && QString::fromLatin1(argv[1]) == QStringLiteral("--action-worker"))
-        return runTestWorker();
+    if (argc > 2 && QString::fromLatin1(argv[1]) == QStringLiteral("--action-worker"))
+        return runTestWorker(atoi(argv[2]));
     QCoreApplication app(argc, argv);
     ScreenContextTest test;
     return QTest::qExec(&test, argc, argv);

@@ -47,7 +47,7 @@ int main(int argc, char *argv[]) {
         return ClipboardLoan::serve();
     if (first == "--action-worker") {
         QCoreApplication worker(argc, argv);
-        return ActionJob::worker();
+        return argc == 3 ? ActionJob::worker(atoi(argv[2])) : 1;
     }
     if (first == "mcp" || first == "assistant-tools" || first == "meetings" || first == "--help"
         || first == "transcripts" || first == "meeting-tools") {

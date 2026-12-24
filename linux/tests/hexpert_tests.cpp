@@ -1477,7 +1477,7 @@ printf '{"status":"transcript","text":"%s"}\n' "$(/usr/bin/wc -c < /dev/stdin)")
         const auto call = clients + stream("Stream/Input/Audio", 80) + stream("Stream/Output/Audio", 81) + "]";
         QVERIFY(CallWatch::inCall(QJsonDocument::fromJson(call).array()));
         QVERIFY(!CallWatch::inCall(QJsonDocument::fromJson(clients + stream("Stream/Input/Audio", 82) + stream("Stream/Output/Audio", 81) + "]").array()));
-        QVERIFY(tool("pw-dump", "cat <<'END'\n" + call + "\nEND"));
+        QVERIFY(tool("pw-dump", "/usr/bin/cat <<'END'\n" + call + "\nEND"));
         QVERIFY(tool("pw-record", "exec /usr/bin/python3 -c 'import os, signal; os.write(1, b\"11\" * 8000 + bytes(48000)); signal.pause()'"));
         QVERIFY(tool("hex", "test \"$1\" = transcribe || exit 2\nsleep 0.3\necho '{\"status\":\"transcript\",\"text\":\"" + words + "\"}'"));
         Backend backend;
@@ -1937,9 +1937,9 @@ printf '{"status":"transcript","text":"%s"}\n' "$(/usr/bin/wc -c < /dev/stdin)")
 };
 
 int main(int argc, char **argv) {
-    if (argc == 2 && QByteArray(argv[1]) == "--action-worker") {
+    if (argc == 3 && QByteArray(argv[1]) == "--action-worker") {
         QCoreApplication worker(argc, argv);
-        return ActionJob::worker();
+        return ActionJob::worker(atoi(argv[2]));
     }
     QTemporaryDir home;
     if (!home.isValid())

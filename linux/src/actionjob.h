@@ -1,8 +1,10 @@
 #pragma once
 
+#include <QFile>
 #include <QJsonObject>
 #include <QProcess>
 #include <QTimer>
+#include <memory>
 
 // Marks input Hexpert sends itself, so it is not mistaken for the user taking over.
 struct OwnInput {
@@ -19,7 +21,7 @@ public:
     ~ActionJob() override;
     void start(const QString &name, const QJsonObject &args, const QJsonObject &window = {}, int timeoutMs = 45000);
     void cancel();
-    static int worker();
+    static int worker(int result);
     static bool claimPointer();
     static void releasePointer(bool byUser);
 
@@ -32,5 +34,7 @@ private:
     void read();
     QTimer m_timer;
     QProcess *m_process = nullptr;
-    QByteArray m_reply;
+    QByteArray m_notices;
+    // In memory only. It can hold a picture, which would crawl through a pipe while the app is drawing.
+    std::unique_ptr<QFile> m_result;
 };

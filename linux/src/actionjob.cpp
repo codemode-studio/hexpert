@@ -8,7 +8,9 @@
 #include <QJsonDocument>
 #include <QPointer>
 #include <csignal>
+#include <fcntl.h>
 #include <poll.h>
+#include <sys/mman.h>
 #include <sys/prctl.h>
 #include <unistd.h>
 
@@ -36,7 +38,16 @@ void ActionJob::start(const QString &name, const QJsonObject &args, const QJsonO
     const QJsonObject request{{"tool", name}, {"arguments", args}, {"window", window}};
     m_process = new QProcess(this);
     m_process->setStandardErrorFile(QProcess::nullDevice());
-    m_process->setChildProcessModifier([] {
+    m_result = std::make_unique<QFile>();
+    const int result = memfd_create("hexpert-action", MFD_CLOEXEC);
+    if (result == -1 || !m_result->open(result, QIODevice::ReadWrite, QFileDevice::AutoCloseHandle)) {
+        std::exchange(m_process, nullptr)->deleteLater();
+        emit finished({{"error", tr("Could not start the action.")}});
+        return;
+    }
+    m_process->setChildProcessModifier([result] {
+        if (fcntl(result, F_SETFD, 0) == -1)
+            _exit(126);
         if (prctl(PR_SET_PDEATHSIG, SIGKILL) == -1 || getppid() == 1)
             _exit(126);
     });
@@ -44,7 +55,7 @@ void ActionJob::start(const QString &name, const QJsonObject &args, const QJsonO
         if (reason == QProcess::FailedToStart)
             emit finished({{"error", tr("Could not start the action.")}});
     });
-    m_reply.clear();
+    m_notices.clear();
     connect(m_process, &QProcess::readyReadStandardOutput, this, &ActionJob::read);
     connect(m_process, &QProcess::finished, this, [this](int code, QProcess::ExitStatus status) {
         m_timer.stop();
@@ -52,14 +63,14 @@ void ActionJob::start(const QString &name, const QJsonObject &args, const QJsonO
         read();
         if (!guard || !m_process)
             return;
-        const auto reply = QJsonDocument::fromJson(m_reply).object();
+        const auto reply = QJsonDocument::fromJson(m_result->seek(0) ? m_result->readAll() : QByteArray{}).object();
         if (code || status != QProcess::NormalExit || reply.isEmpty())
             emit finished({{"error", tr("The action stopped. Check what changed before trying again.")}});
         else
             emit finished(reply);
     });
     m_timer.start(timeoutMs);
-    m_process->start(QCoreApplication::applicationFilePath(), {"--action-worker"});
+    m_process->start(QCoreApplication::applicationFilePath(), {"--action-worker", QString::number(result)});
     m_process->write(QJsonDocument(request).toJson(QJsonDocument::Compact) + '\n');
 }
 
@@ -76,11 +87,11 @@ void ActionJob::cancel() {
 }
 
 void ActionJob::read() {
-    m_reply += m_process->readAllStandardOutput();
+    m_notices += m_process->readAllStandardOutput();
     const auto noticed = [this](const QByteArray &notice) {
-        const auto at = m_reply.indexOf(notice);
+        const auto at = m_notices.indexOf(notice);
         if (at >= 0)
-            m_reply.remove(at, notice.size());
+            m_notices.remove(at, notice.size());
         return at >= 0;
     };
     if (noticed(claimed)) {
@@ -119,8 +130,9 @@ OwnInput::~OwnInput() {
     ActionJob::releasePointer(false);
 }
 
-int ActionJob::worker() {
+int ActionJob::worker(int resultFd) {
     isWorker = true;
+    fcntl(resultFd, F_SETFD, FD_CLOEXEC);
     const auto parent = QFileInfo(QString("/proc/%1/exe").arg(getppid())).canonicalFilePath();
     if (parent != QFileInfo(QCoreApplication::applicationFilePath()).canonicalFilePath())
         return 1;
@@ -151,6 +163,7 @@ int ActionJob::worker() {
         reply = Integrations::runShortcut(arguments["name"].toString(), arguments["digest"].toString());
     else
         reply = Integrations::perform(tool, arguments);
-    std::puts(QJsonDocument(reply).toJson(QJsonDocument::Compact).constData());
-    return 0;
+    QFile result;
+    return result.open(resultFd, QIODevice::WriteOnly) && result.write(QJsonDocument(reply).toJson(QJsonDocument::Compact)) > 0
+        && result.flush() ? 0 : 1;
 }
