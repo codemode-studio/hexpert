@@ -504,6 +504,16 @@ public actor DecisionEngine {
         }
     }
 
+    /// The part of a phrase heard on a call that is for Hexpert, or nil when people are talking to each other. `open`
+    /// means the speaker isn't done, so the next phrase `continues` it.
+    public func addressed(_ text: String, continues: Bool) async -> (text: String, open: Bool)? {
+        guard !stopped,
+            let result = try? await request("on_call", ["text": .string(text), "continues": .bool(continues)], timeout: .milliseconds(500)),
+            let speech = result["text"]?.stringValue
+        else { return nil }
+        return (speech, result["open"] == true)
+    }
+
     /// Without the helper every phrase is plain text, and dictation ends only by the stop gesture or a pause.
     public func dictation(_ text: String, previous: String?) async -> DictationCommand {
         var params: [String: JSONValue] = ["text": .string(text)]

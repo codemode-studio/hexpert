@@ -345,7 +345,9 @@ pub fn build_payload(req: &DecideRequest, selected: &[usize]) -> Value {
         }
         None => String::new(),
     };
-    let replied = if req.recent_assistant_reply || req.in_conversation || req.assistant_busy {
+    // Follow-ups are short. Told about the last reply, d1 takes long talk in the room for one too.
+    let talking = req.recent_assistant_reply || req.in_conversation || req.assistant_busy;
+    let replied = if talking && !crate::long_speech::is_long(&req.text) {
         match (&req.last_request, &req.last_reply) {
             (Some(asked), Some(reply)) => format!("\nThe speaker just asked the assistant: “{asked}”\nThe assistant replied: “{reply}”"),
             (Some(asked), None) => format!("\nThe speaker just asked the assistant: “{asked}”"),
@@ -410,8 +412,9 @@ fn audience_question() -> Value {
     ])
 }
 
-/// How sure d1 must be that speech is for Hexpert to pass it to the agent, and to act on the desktop itself.
-const MIN_HEARD: f64 = 0.4;
+/// How sure d1 must be that speech is for Hexpert to act on it, and to pass it to the agent while the two are talking.
+/// Family talk scores up to 0.5 and 40 of 44 real requests score above it.
+const MIN_HEARD_TALKING: f64 = 0.45;
 const MIN_ADDRESSED: f64 = 0.5;
 
 /// Validates a `/v1/systemone` response in deterministic Rust code before authorizing a local action.
@@ -422,7 +425,9 @@ pub fn interpret_response(resp: &Value, req: &DecideRequest, selected: &[usize])
     let handoff = if (req.continuous_mode || req.awaiting_answer) && !crate::rules::names_hexpert(&req.text) {
         let addressed = answers.get("audience").and_then(|a| probability(a, "assistant")).unwrap_or(0.0);
         if addressed < MIN_ADDRESSED && route_label != "stop_action" {
-            return Some(if addressed >= MIN_HEARD { (Action::Delegate, addressed) } else { (Action::Ignore, 1.0 - addressed) });
+            let talking = (req.in_conversation || req.recent_assistant_reply || req.assistant_busy || req.awaiting_answer)
+                && !crate::long_speech::is_long(&req.text);
+            return Some(if talking && addressed >= MIN_HEARD_TALKING { (Action::Delegate, addressed) } else { (Action::Ignore, 1.0 - addressed) });
         }
         (addressed >= MIN_ADDRESSED).then_some((Action::Delegate, addressed))
     } else {

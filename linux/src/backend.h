@@ -10,6 +10,7 @@
 #include "meeting.h"
 #include "autostart.h"
 #include "calendar.h"
+#include "callwatch.h"
 #include "router.h"
 #include "localtask.h"
 #include "screencontext.h"
@@ -53,6 +54,7 @@ class Backend : public QObject {
     Q_PROPERTY(bool editingMeeting READ editingMeeting NOTIFY changed)
     Q_PROPERTY(bool listening READ listening NOTIFY changed)
     Q_PROPERTY(bool hearingSpeech READ hearingSpeech NOTIFY changed)
+    Q_PROPERTY(bool onCall READ onCall NOTIFY changed)
     Q_PROPERTY(bool continuous READ continuous NOTIFY changed)
     Q_PROPERTY(bool keepsListening READ keepsListening NOTIFY keepsListeningChanged)
     Q_PROPERTY(QStringList choices READ choices NOTIFY changed)
@@ -77,6 +79,7 @@ public:
         return m_state == Listening
             || (continuous() && (m_listener.heardSpeech() || m_transcriber.busy() || !m_unfinished.isEmpty()));
     }
+    bool onCall() const { return continuous() && !m_dictation && (m_call.active() || m_meeting.recording()); }
     bool continuous() const { return m_listener.active(); }
     bool keepsListening() const { return m_settings.data()["continuousListening"].toBool(m_router.hasModel()); }
     QStringList choices() const { return m_state == Choosing ? m_choices : QStringList{}; }
@@ -142,6 +145,8 @@ private:
     void report(const QString &message);
     void transcribe(const QByteArray &audio);
     void transcribed(const QString &text, const QString &problem);
+    void hear(const QString &text);
+    void understand(const QString &text);
     void beginCapture(bool dictation, bool held = false);
     void nextPhrase();
     void keepSpeech();
@@ -209,6 +214,8 @@ private:
     std::optional<Wake> m_wake;
     QString m_heldSpeech;
     QStringList m_outdated;
+    CallWatch m_call;
+    QElapsedTimer m_calledAt;
     QElapsedTimer m_prompted;
     QElapsedTimer m_spoke;
     quint64 m_draftGeneration = 0;

@@ -178,6 +178,15 @@ void Router::dictate(const QString &text, const QString &previous, std::function
     m_rules->write(message(m_id, "dictation", {{"text", text}, {"previous", previous}}));
 }
 
+void Router::addressed(const QString &text, bool continues, std::function<void(QJsonObject)> handle) {
+    m_handler = std::move(handle);
+    if (!m_rules)
+        m_rules = start(false);
+    m_pending = m_rules;
+    m_id = ++m_sequence;
+    m_rules->write(message(m_id, "on_call", {{"text", text}, {"continues", continues}}));
+}
+
 void Router::pickControl(const QString &query, const QJsonArray &controls, std::function<void(QJsonObject)> handle) {
     cancelPick();
     m_pick = std::move(handle);

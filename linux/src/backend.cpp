@@ -200,6 +200,11 @@ Backend::Backend() : m_placement(m_settings, QGuiApplication::platformName() == 
     connect(&m_microphone, &Microphone::failed, this, &Backend::report);
     connect(&m_listener, &Listener::ready, this, &Backend::nextPhrase);
     connect(&m_assistant, &Assistant::changed, &m_listener, [this] { m_listener.stayAwake(m_assistant.busy()); });
+    connect(&m_listener, &Listener::speechChanged, this, [this] {
+        if (m_listener.heardSpeech())
+            m_call.refresh();
+    });
+    connect(&m_call, &CallWatch::changed, this, &Backend::changed);
     connect(&m_listener, &Listener::speechChanged, this, &Backend::changed);
     connect(&m_listener, &Listener::speechChanged, this, [this] {
         if (m_listener.speaking())
@@ -758,9 +763,47 @@ void Backend::transcribed(const QString &text, const QString &problem) {
         dictatePhrase(text);
     else if (m_dictation)
         insert(text);
-    else if (answersPrompt(text) || answerAppChoice(text))
+    else if (continuous())
+        hear(text);
+    else
+        understand(text);
+}
+
+// On a call the microphone also hears people talking to each other. Nothing they say may answer a prompt, start a
+// request or be saved, so this runs before anything else sees the words.
+void Backend::hear(const QString &text) {
+    const bool choosing = m_state == Choosing;
+    if (!choosing) {
+        update(Routing);
+        m_timer.start(5000);
+    }
+    m_call.check([this, text, choosing] {
+        if (!continuous() || m_state != (choosing ? Choosing : Routing))
+            return;
+        const auto pass = [this, choosing](const QString &speech) {
+            if (!choosing)
+                update(Idle);
+            if (!speech.isEmpty())
+                return understand(speech);
+            nextPhrase();
+            emit changed();
+        };
+        if (!onCall())
+            return pass(text);
+        const bool continues = m_calledAt.isValid() && !m_calledAt.hasExpired(6000);
+        m_calledAt.invalidate();
+        m_router.addressed(text, continues, [this, pass](const QJsonObject &result) {
+            if (result["open"].toBool())
+                m_calledAt.start();
+            pass(result["text"].toString());
+        });
+    });
+}
+
+void Backend::understand(const QString &text) {
+    if (answersPrompt(text) || answerAppChoice(text))
         return;
-    else if (const auto held = std::exchange(m_heldSpeech, {}); !held.isEmpty()) {
+    if (const auto held = std::exchange(m_heldSpeech, {}); !held.isEmpty()) {
         const auto answer = SpokenAnswer::plain(text);
         if (answer == false)
             cancel();

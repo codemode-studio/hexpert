@@ -130,6 +130,8 @@ enum ProbeResult: Equatable {
     var settingsPage: SettingsPage? = .general
     private(set) var meeting: HexMeeting?
     private(set) var recordingPhase = RecordingPhase.idle
+    /// Continuous listening also hears a call, so only speech that names Hexpert counts.
+    private(set) var onCall = false
     private(set) var recordingIssue: String?
     private(set) var upcoming: UpcomingMeeting?
     private(set) var calendarIssue: String?
@@ -2806,6 +2808,8 @@ enum ProbeResult: Equatable {
                 classifier = nil
                 logger.error("Speech classifier unavailable, using energy gating: \(error.localizedDescription, privacy: .public)")
             }
+            /// When the speaker last called Hexpert on a call without finishing the request.
+            var calledAt: ContinuousClock.Instant?
             struct QueuedAudio {
                 let samples: [Float]
                 /// What the samples say, when the pause that ended them was already transcribed.
@@ -3038,7 +3042,7 @@ enum ProbeResult: Equatable {
                                 defer { transcribing = nil }
                                 self.continuousVoice = .transcribing
                                 do {
-                                    let text = if let text = item.text { text } else {
+                                    var text = if let text = item.text { text } else {
                                         try await engine.transcribe(samples: item.samples, model: model, language: language, optional: false)
                                             .trimmingCharacters(in: .whitespacesAndNewlines)
                                     }
@@ -3049,6 +3053,14 @@ enum ProbeResult: Equatable {
                                         }
                                     }
                                     guard !Task.isCancelled, !text.isEmpty, self.assistantListening else { continue }
+                                    if self.onCall {
+                                        let continues = calledAt.map { item.startedAt - $0 < .seconds(6) } ?? false
+                                        calledAt = nil
+                                        guard let speech = await self.decider?.addressed(text, continues: continues) else { continue }
+                                        guard !Task.isCancelled, self.assistantListening else { continue }
+                                        if speech.open { calledAt = item.capturedAt }
+                                        text = speech.text
+                                    }
                                     if self.continuousMerger.dropLeftover(text, startedAt: item.startedAt, endedAt: item.capturedAt) {
                                         self.logger.info("Dropped leftover speech fragment after earlier transcription failure")
                                         continue
@@ -3112,6 +3124,9 @@ enum ProbeResult: Equatable {
                 }
 
                 if segmenter.isSpeaking {
+                    if continuousVoice != .speaking {
+                        onCall = dictation == nil && (recordingPhase == .recording || CallActivity.isActive())
+                    }
                     continuousVoice = .speaking
                 } else if activeTranscription != nil || !pendingAudio.isEmpty {
                     continuousVoice = .transcribing
@@ -3220,6 +3235,7 @@ enum ProbeResult: Equatable {
         resumedSpeech = ResumedSpeech()
         voiceIndicator = VoiceIndicator()
         voicePhase = .hidden
+        onCall = false
         if let active = assistantRequest {
             stopAssistantRequest(active.id)
         } else {

@@ -550,7 +550,7 @@ private struct SpeechStatus: View {
         case .listening(.dictation): "Dictating…"
         case .listening(.assistant): "Listening…"
         case .idle:
-            coordinator.voicePhase == .transcribing ? "Transcribing…" : "Listening…"
+            if coordinator.onCall { "Say “Hexpert” to ask" } else if coordinator.voicePhase == .transcribing { "Transcribing…" } else { "Listening…" }
         }
         Text(label)
             .lineLimit(1)

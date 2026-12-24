@@ -1457,6 +1457,51 @@ printf '{"status":"transcript","text":"%s"}\n' "$(/usr/bin/wc -c < /dev/stdin)")
         QVERIFY(QFile::remove(QDir::home().filePath("hexpert/config.json")));
     }
 
+    void onlySpeechThatNamesHexpertCountsDuringACall_data() {
+        QTest::addColumn<QByteArray>("words");
+        QTest::addColumn<QString>("asked");
+        QTest::newRow("talk") << QByteArray("What is the status on the payments project?") << QString{};
+        QTest::newRow("named") << QByteArray("Revenue is up. Hexpert, write a poem about spring.") << "Hexpert, write a poem about spring.";
+    }
+
+    void onlySpeechThatNamesHexpertCountsDuringACall() {
+        QFETCH(QByteArray, words);
+        QFETCH(QString, asked);
+        const auto stream = [](const char *kind, int client) {
+            return QByteArray(",{\"type\":\"PipeWire:Interface:Node\",\"info\":{\"props\":{\"media.class\":\"") + kind + "\",\"client.id\":"
+                + QByteArray::number(client) + "}}}";
+        };
+        const QByteArray clients = R"([{"id":80,"type":"PipeWire:Interface:Client","info":{"props":{"application.process.id":501}}},
+            {"id":81,"type":"PipeWire:Interface:Client","info":{"props":{"application.process.id":501}}},
+            {"id":82,"type":"PipeWire:Interface:Client","info":{"props":{"application.process.id":777}}})";
+        const auto call = clients + stream("Stream/Input/Audio", 80) + stream("Stream/Output/Audio", 81) + "]";
+        QVERIFY(CallWatch::inCall(QJsonDocument::fromJson(call).array()));
+        QVERIFY(!CallWatch::inCall(QJsonDocument::fromJson(clients + stream("Stream/Input/Audio", 82) + stream("Stream/Output/Audio", 81) + "]").array()));
+        QVERIFY(tool("pw-dump", "cat <<'END'\n" + call + "\nEND"));
+        QVERIFY(tool("pw-record", "exec /usr/bin/python3 -c 'import os, signal; os.write(1, b\"11\" * 8000 + bytes(48000)); signal.pause()'"));
+        QVERIFY(tool("hex", "test \"$1\" = transcribe || exit 2\nsleep 0.3\necho '{\"status\":\"transcript\",\"text\":\"" + words + "\"}'"));
+        Backend backend;
+        QVERIFY(backend.preferences()->save({{"continuousListening", true}, {"routingLog", true}, {"agents", QJsonArray{provider("demo")}}}));
+        bool routed = false;
+        connect(&backend, &Backend::changed, this, [&] { routed |= backend.routing(); });
+        backend.toggle();
+        QVERIFY(backend.continuous());
+        QTRY_VERIFY(backend.onCall());
+        QTRY_VERIFY(routed);
+        if (asked.isEmpty()) {
+            QTRY_COMPARE(backend.state(), Backend::Idle);
+            QVERIFY(backend.assistant()->question().isEmpty());
+            QVERIFY(!backend.routingLog()->saved());
+        } else {
+            QTRY_COMPARE(backend.assistant()->question(), asked);
+        }
+        backend.assistant()->stop();
+        backend.cancel();
+        backend.routingLog()->erase();
+        QVERIFY(QFile::remove(QDir::home().filePath("bin/pw-dump")));
+        QVERIFY(QFile::remove(QDir::home().filePath("hexpert/config.json")));
+    }
+
     void stoppingContinuousSpeechKeepsLongUnfinishedWordsLocalUntilConfirmed() {
         const QByteArray words = "Please send a message to the whole team explaining the changes we discussed yesterday and the timeline for the upcoming project";
         QVERIFY(tool("pw-record", "exec /usr/bin/python3 -c 'import os, signal; os.write(1, b\"11\" * 8000); signal.pause()'"));

@@ -5,8 +5,9 @@ use crate::rules;
 use crate::types::{Action, DecideRequest, Decision};
 
 const LONG_WORDS: usize = 20;
-/// How sure d1 must be that speech is for Hexpert to wait for more of it, or to pass on a long one. A long story told
-/// to someone nearby scores below 0.2, and every real request that scored lower than `MIN_HEARD` scored above this.
+/// How sure d1 must be to pass on long speech it leaned against. Long requests score 0.39 or more, talk in the room 0.31 or less.
+const MIN_LONG: f64 = 0.35;
+/// How sure d1 must be that speech is for Hexpert to wait for more of it.
 const MIN_WAIT: f64 = 0.22;
 
 /// What to do with speech once nothing follows it for `wait` seconds.
@@ -17,12 +18,16 @@ pub struct Next {
     pub delegate: bool,
 }
 
+pub fn is_long(text: &str) -> bool {
+    text.split_whitespace().count() >= LONG_WORDS
+}
+
 /// What to do before acting on a decision, or `None` to act on it now. `route` runs d1 on speech the rules set aside.
 pub fn review(req: &DecideRequest, decision: &Decision, route: impl FnOnce() -> Option<(Action, f64)>) -> Option<Next> {
     if !req.continuous_mode || req.settled {
         return None;
     }
-    let long = req.text.split_whitespace().count() >= LONG_WORDS;
+    let long = is_long(&req.text);
     let finished = rules::ends_sentence(&req.text);
     match decision.action {
         Action::Delegate if long => Some(Next { wait: if finished { 0.6 } else { 1.5 }, delegate: false }),
@@ -40,7 +45,7 @@ pub fn review(req: &DecideRequest, decision: &Decision, route: impl FnOnce() -> 
                     None => 0.0,
                 }
             };
-            (addressed >= MIN_WAIT).then_some(Next { wait: if finished { 1.0 } else { 3.5 }, delegate: long })
+            (addressed >= MIN_WAIT).then_some(Next { wait: if finished { 1.0 } else { 3.5 }, delegate: long && addressed >= MIN_LONG })
         }
         _ => None,
     }
@@ -71,8 +76,9 @@ mod tests {
         assert_eq!(trailing(None), None);
         assert_eq!(reviewed("stop", false, Action::Ignore, "rules", 1.0, Some((Action::Delegate, 0.9))), None);
 
-        assert_eq!(reviewed(long, false, Action::Ignore, "systemone", 0.7, None), next(3.5, true));
-        assert_eq!(reviewed(&format!("{long}."), false, Action::Ignore, "systemone", 0.7, None), next(1.0, true));
+        assert_eq!(reviewed(long, false, Action::Ignore, "systemone", 0.7, None), next(3.5, false));
+        assert_eq!(reviewed(long, false, Action::Ignore, "systemone", 0.6, None), next(3.5, true));
+        assert_eq!(reviewed(&format!("{long}."), false, Action::Ignore, "systemone", 0.6, None), next(1.0, true));
         assert_eq!(reviewed(long, false, Action::Ignore, "systemone", 0.85, None), None);
         assert_eq!(reviewed("figure out if that makes sense", true, Action::Ignore, "systemone", 0.7, None), None);
     }

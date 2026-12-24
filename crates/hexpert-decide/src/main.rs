@@ -3,6 +3,7 @@ mod dictation;
 mod integrations;
 mod json;
 mod long_speech;
+mod on_call;
 mod rules;
 mod scratch;
 mod search;
@@ -68,6 +69,17 @@ fn handle_line(line: &str, engine: &mut SystemOneEngine, workflows: &mut workflo
                 Ok(ready) => ok_reply(id, obj([("modelReady", Value::Bool(ready))])),
                 Err(err) => error_reply(id, -32000, &err),
             }
+        }
+        "on_call" => {
+            let Some(text) = params.and_then(|p| p.get("text")).and_then(Value::as_str) else {
+                return error_reply(id, -32602, "missing text");
+            };
+            let continues = params.and_then(|p| p.get("continues")).and_then(Value::as_bool).unwrap_or(false);
+            let reply = match on_call::addressed(text, continues) {
+                Some((text, open)) => obj([("text", Value::String(text)), ("open", Value::Bool(open))]),
+                None => obj([]),
+            };
+            ok_reply(id, reply)
         }
         "decide" => {
             let Some(params) = params else {
@@ -782,7 +794,9 @@ mod tests {
         let mut likely = req("Open OpenCode for Marta");
         likely.continuous_mode = true;
         assert!(matches!(systemone::interpret_response(&spoken_to(0.35), &likely, &[0]), Some((Action::Ignore, _))));
-        let heard = systemone::interpret_response(&spoken_to(0.45), &likely, &[0]);
+        assert!(matches!(systemone::interpret_response(&spoken_to(0.49), &likely, &[0]), Some((Action::Ignore, _))));
+        likely.in_conversation = true;
+        let heard = systemone::interpret_response(&spoken_to(0.46), &likely, &[0]);
         assert!(matches!(heard, Some((Action::Delegate, _))), "{heard:?}");
         assert!(systemone::is_tentative_handoff(&heard));
     }
