@@ -3,6 +3,7 @@
 #include "localworkflow.h"
 #include "router.h"
 #include "settings.h"
+#include "desktop.h"
 #include "windowdriver.h"
 
 #include <QCoreApplication>
@@ -183,6 +184,13 @@ private slots:
             sampleWindow(12345, QStringLiteral("org.example.App"), QStringLiteral("Enter Password")),
             QStringLiteral("computer_read"), {});
         QVERIFY(secretTitle[QStringLiteral("error")].toString().contains(QStringLiteral("Protected")));
+
+        for (const auto *title : {"hexpert / Settings page", "Hexpert notes"}) {
+            const auto project = sampleWindow(12345, QStringLiteral("org.example.App"), QString::fromLatin1(title));
+            QVERIFY2(!Desktop::protectedWindow(project), title);
+            QVERIFY2(!WindowDriver::perform(project, QStringLiteral("computer_read"), {})[QStringLiteral("error")]
+                          .toString().contains(QStringLiteral("Protected")), title);
+        }
 
         auto xwayland = sampleWindow(12345);
         xwayland[QStringLiteral("xwayland")] = true;

@@ -227,7 +227,7 @@ void ScreenContext::prepare() {
     m_pendingPolicy = policy;
     m_timeout.start(kReadTimeoutMs);
     m_job.start(QStringLiteral("computer_read"),
-                QJsonObject{{"max_controls", 32}, {"max_text", 2400}}, window);
+                QJsonObject{{"max_controls", 32}, {"max_text", 2400}, {"controls_only", true}}, window);
 }
 
 void ScreenContext::finish(const QJsonObject &result) {

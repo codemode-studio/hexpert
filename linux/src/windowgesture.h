@@ -1,6 +1,5 @@
 #pragma once
 
-#include <QByteArray>
 #include <QJsonObject>
 #include <QPoint>
 #include <QString>
@@ -24,10 +23,8 @@ public:
     };
 
     static QString stamp(const QJsonObject &screenshot);
+    static bool sameAround(const QString &before, const QString &after, const QVector<QPoint> &points);
     static bool plan(const QString &tool, const QJsonObject &args, const Geometry &geometry,
                      Plan &out, QString *error = nullptr);
-    static QByteArray formatCommand(qint64 pid, const QString &address, const QString &stableId,
-                                    const Geometry &geometry, const Plan &plan,
-                                    QString *error = nullptr);
     static QJsonObject perform(const QJsonObject &window, const QString &tool, const QJsonObject &args);
 };

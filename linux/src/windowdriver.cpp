@@ -86,14 +86,15 @@ bool isProtectedTitle(const QString &raw) {
         "keyring", "proton pass", "protonpass", "proton-pass", "polkit", "pinentry", "authentication",
         "seahorse", "enpass", "dashlane", "1password", "lastpass", "nordpass", "vaultwarden",
         "kleopatra", "gcr-prompter", "kwallet", "askpass", "hyprlock", "swaylock", "gtklock",
-        "waylock", "pkexec", "yubico", "yubikey", "authenticator", "otpclient", "hexpert",
+        "waylock", "pkexec", "yubico", "yubikey", "authenticator", "otpclient",
         "wineserver", "wineboot", "winecfg", "protonvpn", "securityagent", "scripteditor",
         "com.trycua.driver", "keypass", "gpg-agent",
     });
 }
 
 bool isProtectedName(const QString &raw) {
-    return isProtectedTitle(raw) || containsBlockedToken(raw.toLower(), {
+    return isProtectedTitle(raw) || raw.contains(QStringLiteral("hexpert"), Qt::CaseInsensitive)
+        || containsBlockedToken(raw.toLower(), {
         "sudo", "doas", "su", "passwd", "gpg", "gpg2", "kgpg", "slock", "i3lock", "xlock",
         "wine", "wine64", "authy",
     });
@@ -654,7 +655,37 @@ bool isWindowRole(AtspiRole role) {
 struct AtspiWindowMatch {
     Accessible window{nullptr, g_object_unref};
     QString toolkit;
+    bool missing = false;
 };
+
+bool hidesPage(const AtspiWindowMatch &match) {
+    if (match.toolkit != QStringLiteral("Chromium"))
+        return false;
+    const auto collection = gRef(atspi_accessible_get_collection_iface(match.window.get()));
+    if (!collection)
+        return false;
+    GArray *states = g_array_new(FALSE, FALSE, sizeof(AtspiStateType));
+    const auto anyState = gRef(atspi_state_set_new(states));
+    g_array_unref(states);
+    GHashTable *attributes = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+    GArray *roles = g_array_new(FALSE, FALSE, sizeof(AtspiRole));
+    const AtspiRole page = ATSPI_ROLE_DOCUMENT_WEB;
+    g_array_append_val(roles, page);
+    GArray *interfaces = g_array_new(TRUE, TRUE, sizeof(gchar *));
+    const auto rule = gRef(atspi_match_rule_new(anyState.get(), ATSPI_Collection_MATCH_ALL, attributes, ATSPI_Collection_MATCH_ALL,
+        roles, ATSPI_Collection_MATCH_ANY, interfaces, ATSPI_Collection_MATCH_ALL, FALSE));
+    g_hash_table_unref(attributes);
+    g_array_unref(roles);
+    g_array_unref(interfaces);
+    GErrorGuard err;
+    GArray *found = atspi_collection_get_matches(collection.get(), rule.get(), ATSPI_Collection_SORT_ORDER_CANONICAL, 1, TRUE, err.slot());
+    const bool visible = found && found->len > 0;
+    for (guint i = 0; found && i < found->len; ++i)
+        g_object_unref(g_array_index(found, AtspiAccessible *, i));
+    if (found)
+        g_array_unref(found);
+    return !visible;
+}
 
 bool resolveAtspiWindow(const PinnedTarget &pinned, AtspiWindowMatch &match, QString &error) {
     const auto desktop = gRef(atspi_get_desktop(0));
@@ -668,6 +699,7 @@ bool resolveAtspiWindow(const PinnedTarget &pinned, AtspiWindowMatch &match, QSt
     const int appCount = atspi_accessible_get_child_count(desktop.get(), err.slot());
     if (err.failed() || appCount <= 0) {
         error = QStringLiteral("No accessible applications found.");
+        match.missing = true;
         return false;
     }
 
@@ -726,6 +758,7 @@ bool resolveAtspiWindow(const PinnedTarget &pinned, AtspiWindowMatch &match, QSt
 
     if (candidates.empty()) {
         error = QStringLiteral("Target window does not expose an accessibility tree.");
+        match.missing = true;
         return false;
     }
 
@@ -1460,14 +1493,6 @@ QJsonObject handleRead(const PinnedTarget &pinned, const AtspiWindowMatch &winMa
         };
     }
 
-    const bool hidden = winMatch.toolkit == QStringLiteral("Chromium")
-        && std::none_of(scan.nodes.begin(), scan.nodes.end(), [](const WalkedNode &node) {
-               return node.meta.role == ATSPI_ROLE_DOCUMENT_WEB;
-           });
-    if (hidden && controls.isEmpty())
-        return fail(QStringLiteral("This app hides its content from accessibility tools. "
-                                   "The user can start it with --force-renderer-accessibility and try again."));
-
     return {
         {"ok", true},
         {"snapshot", computeSnapshotDigest(pinned, scan)},
@@ -1842,7 +1867,7 @@ QString normalizeHyprKey(const QString &raw) {
     return {};
 }
 
-QJsonObject handleKey(const PinnedTarget &pinned, const AtspiWindowMatch &winMatch, const QJsonObject &arguments) {
+QJsonObject handleKey(const PinnedTarget &pinned, const AtspiWindowMatch &winMatch, const QJsonObject &arguments, bool blind) {
     const auto keyName = normalizeHyprKey(arguments[QStringLiteral("key")].toString());
     if (keyName.isEmpty())
         return fail(QStringLiteral("Unsupported or invalid key name."));
@@ -1885,9 +1910,9 @@ QJsonObject handleKey(const PinnedTarget &pinned, const AtspiWindowMatch &winMat
 
     TreeScan scan;
     QString err;
-    if (!scanWindowTree(pinned, winMatch, false, 1200, scan, err))
+    if (!blind && !scanWindowTree(pinned, winMatch, false, 1200, scan, err))
         return fail(err);
-    if (!hasFocusedControl(scan) && scan.truncated && !scan.focusChecked) {
+    if (!blind && !hasFocusedControl(scan) && scan.truncated && !scan.focusChecked) {
         TreeScan showing;
         showing.truncated = true;
         if (!rescanShowing(pinned, winMatch, 1200, showing, err))
@@ -1896,7 +1921,7 @@ QJsonObject handleKey(const PinnedTarget &pinned, const AtspiWindowMatch &winMat
             return fail(QStringLiteral("Could not check which field has focus. Click a control first."));
     }
 
-    if (!verifyOptionalExpectations(pinned, scan, nullptr, arguments, err))
+    if (!blind && !verifyOptionalExpectations(pinned, scan, nullptr, arguments, err))
         return fail(err);
     QString liveTitle;
     if (!recheckTargetLive(pinned, &liveTitle, &err))
@@ -2603,7 +2628,7 @@ bool pressKey(const QString &address, qint64 pid, const QString &mods, const QSt
     return false;
 }
 
-bool verifyCaptureAccessibility(const PinnedTarget &pinned, QString *error, int *firstButtonY) {
+bool verifyCaptureAccessibility(const PinnedTarget &pinned, QString *error, int *firstButtonY, bool *hidden) {
     auto failGate = [&](const QString &msg) {
         if (error)
             *error = msg;
@@ -2612,11 +2637,17 @@ bool verifyCaptureAccessibility(const PinnedTarget &pinned, QString *error, int 
     QString localErr;
     if (!recheckTarget(pinned, &localErr))
         return failGate(localErr);
-    if (!ensureAtspi(localErr))
-        return failGate(localErr);
     AtspiWindowMatch winMatch;
-    if (!resolveAtspiWindow(pinned, winMatch, localErr))
+    winMatch.missing = !ensureAtspi(localErr);
+    if (winMatch.missing || !resolveAtspiWindow(pinned, winMatch, localErr)) {
+        if (winMatch.missing && hidden) {
+            *hidden = true;
+            return true;
+        }
         return failGate(localErr);
+    }
+    if (hidden)
+        *hidden = hidesPage(winMatch);
     TreeScan scan;
     if (!scanWindowTree(pinned, winMatch, false, 1500, scan, localErr)
         || !rescanShowing(pinned, winMatch, 1500, scan, localErr))
@@ -2674,7 +2705,7 @@ QJsonObject content(const QJsonObject &window) {
             {"loading", rows.isEmpty() || paused || (web && !page)}};
 }
 
-QJsonObject perform(const QJsonObject &window, const QString &tool, const QJsonObject &arguments) {
+QJsonObject perform(const QJsonObject &window, const QString &tool, const QJsonObject &arguments, bool blind) {
     static const QSet<QString> supportedTools = {
         QStringLiteral("computer_read"),
         QStringLiteral("computer_click"),
@@ -2692,12 +2723,17 @@ QJsonObject perform(const QJsonObject &window, const QString &tool, const QJsonO
     if (!pinTarget(window, pinned, &error))
         return fail(error);
 
-    if (!ensureAtspi(error))
-        return fail(error);
-
     AtspiWindowMatch winMatch;
-    if (!resolveAtspiWindow(pinned, winMatch, error))
-        return fail(error);
+    if (blind)
+        return tool == QStringLiteral("computer_key") ? handleKey(pinned, winMatch, arguments, true)
+                                                      : fail(QStringLiteral("Unsupported tool."));
+    winMatch.missing = !ensureAtspi(error);
+    if (winMatch.missing || !resolveAtspiWindow(pinned, winMatch, error) || hidesPage(winMatch)) {
+        auto reply = fail(error);
+        if (winMatch.missing || winMatch.window)
+            reply.insert(QStringLiteral("hidden"), true);
+        return reply;
+    }
 
     if (tool == QStringLiteral("computer_read"))
         return handleRead(pinned, winMatch, arguments);
@@ -2706,7 +2742,7 @@ QJsonObject perform(const QJsonObject &window, const QString &tool, const QJsonO
     if (tool == QStringLiteral("computer_type"))
         return handleType(pinned, winMatch, arguments);
     if (tool == QStringLiteral("computer_key"))
-        return handleKey(pinned, winMatch, arguments);
+        return handleKey(pinned, winMatch, arguments, false);
     if (tool == QStringLiteral("computer_scroll"))
         return handleScroll(pinned, winMatch, arguments);
     if (tool == QStringLiteral("computer_menu"))

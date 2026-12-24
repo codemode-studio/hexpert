@@ -354,6 +354,7 @@ LocalTask::~LocalTask() {
 void LocalTask::clearState() {
     m_steps.clear();
     m_stepIndex = 0;
+    m_request.clear();
     m_cloudTask.clear();
     m_planSummary.clear();
     m_completed.clear();
@@ -407,6 +408,17 @@ void LocalTask::failUnavailable(const QString &error) {
     });
 }
 
+// Without real controls the quick steps can't check their own work, so the assistant takes over and looks at the window.
+bool LocalTask::leaveToAssistant(const QJsonObject &read) {
+    if (read.value(QStringLiteral("source")) != QLatin1String("screen"))
+        return false;
+    auto request = m_request;
+    if (!m_completed.isEmpty())
+        request += QStringLiteral("\n\nAlready done: ") + m_completed.join(QStringLiteral(", ")) + QLatin1Char('.');
+    complete(m_completed.join(QStringLiteral(". ")), {}, request);
+    return true;
+}
+
 void LocalTask::handleActionError(const QJsonObject &reply, const QString &fallback) {
     if (m_workflow.directive() == LocalWorkflow::Directive::Approve)
         m_workflow.deny();
@@ -422,6 +434,7 @@ void LocalTask::start(const QString &request, const QJsonObject &decision) {
     clearState();
 
     const auto trimmedRequest = request.trimmed();
+    m_request = trimmedRequest;
     m_actions.begin(trimmedRequest);
 
     if (trimmedRequest.isEmpty())
@@ -1219,6 +1232,19 @@ void LocalTask::readAndPickControl(const QString &query, bool editableOnly, bool
                 return;
             if (reply.contains(QStringLiteral("error")) || !reply.value(QStringLiteral("ok")).toBool())
                 return fail(replyError(reply, QStringLiteral("Could not read the active window.")));
+            if (reply.value(QStringLiteral("source")) == QLatin1String("screen")) {
+                QJsonObject only;
+                int matches = 0;
+                for (const QJsonValue item : reply.value(QStringLiteral("controls")).toArray())
+                    if (QString::compare(item[QStringLiteral("name")].toString().simplified(), query.simplified(), Qt::CaseInsensitive) == 0) {
+                        only = item.toObject();
+                        ++matches;
+                    }
+                if (matches == 1 && !editableOnly && m_steps.size() == 1)
+                    return handle(only, {}, reply);
+                leaveToAssistant(reply);
+                return;
+            }
 
             const auto snapshot = reply.value(QStringLiteral("snapshot")).toString();
             const bool truncated = reply.value(QStringLiteral("truncated")).toBool();
@@ -1347,6 +1373,8 @@ void LocalTask::stepTypeText(const Step &step) {
                 return;
             if (reply.contains(QStringLiteral("error")) || !reply.value(QStringLiteral("ok")).toBool())
                 return fail(replyError(reply, QStringLiteral("Could not read the active window.")));
+            if (leaveToAssistant(reply))
+                return;
 
             QVector<QJsonObject> editables;
             for (const QJsonValue item : reply.value(QStringLiteral("controls")).toArray()) {
@@ -1593,6 +1621,8 @@ void LocalTask::stepScroll(const Step &step) {
                 return;
             if (reply.contains(QStringLiteral("error")) || !reply.value(QStringLiteral("ok")).toBool())
                 return fail(replyError(reply, QStringLiteral("Could not read the active window.")));
+            if (leaveToAssistant(reply))
+                return;
 
             const bool vertical = (step.direction == QStringLiteral("up") || step.direction == QStringLiteral("down"));
             const auto wantedOrientation = vertical ? QStringLiteral("vertical") : QStringLiteral("horizontal");

@@ -1,20 +1,17 @@
 #include "windowgesture.h"
+#include "desktop.h"
+#include "screenreader.h"
+#include "virtualpointer.h"
 #include "windowcapture.h"
 #include "windowdriver.h"
 
-#include <QCryptographicHash>
-#include <QDeadlineTimer>
-#include <QFile>
+#include <QImage>
 #include <QJsonArray>
-#include <QLocalSocket>
 #include <QRegularExpression>
 
 #include <algorithm>
 #include <cmath>
 #include <numeric>
-#include <sys/stat.h>
-#include <sys/un.h>
-#include <unistd.h>
 #include <vector>
 
 namespace {
@@ -26,11 +23,8 @@ constexpr int kMaxWaypoints = 12;
 constexpr int kMaxDragPoints = 64;
 constexpr double kDragStepPx = 20.0;
 constexpr qint64 kMaxScreenshotBase64Chars = 4 * 1024 * 1024;
-constexpr int kMaxIpcCommandBytes = 2048;
-constexpr qint64 kMaxIpcReplyBytes = 4096;
-constexpr int kIpcConnectTimeoutMs = 300;
-constexpr int kIpcWriteTimeoutMs = 300;
-constexpr int kIpcTotalTimeoutMs = 1500;
+constexpr int kCell = 16;
+constexpr int kCellTolerance = 14;
 
 QJsonObject fail(const QString &error, bool uncertain = false) {
     QJsonObject obj{{QStringLiteral("error"), error}};
@@ -76,11 +70,6 @@ bool parseExactIntPair(const QJsonValue &value, int &aOut, int &bOut, int minVal
     return parseStrictInt(arr[0], aOut, minVal, maxVal) && parseStrictInt(arr[1], bOut, minVal, maxVal);
 }
 
-bool isValidHexDigest(const QString &value) {
-    static const QRegularExpression re(QStringLiteral(R"(\A[0-9a-f]{64}\z)"));
-    return re.match(value).hasMatch();
-}
-
 bool isValidAddress(const QString &value) {
     static const QRegularExpression re(QStringLiteral(R"(\A0x[0-9a-fA-F]{1,16}\z)"));
     return re.match(value).hasMatch();
@@ -88,13 +77,6 @@ bool isValidAddress(const QString &value) {
 
 bool isValidStableId(const QString &value) {
     static const QRegularExpression re(QStringLiteral(R"(\A[0-9a-fA-F]{1,16}\z)"));
-    return re.match(value).hasMatch();
-}
-
-bool isValidSignature(const QString &value) {
-    if (value.isEmpty() || value == QLatin1String(".") || value == QLatin1String(".."))
-        return false;
-    static const QRegularExpression re(QStringLiteral(R"(\A[A-Za-z0-9._-]{1,256}\z)"));
     return re.match(value).hasMatch();
 }
 
@@ -138,7 +120,7 @@ bool parseGestureArgs(const QString &tool, const QJsonObject &args, bool require
 
     if (args.contains(QStringLiteral("_screenshot"))) {
         const auto stampVal = args.value(QStringLiteral("_screenshot"));
-        if (!stampVal.isString() || !isValidHexDigest(stampVal.toString()))
+        if (stampVal.toString().isEmpty())
             return setError(error, QStringLiteral("Screenshot verification stamp is invalid."));
         screenshotStamp = stampVal.toString();
     } else if (requireScreenshotStamp) {
@@ -322,24 +304,6 @@ bool buildDragPath(const QVector<QPoint> &logicalAnchors, const WindowGesture::G
     return true;
 }
 
-bool resolveHyprlandSocketPath(QString &pathOut, QString &error) {
-    pathOut.clear();
-    const auto runtimeDir = qEnvironmentVariable("XDG_RUNTIME_DIR");
-    const auto signature = qEnvironmentVariable("HYPRLAND_INSTANCE_SIGNATURE");
-    if (runtimeDir.isEmpty() || !runtimeDir.startsWith(QLatin1Char('/')) || !isValidSignature(signature)) {
-        error = QStringLiteral("Hyprland IPC session is unavailable.");
-        return false;
-    }
-    const auto path = runtimeDir + QStringLiteral("/hypr/") + signature + QStringLiteral("/.socket.sock");
-    const auto encoded = QFile::encodeName(path);
-    if (encoded.isEmpty() || static_cast<size_t>(encoded.size()) >= sizeof(sockaddr_un::sun_path)) {
-        error = QStringLiteral("Hyprland IPC socket path is invalid.");
-        return false;
-    }
-    pathOut = path;
-    return true;
-}
-
 bool verifyLiveTargetWithGeometry(const WindowDriver::PinnedTarget &pinned, QString &error) {
     const auto proc = WindowDriver::verifyProcess(pinned.pid, &error);
     if (!proc.valid)
@@ -388,174 +352,43 @@ bool verifyLiveTargetWithGeometry(const WindowDriver::PinnedTarget &pinned, QStr
     return true;
 }
 
-bool sendHyprlandGesture(const QString &socketPath, const QByteArray &command, QString &error, bool &uncertain) {
-    uncertain = false;
-    if (command.isEmpty() || command.size() > kMaxIpcCommandBytes) {
-        error = QStringLiteral("Pointer gesture command exceeds safety limits.");
-        return false;
-    }
-
-    const auto encodedPath = QFile::encodeName(socketPath);
-    struct stat st{};
-    if (::lstat(encodedPath.constData(), &st) != 0 || !S_ISSOCK(st.st_mode) || st.st_uid != ::getuid()) {
-        error = QStringLiteral("Hyprland IPC socket is unavailable.");
-        return false;
-    }
-
-    QDeadlineTimer deadline(kIpcTotalTimeoutMs);
-    QLocalSocket socket;
-    socket.connectToServer(socketPath, QIODevice::ReadWrite);
-    const int connectMs = static_cast<int>(std::min<qint64>(kIpcConnectTimeoutMs, std::max<qint64>(1, deadline.remainingTime())));
-    if (!socket.waitForConnected(connectMs)) {
-        socket.abort();
-        error = QStringLiteral("Could not connect to Hyprland IPC.");
-        return false;
-    }
-
-    bool bytesSent = false;
-    qint64 written = 0;
-    while (written < command.size()) {
-        const qint64 n = socket.write(command.constData() + written, command.size() - written);
-        if (n <= 0) {
-            socket.abort();
-            uncertain = bytesSent;
-            error = uncertain
-                ? QStringLiteral("Failed while sending pointer gesture to Hyprland; the action outcome is uncertain. Check what changed before trying again.")
-                : QStringLiteral("Could not send pointer gesture to Hyprland IPC.");
-            return false;
-        }
-        bytesSent = true;
-        written += n;
-    }
-
-    while (socket.bytesToWrite() > 0) {
-        const qint64 rem = deadline.remainingTime();
-        if (rem <= 0 || !socket.waitForBytesWritten(static_cast<int>(std::min<qint64>(rem, kIpcWriteTimeoutMs)))) {
-            socket.abort();
-            uncertain = true;
-            error = QStringLiteral("Timed out sending pointer gesture to Hyprland; the action outcome is uncertain. Check what changed before trying again.");
-            return false;
-        }
-    }
-
-    QByteArray reply;
-    reply.reserve(64);
-    while (true) {
-        if (socket.bytesAvailable() > 0) {
-            reply.append(socket.read(kMaxIpcReplyBytes + 1 - reply.size()));
-            if (reply.size() > kMaxIpcReplyBytes) {
-                socket.abort();
-                uncertain = true;
-                error = QStringLiteral("Hyprland gesture IPC returned an oversized response; the action outcome is uncertain. Check what changed before trying again.");
-                return false;
-            }
-        }
-        if (socket.state() == QLocalSocket::UnconnectedState)
-            break;
-        const qint64 rem = deadline.remainingTime();
-        if (rem <= 0) {
-            socket.abort();
-            uncertain = true;
-            error = QStringLiteral("Timed out waiting for Hyprland gesture confirmation; the action outcome is uncertain. Check what changed before trying again.");
-            return false;
-        }
-        if (!socket.waitForReadyRead(static_cast<int>(rem))) {
-            if (socket.bytesAvailable() > 0)
-                continue;
-            if (socket.state() == QLocalSocket::UnconnectedState
-                && (socket.error() == QLocalSocket::PeerClosedError
-                    || socket.error() == QLocalSocket::UnknownSocketError)) {
-                break;
-            }
-            const bool timedOut = socket.error() == QLocalSocket::SocketTimeoutError || deadline.hasExpired();
-            socket.abort();
-            uncertain = true;
-            error = timedOut
-                ? QStringLiteral("Timed out waiting for Hyprland gesture confirmation; the action outcome is uncertain. Check what changed before trying again.")
-                : QStringLiteral("Lost connection to Hyprland gesture IPC; the action outcome is uncertain. Check what changed before trying again.");
-            return false;
-        }
-    }
-
-    if (socket.bytesAvailable() > 0) {
-        reply.append(socket.read(kMaxIpcReplyBytes + 1 - reply.size()));
-        if (reply.size() > kMaxIpcReplyBytes) {
-            uncertain = true;
-            error = QStringLiteral("Hyprland gesture IPC returned an oversized response; the action outcome is uncertain. Check what changed before trying again.");
-            return false;
-        }
-    }
-
-    if (reply == QByteArrayLiteral("ok"))
-        return true;
-    if (reply == "unknown request" || reply == "unauthorized" || reply == "invalid request")
-        return setError(&error, "The loaded Hyprland gestures plugin must match this copy of Hexpert.");
-    if (reply == "focus mismatch" || reply == "no pointer capability")
-        return setError(&error, "Keep the pointer and keyboard focus inside the active window.");
-    if (reply == "input busy" || reply == "session locked" || reply == "compositor unavailable")
-        return setError(&error, "Hyprland is busy. No input was sent.");
-    if (reply == "obscured" || reply == "wrong surface" || reply == "out of bounds" || reply == "not native wayland")
-        return setError(&error, "Choose an unobstructed point on the main Wayland window.");
-    if (reply == "no active window" || reply == "target mismatch" || reply == "frame mismatch"
-        || reply == "window not visible")
-        return setError(&error, "The window changed. Take a new screenshot.");
-    if (reply.isEmpty()) {
-        uncertain = true;
-        error = QStringLiteral("Hyprland IPC closed without confirmation; the action outcome is uncertain. Check what changed before trying again.");
-        return false;
-    }
-    uncertain = true;
-    error = QStringLiteral("Hyprland did not confirm the pointer gesture; the action outcome is uncertain. Check what changed before trying again.");
-    return false;
-}
-
 } // namespace
 
 QString WindowGesture::stamp(const QJsonObject &screenshot) {
     if (screenshot.contains(QStringLiteral("error")))
         return {};
-    const auto imageVal = screenshot.value(QStringLiteral("image"));
-    if (!imageVal.isString())
+    const auto encoded = screenshot.value(QStringLiteral("image")).toString();
+    if (encoded.isEmpty() || encoded.size() > kMaxScreenshotBase64Chars)
         return {};
-    const auto imageStr = imageVal.toString();
-    if (imageStr.isEmpty() || imageStr.size() > kMaxScreenshotBase64Chars || (imageStr.size() % 4) != 0)
+    const auto image = QImage::fromData(QByteArray::fromBase64(encoded.toLatin1()));
+    if (image.isNull() || image.width() > kMaxImageDim || image.height() > kMaxImageDim)
         return {};
+    const QSize cells((image.width() + kCell - 1) / kCell, (image.height() + kCell - 1) / kCell);
+    const auto small = image.convertToFormat(QImage::Format_Grayscale8)
+                           .scaled(cells, Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
+                           .convertToFormat(QImage::Format_Grayscale8);
+    QByteArray levels;
+    for (int y = 0; y < cells.height(); ++y)
+        levels.append(reinterpret_cast<const char *>(small.constScanLine(y)), cells.width());
+    return QStringLiteral("%1x%2:").arg(image.width()).arg(image.height()) + QString::fromLatin1(levels.toBase64());
+}
 
-    for (QChar ch : imageStr) {
-        const ushort u = ch.unicode();
-        const bool ok = (u >= 'A' && u <= 'Z') || (u >= 'a' && u <= 'z') || (u >= '0' && u <= '9')
-            || u == '+' || u == '/' || u == '=';
-        if (!ok)
-            return {};
-    }
-
-    if (screenshot.contains(QStringLiteral("mimeType"))) {
-        const auto mimeVal = screenshot.value(QStringLiteral("mimeType"));
-        if (!mimeVal.isString())
-            return {};
-        const auto mime = mimeVal.toString();
-        if (mime != QLatin1String("image/png") && mime != QLatin1String("image/jpeg"))
-            return {};
-    }
-
-    for (const auto *dimKey : {"width", "height", "originalWidth", "originalHeight"}) {
-        const auto key = QLatin1String(dimKey);
-        if (screenshot.contains(key)) {
-            int dim = 0;
-            if (!parseStrictInt(screenshot.value(key), dim, 1, kMaxImageDim))
-                return {};
-        }
-    }
-
-    const QByteArray rawBase64 = imageStr.toLatin1();
-    const auto decoded = QByteArray::fromBase64Encoding(
-        rawBase64, QByteArray::Base64Encoding | QByteArray::AbortOnBase64DecodingErrors);
-    if (decoded.decodingStatus != QByteArray::Base64DecodingStatus::Ok || decoded.decoded.isEmpty())
-        return {};
-    if (decoded.decoded.toBase64() != rawBase64)
-        return {};
-
-    return QString::fromLatin1(QCryptographicHash::hash(decoded.decoded, QCryptographicHash::Sha256).toHex());
+bool WindowGesture::sameAround(const QString &before, const QString &after, const QVector<QPoint> &points) {
+    const auto header = before.section(QLatin1Char(':'), 0, 0);
+    if (header.isEmpty() || after.section(QLatin1Char(':'), 0, 0) != header)
+        return false;
+    const int columns = (header.section(QLatin1Char('x'), 0, 0).toInt() + kCell - 1) / kCell;
+    const auto a = QByteArray::fromBase64(before.section(QLatin1Char(':'), 1).toLatin1());
+    const auto b = QByteArray::fromBase64(after.section(QLatin1Char(':'), 1).toLatin1());
+    if (columns < 1 || a.isEmpty() || a.size() != b.size())
+        return false;
+    const int rows = a.size() / columns;
+    for (const auto &point : points)
+        for (int y = std::max(0, point.y() / kCell - 1); y <= std::min(rows - 1, point.y() / kCell + 1); ++y)
+            for (int x = std::max(0, point.x() / kCell - 2); x <= std::min(columns - 1, point.x() / kCell + 2); ++x)
+                if (std::abs(uchar(a[y * columns + x]) - uchar(b[y * columns + x])) > kCellTolerance)
+                    return false;
+    return true;
 }
 
 bool WindowGesture::plan(const QString &tool, const QJsonObject &args, const Geometry &geometry,
@@ -592,84 +425,6 @@ bool WindowGesture::plan(const QString &tool, const QJsonObject &args, const Geo
     out.count = parsed.count;
     out.points = std::move(logicalPoints);
     return true;
-}
-
-QByteArray WindowGesture::formatCommand(qint64 pid, const QString &address, const QString &stableId,
-                                        const Geometry &geometry, const Plan &plan, QString *error) {
-    if (pid <= 1) {
-        setError(error, QStringLiteral("Target window PID is invalid."));
-        return {};
-    }
-    if (!isValidAddress(address)) {
-        setError(error, QStringLiteral("Target window address is invalid."));
-        return {};
-    }
-    if (!isValidStableId(stableId)) {
-        setError(error, QStringLiteral("Target window stableId is missing or invalid."));
-        return {};
-    }
-    if (!isValidGeometry(geometry, false)) {
-        setError(error, QStringLiteral("Target window geometry is invalid."));
-        return {};
-    }
-
-    const bool isClick = plan.operation == QLatin1String("click");
-    const bool isHover = plan.operation == QLatin1String("hover");
-    const bool isDrag = plan.operation == QLatin1String("drag");
-    if (!isClick && !isHover && !isDrag) {
-        setError(error, QStringLiteral("Pointer gesture operation is invalid."));
-        return {};
-    }
-    if (isClick && (plan.count < 1 || plan.count > 3 || plan.points.size() != 1)) {
-        setError(error, QStringLiteral("Click gesture plan is invalid."));
-        return {};
-    }
-    if (isHover && (plan.count != 1 || plan.points.size() != 1)) {
-        setError(error, QStringLiteral("Hover gesture plan is invalid."));
-        return {};
-    }
-    if (isDrag && (plan.count != 1 || plan.points.size() < 2 || plan.points.size() > kMaxDragPoints)) {
-        setError(error, QStringLiteral("Drag gesture plan is invalid."));
-        return {};
-    }
-
-    QByteArray cmd;
-    cmd.reserve(128 + plan.points.size() * 12);
-    cmd.append("/hexpert-gesture ");
-    cmd.append(QByteArray::number(pid));
-    cmd.append(' ');
-    cmd.append(address.toLatin1());
-    cmd.append(' ');
-    cmd.append(stableId.toLatin1());
-    cmd.append(' ');
-    cmd.append(QByteArray::number(geometry.winX));
-    cmd.append(' ');
-    cmd.append(QByteArray::number(geometry.winY));
-    cmd.append(' ');
-    cmd.append(QByteArray::number(geometry.winW));
-    cmd.append(' ');
-    cmd.append(QByteArray::number(geometry.winH));
-    cmd.append(' ');
-    cmd.append(plan.operation.toLatin1());
-    cmd.append(' ');
-    cmd.append(QByteArray::number(plan.count));
-
-    for (const auto &pt : plan.points) {
-        if (pt.x() < 0 || pt.x() >= geometry.winW || pt.y() < 0 || pt.y() >= geometry.winH) {
-            setError(error, QStringLiteral("Gesture point is outside target window bounds."));
-            return {};
-        }
-        cmd.append(' ');
-        cmd.append(QByteArray::number(pt.x()));
-        cmd.append(' ');
-        cmd.append(QByteArray::number(pt.y()));
-    }
-
-    if (cmd.size() > kMaxIpcCommandBytes) {
-        setError(error, QStringLiteral("Pointer gesture command exceeds maximum length."));
-        return {};
-    }
-    return cmd;
 }
 
 QJsonObject WindowGesture::perform(const QJsonObject &window, const QString &tool, const QJsonObject &args) {
@@ -713,11 +468,7 @@ QJsonObject WindowGesture::perform(const QJsonObject &window, const QString &too
         }
     }
 
-    QString socketPath;
-    if (!resolveHyprlandSocketPath(socketPath, error))
-        return fail(error);
-
-    const auto fresh = WindowCapture::perform(window, QStringLiteral("computer_screenshot"), {});
+    const auto fresh = WindowCapture::perform(window, QStringLiteral("computer_screenshot"), {{"near_only", true}});
     if (fresh.contains(QStringLiteral("error"))) {
         const auto captureErr = fresh.value(QStringLiteral("error")).toString();
         return fail(captureErr.isEmpty() ? QStringLiteral("Could not capture a fresh screenshot of the target window.")
@@ -727,8 +478,8 @@ QJsonObject WindowGesture::perform(const QJsonObject &window, const QString &too
     const auto freshStamp = stamp(fresh);
     if (freshStamp.isEmpty())
         return fail(QStringLiteral("Could not verify the fresh window screenshot."));
-    if (freshStamp != expectedStamp)
-        return fail(QStringLiteral("The window changed since the last screenshot. Take a fresh screenshot and try again."));
+    if (!sameAround(expectedStamp, freshStamp, parsed.rawPoints))
+        return fail(QStringLiteral("That part of the window changed since the last screenshot. Take a fresh screenshot and try again."));
 
     int imageW = 0;
     int imageH = 0;
@@ -753,22 +504,36 @@ QJsonObject WindowGesture::perform(const QJsonObject &window, const QString &too
     if (!plan(tool, args, geometry, gesturePlan, &error))
         return fail(error);
 
-    const auto command = formatCommand(pinned.pid, pinned.address, pinned.stableId, geometry, gesturePlan, &error);
-    if (command.isEmpty())
-        return fail(error);
-
-    bool uncertain = false;
-    if (!sendHyprlandGesture(socketPath, command, error, uncertain))
-        return fail(error, uncertain);
+    QList<QPoint> path;
+    for (const auto &point : gesturePlan.points)
+        path.append(point + QPoint(pinned.winX, pinned.winY));
+    const auto picture = QImage::fromData(QByteArray::fromBase64(fresh.value(QStringLiteral("image")).toString().toLatin1()));
+    if (ScreenReader::asksForPassword(picture, parsed.rawPoints.first()))
+        return fail(QStringLiteral("This window asks for a password. The user has to do this part."));
+    const QSize patch(Desktop::patch * imageW / pinned.winW, Desktop::patch * imageH / pinned.winH);
+    for (const bool start : {true, false}) {
+        const auto pixel = start ? parsed.rawPoints.first() : parsed.rawPoints.last();
+        if (Desktop::covered(window, start ? path.first() : path.last(),
+                             picture.copy(QRect(pixel - QPoint(patch.width() / 2, patch.height() / 2), patch))))
+            return fail(QStringLiteral("Something is covering that spot. Choose another point."));
+        if (path.size() == 1)
+            break;
+    }
+    VirtualPointer pointer;
+    const bool done = gesturePlan.operation == QLatin1String("drag") ? pointer.drag(path)
+        : gesturePlan.operation == QLatin1String("hover") ? pointer.hover(path.first())
+                                                          : pointer.click(path.first(), gesturePlan.count);
+    if (!done)
+        return fail(pointer.error(), pointer.uncertain());
 
     if (gesturePlan.operation == QLatin1String("drag")) {
         return {
             {QStringLiteral("ok"), true},
             {QStringLiteral("operation"), gesturePlan.operation},
-            {QStringLiteral("from_x"), gesturePlan.points.front().x()},
-            {QStringLiteral("from_y"), gesturePlan.points.front().y()},
-            {QStringLiteral("to_x"), gesturePlan.points.back().x()},
-            {QStringLiteral("to_y"), gesturePlan.points.back().y()},
+            {QStringLiteral("from_x"), parsed.rawPoints.first().x()},
+            {QStringLiteral("from_y"), parsed.rawPoints.first().y()},
+            {QStringLiteral("to_x"), parsed.rawPoints.last().x()},
+            {QStringLiteral("to_y"), parsed.rawPoints.last().y()},
             {QStringLiteral("points"), static_cast<int>(gesturePlan.points.size())},
         };
     }
@@ -776,8 +541,8 @@ QJsonObject WindowGesture::perform(const QJsonObject &window, const QString &too
     QJsonObject reply{
         {QStringLiteral("ok"), true},
         {QStringLiteral("operation"), gesturePlan.operation},
-        {QStringLiteral("x"), gesturePlan.points.front().x()},
-        {QStringLiteral("y"), gesturePlan.points.front().y()},
+        {QStringLiteral("x"), parsed.rawPoints.first().x()},
+        {QStringLiteral("y"), parsed.rawPoints.first().y()},
     };
     if (gesturePlan.operation == QLatin1String("click"))
         reply.insert(QStringLiteral("count"), gesturePlan.count);

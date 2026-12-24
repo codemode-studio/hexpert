@@ -21,6 +21,24 @@
 #include "replytext.h"
 #include "translator.h"
 #include "tray.h"
+#include <functional>
+
+namespace {
+struct PointerWatch : QObject {
+    using QObject::QObject;
+    bool eventFilter(QObject *, QEvent *event) override {
+        if (event->type() == QEvent::Enter) {
+            over = true;
+            entered();
+        } else if (event->type() == QEvent::Leave) {
+            over = false;
+        }
+        return false;
+    }
+    std::function<void()> entered = [] {};
+    bool over = false;
+};
+}
 
 int main(int argc, char *argv[]) {
     const auto first = argc > 1 ? QString::fromLocal8Bit(argv[1]) : QString{};
@@ -107,7 +125,7 @@ int main(int argc, char *argv[]) {
         using Layer = LayerShellQt::Window;
         for (auto *panel : {window, panels, reply, cursor}) {
             auto *surface = Layer::get(panel);
-            surface->setScope("hexpert");
+            surface->setScope(panel == cursor ? "hexpert-cursor" : "hexpert");
             surface->setLayer(Layer::LayerOverlay);
             surface->setAnchors(Layer::Anchors(Layer::AnchorTop) | Layer::AnchorLeft);
             surface->setExclusiveZone(-1);
@@ -132,17 +150,23 @@ int main(int argc, char *argv[]) {
             QMetaObject::invokeMethod(cursor, "point");
         });
         QObject::connect(backend.preferences(), &Settings::changed, cursor, &QWindow::hide);
-        // On-demand focus needs another click, so typing right after opening the field would reach the app behind it.
-        QObject::connect(&backend, &Backend::changed, panels, [layer, panels, &backend, editing = false]() mutable {
+        // Hyprland hands on-demand focus to the window under the pointer, so the field holds the keyboard until the
+        // pointer is over Hexpert.
+        auto *pointer = new PointerWatch(&app);
+        window->installEventFilter(pointer);
+        panels->installEventFilter(pointer);
+        const auto relax = [layer, panels, pointer, &backend] {
+            if (pointer->over && panels->isActive() && backend.state() == Backend::Editing)
+                layer->setKeyboardInteractivity(Layer::KeyboardInteractivityOnDemand);
+        };
+        pointer->entered = relax;
+        QObject::connect(panels, &QWindow::activeChanged, panels, relax);
+        QObject::connect(&backend, &Backend::changed, panels, [layer, relax, &backend, editing = false]() mutable {
             const bool now = backend.state() == Backend::Editing;
             if (std::exchange(editing, now) == now)
                 return;
-            layer->setKeyboardInteractivity(!now ? Layer::KeyboardInteractivityNone
-                : panels->isActive() ? Layer::KeyboardInteractivityOnDemand : Layer::KeyboardInteractivityExclusive);
-        });
-        QObject::connect(panels, &QWindow::activeChanged, panels, [layer, panels, &backend] {
-            if (panels->isActive() && backend.state() == Backend::Editing)
-                layer->setKeyboardInteractivity(Layer::KeyboardInteractivityOnDemand);
+            layer->setKeyboardInteractivity(now ? Layer::KeyboardInteractivityExclusive : Layer::KeyboardInteractivityNone);
+            relax();
         });
         QObject::connect(&theme, &Theme::customEvent, backend.desktop(), &Desktop::event);
         QObject::connect(&theme, &Theme::activeWindowChanged, backend.desktop(), &Desktop::activeWindowChanged);

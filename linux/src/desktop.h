@@ -2,6 +2,7 @@
 
 #include "settings.h"
 #include <QElapsedTimer>
+#include <QImage>
 #include <QMargins>
 #include <QPointF>
 #include <QSet>
@@ -29,11 +30,13 @@ public:
     static int workspace(const QString &screen);
     static std::optional<QPointF> dropPoint();
     static bool protectedWindow(const QJsonObject &window);
+    static QByteArray query(const QStringList &args);
+    static constexpr int patch = 24;
+    static bool covered(const QJsonObject &window, const QPoint &at, const QImage &picture);
     static bool activate(const QJsonObject &window, bool close);
     QVariantMap labels() const;
     QString problem() const { return m_problem; }
     bool captureExclusion() const { return m_captureExclusion; }
-    bool gesturesAvailable() const { return m_gestures; }
     bool canInterrupt() const { return m_actions.contains("escape"); }
     Q_INVOKABLE void refreshPrivacy();
     Q_INVOKABLE bool assign(const QString &action, int key, int modifiers, quint32 scanCode = 0);
@@ -54,7 +57,6 @@ private:
     bool m_interruptible = false;
     bool m_hide = true;
     bool m_captureExclusion = false;
-    bool m_gestures = false;
     bool m_bound = false;
     QString m_problem;
     QElapsedTimer m_escape;

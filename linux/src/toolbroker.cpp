@@ -100,9 +100,9 @@ void ToolBroker::readWindow(const QJsonObject &window, bool image, std::function
         ready(result);
     }, Qt::SingleShotConnection);
     if (image)
-        m_snapshot.start("computer_screenshot", {}, window, 1250);
+        m_snapshot.start("computer_screenshot", {}, window, 2500);
     else
-        m_snapshot.start("computer_read", {{"max_controls", 32}, {"max_text", 2400}}, window, 1250);
+        m_snapshot.start("computer_read", {{"max_controls", 32}, {"max_text", 2400}, {"text_only", true}}, window, 2500);
 }
 
 QString ToolBroker::begin(const QString &id, const QString &request, const QString &question, bool connector) {

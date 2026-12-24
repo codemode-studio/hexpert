@@ -57,10 +57,12 @@ bool pinTarget(const QJsonObject &window, PinnedTarget &out, QString *error = nu
 bool recheckTarget(const PinnedTarget &pinned, QString *error = nullptr);
 bool focusedWebField(AtspiAccessible *field);
 bool pressKey(const QString &address, qint64 pid, const QString &mods, const QString &key, int count = 1);
-bool verifyCaptureAccessibility(const PinnedTarget &pinned, QString *error = nullptr, int *firstButtonY = nullptr);
+bool verifyCaptureAccessibility(const PinnedTarget &pinned, QString *error = nullptr, int *firstButtonY = nullptr,
+                                bool *hidden = nullptr);
 
 // Reads a window that may be in the background. Sends no input and never focuses it.
 QJsonObject content(const QJsonObject &window);
-QJsonObject perform(const QJsonObject &window, const QString &tool, const QJsonObject &arguments);
+// The reply has "hidden" when the app keeps its controls to itself. A blind key press skips looking for a password field.
+QJsonObject perform(const QJsonObject &window, const QString &tool, const QJsonObject &arguments, bool blind = false);
 
 }

@@ -1,5 +1,6 @@
 #include "windowcapture.h"
 #include "windowdriver.h"
+#include "screenreader.h"
 
 #include <QBuffer>
 #include <QDeadlineTimer>
@@ -41,6 +42,8 @@ constexpr int defaultOcrMaxChars = 600;
 constexpr int minOcrMaxChars = 64;
 constexpr int maxOcrMaxChars = 2000;
 constexpr int maxOcrImageDim = 2048;
+
+constexpr int screenshotLimit = 1280;
 
 QJsonObject fail(const QString &error) {
     return {{"error", error}};
@@ -811,6 +814,22 @@ QJsonObject runLocalOcr(const QImage &captured, int maxChars, bool numeric) {
 
 namespace WindowCapture {
 
+bool image(const QJsonObject &window, WindowDriver::PinnedTarget &pinned, QImage &out, QString *error, bool *hidden,
+           int *firstButtonY) {
+    const WindowDriver::PinOptions options{.requireProcessIdentity = true, .requireWaylandDisplay = true};
+    bool unseen = false;
+    if (!hidden)
+        hidden = &unseen;
+    if (!WindowDriver::pinTarget(window, pinned, error, options)
+        || !WindowDriver::verifyCaptureAccessibility(pinned, error, nullptr, hidden)
+        || !captureToplevelImage(pinned, out, *error))
+        return false;
+    if (WindowDriver::verifyCaptureAccessibility(pinned, error, firstButtonY, hidden))
+        return true;
+    out = {};
+    return false;
+}
+
 QJsonObject perform(const QJsonObject &window, const QString &tool, const QJsonObject &arguments) {
     const bool isScreenshot = (tool == QStringLiteral("computer_screenshot"));
     const bool isZoom = (tool == QStringLiteral("computer_zoom"));
@@ -835,39 +854,40 @@ QJsonObject perform(const QJsonObject &window, const QString &tool, const QJsonO
     }
 
     WindowDriver::PinnedTarget pinned;
-    const WindowDriver::PinOptions pinOptions{
-        .requireProcessIdentity = true,
-        .requireWaylandDisplay = true,
-    };
-    if (!WindowDriver::pinTarget(window, pinned, &error, pinOptions))
-        return fail(error);
-
-    if (!WindowDriver::verifyCaptureAccessibility(pinned, &error))
-        return fail(error);
-
     QImage captured;
-    if (!captureToplevelImage(pinned, captured, error))
-        return fail(error);
-
-    const bool calculator = isOcr && pinned.windowClass == "omacalc";
+    bool hidden = false;
     int keypadTop = 0;
-    if (!WindowDriver::verifyCaptureAccessibility(pinned, &error, calculator ? &keypadTop : nullptr)) {
-        captured = {};
+    const bool calculator = isOcr && window["class"].toString() == "omacalc";
+    if (!image(window, pinned, captured, &error, &hidden, calculator ? &keypadTop : nullptr))
         return fail(error);
+    if (hidden && !arguments["near_only"].toBool()) {
+        const auto lines = ScreenReader::recognize(captured, &error);
+        if (!error.isEmpty())
+            return fail(error);
+        if (ScreenReader::asksForPassword(lines))
+            return fail(QStringLiteral("This window asks for a password. The user has to do this part."));
     }
 
     const int originalWidth = captured.width();
     const int originalHeight = captured.height();
 
+    // Providers shrink larger pictures themselves and then answer with positions in a size Hexpert never sees.
     if (isScreenshot)
-        return encodeBoundedImageReply(captured, originalWidth, originalHeight);
+        return encodeBoundedImageReply(std::max(originalWidth, originalHeight) <= screenshotLimit ? captured
+            : captured.scaled(screenshotLimit, screenshotLimit, Qt::KeepAspectRatio, Qt::SmoothTransformation),
+            originalWidth, originalHeight);
 
     if (isZoom) {
+        const double scale = std::max(1.0, double(std::max(originalWidth, originalHeight)) / screenshotLimit);
+        zoomX = int(zoomX * scale);
+        zoomY = int(zoomY * scale);
+        zoomW = int(zoomW * scale);
+        zoomH = int(zoomH * scale);
         if (zoomX >= originalWidth || zoomY >= originalHeight
             || zoomX + zoomW > originalWidth || zoomY + zoomH > originalHeight) {
             return fail(QStringLiteral("Zoom region is outside the captured window (%1x%2).")
-                            .arg(originalWidth)
-                            .arg(originalHeight));
+                            .arg(int(originalWidth / scale))
+                            .arg(int(originalHeight / scale)));
         }
         const QImage cropped = captured.copy(zoomX, zoomY, zoomW, zoomH);
         return encodeBoundedImageReply(cropped, originalWidth, originalHeight);

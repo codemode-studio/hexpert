@@ -24,6 +24,12 @@ foreach(protocol ext-idle-notify ext-foreign-toplevel-list ext-image-capture-sou
         DEPENDS "${xml}" VERBATIM)
     list(APPEND generated_protocols ${header} ${source})
 endforeach()
+set(xml "${CMAKE_CURRENT_SOURCE_DIR}/protocols/wlr-virtual-pointer-unstable-v1.xml")
+add_custom_command(OUTPUT wlr-virtual-pointer-unstable-v1-client-protocol.h wlr-virtual-pointer-unstable-v1-protocol.c
+    COMMAND ${WAYLAND_SCANNER} client-header "${xml}" wlr-virtual-pointer-unstable-v1-client-protocol.h
+    COMMAND ${WAYLAND_SCANNER} private-code "${xml}" wlr-virtual-pointer-unstable-v1-protocol.c
+    DEPENDS "${xml}" VERBATIM)
+list(APPEND generated_protocols wlr-virtual-pointer-unstable-v1-client-protocol.h wlr-virtual-pointer-unstable-v1-protocol.c)
 find_program(CARGO cargo REQUIRED)
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 set(preset_source "${CMAKE_CURRENT_SOURCE_DIR}/../Sources/HexpertCore/Presets.swift")
@@ -43,7 +49,7 @@ add_library(hexpert_core STATIC
     src/presets.cpp meeting-presets.generated.h src/questiondetector.cpp src/replytext.cpp
     src/actions.cpp src/toolbroker.cpp src/localtask.cpp src/localworkflow.cpp src/desktopplan.cpp
     src/screencontext.cpp src/inputguard.cpp ${generated_protocols} src/calendar.cpp
-    src/computeruse.cpp src/computerbatch.cpp src/appfocus.cpp src/windowcapture.cpp src/windowframe.cpp src/windowgesture.cpp
+    src/computeruse.cpp src/computerbatch.cpp src/appfocus.cpp src/windowcapture.cpp src/windowframe.cpp src/windowgesture.cpp src/virtualpointer.cpp src/screenreader.cpp
     src/autostart.cpp src/setupneeds.cpp src/spokenanswer.cpp src/sending.cpp src/monitor.cpp src/monitors.cpp src/habits.cpp src/chimes.cpp src/knowledge.cpp
     src/integrations.cpp src/actionjob.cpp src/overlayposition.cpp src/windowdriver.cpp src/webfield.cpp src/clipboard.cpp
     src/settings.cpp src/tray.cpp src/backend.cpp src/apps.cpp src/theme.cpp src/translator.cpp src/vocabulary.cpp
@@ -65,7 +71,7 @@ add_dependencies(hexpert_tests hexpert)
 target_link_libraries(hexpert_tests PRIVATE hexpert_core Qt6::Test)
 add_test(NAME hexpert_tests COMMAND hexpert_tests)
 set(qt_tests hexpert_tests)
-foreach(test calendar integrations overlayposition texttarget windowdriver windowcapture habits agentsession localtask
+foreach(test calendar integrations overlayposition texttarget windowdriver windowcapture screenreader habits agentsession localtask
              desktopplan atspidriver screencontext microphone hexpath vocabulary windowframe computerbatch appfocus
              windowgesture chimes presets questiondetector knowledge replytext history speechlanguage monitor)
     add_executable(${test}_test tests/${test}_test.cpp)

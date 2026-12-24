@@ -64,6 +64,7 @@ private:
     void complete(QString answer, QString error, QString handoff);
     void fail(const QString &error);
     void failUnavailable(const QString &error);
+    bool leaveToAssistant(const QJsonObject &read);
     void handleActionError(const QJsonObject &reply, const QString &fallback);
 
     void startIntegration(const QJsonObject &decision);
@@ -121,6 +122,7 @@ private:
 
     QVector<Step> m_steps;
     int m_stepIndex = 0;
+    QString m_request;
     QString m_cloudTask;
     QString m_planSummary;
     QStringList m_completed;

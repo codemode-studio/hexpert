@@ -27,6 +27,7 @@ Actions::Actions(Settings &settings, Desktop &desktop, Habits &habits)
     : m_settings(settings), m_desktop(desktop), m_habits(habits), m_monitors(settings) {
     m_deadline.setSingleShot(true);
     connect(&m_job, &ActionJob::finished, this, &Actions::workerFinished);
+    connect(&m_job, &ActionJob::ownInput, &m_guard, &InputGuard::expectOwnInput);
     connect(&m_guard, &InputGuard::ready, this, [this] {
         if (auto ready = std::exchange(m_whenStill, {}))
             ready();
@@ -40,10 +41,12 @@ Actions::Actions(Settings &settings, Desktop &desktop, Habits &habits)
     };
     connect(&settings, &Settings::changed, this, watch);
     watch();
-    connect(&m_guard, &InputGuard::takeover, this, [this] {
+    const auto stop = [this] {
         cancel();
         emit takeover();
-    });
+    };
+    connect(&m_guard, &InputGuard::takeover, this, stop);
+    connect(&m_job, &ActionJob::takenOver, this, stop);
     connect(&desktop, &Desktop::changed, this, [this] {
         if (!m_desktop.canInterrupt() && (driving() || !m_window.isEmpty())) {
             cancel();
@@ -103,7 +106,7 @@ QJsonObject Actions::tools() const {
     const QJsonObject goals{{"type", "array"}, {"items", text}, {"minItems", 1}};
     auto tools = m_request.isEmpty() ? Integrations::tools(m_settings.section("macIntegrations")) : m_integrationTools;
     const auto current = policy();
-    const auto computer = ComputerUse::tools(current, m_desktop.gesturesAvailable() && !m_settings.privateMode());
+    const auto computer = ComputerUse::tools(current, !m_settings.privateMode());
     for (auto it = computer.begin(); it != computer.end(); ++it)
         tools.insert(it.key(), it.value());
     if (!m_settings.privateMode() && ComputerUse::autonomous(current) && computer.contains("computer_click"))
@@ -168,6 +171,7 @@ void Actions::clearPrompt() {
 
 void Actions::finish(const QJsonObject &result) {
     ++m_actionId;
+    m_guard.expectOwnInput(false);
     m_authorize = {};
     m_job.cancel();
     m_monitors.cancelStart();
@@ -365,9 +369,11 @@ void Actions::startWorker() {
                     continue;
                 const auto at = m_window.value("at").toArray();
                 const auto box = node["bounds"].toObject();
+                const double scale = m_lastRead.contains("width")
+                    ? m_window.value("size").toArray().at(0).toDouble() / m_lastRead.value("width").toDouble() : 1;
                 if (at.size() == 2 && !box.isEmpty())
-                    emit highlighted({at[0].toDouble() + box["x"].toDouble(), at[1].toDouble() + box["y"].toDouble(),
-                                      box["w"].toDouble(), box["h"].toDouble()});
+                    emit highlighted({at[0].toDouble() + box["x"].toDouble() * scale, at[1].toDouble() + box["y"].toDouble() * scale,
+                                      box["w"].toDouble() * scale, box["h"].toDouble() * scale});
                 break;
             }
         }
@@ -525,8 +531,8 @@ void Actions::computerAction() {
 void Actions::workerFinished(QJsonObject result) {
     if (!busy())
         return;
-    if (m_tool == "computer_screenshot" && m_desktop.gesturesAvailable() && !m_settings.privateMode()) {
-        m_capturedWindow = m_window;
+    if (m_tool != "computer_zoom" && result.contains("image") && !m_settings.privateMode()) {
+        m_capturedWindow = ComputerUse::target(policy(), m_window.value("window_id").toString());
         m_screenshot = WindowGesture::stamp(result);
     }
     if (m_tool == "computer_read") {

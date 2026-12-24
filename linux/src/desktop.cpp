@@ -2,6 +2,8 @@
 
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QProcess>
+#include <QRect>
 #include <QRegularExpression>
 #include <QCoreApplication>
 #include <QUuid>
@@ -35,12 +37,12 @@ bool windowRules(bool hide) {
         if not hexpert_panel then
             if hexpert_overlay then hexpert_overlay:set_enabled(false) end
             if hexpert_settings then hexpert_settings:set_enabled(false) end
-            hexpert_panel = hl.layer_rule({name="hexpert-panel", match={namespace="^hexpert$"},
+            hexpert_panel = hl.layer_rule({name="hexpert-panel", match={namespace="^hexpert(-cursor)?$"},
                 no_anim=true, animation="none"})
             hexpert_dialog = hl.window_rule({name="hexpert-dialog", match={class="^hexpert$"},
                 float=true, center=true})
             hexpert_hide_panel = hl.layer_rule({name="hexpert-hide-panel",
-                match={namespace="^hexpert$"}, no_screen_share=true})
+                match={namespace="^hexpert(-cursor)?$"}, no_screen_share=true})
             hexpert_hide_dialog = hl.window_rule({name="hexpert-hide-dialog",
                 match={class="^hexpert$"}, no_screen_share=true})
         end
@@ -163,11 +165,12 @@ bool Desktop::protectedWindow(const QJsonObject &window) {
         + " " + window["title"].toString()).toLower();
     for (const auto *blocked : {"password", "passwort", "passphrase", "passkey", "bitwarden", "keepass", "keychain",
             "keyring", "proton pass", "protonpass", "polkit", "pinentry", "sudo", "authentication", "seahorse", "enpass",
-            "dashlane", "1password", "hexpert", "securityagent", "scripteditor", "com.trycua.driver",
+            "dashlane", "1password", "securityagent", "scripteditor", "com.trycua.driver",
             "authenticator", "keypass", "kwallet", "keepassxc", "gcr-prompter", "gpg-agent", "proton-pass"})
         if (name.contains(blocked))
             return true;
-    return window["pid"].toInteger() == QCoreApplication::applicationPid();
+    const auto app = window["class"].toString() + ' ' + window["initialClass"].toString();
+    return app.contains("hexpert", Qt::CaseInsensitive) || window["pid"].toInteger() == QCoreApplication::applicationPid();
 }
 
 std::optional<QPointF> Desktop::dropPoint() {
@@ -226,6 +229,56 @@ QList<QJsonObject> Desktop::windows() {
             result.append(window);
     }
     return result;
+}
+
+QByteArray Desktop::query(const QStringList &args) {
+    return control(args, 600);
+}
+
+namespace {
+QImage tiny(const QImage &image) {
+    return image.scaled(6, 6, Qt::IgnoreAspectRatio, Qt::SmoothTransformation).convertToFormat(QImage::Format_RGB32);
+}
+
+// Layers report their full size even where they are see-through, so what is on the screen there settles it.
+bool looksLike(const QPoint &at, const QImage &picture) {
+    QProcess grim;
+    grim.start("grim", {"-t", "ppm", "-g", QString("%1,%2 %3x%3").arg(at.x() - Desktop::patch / 2).arg(at.y() - Desktop::patch / 2)
+                                              .arg(Desktop::patch), "-"});
+    if (picture.isNull() || !grim.waitForFinished(1000) || grim.exitCode())
+        return false;
+    const auto screen = QImage::fromData(grim.readAllStandardOutput());
+    if (screen.isNull())
+        return false;
+    const auto a = tiny(screen), b = tiny(picture);
+    int difference = 0;
+    for (int y = 0; y < a.height(); ++y)
+        for (int x = 0; x < a.width(); ++x) {
+            const auto p = a.pixel(x, y), q = b.pixel(x, y);
+            difference += qAbs(qRed(p) - qRed(q)) + qAbs(qGreen(p) - qGreen(q)) + qAbs(qBlue(p) - qBlue(q));
+        }
+    return difference / (a.width() * a.height() * 3) < 24;
+}
+}
+
+bool Desktop::covered(const QJsonObject &window, const QPoint &at, const QImage &picture) {
+    const auto holds = [&at](const QJsonArray &position, const QJsonArray &size) {
+        return QRect(position[0].toInt(), position[1].toInt(), size[0].toInt(), size[1].toInt()).contains(at);
+    };
+    const auto screens = QJsonDocument::fromJson(control({"-j", "layers"}, 300)).object();
+    for (const QJsonValue screen : screens)
+        for (const auto *level : {"2", "3"})
+            for (const QJsonValue layer : screen["levels"][level].toArray())
+                if (layer["namespace"] != "hexpert-cursor" && holds({layer["x"], layer["y"]}, {layer["w"], layer["h"]})
+                    && (layer["namespace"] == "hexpert" || !looksLike(at, picture)))
+                    return true;
+    for (const auto &other : windows())
+        if (other["address"] != window["address"] && other["workspace"]["id"] == window["workspace"]["id"]
+            && !other["hidden"].toBool() && other["floating"].toBool()
+            && (!window["floating"].toBool() || other["pinned"].toBool())
+            && holds(other["at"].toArray(), other["size"].toArray()))
+            return true;
+    return false;
 }
 
 bool Desktop::activate(const QJsonObject &window, bool close) {
@@ -314,15 +367,12 @@ void Desktop::refreshPrivacy() {
         return;
     const auto plugins = QJsonDocument::fromJson(control({"-j", "plugin", "list"}, 400)).array();
     bool exclusion = false;
-    bool gestures = false;
     for (const auto plugin : plugins) {
         const auto name = plugin.toObject()["name"].toString();
         exclusion |= name == "hexpert-privacy";
-        gestures |= name == "hexpert-gestures";
     }
-    if (exclusion != m_captureExclusion || gestures != m_gestures) {
+    if (exclusion != m_captureExclusion) {
         m_captureExclusion = exclusion;
-        m_gestures = gestures;
         emit changed();
     }
 }

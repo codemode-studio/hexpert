@@ -13,7 +13,7 @@ linux/build/hexpert
 
 - **Build** with a C++17 compiler, CMake, pkg-config, Cargo, Qt 6.5 or later (Base, Declarative, SVG and Test), LayerShellQt, toml++ 3, GLib/GIO, AT-SPI 2, Wayland client headers, `wayland-scanner` and a recent `wayland-protocols` with the staging capture and idle notification protocols. Tests also use Python 3. Run `linux/bin/build` for a rebuild.
 - **Voice** needs the Linux Hex CLI, an installed model and PipeWire. Hexpert checks PATH and common install locations. To choose a specific binary, set `hexPath` to its absolute path in `config.json`. The app calls `pw-record`, `pw-dump` and `pw-play`. Hex 3.9.1 works with the preview. You can type requests without Hex.
-- **App Control** needs Hyprland, working accessibility support in the target app and the ability to register a stop shortcut. Local OCR uses `tesseract`. ZIP archives use `bsdtar` or `zip`.
+- **App Control** needs Hyprland, the ability to register a stop shortcut, and `tesseract` with its English data to work apps that hide their controls. Omarchy's `grim` lets it check that nothing covers a spot before clicking. ZIP archives use `bsdtar` or `zip`.
 - **Downloads** need an internet connection. Hexpert uses `bsdtar` for archives. The optional local decision model uses a Vulkan build of llama.cpp on x86-64 and ARM64.
 - **Install** with `cmake --install linux/build --prefix "$HOME/.local"` if you want a launcher entry. Keep `hexpert-decide` beside `hexpert` and the install directory’s `bin` on PATH.
 
@@ -61,9 +61,11 @@ Profile details, instructions and enabled files from **Memory** go into new prov
 
 In Hands-Free mode, when you name an app or window and it uniquely matches the active window, Hexpert can include a capture of that window with the request. Text-only providers can receive visible text and controls instead. Private Mode turns off this automatic context.
 
-**Browsers and Electron apps** let accessibility tools read their fields but not edit them. Hexpert pastes there instead, for dictation and for typing, then puts your clipboard back. The borrowed text is marked so Omarchy's clipboard history skips it. If the clipboard holds a password, Hexpert leaves it alone and inserts nothing. They show their content to Hexpert only when started with `--force-renderer-accessibility` and `QT_ACCESSIBILITY=1` in the environment. For Chromium, add the flag to `~/.config/chromium-flags.conf`. Set the variable for your session, then log in again.
+**Browsers and Electron apps** let accessibility tools read their fields but not edit them. Hexpert pastes there instead, for dictation and for typing, then puts your clipboard back. The borrowed text is marked so Omarchy's clipboard history skips it. If the clipboard holds a password, Hexpert leaves it alone and inserts nothing.
 
-Move the mouse or press **Esc twice** to stop a desktop task. Hexpert waits until your hands have been still for a second before it takes control. Hexpert checks window identity and accessibility before acting. Protected apps, terminals and password fields are unavailable. A window with no accessible controls can prevent inspection. Support varies by toolkit. If you have to take over, check which steps completed before trying again.
+**Apps that hide their controls**, such as Electron apps, need no special setup. Hexpert reads the text in a picture of the window on this computer, clicks where that text is, and checks that typed text appeared. Your pointer moves to each click. In Hands-Free mode your provider also gets a small picture of the window after each action, so this takes longer than an app with accessible controls. Hexpert stops at anything that looks like a password prompt. It reads Latin letters best, and icons only through your provider. Dictating into these apps gives you **Copy to Clipboard**, and watching a window needs accessible controls. Private Mode turns off clicking by position.
+
+Move the mouse or press **Esc twice** to stop a desktop task. Hexpert waits until your hands have been still for a second before it takes control. Between actions, while the assistant is thinking, moving the mouse only makes it wait. Hexpert checks that it has the right window, and that the spot it is about to click hasn't changed. Protected apps, terminals and password fields are unavailable. If you have to take over, check which steps completed before trying again.
 
 ## Keep an eye on things
 
@@ -108,16 +110,3 @@ hyprctl plugin load "$PWD/linux/build/hyprland/hexpert-privacy.so"
 ```
 
 To switch back to the built-in mask, run `hyprctl plugin unload "$PWD/linux/build/hyprland/hexpert-privacy.so"`. Unload before rebuilding or updating Hyprland. Logging out also unloads the plugin.
-
-### Optional drag and hover on Hyprland 0.57.2
-
-Hexpert clicks, types and scrolls through accessibility controls, with no plugin. Clicking by position, drawing, dragging and hovering in areas with no exposed controls, such as a canvas, need the optional gestures plugin. Keep the pointer over the focused target window. The plugin sends events only there and leaves your visible pointer where it is. Moving the mouse or pressing Esc twice ends a drag. The [App Control](#desktop-control) mode and app rules still apply.
-
-It runs inside Hyprland with the same crash risk and build requirements as the privacy plugin. Keep `hexpert-gestures.so` in the same folder as the `hexpert` executable. Hexpert ignores a copy loaded from anywhere else.
-
-```sh
-cmake -S linux/hyprland -B linux/build/hyprland -DCMAKE_BUILD_TYPE=Release
-cmake --build linux/build/hyprland --target hexpert-gestures
-cp linux/build/hyprland/hexpert-gestures.so linux/build/
-hyprctl plugin load "$PWD/linux/build/hexpert-gestures.so"
-```
