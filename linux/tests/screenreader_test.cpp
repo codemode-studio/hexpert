@@ -151,6 +151,9 @@ private slots:
         QCOMPARE(ScreenReader::find(shown, "Open", &problem), -1);
         QVERIFY(problem.contains("2 times"));
         QCOMPARE(ScreenReader::find(shown, "Settings", &problem), -1);
+        // What was there before an icon was clicked proves nothing about the click.
+        QVERIFY(ScreenReader::visible(shown, "Ask anything"));
+        QVERIFY(!ScreenReader::visible(shown, "Settings"));
         QVERIFY(problem.contains("didn't appear"));
     }
 };

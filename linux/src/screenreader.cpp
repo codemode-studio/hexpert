@@ -348,8 +348,9 @@ QJsonObject read(const View &view, const QJsonObject &args) {
                      "spot with no number. Each call takes seconds, so send the whole task as one computer_batch, including steps on screens you "
                      "can't see yet: name the text you expect there in query, such as a menu item or a field's placeholder. For example "
                      "[{action: click, id: \"4\"}, {action: click, query: \"Blank document\"}, {action: type, query: \"Write something\", text: \"Hi\", submit: true}, "
-                     "{action: verify, text: \"Hi\"}]. Guessing is safe. Hexpert waits for each text and stops before a step whose text isn't there, "
-                     "then shows you the window. Each call returns a new picture with new numbers, so don't read again."}};
+                     "{action: verify, text: \"Hi\"}]. Hexpert waits for each text and stops before a step whose text isn't there, "
+                     "then shows you the window. What an icon does is a guess: after clicking one, name a text that only appears if you were right. "
+                     "Hexpert won't send anything until one does. Each call returns a new picture with new numbers, so don't read again."}};
 }
 
 // The worker has no fonts, and a number only needs a few pixels.
@@ -574,6 +575,15 @@ int ScreenReader::find(const QList<Line> &lines, const QString &wanted, QString 
     return -1;
 }
 
+bool ScreenReader::visible(const QList<Line> &lines, const QString &text) {
+    QString problem;
+    return find(lines, text, &problem) >= 0 || shows(lines, text);
+}
+
+bool ScreenReader::labelled(const QList<Line> &lines, const QRect &box) {
+    return std::any_of(lines.begin(), lines.end(), [&](const Line &line) { return line.box.intersects(box); });
+}
+
 bool ScreenReader::asksForPassword(const QImage &image, const QPoint &around) {
     const QRect area(around - QPoint(280, 140), QSize(560, 280));
     return asksForPassword(recognize(image.copy(area.intersected(image.rect()))));
@@ -640,8 +650,14 @@ QJsonObject ScreenReader::perform(const QJsonObject &window, const QString &tool
 
 QJsonObject ScreenReader::steps(const QJsonObject &window, const QJsonArray &steps) {
     int completed = 0;
+    QJsonArray sent;
+    QString typed;
+    // What was on screen before clicking an icon, kept until a new text shows that the click did what the assistant expected.
+    std::optional<QList<Line>> beforeGuess;
     const auto report = [&](const QString &problem, bool uncertain = false) {
         QJsonObject result{{"ok", true}, {"completed", completed}, {"steps", steps.size()}};
+        if (!sent.isEmpty())
+            result.insert("already_sent", sent);
         if (!problem.isEmpty())
             result.insert("stopped", problem);
         if (uncertain)
@@ -674,6 +690,20 @@ QJsonObject ScreenReader::steps(const QJsonObject &window, const QJsonArray &ste
                 return report(error.isEmpty() ? QString("“%1” didn't appear.").arg(wanted) : error);
             if (action != "verify")
                 args.insert("id", controlId(view.image, view.lines[found].box));
+            if (beforeGuess && !visible(*beforeGuess, wanted))
+                beforeGuess.reset();
+        }
+        const bool sends = step["submit"].toBool()
+            || (action == "key" && QStringList{"enter", "return"}.contains(step["key"].toString().toLower()));
+        if (sends && beforeGuess)
+            return report("Nothing was sent. An icon was clicked, but everything named since was already on screen before that, so the "
+                          "click may have done something else. Check the picture, then continue from there.");
+        if (action == "click" && wanted.isEmpty()) {
+            View view;
+            if (!look(renamed(window), view, error))
+                return report(error);
+            if (!labelled(view.lines, locate(view.image, args["id"].toString())))
+                beforeGuess = view.lines;
         }
         if (action == "wait")
             QThread::msleep(step["ms"].toInt());
@@ -685,6 +715,10 @@ QJsonObject ScreenReader::steps(const QJsonObject &window, const QJsonArray &ste
                 result = WindowDriver::perform(renamed(window), "computer_key", {{"key", "return"}}, true);
             if (!result["ok"].toBool())
                 return report(result["error"].toString(), result["uncertain"].toBool());
+            if (action == "type")
+                typed = step["text"].toString();
+            if (sends && !typed.isEmpty())
+                sent.append(std::exchange(typed, {}).left(200));
         }
         ++completed;
     }

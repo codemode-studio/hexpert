@@ -26,6 +26,8 @@ QJsonObject picture(const QJsonObject &window);
 QJsonObject perform(const QJsonObject &window, const QString &tool, const QJsonObject &args);
 // The line that shows a text the assistant expects, or -1 with the reason.
 int find(const QList<Line> &lines, const QString &wanted, QString *error);
+bool visible(const QList<Line> &lines, const QString &text);
+bool labelled(const QList<Line> &lines, const QRect &box);
 // Several steps in one go. Before each it waits for the text it names, and it stops as soon as something isn't as expected.
 QJsonObject steps(const QJsonObject &window, const QJsonArray &steps);
 }
