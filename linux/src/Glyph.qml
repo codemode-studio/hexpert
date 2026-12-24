@@ -20,6 +20,9 @@ Item {
         case "send": return "M12 20V4M5 11l7-7 7 7"
         case "picker": return "M6.5 9l5.5-5.5L17.5 9 M6.5 15l5.5 5.5 5.5-5.5"
         case "more": return circle(5, 12, 0.8) + circle(12, 12, 0.8) + circle(19, 12, 0.8)
+        case "question": return "M4 4h16v13H11l-4 4v-4H4z M9.5 8.7q.3-2 2.5-2 2.5 0 2.5 2 0 1.3-1.4 2-1 .5-1 1.5 M12.1 14.4v.2"
+        case "down": return "M6 9l6 6 6-6"
+        case "stop": return "M7 7h10v10H7z"
         case "close": return "M6 6l12 12M18 6L6 18"
         case "back": return "M15 5l-7 7 7 7"
         case "pause": return "M9 5v14M15 5v14"
@@ -65,7 +68,7 @@ Item {
             strokeColor: glyph.ink
             capStyle: theme.radius > 0 ? ShapePath.RoundCap : ShapePath.SquareCap
             joinStyle: theme.radius > 0 ? ShapePath.RoundJoin : ShapePath.MiterJoin
-            fillColor: "transparent"
+            fillColor: glyph.symbol === "stop" ? glyph.ink : "transparent"
             PathSvg { path: glyph.outline }
         }
     }

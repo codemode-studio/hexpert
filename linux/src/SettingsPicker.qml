@@ -10,6 +10,7 @@ T.ComboBox {
     required property string selection
     property string placement: "auto"
     property real popupGap: 4
+    property bool plain: false
     property string emptyLabel: qsTr("Unavailable")
     readonly property real windowHeight: Window.height
     readonly property color outline: Qt.alpha(theme.foreground, 0.15)
@@ -27,19 +28,22 @@ T.ComboBox {
     font.pixelSize: theme.textSize
 
     background: Rectangle {
-        radius: Math.min(theme.radius, 7)
+        visible: !picker.plain || picker.hovered || picker.down || picker.visualFocus
+        radius: Math.min(theme.radius, picker.plain ? 13 : 7)
         color: picker.hovered || picker.down ? Qt.alpha(theme.foreground, 0.16) : theme.field
         border.color: picker.visualFocus || picker.down ? theme.accent : picker.outline
     }
     indicator: Glyph {
-        symbol: "picker"
+        symbol: picker.plain ? "down" : "picker"
         ink: Qt.alpha(theme.foreground, 0.8)
         width: 16
         height: 16
-        x: picker.mirrored ? 7 : picker.width - width - 7
+        x: picker.plain ? (picker.mirrored ? picker.width - label.implicitWidth - picker.rightPadding - width - 5
+            : Math.min(picker.width - width - 7, picker.leftPadding + label.implicitWidth + 5)) : picker.mirrored ? 7 : picker.width - width - 7
         anchors.verticalCenter: parent.verticalCenter
     }
     contentItem: Label {
+        id: label
         text: picker.currentIndex < 0 ? picker.emptyLabel : picker.displayText
         color: theme.foreground
         textFormat: Text.PlainText

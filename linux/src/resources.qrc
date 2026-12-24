@@ -46,6 +46,10 @@
         <file>RegistrySheet.qml</file>
         <file>ReplyCard.qml</file>
         <file>RequestField.qml</file>
+        <file>IslandPanel.qml</file>
+        <file>IslandButton.qml</file>
+        <file>PromptLayout.qml</file>
+        <file>ProviderTile.qml</file>
         <file>IconButton.qml</file>
         <file>StatusPill.qml</file>
         <file>SettingEditor.qml</file>

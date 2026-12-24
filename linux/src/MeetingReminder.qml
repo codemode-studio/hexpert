@@ -2,16 +2,15 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 
-GlassPanel {
+IslandPanel {
     id: reminder
     property var calendar: backend.calendar
     readonly property var prefs: backend.preferences
     readonly property bool allowed: Boolean(prefs && prefs.values.meetingsEnabled && !prefs.values.privateMode)
     visible: Boolean(allowed && calendar && calendar.active)
-    implicitWidth: Screen.width > 0 ? Math.min(370, Math.max(240, Screen.width - 20)) : 370
-    implicitHeight: body.implicitHeight + 24
-    LayoutMirroring.enabled: typeof translator !== "undefined"
-        && Qt.locale(translator.language).textDirection === Qt.RightToLeft
+    implicitWidth: widest
+    implicitHeight: body.implicitHeight + 16
+    LayoutMirroring.enabled: Qt.locale(translator.language).textDirection === Qt.RightToLeft
     LayoutMirroring.childrenInherit: true
     Accessible.role: Accessible.AlertMessage
     Accessible.name: reminder.calendar ? reminder.calendar.title : ""
@@ -19,74 +18,67 @@ GlassPanel {
     ColumnLayout {
         id: body
         anchors.fill: parent
-        anchors.margins: 12
-        spacing: 8
-
+        anchors.margins: 8
+        anchors.leftMargin: 16
+        spacing: 0
         RowLayout {
             Layout.fillWidth: true
             spacing: 7
             Glyph {
                 symbol: "meetings"
-                ink: Qt.alpha(theme.foreground, 0.74)
-                implicitWidth: Math.max(15, Math.round(theme.textSize * 1.15))
-                implicitHeight: implicitWidth
+                ink: Qt.alpha(theme.foreground, 0.76)
+                implicitWidth: 16
             }
             Label {
                 Layout.fillWidth: true
-                text: {
-                    const start = reminder.calendar ? reminder.calendar.startTime : ""
-                    const provider = reminder.calendar ? reminder.calendar.provider : ""
-                    return start && provider ? start + " · " + provider : (provider || start)
-                }
-                color: Qt.alpha(theme.foreground, 0.74)
-                font.pixelSize: Math.max(12, theme.textSize - 1)
+                text: [reminder.calendar?.startTime, reminder.calendar?.provider].filter(item => item).join(" · ")
+                color: Qt.alpha(theme.foreground, 0.76)
+                font.pixelSize: theme.textSize
                 font.weight: Font.Medium
                 textFormat: Text.PlainText
+                horizontalAlignment: Text.AlignLeft
                 elide: Text.ElideRight
             }
-            ActionButton {
-                objectName: "dismissButton"
+            IconButton {
+                symbol: "close"
                 text: qsTr("Dismiss")
-                subtle: true
-                onClicked: if (reminder.calendar) reminder.calendar.dismiss()
+                onClicked: reminder.calendar?.dismiss()
             }
         }
-
         Label {
-            objectName: "titleLabel"
             Layout.fillWidth: true
-            text: reminder.allowed && reminder.calendar && reminder.calendar.active ? reminder.calendar.title : ""
+            Layout.topMargin: 2
+            Layout.rightMargin: 8
+            text: reminder.allowed && reminder.calendar?.active ? reminder.calendar.title : ""
             color: theme.foreground
-            font.pixelSize: theme.textSize + 1
-            font.weight: Font.DemiBold
+            font.pixelSize: theme.textSize
+            font.weight: Font.Medium
             textFormat: Text.PlainText
+            horizontalAlignment: Text.AlignLeft
             wrapMode: Text.Wrap
             maximumLineCount: 2
             elide: Text.ElideRight
         }
-
         InlineText {
-            objectName: "problemLabel"
-            visible: Boolean(reminder.calendar && reminder.calendar.problem)
-            text: reminder.calendar ? reminder.calendar.problem : ""
+            Layout.topMargin: 6
+            visible: !!text
+            text: reminder.calendar?.problem ?? ""
             maximumLineCount: 2
             elide: Text.ElideRight
         }
-
         RowLayout {
-            Layout.fillWidth: true
+            Layout.alignment: Qt.AlignRight
+            Layout.topMargin: 12
             spacing: 8
-            Item { Layout.fillWidth: true }
-            ActionButton {
-                objectName: "joinButton"
+            IslandButton {
                 text: qsTr("Join")
-                onClicked: if (reminder.calendar) reminder.calendar.join(false)
+                onClicked: reminder.calendar?.join(false)
             }
-            ActionButton {
-                objectName: "recordAndJoinButton"
+            IslandButton {
                 primary: true
+                records: true
                 text: qsTr("Record & Join")
-                onClicked: if (reminder.calendar) reminder.calendar.join(true)
+                onClicked: reminder.calendar?.join(true)
             }
         }
     }

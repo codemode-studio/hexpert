@@ -17,7 +17,7 @@ ApplicationWindow {
     readonly property bool editing: backend.editing && !followingUp
     readonly property Item pinned: !win.editing ? null : prompt.visible ? prompt : glance.visible ? glance : null
     readonly property Item panel: approval.visible ? approval : prompt.visible && !pinned ? prompt : card.visible ? card
-        : dictation.visible ? dictation : glance.visible ? glance : reminder.visible ? reminder : recording.visible ? recording : null
+        : status.visible ? status : dictation.visible ? dictation : glance.visible ? glance : reminder.visible ? reminder : recording.visible ? recording : null
     width: 90
     height: 86
     readonly property var editorMenu: backend.editingMeeting ? meetingPreset.popup : providerMenu.popup
@@ -27,6 +27,9 @@ ApplicationWindow {
     readonly property bool bottom: !backend.placement.below
     readonly property bool working: showReply && replyAgent.busy
     readonly property bool driving: !!backend.actions.activity
+    readonly property bool stopped: showReply && !backend.editing && !replyAgent.busy && Boolean(reply.entry.stopped) && !reply.current.answer
+        && reply.latest && !reply.revealed && !reply.isMeeting
+    Timer { running: win.stopped; interval: 3000; onTriggered: win.showReply = false }
     readonly property bool locked: showReply && backend.preferences.values.privateMode && !reply.revealed
     readonly property bool free: !expanded && !approval.visible && !backend.manualCopy && !prompt.visible
     property SettingsWindow settings
@@ -208,7 +211,7 @@ ApplicationWindow {
         color: "transparent"
         flags: Qt.FramelessWindowHint | Qt.Window
         onActiveChanged: if (!active && win.followingUp) backend.cancel()
-        visible: win.visible && win.showReply && !win.locked && !win.editorMenu.visible && !providerMenu.confirming && !recording.confirming && !!reply.agent.question &&
+        visible: win.visible && win.showReply && !win.stopped && !win.locked && !win.editorMenu.visible && !providerMenu.confirming && !recording.confirming && !!reply.agent.question &&
             (!reply.agent.busy || !!reply.agent.answer)
         width: Math.max(1, reply.implicitWidth)
         height: Math.max(1, reply.implicitHeight)
@@ -289,20 +292,20 @@ ApplicationWindow {
             id: glance
             anchors.horizontalCenter: parent.horizontalCenter
             y: win.bottom && win.pinned ? panels.menuSpace + card.height + 8 : 0
-            visible: (win.free || (win.editing && !prompt.visible)) && (win.driving || win.working || (win.locked && !!win.replyAgent.question))
-            width: Math.min(implicitWidth, 400, Screen.width - 20)
+            visible: (win.free || (win.editing && !prompt.visible)) && (win.driving || win.working || win.stopped || (win.locked && !!win.replyAgent.question))
+            width: Math.min(implicitWidth, widest)
             readonly property bool waiting: backend.actions.waiting && !settling.running
             readonly property bool hidden: backend.preferences.values.privateMode
             driving: win.driving
             moving: !win.driving && win.working
-            clickable: !win.driving && !win.working
-            symbol: win.driving ? (waiting ? "pause" : "pointer") : win.working ? "" : "lock"
+            clickable: !win.driving && !win.working && !win.stopped
+            symbol: win.driving ? (waiting ? "pause" : "pointer") : win.working ? "" : win.stopped ? "stop" : "lock"
             provider: moving ? win.replyAgent.cards[0]?.responses[0]?.id || "" : ""
             queued: moving && win.replyAgent.queuedCount ? qsTr("Queued · %1").arg(win.replyAgent.queuedCount) : ""
-            text: waiting ? qsTr("Waiting for you to pause")
+            text: waiting ? qsTr("Waiting for you to pause") + (hidden || !win.driving ? "" : " · " + backend.actions.activity)
                 : win.driving ? (hidden ? qsTr("Controlling an app") : qsTr("Controlling %1").arg(backend.actions.activity))
                 : win.working ? (win.replyAgent.activity || (win.replyAgent.answer ? qsTr("Responding…") : qsTr("Thinking…")))
-                : qsTr("Answer ready")
+                : win.stopped ? qsTr("Stopped") : qsTr("Answer ready")
             onStop: backend.assistant.stop()
             onClicked: reply.revealed = true
             Timer { id: settling; interval: 600; running: backend.actions.waiting }
@@ -313,62 +316,28 @@ ApplicationWindow {
             visible: win.free && !glance.visible && backend.calendar.active
         }
 
-        GlassPanel {
+        PromptLayout {
             id: approval
             property bool reviewed: false
+            readonly property bool choosing: backend.choices.length > 0
             readonly property bool masked: backend.preferences.values.privateMode && !reviewed
-            readonly property string request: backend.choices.length ? backend.message : backend.control.title
+            readonly property string request: choosing ? backend.message : backend.control.title
             onVisibleChanged: reviewed = false
             onRequestChanged: reviewed = false
-            visible: backend.choices.length > 0 || (backend.control.pending && !win.expanded)
-            width: Math.min(370, Screen.width - 20)
-            height: approvalBody.implicitHeight + 28
-            ColumnLayout {
-                id: approvalBody
-                anchors.fill: parent
-                anchors.margins: 14
-                spacing: 10
-                Heading {
-                    text: approval.masked ? qsTr("Private request")
-                        : backend.choices.length ? backend.message : backend.control.stopping ? qsTr("Stop this recording?")
-                        : qsTr("Record microphone and system audio?")
-                }
-                InlineText {
-                    text: approval.masked ? "" : backend.control.title
-                    visible: !!text
-                    maximumLineCount: 3
-                    elide: Text.ElideRight
-                }
-                Repeater {
-                    model: approval.masked ? [] : backend.choices
-                    ActionButton {
-                        required property string modelData
-                        required property int index
-                        Layout.fillWidth: true
-                        text: modelData
-                        onClicked: backend.selectAction(index)
-                    }
-                }
-                RowLayout {
-                    Layout.alignment: Qt.AlignRight
-                    ActionButton {
-                        text: backend.choices.length ? qsTr("Cancel") : qsTr("Decline")
-                        onClicked: backend.choices.length ? backend.cancel() : backend.control.respond(false)
-                    }
-                    ActionButton {
-                        visible: approval.masked || backend.control.pending
-                        primary: true
-                        text: approval.masked ? qsTr("Review")
-                            : backend.control.stopping ? qsTr("Stop Recording") : qsTr("Record Meeting")
-                        onClicked: {
-                            if (approval.masked)
-                                approval.reviewed = true
-                            else
-                                backend.control.respond(true)
-                        }
-                    }
-                }
-            }
+            visible: choosing || (backend.control.pending && !win.expanded)
+            width: implicitWidth
+            height: implicitHeight
+            symbol: masked ? "lock" : choosing ? "question" : ""
+            text: masked ? qsTr("Private request") : choosing ? backend.message : backend.control.stopping
+                ? qsTr("Stop this recording?") : qsTr("Record microphone and system audio?")
+            detail: masked || choosing ? "" : backend.control.title
+            buttons: [{text: choosing ? qsTr("Skip") : qsTr("Decline"), run: () => choosing ? backend.cancel() : backend.control.respond(false)}]
+                .concat(masked ? [{text: qsTr("Review"), primary: true, run: () => approval.reviewed = true}]
+                    : choosing ? backend.choices.map((choice, index) => ({
+                        text: backend.choices.length > 1 ? (index + 1) + ". " + choice : choice, run: () => backend.selectAction(index)}))
+                    : [{text: backend.control.stopping ? qsTr("Stop Recording") : qsTr("Record Meeting"), primary: true,
+                        records: !backend.control.stopping, run: () => backend.control.respond(true)}])
+            onChosen: index => buttons[index].run()
         }
 
         MeetingBar {
@@ -376,75 +345,81 @@ ApplicationWindow {
             visible: backend.meeting.active && win.free && !glance.visible && !reminder.visible
         }
 
-        GlassPanel {
+        IslandPanel {
             id: dictation
             visible: backend.manualCopy
-            width: Math.min(435, Screen.width - 20)
-            height: copyBody.implicitHeight + 24
-            ColumnLayout {
-                id: copyBody
+            width: Math.min(widest, copyRow.implicitWidth + 23)
+            height: copyRow.implicitHeight + 16
+            RowLayout {
+                id: copyRow
                 anchors.fill: parent
-                anchors.margins: 12
-                spacing: 9
-                Heading { text: backend.message }
-                InlineText {
-                    text: backend.preferences.values.privateMode ? "" : backend.lastDictation
-                    visible: !!text
-                    maximumLineCount: 7
-                    elide: Text.ElideRight
+                anchors.margins: 8
+                anchors.leftMargin: 15
+                spacing: 8
+                Glyph {
+                    symbol: "warning"
+                    ink: theme.warning
+                    implicitWidth: 16
                 }
-                RowLayout {
-                    ActionButton {
-                        primary: true
-                        text: qsTr("Copy to Clipboard")
-                        onClicked: {
-                            backend.copyText(backend.lastDictation)
-                            backend.cancel()
-                        }
+                Label {
+                    Layout.fillWidth: true
+                    text: backend.message
+                    textFormat: Text.PlainText
+                    horizontalAlignment: Text.AlignLeft
+                    wrapMode: Text.Wrap
+                    maximumLineCount: 4
+                    elide: Text.ElideRight
+                    color: theme.foreground
+                    font.pixelSize: theme.textSize
+                    font.weight: Font.Medium
+                }
+                IslandButton {
+                    compact: true
+                    text: qsTr("Copy to Clipboard")
+                    onClicked: {
+                        backend.copyText(backend.lastDictation)
+                        backend.cancel()
                     }
-                    ActionButton { text: qsTr("Dismiss"); onClicked: backend.cancel() }
+                }
+                IconButton {
+                    symbol: "close"
+                    text: qsTr("Dismiss")
+                    onClicked: backend.cancel()
                 }
             }
         }
 
-        GlassPanel {
+        StatusPill {
+            id: status
+            anchors.horizontalCenter: parent.horizontalCenter
+            visible: win.expanded && !win.editing && !backend.manualCopy && !approval.visible && !prompt.visible
+            width: Math.min(implicitWidth, widest)
+            lines: moving ? 1 : 4
+            moving: !backend.dictating && (backend.listening || backend.transcribing || backend.routing)
+            text: backend.listening && backend.dictating
+                ? (backend.continuous
+                    ? (!backend.preferences.values.privateMode && backend.dictatingInto
+                        ? qsTr("Dictating into %1. Say “Done” to finish.").arg(backend.dictatingInto)
+                        : qsTr("Dictating. Say “Done” to finish."))
+                    : qsTr("Dictating…"))
+                : backend.listening ? qsTr("Listening…") : backend.transcribing ? qsTr("Transcribing…")
+                : backend.routing ? qsTr("Opening…") : backend.message
+        }
+
+        IslandPanel {
             id: card
             opacity: providerMenu.confirming ? 0 : 1
             anchors.horizontalCenter: parent.horizontalCenter
             y: win.bottom ? panels.menuSpace : panels.pinnedSpace
-            visible: win.expanded && !backend.manualCopy && !approval.visible && !prompt.visible
-            width: Math.max(bubble.width, Math.min(win.screen.width - 16, backend.editingMeeting ? 432
-                : backend.editing ? 344 : Math.min(344, Math.ceil(status.implicitWidth) + 28)))
-            height: backend.editing ? Math.max(50, theme.textSize + 32) + contextHeight : Math.ceil(status.implicitHeight) + 16
+            visible: win.editing && !backend.manualCopy && !approval.visible && !prompt.visible
+            width: widest
+            height: 50 + contextHeight
             readonly property var monitors: backend.editing && !backend.editingMeeting && !backend.actions.needsAnswer ? backend.actions.monitors.items : []
-            readonly property real contextHeight: (monitors.length ? watching.height + 6 : 0) + (contextRow.visible ? contextRow.implicitHeight + 6
+            readonly property real contextHeight: (monitors.length ? watching.height + 6 : 0) + (contextRow.visible ? contextRow.implicitHeight + 8
                 : answerContext.visible ? answerContext.height + 8 : 0)
             readonly property var currentAgent: backend.editingMeeting ? backend.meeting.assistant : backend.assistant
             LayoutMirroring.enabled: Qt.locale(translator.language).textDirection === Qt.RightToLeft
             LayoutMirroring.childrenInherit: true
-
-            Label {
-                id: status
-                visible: !backend.editing
-                anchors.centerIn: parent
-                width: Math.max(0, parent.width - 28)
-                text: backend.listening && backend.dictating
-                    ? (backend.continuous
-                        ? (!backend.preferences.values.privateMode && backend.dictatingInto
-                            ? qsTr("Dictating into %1. Say “Done” to finish.").arg(backend.dictatingInto)
-                            : qsTr("Dictating. Say “Done” to finish."))
-                        : qsTr("Dictating…"))
-                    : backend.listening ? qsTr("Listening…") : backend.transcribing ? qsTr("Transcribing…")
-                    : backend.routing ? qsTr("Opening…") : backend.message
-                textFormat: Text.PlainText
-                wrapMode: Text.Wrap
-                maximumLineCount: 4
-                elide: Text.ElideRight
-                font.pixelSize: theme.textSize
-                font.weight: Font.Medium
-                Accessible.role: Accessible.StaticText
-                Accessible.name: text
-            }
 
             PanelScroll {
                 id: watching
@@ -503,17 +478,19 @@ ApplicationWindow {
             }
             RowLayout {
                 id: contextRow
-                visible: backend.editing && !backend.actions.needsAnswer && (backend.editingMeeting || !!providerMenu.choices.length || !!card.currentAgent.question)
+                visible: backend.editing && !backend.actions.needsAnswer
                 anchors.top: parent.top
                 anchors.left: parent.left
                 anchors.right: parent.right
                 anchors.margins: 8
-                spacing: 6
+                spacing: 4
                 ProviderPicker {
                     id: providerMenu
+                    plain: true
                     visible: !backend.editingMeeting && !!choices.length
                     placement: win.bottom ? "above" : "below"
                     popupGap: win.bottom ? 12 : card.height - 8 - height + 4
+                    implicitHeight: 26
                     Layout.preferredWidth: 196
                     onConfirmingChanged: if (!confirming && backend.editing) request.focusInput()
                     Connections {
@@ -521,37 +498,36 @@ ApplicationWindow {
                         function onClosed() { if (backend.editing && !providerMenu.confirming) request.focusInput() }
                     }
                 }
-                ActionButton {
-                    visible: backend.editingMeeting
-                    text: qsTr("Recap")
-                    enabled: win.canAskMeeting
-                    onClicked: if (backend.meeting.ask("recap")) backend.cancel()
-                }
-                ActionButton {
+                IslandButton {
+                    compact: true
                     visible: backend.editingMeeting
                     text: qsTr("Follow-ups")
                     enabled: win.canAskMeeting
                     onClicked: if (backend.meeting.ask("followUps")) backend.cancel()
                 }
+                IslandButton {
+                    compact: true
+                    visible: backend.editingMeeting
+                    text: qsTr("Recap")
+                    enabled: win.canAskMeeting
+                    onClicked: if (backend.meeting.ask("recap")) backend.cancel()
+                }
+                Item { Layout.fillWidth: true }
                 PresetPicker {
                     id: meetingPreset
+                    plain: true
                     visible: backend.editingMeeting
                     placement: win.bottom ? "above" : "below"
                     popupGap: win.bottom ? 12 : card.height - 8 - height + 4
-                    Layout.fillWidth: true
-                    Layout.preferredWidth: 194
+                    implicitHeight: 26
+                    Layout.preferredWidth: 170
                     Layout.minimumWidth: 80
                 }
-                Item { visible: !backend.editingMeeting; Layout.fillWidth: true }
-                IconButton {
-                    visible: !!card.currentAgent.question
-                    symbol: "chat"
-                    text: qsTr("Show Last Answer")
-                    onClicked: backend.replyRequested(card.currentAgent)
-                }
-                ActionButton {
+                IslandButton {
+                    compact: true
                     visible: !backend.editingMeeting
                     text: qsTr("Dictate")
+                    symbol: "keyboard"
                     onClicked: backend.dictate()
                 }
             }
@@ -572,6 +548,12 @@ ApplicationWindow {
                     onSubmitted: text => backend.submit(text)
                 }
 
+                IconButton {
+                    visible: !!card.currentAgent.question
+                    symbol: "chat"
+                    text: qsTr("Show Last Answer")
+                    onClicked: backend.replyRequested(card.currentAgent)
+                }
                 IconButton {
                     symbol: "settings"
                     text: qsTr("Settings")

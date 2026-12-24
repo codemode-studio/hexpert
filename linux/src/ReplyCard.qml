@@ -3,7 +3,7 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import QtQuick.Templates as T
 
-GlassPanel {
+IslandPanel {
     id: card
     required property var agent
     property bool embedded: false
@@ -29,7 +29,7 @@ GlassPanel {
     readonly property bool latest: offset === 0
     readonly property bool expanded: embedded || isMeeting || revealed || engaged || followingUp || !latest || Boolean(entry.stopped)
     readonly property int inset: 16
-    readonly property real maximumWidth: Screen.width > 0 ? Math.min(420, Math.max(260, Screen.width - 20)) : 420
+    readonly property int replySize: Math.round(theme.textSize * 16 / 13)
     readonly property real maxScrollHeight: Screen.height > 0 ? Math.min(360, Math.max(120, Screen.height * 0.42)) : 360
     readonly property bool isMeeting: agent === backend.meeting.assistant || backend.meeting.active
     readonly property bool userBusy: backend.editing || backend.hearingSpeech || backend.transcribing || backend.routing
@@ -71,8 +71,8 @@ GlassPanel {
 
     color: embedded ? Qt.alpha(theme.foreground, 0.05) : theme.panelBackground
     border.color: !embedded && backend.placement && backend.placement.willAttach ? theme.accent : theme.border
-    implicitWidth: expanded || hasError || hasLearned || hasNote || longAnswer ? maximumWidth
-        : Math.min(maximumWidth, Math.ceil(probe.implicitWidth) + 2 * inset + 1)
+    implicitWidth: expanded || hasError || hasLearned || hasNote || longAnswer ? widest
+        : Math.min(widest, Math.ceil(probe.implicitWidth) + 2 * inset + 1)
     implicitHeight: body.implicitHeight
     LayoutMirroring.enabled: Qt.locale(translator.language).textDirection === Qt.RightToLeft
     LayoutMirroring.childrenInherit: true
@@ -99,7 +99,7 @@ GlassPanel {
         visible: false
         textFormat: Text.RichText
         text: card.expanded ? "" : card.bodyHtml
-        font.pixelSize: theme.textSize + 1
+        font.pixelSize: card.replySize
     }
 
     component Grab: OverlayDragArea {
@@ -118,9 +118,10 @@ GlassPanel {
         RowLayout {
             visible: card.expanded
             Layout.fillWidth: true
-            Layout.leftMargin: card.inset
+            Layout.leftMargin: 15
             Layout.rightMargin: 8
             Layout.topMargin: 8
+            Layout.bottomMargin: 8
             spacing: 7
             Glyph {
                 visible: Boolean(backend.preferences.values.privateMode)
@@ -173,8 +174,7 @@ GlassPanel {
                         textFormat: Text.RichText
                         text: card.bodyHtml
                         wrapMode: Text.Wrap
-                        font.pixelSize: theme.textSize + 1
-                        lineHeight: 1.28
+                        font.pixelSize: card.replySize
                         color: theme.foreground
                     }
                     Rectangle {
@@ -206,7 +206,7 @@ GlassPanel {
                                 text: card.noteText
                                 wrapMode: Text.Wrap
                                 font.pixelSize: theme.textSize
-                                lineHeight: 1.24
+                                lineHeight: 1
                                 color: Qt.alpha(theme.foreground, 0.78)
                             }
                         }
@@ -257,7 +257,7 @@ GlassPanel {
             Layout.fillWidth: true
             Layout.leftMargin: 8
             Layout.rightMargin: 8
-            Layout.bottomMargin: 8
+            Layout.bottomMargin: card.embedded ? 8 : 16
             spacing: 4
             Repeater {
                 model: card.masked ? 0 : card.replies.length
@@ -279,7 +279,7 @@ GlassPanel {
                     }
                     contentItem: Row {
                         spacing: 5
-                        ProviderLogo {
+                        ProviderTile {
                             anchors.verticalCenter: parent.verticalCenter
                             provider: chip.reply.id || ""
                         }

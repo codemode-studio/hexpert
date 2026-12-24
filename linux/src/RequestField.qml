@@ -12,10 +12,9 @@ Rectangle {
     property bool editing: true
     function focusInput() { request.forceActiveFocus() }
 
-    implicitHeight: Math.max(34, theme.textSize + 16)
-    radius: theme.radius
-    color: request.activeFocus ? theme.focus : theme.field
-    border.color: request.activeFocus ? theme.focusBorder : "transparent"
+    implicitHeight: 34
+    radius: theme.radius > 0 ? height / 2 : 0
+    color: Qt.alpha(theme.foreground, 0.12)
 
     T.TextField {
         id: request
@@ -34,6 +33,7 @@ Rectangle {
         clip: true
         maximumLength: 1024
         font.pixelSize: theme.textSize
+        font.weight: Font.Medium
         Accessible.name: field.prompt
         Label {
             anchors.fill: parent

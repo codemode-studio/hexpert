@@ -13,7 +13,7 @@ constexpr qreal kBubbleWidth = 52.0;
 constexpr qreal kBubbleHeight = 54.0;
 constexpr QMargins kShadow(19, 16, 19, 16);
 constexpr qreal kEdgeInset = 12.0;
-constexpr qreal kPanelGap = 2.0;
+constexpr qreal kPanelGap = 4.0;
 constexpr qreal kGap = 8.0;
 constexpr qreal kSnapRadius = 40.0;
 constexpr qreal kAttachRadius = 48.0;
@@ -570,8 +570,9 @@ QRectF OverlayPosition::overlayRect() const {
 QRectF OverlayPosition::attachedReplyRect(const QSizeF &replySize, const QSizeF &screenSize,
     const QRectF &bounds, bool *belowOut) const {
     const QRectF overlay = overlayRect();
-    const qreal spaceBelow = bounds.bottom() - (overlay.bottom() + kGap);
-    const qreal spaceAbove = (overlay.top() - kGap) - bounds.top();
+    const qreal gap = m_panel && m_panel->isVisible() ? kGap : kPanelGap;
+    const qreal spaceBelow = bounds.bottom() - (overlay.bottom() + gap);
+    const qreal spaceAbove = (overlay.top() - gap) - bounds.top();
 
     bool below = m_panelBelow;
     if (below) {
@@ -586,12 +587,12 @@ QRectF OverlayPosition::attachedReplyRect(const QSizeF &replySize, const QSizeF 
 
     const qreal anchorX = m_bubbleRect.center().x();
     qreal x = anchorX - replySize.width() / 2.0;
-    qreal y = below ? (overlay.bottom() + kGap) : (overlay.top() - kGap - replySize.height());
+    qreal y = below ? (overlay.bottom() + gap) : (overlay.top() - gap - replySize.height());
 
     // On very short screens where reply fits neither above nor below, slide beside the overlay if room exists.
     if (replySize.height() > spaceBelow && replySize.height() > spaceAbove) {
-        const qreal leftX = overlay.left() - kGap - replySize.width();
-        const qreal rightX = overlay.right() + kGap;
+        const qreal leftX = overlay.left() - gap - replySize.width();
+        const qreal rightX = overlay.right() + gap;
         const bool fitsLeft = leftX >= bounds.left();
         const bool fitsRight = rightX + replySize.width() <= bounds.right();
         if (anchorX > bounds.center().x() && fitsLeft) {
