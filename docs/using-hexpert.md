@@ -84,6 +84,8 @@ For something later or regular, say “Remind me in 20 minutes to call Ana” or
 
 News waits while you’re speaking, in a meeting or in the middle of another request. Monitors continue after Hexpert restarts, except those you start in Private Mode. When it opens, it checks every watched window right away. If it was closed for more than a day, it stops outdated watches and one-time tasks and tells you which ones. To stop one, say “Stop watching that”, right-click the bubble and click the eye, or use the menu bar.
 
+**Settings → Monitors** lists everything Hexpert is watching or has scheduled, with the next run and how the last one went. Turn one off to pause it, or open its **…** menu to run it now or delete it. A one-time task whose time passes while it’s paused doesn’t run by itself, but you can still run it from the menu. To add or change one, ask Hexpert.
+
 ## Pick up where you left off
 
 Hexpert remembers what you were working on after you quit, update or switch providers. Ask “What were we working on?”, “Back to the launch page” or “What did we decide about the deadline?”. Each new session starts with your recent requests from **History** and what came of them, including corrections and anything that was stopped or failed. That covers roughly your last 50 requests in detail and older ones in brief. If something is further back, Hexpert says it doesn’t have it.

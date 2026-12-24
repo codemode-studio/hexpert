@@ -50,6 +50,8 @@ ApplicationWindow {
                 qsTr("Local Calendar"), qsTr("Remind Me Before Video Calls"), "iCalendar", "ics",
                 qsTr("Suggest Answers Automatically"), qsTr("Instructions"), qsTr("Your Instructions"), qsTr("Preset"), qsTr("Team Meeting"),
                 qsTr("Shortcuts"), qsTr("Recordings and Transcripts"), qsTr("Let Providers Search Past Meetings")]},
+        {key: "monitors", title: qsTr("Monitors"), symbol: "visible", group: 1, view: monitors,
+            words: [qsTr("Monitoring"), qsTr("Watched window"), qsTr("Scheduled task")]},
         {key: "labs", title: qsTr("Labs"), symbol: "labs", group: 2, view: labs,
             words: [qsTr("Follow Recordings in the Hex App"), qsTr("Log Routing Decisions"), qsTr("Save Voice Recordings"), qsTr("Saved Logs")]},
         {key: "history", title: qsTr("History"), symbol: "history", group: 3, view: history,
@@ -74,6 +76,7 @@ ApplicationWindow {
     Component { id: control; ControlPage {} }
     Component { id: memory; MemoryPage {} }
     Component { id: meetings; MeetingsPage {} }
+    Component { id: monitors; MonitorsPage {} }
     Component { id: labs; LabsPage {} }
     Component { id: history; HistoryPage { onOpenMeeting: win.selectPage("meetings") } }
 
@@ -86,7 +89,8 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+4"; onActivated: win.selectPage("control") }
     Shortcut { sequence: "Ctrl+5"; onActivated: win.selectPage("memory") }
     Shortcut { sequence: "Ctrl+6"; onActivated: win.selectPage("meetings") }
-    Shortcut { sequence: "Ctrl+7"; onActivated: win.selectPage("labs") }
+    Shortcut { sequence: "Ctrl+7"; onActivated: win.selectPage("monitors") }
+    Shortcut { sequence: "Ctrl+8"; onActivated: win.selectPage("labs") }
     Shortcut { sequence: "Ctrl+H"; onActivated: win.selectPage("history") }
     onClosing: search.forceActiveFocus()
     onActiveChanged: if (active) {

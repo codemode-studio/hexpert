@@ -19,6 +19,7 @@ Item {
         case "power": return "M12 2.5v9M7 5.7a8.5 8.5 0 1 0 10 0"
         case "send": return "M12 20V4M5 11l7-7 7 7"
         case "picker": return "M6.5 9l5.5-5.5L17.5 9 M6.5 15l5.5 5.5 5.5-5.5"
+        case "more": return circle(5, 12, 0.8) + circle(12, 12, 0.8) + circle(19, 12, 0.8)
         case "check": return "M5 12l5 5 9-10"
         case "chevron": return "M9 5l7 7-7 7"
         case "note": return "M9 18h6 M10 21h4 M12 3a6 6 0 0 0-4 10.5V15h8v-1.5A6 6 0 0 0 12 3Z"

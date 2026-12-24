@@ -136,6 +136,45 @@ private slots:
         QCOMPARE(ids(nextWeek.monitors()), QStringList{inbox});
     }
 
+    void pausedMonitorStaysQuietUntilResumedOrAskedToRun() {
+        Engine engine;
+        const auto start = QDateTime(QDate(2026, 12, 23), QTime(9, 0), QTimeZone::utc());
+        const auto at = [&start](int minutes) { return start.addSecs(minutes * 60); };
+        const auto ids = [&engine](const QDateTime &now) {
+            QStringList out;
+            for (const auto &monitor : engine.due(now))
+                out.append(monitor.id);
+            return out;
+        };
+        const auto watched = engine.add(workingWatch(), "Thread", {}, false, start)->id;
+        const auto inbox = engine.add(Trigger::fromSchedule(Schedule::every(30)), "Inbox", "Check it", true, start)->id;
+        const auto call = engine.add(Trigger::fromSchedule(Schedule::once(at(20))), "Call Ana", "Remind me", false, start)->id;
+        for (const auto &id : {watched, inbox, call})
+            engine.setPaused(id, true, at(1));
+        QVERIFY(engine.relaunch(at(3000)).isEmpty());
+        QVERIFY(ids(at(3000)).isEmpty());
+
+        for (const auto &id : {watched, inbox, call})
+            engine.setPaused(id, false, at(3000));
+        QVERIFY(!engine.monitors()[0].paused && !engine.monitors()[1].paused && engine.monitors()[2].paused);
+        QCOMPARE(ids(at(3000)), QStringList{watched});
+        QCOMPARE(engine.monitors()[1].nextCheck, at(3030));
+
+        engine.runNow(call);
+        QVERIFY(ids(at(3001)).contains(call));
+        QCOMPARE(engine.observe(call, Observation::due(), at(3001)), std::optional(News::due()));
+        QVERIFY(!ids(at(3001)).contains(call));
+        engine.finish(call, News::due(), Outcome::Done);
+        QCOMPARE(engine.monitors().size(), 2);
+
+        const QList<std::pair<Outcome, Result>> results{{Outcome::Done, Result::Succeeded}, {Outcome::Failed, Result::Failed},
+            {Outcome::Stopped, Result::Stopped}, {Outcome::NothingYet, Result::Succeeded}, {Outcome::Told, Result::None}};
+        for (const auto &[outcome, result] : results) {
+            engine.finish(inbox, News::due(), outcome);
+            QCOMPARE(engine.monitors()[1].lastResult, result);
+        }
+    }
+
     void threadDoneWhenOwnRowStopsWorking() {
         const Window win = makeWindow();
         QString err;
@@ -669,6 +708,8 @@ private slots:
         QVERIFY(!engine.observe(w->id, Observation::window(Check::Happened), atMinutes(40)).has_value());
         QVERIFY(!engine.finish(s->id, News::due(), Outcome::Failed).has_value());
 
+        engine.setPaused(s->id, true, start);
+
         QVERIFY2(save(filePath, engine.monitors(), &err), qPrintable(err));
 
         struct stat st {};
@@ -683,6 +724,8 @@ private slots:
         QCOMPARE(reloaded[0].trigger.window.window.target.value(QStringLiteral("address")).toString(),
                  QStringLiteral("0x55aa"));
         QCOMPARE(reloaded[1].misses, 1);
+        QVERIFY(reloaded[1].paused);
+        QCOMPARE(reloaded[1].lastResult, Result::Failed);
 
         // Inject invalid entries alongside valid ones and verify valid ones survive.
         QFile raw(filePath);

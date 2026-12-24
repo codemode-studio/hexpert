@@ -3,6 +3,7 @@
 #include <QDateTime>
 #include <QJsonObject>
 #include <QList>
+#include <QSet>
 #include <QString>
 #include <QStringList>
 #include <QTimeZone>
@@ -124,6 +125,8 @@ struct Trigger {
     bool operator!=(const Trigger &other) const { return !(*this == other); }
 };
 
+enum class Result { None, Succeeded, Failed, Stopped };
+
 struct Monitor {
     QString id;
     QString title;
@@ -136,6 +139,8 @@ struct Monitor {
     int minutesLost = 0;
     bool saidLost = false;
     int misses = 0;
+    bool paused = false;
+    Result lastResult = Result::None;
 
     QString symbol() const;
     bool operator==(const Monitor &other) const;
@@ -176,7 +181,11 @@ struct News {
 };
 
 enum class Outcome {
+    // The assistant did it.
+    Done,
+    // Hexpert only told the user, or the assistant is asking them something.
     Told,
+    Stopped,
     NothingYet,
     Failed,
 };
@@ -220,6 +229,10 @@ public:
                                bool repeats, const QDateTime &now, QString *error = nullptr,
                                const QTimeZone &zone = {});
     std::optional<Monitor> remove(const QString &id);
+    void setPaused(const QString &id, bool paused, const QDateTime &now, const QTimeZone &zone = {});
+    // Makes a monitor due right away, also while it's paused.
+    void runNow(const QString &id);
+    bool isRequested(const QString &id) const { return m_requested.contains(id); }
     std::optional<News> observe(const QString &id, const Observation &observation,
                                 const QDateTime &now, const QTimeZone &zone = {});
     std::optional<News> finish(const QString &id, const News &news, Outcome outcome);
@@ -232,6 +245,7 @@ public:
 
 private:
     QList<Monitor> m_monitors;
+    QSet<QString> m_requested;
 };
 
 QList<Monitor> load(const QString &path, QString *error = nullptr);

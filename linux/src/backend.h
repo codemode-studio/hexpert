@@ -136,7 +136,7 @@ private:
     void deliverNews();
     void tell(const QString &title, const QString &message);
     void offerHeld(const QString &text);
-    void finishWake(Assistant::WakeOutcome outcome);
+    void finishWake(Monitoring::Outcome outcome);
     void updateStandby();
     void update(State state, const QString &message = {});
     void report(const QString &message);

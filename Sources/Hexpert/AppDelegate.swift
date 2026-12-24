@@ -134,7 +134,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let stop = menu.addItem(withTitle: "Stop Request", action: #selector(stopRequest(_:)), keyEquivalent: "")
             stop.representedObject = requestID
         }
-        for monitor in coordinator.monitor.monitors {
+        for monitor in coordinator.monitor.active {
             let title = coordinator.config.display(monitor.title)
             menu.addItem(withTitle: "Stop Monitoring “\(title)”", action: #selector(stopMonitoring(_:)), keyEquivalent: "").representedObject = monitor.id
         }

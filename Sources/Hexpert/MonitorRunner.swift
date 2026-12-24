@@ -7,6 +7,9 @@ import Observation
 @Observable final class MonitorRunner {
     private var engine = MonitorEngine()
     var monitors: [Monitor] { engine.monitors }
+    var active: [Monitor] { monitors.filter { !$0.isPaused } }
+
+    private var telling: Monitor.ID?
 
     @ObservationIgnored var settings: () -> ComputerUseSettings = { .init() }
     /// Returns once news wouldn't interrupt anything.
@@ -49,6 +52,17 @@ import Observation
         return monitor
     }
 
+    func setPaused(_ paused: Bool, _ id: Monitor.ID) {
+        guard !isDue(id) else { return }
+        engine.setPaused(paused, id, at: .now)
+        save()
+    }
+
+    func runNow(_ id: Monitor.ID) { engine.runNow(id) }
+
+    /// Asked for from Settings, or its news is with the assistant or waits for a quiet moment.
+    func isDue(_ id: Monitor.ID) -> Bool { engine.isRequested(id) || telling == id }
+
     @discardableResult func stop(_ id: Monitor.ID) -> Monitor? {
         defer { save() }
         return engine.remove(id)
@@ -77,9 +91,13 @@ import Observation
     }
 
     private func check(_ monitor: Monitor) async {
-        let news = engine.observe(monitor.id, await observe(monitor), at: .now)
+        let observation = await observe(monitor)
+        guard engine.monitors.first(where: { $0.id == monitor.id })?.isPaused == monitor.isPaused else { return }
+        let news = engine.observe(monitor.id, observation, at: .now)
         save()
         guard let news else { return }
+        telling = monitor.id
+        defer { telling = nil }
         await waitUntilQuiet()
         guard !Task.isCancelled, engine.monitors.contains(where: { $0.id == monitor.id }) else { return }
         let outcome = await wake(monitor, news)

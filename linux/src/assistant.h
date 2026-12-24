@@ -2,6 +2,7 @@
 
 #include "agentsession.h"
 #include "history.h"
+#include "monitor.h"
 #include "settings.h"
 #include <QDeadlineTimer>
 #include <QElapsedTimer>
@@ -51,10 +52,9 @@ public:
     void activateMeeting(const QString &id, MeetingSource source = MeetingSource::Unshared);
     bool ask(const QString &question, const QString &kind = "task", const QString &transcript = {},
              const QJsonObject &context = {});
-    enum class WakeOutcome { Told, NothingYet, Failed };
     // Work Hexpert starts itself. With a report the provider only writes the news and gets no tools.
     bool wake(const QString &title, const QString &prompt, const QString &task);
-    WakeOutcome wakeOutcome() const;
+    Monitoring::Outcome wakeOutcome() const;
     void beginLocal(const QString &question);
     void finishLocal(const QString &answer, const QString &error);
     Q_INVOKABLE void refreshProviders();

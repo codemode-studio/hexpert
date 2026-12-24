@@ -1457,7 +1457,7 @@ private struct Tray: View {
                 .padding([.vertical, .trailing], 4)
                 .background(Color.primary.opacity(0.12), in: .capsule)
                 if inMeeting { providers }
-                if !coordinator.monitor.monitors.isEmpty { MonitorMenu(coordinator: coordinator) }
+                if !coordinator.monitor.active.isEmpty { MonitorMenu(coordinator: coordinator) }
                 if canShowAnswer { IconButton(symbol: "text.bubble", size: 26, label: "Show Answer", action: showAnswer) }
                 if inMeeting || !followUp {
                     IconButton(symbol: "gearshape", size: 26, label: "Settings", action: openSettings)
@@ -1506,7 +1506,7 @@ private struct MonitorMenu: View {
     var body: some View {
         Menu {
             Section("Stop Monitoring") {
-                ForEach(coordinator.monitor.monitors) { monitor in
+                ForEach(coordinator.monitor.active) { monitor in
                     Button(coordinator.config.display(monitor.title), systemImage: monitor.symbol) { coordinator.monitor.stop(monitor.id) }
                 }
             }

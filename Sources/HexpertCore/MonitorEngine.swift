@@ -7,6 +7,10 @@ package struct Monitor: Codable, Sendable, Equatable, Identifiable {
         case schedule(MonitorSchedule)
     }
 
+    package enum Result: String, Codable, Sendable {
+        case succeeded, failed, stopped
+    }
+
     package let id: String
     package let title: String
     package let trigger: Trigger
@@ -22,6 +26,15 @@ package struct Monitor: Codable, Sendable, Equatable, Identifiable {
     fileprivate var saidLost = false
     /// Wakes in a row that failed or came too early.
     fileprivate var misses = 0
+    fileprivate var pausedAt: Date?
+    package fileprivate(set) var lastResult: Result?
+
+    package var isPaused: Bool { pausedAt != nil }
+
+    /// A one-time task whose moment went by while it was paused.
+    package func isOverdue(at now: Date) -> Bool {
+        if isPaused, case .schedule(.once(let time)) = trigger { time <= now } else { false }
+    }
 }
 
 package enum MonitorSchedule: Codable, Sendable, Equatable {
@@ -72,7 +85,13 @@ package struct MonitorEngine: Sendable {
         fileprivate var ends: Bool { [.missed, .closed, .blocked, .gaveUp].contains(self) }
     }
 
-    package enum Outcome { case told, nothingYet, failed }
+    package enum Outcome {
+        /// The assistant did it.
+        case done
+        /// Hexpert only told the user, or the assistant is asking them something.
+        case told
+        case nothingYet, failed, stopped
+    }
 
     private static let maxMonitors = 20
     /// Agents drop their status for a moment between two steps.
@@ -85,13 +104,15 @@ package struct MonitorEngine: Sendable {
     private static let staleAfter: TimeInterval = 86_400
 
     package private(set) var monitors: [Monitor]
+    private var requested: Set<Monitor.ID> = []
 
     package init(_ monitors: [Monitor] = []) { self.monitors = monitors }
 
     /// Makes every watched window due right away after Hexpert was closed, and returns what it dropped because it was closed for too long.
     package mutating func relaunch(at now: Date) -> [Monitor] {
         let outdated = monitors.filter { monitor in
-            switch monitor.trigger {
+            guard !monitor.isPaused else { return false }
+            return switch monitor.trigger {
             case .window: now.timeIntervalSince(monitor.nextCheck) > Self.staleAfter
             case .schedule(.once): now.timeIntervalSince(monitor.nextCheck) > Self.staleAfter
             case .schedule: false
@@ -107,7 +128,7 @@ package struct MonitorEngine: Sendable {
     }
 
     package func due(at now: Date) -> [Monitor] {
-        monitors.filter { $0.nextCheck <= now }.sorted { $0.nextCheck < $1.nextCheck }
+        monitors.filter { requested.contains($0.id) || !$0.isPaused && $0.nextCheck <= now }.sorted { $0.nextCheck < $1.nextCheck }
     }
 
     package mutating func add(_ trigger: Monitor.Trigger, title: String, task: String?, repeats: Bool, at now: Date) throws -> Monitor {
@@ -128,18 +149,42 @@ package struct MonitorEngine: Sendable {
     }
 
     @discardableResult package mutating func remove(_ id: Monitor.ID) -> Monitor? {
-        monitors.firstIndex { $0.id == id }.map { monitors.remove(at: $0) }
+        requested.remove(id)
+        return monitors.firstIndex { $0.id == id }.map { monitors.remove(at: $0) }
     }
+
+    /// A one-time task whose moment has passed stays paused.
+    package mutating func setPaused(_ paused: Bool, _ id: Monitor.ID, at now: Date) {
+        guard let index = monitors.firstIndex(where: { $0.id == id }), monitors[index].isPaused != paused else { return }
+        guard !paused else { return monitors[index].pausedAt = now }
+        switch monitors[index].trigger {
+        case .window: monitors[index].nextCheck = now
+        case .schedule(let schedule):
+            guard let next = schedule.next(after: now) else { return }
+            monitors[index].nextCheck = next
+        }
+        monitors[index].confirming = false
+        monitors[index].minutesLost = 0
+        monitors[index].pausedAt = nil
+    }
+
+    /// Makes a monitor due right away, also while it's paused.
+    package mutating func runNow(_ id: Monitor.ID) {
+        if monitors.contains(where: { $0.id == id }) { requested.insert(id) }
+    }
+
+    package func isRequested(_ id: Monitor.ID) -> Bool { requested.contains(id) }
 
     /// Plans the next check and returns what to wake the assistant or tell the user about, if anything.
     package mutating func observe(_ id: Monitor.ID, _ observation: Observation, at now: Date) -> News? {
         guard let index = monitors.firstIndex(where: { $0.id == id }) else { return nil }
+        let asked = requested.remove(id) != nil
         switch monitors[index].trigger {
         case .schedule(let schedule):
             let due = monitors[index].nextCheck
             // Until the run is over, a one-time task stays planned in case Hexpert quits halfway.
             monitors[index].nextCheck = schedule.next(after: now) ?? now.addingTimeInterval(600)
-            guard schedule.isMissed(due: due, at: now) else { return .due }
+            guard !asked, schedule.isMissed(due: due, at: now) else { return .due }
             if case .once = schedule { return .missed }
             return nil
         case .window(let watch):
@@ -178,9 +223,16 @@ package struct MonitorEngine: Sendable {
         guard news != .lost, let index = monitors.firstIndex(where: { $0.id == id }) else { return nil }
         var isWindow: Bool { if case .window = monitors[index].trigger { true } else { false } }
         switch outcome {
-        case .told: monitors[index].misses = 0
+        case .done, .told, .stopped: monitors[index].misses = 0
         case .nothingYet: monitors[index].misses = isWindow ? monitors[index].misses + 1 : 0
         case .failed: monitors[index].misses += 1
+        }
+        switch outcome {
+        case .done: monitors[index].lastResult = .succeeded
+        case .nothingYet: if !isWindow { monitors[index].lastResult = .succeeded }
+        case .told: monitors[index].lastResult = nil
+        case .failed: monitors[index].lastResult = .failed
+        case .stopped: monitors[index].lastResult = .stopped
         }
         let keepsWaiting = isWindow && outcome == .nothingYet
         if news.ends || !monitors[index].repeats && !keepsWaiting {
@@ -220,7 +272,8 @@ extension Monitor {
         case .schedule(.daily(let hour, let minute, let weekdays)):
             String(format: "%02d:%02d ", hour, minute) + (weekdays.isEmpty ? "every day" : weekdays.map { calendar.weekdaySymbols[$0 - 1] }.joined(separator: ", "))
         }
-        return "\(id): \(title) (\(when), next \(nextCheck.formatted(date: .abbreviated, time: .shortened)))"
+        let next = isPaused ? "paused" : "next \(nextCheck.formatted(date: .abbreviated, time: .shortened))"
+        return "\(id): \(title) (\(when), \(next))"
     }
 }
 

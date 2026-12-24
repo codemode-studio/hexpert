@@ -19,7 +19,7 @@ linux/build/hexpert
 
 ## Try it
 
-Right-click the **tray icon → Settings…**. Expand the tray with the chevron if the icon is hidden. You can also right-click the **bubble → gear** or run `linux/build/hexpert --settings`. In Settings, use **Ctrl+F** to search, **Ctrl+1** to **Ctrl+7** for its pages, **Ctrl+H** for History and **Ctrl+W** to close the window. An orange line under a page names what it still needs. The page opens with the fix at the top, and both go away once it’s done.
+Right-click the **tray icon → Settings…**. Expand the tray with the chevron if the icon is hidden. You can also right-click the **bubble → gear** or run `linux/build/hexpert --settings`. In Settings, use **Ctrl+F** to search, **Ctrl+1** to **Ctrl+8** for its pages, **Ctrl+H** for History and **Ctrl+W** to close the window. An orange line under a page names what it still needs. The page opens with the fix at the top, and both go away once it’s done.
 
 - **Move the overlay** by dragging the bubble. Drag a reply away to keep it separate. Choose a preset under **General → Position** to reset placement. Turn off **Show on All Workspaces** to keep Hexpert on one workspace.
 - **Type** by right-clicking the bubble, clicking **Ask Hexpert**, then typing `open Chromium` and pressing Enter. Try an app from your launcher. Hexpert can focus an existing window or launch a desktop entry. It asks before closing a window. A close request never force-quits the app.
@@ -67,7 +67,7 @@ Move the mouse or press **Esc twice** to stop a desktop task. Hexpert waits unti
 
 ## Keep an eye on things
 
-Ask your assistant to tell you when something in a window is done, such as a coding agent, a build or a download. You can also ask for something later or regularly, such as a reminder. Hexpert keeps checking after the reply and speaks up when there is news. Right-click the bubble or open the tray menu to see what it's watching and to stop it. Hexpert has to be running, so turn on **General → Open at Login**. After a restart it checks every watched window right away, and tells you what it dropped if it was closed for more than a day.
+Ask your assistant to tell you when something in a window is done, such as a coding agent, a build or a download. You can also ask for something later or regularly, such as a reminder. Hexpert keeps checking after the reply and speaks up when there is news. **Settings → Monitors** lists everything it's watching or has scheduled, with the next run and how the last one went. Pause one with its switch, or use the **…** menu to run it now or delete it. To add or change one, ask Hexpert. You can also stop one by right-clicking the bubble or from the tray menu. Hexpert has to be running, so turn on **General → Open at Login**. After a restart it checks every watched window right away, and tells you what it dropped if it was closed for more than a day.
 
 Watching a window needs App Control. Checks stay on this computer and never bring the window forward. When the change happens, your provider gets that window's text to write the outcome, with no tools unless you planned a task. In Private Mode, Hexpert reports the change itself. **Browsers and Electron apps** stop updating while their workspace is hidden, so Hexpert notices the change once the window is on screen again.
 

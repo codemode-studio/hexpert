@@ -333,7 +333,7 @@ private slots:
         QVERIFY(!window->transientParent());
         QVERIFY(!overlay->isVisible());
         QTRY_VERIFY(backend.setup()->missing().contains("hex"));
-        for (int page = Qt::Key_1; page <= Qt::Key_7; ++page)
+        for (int page = Qt::Key_1; page <= Qt::Key_8; ++page)
             QTest::keyClick(window, static_cast<Qt::Key>(page), Qt::ControlModifier);
         QCOMPARE(window->property("currentPage").toString(), QStringLiteral("labs"));
         QVERIFY(backend.preferences()->setValue("computerUse", QJsonObject{
@@ -1152,6 +1152,17 @@ printf '{"status":"transcript","text":"%s"}\n' "$(/usr/bin/wc -c < /dev/stdin)")
             QCOMPARE(backend.assistant()->question(), shown.isEmpty() ? QString{} : QStringLiteral("Stretch"));
             QCOMPARE(backend.actions()->monitors()->items().size(), left);
             QCOMPARE(Monitoring::load(store).size(), left);
+            if (repeats) {
+                auto *monitors = backend.actions()->monitors();
+                monitors->setPaused("m1", true);
+                QVERIFY(monitors->items().isEmpty());
+                monitors->runNow("m1");
+                QVERIFY(finished.wait());
+                QCoreApplication::processEvents();
+                const auto entry = monitors->entries().first().toMap();
+                QVERIFY(entry["paused"].toBool() && !entry["due"].toBool());
+                QCOMPARE(entry["result"].toString(), QStringLiteral("succeeded"));
+            }
             QVERIFY(backend.history()->erase(History::day()));
         }
         QVERIFY(settings.save({{"agents", QJsonArray{provider("details")}}}));

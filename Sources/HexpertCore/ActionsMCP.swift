@@ -168,8 +168,9 @@ public struct ActionsMCP: MCPStdioServer {
                     + "Read the window first and copy the text from it. Watching the same thing again replaces the earlier watch."
             case .scheduleTask:
                 "Do something later or regularly, such as a reminder or a morning summary. Hexpert wakes you with the task at that time, also in a later session. "
-                    + "To hear when something in a window is done, use watch_window instead."
-            case .listMonitors: "List what Hexpert is watching and what is scheduled, with their IDs."
+                    + "To hear when something in a window is done, use watch_window instead. "
+                    + "To change one, schedule it again with the full task from list_monitors, then stop the old one."
+            case .listMonitors: "List what Hexpert is watching and what is scheduled, with their IDs and tasks. The user pauses and resumes them in Settings, under Monitors."
             case .stopMonitor: "Stop one watch or scheduled task, or all of them when id is left out."
             case .askUser:
                 "Ask the user a question when you need them to choose or clarify, such as which of several items they mean. "

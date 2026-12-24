@@ -2174,7 +2174,7 @@ enum ProbeResult: Equatable {
             }
             return "Started \(started.summary()). Hexpert wakes you when it's time, also after your turn ends. Confirm in a few words and end your turn."
         case .list:
-            return monitor.monitors.isEmpty ? "Nothing is being watched or scheduled." : monitor.monitors.map { $0.summary() }.joined(separator: "\n")
+            return monitor.monitors.isEmpty ? "Nothing is being watched or scheduled." : monitor.monitors.map { [$0.summary(), $0.task].compactMap(\.self).joined(separator: ": ") }.joined(separator: "\n")
         case .stop(let id):
             let stopped = monitor.monitors.filter { id == nil || $0.id == id }
             guard !stopped.isEmpty || id == nil else { throw HexEngineError(message: "There's no monitor \(id ?? ""). Check list_monitors.") }
@@ -2206,8 +2206,8 @@ enum ProbeResult: Equatable {
             if let index = cards.lastIndex(where: { $0.id == id }) { cards[index].unpromptedAt = .now }
             chimes.play(.question)
             showOverlay()
-            return .told
-        case .stopped: return .told
+            return .done
+        case .stopped: return .stopped
         default:
             tell(monitor, news)
             return .failed

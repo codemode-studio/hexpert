@@ -480,6 +480,11 @@ bool fromJson(const QJsonObject &obj, Schedule &out) {
     return false;
 }
 
+const QStringList &resultNames() {
+    static const QStringList names{{}, QStringLiteral("succeeded"), QStringLiteral("failed"), QStringLiteral("stopped")};
+    return names;
+}
+
 QJsonObject toJson(const Monitor &m) {
     QJsonObject trigger;
     if (m.trigger.isWindow()) {
@@ -508,6 +513,10 @@ QJsonObject toJson(const Monitor &m) {
     };
     if (!m.task.isEmpty())
         obj.insert(QStringLiteral("task"), m.task);
+    if (m.paused)
+        obj.insert(QStringLiteral("paused"), true);
+    if (m.lastResult != Result::None)
+        obj.insert(QStringLiteral("last_result"), resultNames().value(static_cast<int>(m.lastResult)));
     return obj;
 }
 
@@ -572,6 +581,8 @@ bool fromJson(const QJsonObject &obj, Monitor &out) {
     out.minutesLost = minutesLost;
     out.saidLost = obj.value(QStringLiteral("said_lost")).toBool(false);
     out.misses = misses;
+    out.paused = obj.value(QStringLiteral("paused")).toBool(false);
+    out.lastResult = static_cast<Result>(std::max<qsizetype>(0, resultNames().indexOf(obj.value(QStringLiteral("last_result")).toString())));
     return true;
 }
 
@@ -862,7 +873,7 @@ bool Monitor::operator==(const Monitor &other) const {
         && task == other.task && repeats == other.repeats && nextCheck == other.nextCheck
         && confirming == other.confirming && armed == other.armed
         && minutesLost == other.minutesLost && saidLost == other.saidLost
-        && misses == other.misses;
+        && misses == other.misses && paused == other.paused && lastResult == other.lastResult;
 }
 
 Observation Observation::due() {
@@ -936,7 +947,7 @@ Engine::Engine(QList<Monitor> monitors) : m_monitors(std::move(monitors)) {}
 QList<Monitor> Engine::relaunch(const QDateTime &now) {
     QList<Monitor> outdated;
     for (const Monitor &m : std::as_const(m_monitors)) {
-        const bool expires = m.trigger.isWindow() || m.trigger.schedule.kind == Schedule::Kind::Once;
+        const bool expires = !m.paused && (m.trigger.isWindow() || m.trigger.schedule.kind == Schedule::Kind::Once);
         if (expires && m.nextCheck.secsTo(now) > kStaleSeconds)
             outdated.append(m);
     }
@@ -955,7 +966,7 @@ QList<Monitor> Engine::due(const QDateTime &now) const {
     if (!now.isValid())
         return out;
     for (const Monitor &m : m_monitors) {
-        if (m.nextCheck.isValid() && m.nextCheck <= now)
+        if (m_requested.contains(m.id) || (!m.paused && m.nextCheck.isValid() && m.nextCheck <= now))
             out.append(m);
     }
     std::stable_sort(out.begin(), out.end(), [](const Monitor &a, const Monitor &b) {
@@ -1019,6 +1030,7 @@ std::optional<Monitor> Engine::add(const Trigger &trigger, const QString &title,
 }
 
 std::optional<Monitor> Engine::remove(const QString &id) {
+    m_requested.remove(id);
     for (qsizetype i = 0; i < m_monitors.size(); ++i) {
         if (m_monitors[i].id == id) {
             Monitor removed = std::move(m_monitors[i]);
@@ -1027,6 +1039,28 @@ std::optional<Monitor> Engine::remove(const QString &id) {
         }
     }
     return std::nullopt;
+}
+
+void Engine::setPaused(const QString &id, bool paused, const QDateTime &now, const QTimeZone &zone) {
+    for (Monitor &m : m_monitors) {
+        if (m.id != id || m.paused == paused)
+            continue;
+        if (!paused) {
+            const QDateTime next = m.trigger.isWindow() ? now : m.trigger.schedule.next(now, zone);
+            if (!next.isValid())
+                return;
+            m.nextCheck = next;
+            m.confirming = false;
+            m.minutesLost = 0;
+        }
+        m.paused = paused;
+    }
+}
+
+void Engine::runNow(const QString &id) {
+    for (const Monitor &m : std::as_const(m_monitors))
+        if (m.id == id)
+            m_requested.insert(id);
 }
 
 std::optional<News> Engine::observe(const QString &id, const Observation &observation,
@@ -1041,13 +1075,14 @@ std::optional<News> Engine::observe(const QString &id, const Observation &observ
     if (index < 0)
         return std::nullopt;
 
+    const bool requested = m_requested.remove(id);
     Monitor &m = m_monitors[index];
     if (m.trigger.isSchedule()) {
         const QDateTime dueTime = m.nextCheck;
         const QDateTime next = m.trigger.schedule.next(now, zone);
         // Until the run is over, a one-time task stays planned in case Hexpert quits halfway.
         m.nextCheck = next.isValid() ? next : now.addSecs(600);
-        if (!m.trigger.schedule.isMissed(dueTime, now))
+        if (requested || !m.trigger.schedule.isMissed(dueTime, now))
             return News::due();
         return m.trigger.schedule.kind == Schedule::Kind::Once ? std::optional(News::missed()) : std::nullopt;
     }
@@ -1108,14 +1143,26 @@ std::optional<News> Engine::finish(const QString &id, const News &news, Outcome 
     Monitor &m = m_monitors[index];
     const bool isWindow = m.trigger.isWindow();
     switch (outcome) {
+    case Outcome::Done:
+        m.misses = 0;
+        m.lastResult = Result::Succeeded;
+        break;
     case Outcome::Told:
         m.misses = 0;
+        m.lastResult = Result::None;
+        break;
+    case Outcome::Stopped:
+        m.misses = 0;
+        m.lastResult = Result::Stopped;
         break;
     case Outcome::NothingYet:
         m.misses = isWindow ? m.misses + 1 : 0;
+        if (!isWindow)
+            m.lastResult = Result::Succeeded;
         break;
     case Outcome::Failed:
         m.misses += 1;
+        m.lastResult = Result::Failed;
         break;
     }
 
@@ -1210,7 +1257,8 @@ QString Engine::summary(const Monitor &monitor, const QTimeZone &zone) {
     const QString nextText = localNext.isValid()
         ? QLocale::c().toString(localNext, QStringLiteral("MMM d, yyyy HH:mm"))
         : QStringLiteral("unknown");
-    return QStringLiteral("%1: %2 (%3, next %4)").arg(monitor.id, monitor.title, when, nextText);
+    return QStringLiteral("%1: %2 (%3, %4)").arg(monitor.id, monitor.title, when,
+        monitor.paused ? QStringLiteral("paused") : QStringLiteral("next ") + nextText);
 }
 
 bool Engine::parseWatch(const QJsonObject &args, WatchRequest &out, QString *error) {

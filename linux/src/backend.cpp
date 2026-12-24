@@ -153,11 +153,11 @@ Backend::Backend() : m_placement(m_settings, QGuiApplication::platformName() == 
     connect(&m_control, &Control::changed, this, &Backend::deliverNews, Qt::QueuedConnection);
     connect(&m_assistant, &Assistant::requested, this, [this] {
         if (m_wake && m_wake->asked)
-            finishWake(Assistant::WakeOutcome::Told);
+            finishWake(Monitoring::Outcome::Told);
     });
     connect(&m_assistant, &Assistant::finished, this, [this] {
         if (m_wake && m_wake->asked && !m_assistant.busy())
-            finishWake(m_actions.needsAnswer() ? Assistant::WakeOutcome::Told : m_assistant.wakeOutcome());
+            finishWake(m_actions.needsAnswer() ? Monitoring::Outcome::Told : m_assistant.wakeOutcome());
     }, Qt::QueuedConnection);
     connect(&m_desktop, &Desktop::activeWindowChanged, &m_screen, &ScreenContext::clear);
     connect(&m_desktop, &Desktop::activeWindowChanged, this, [this] {
@@ -356,16 +356,16 @@ void Backend::tell(const QString &title, const QString &message) {
     emit answerArrived();
 }
 
-void Backend::finishWake(Assistant::WakeOutcome outcome) {
+void Backend::finishWake(Monitoring::Outcome outcome) {
+    using Monitoring::Outcome;
     const auto [monitor, news, asked] = *std::exchange(m_wake, {});
-    if (outcome == Assistant::WakeOutcome::Failed)
+    if (outcome == Outcome::Failed)
         tell(monitor.title, Monitoring::Engine::message(monitor, news));
-    else if (outcome == Assistant::WakeOutcome::Told && !m_assistant.busy() && !m_assistant.stopped()) {
+    else if ((outcome == Outcome::Done || outcome == Outcome::Told) && !m_assistant.busy() && !m_assistant.stopped()) {
         m_chimes.play(Chimes::Sound::Question);
         emit answerArrived();
     }
-    m_actions.monitors()->settle(monitor, news, outcome == Assistant::WakeOutcome::Failed ? Monitoring::Outcome::Failed
-        : outcome == Assistant::WakeOutcome::NothingYet ? Monitoring::Outcome::NothingYet : Monitoring::Outcome::Told);
+    m_actions.monitors()->settle(monitor, news, outcome);
 }
 
 Backend::~Backend() {

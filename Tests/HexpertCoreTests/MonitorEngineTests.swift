@@ -124,6 +124,48 @@ struct MonitorEngineTests {
         #expect(engine.monitors.isEmpty)
     }
 
+    @Test func `a paused monitor stays quiet until it's resumed or asked to run`() throws {
+        var engine = MonitorEngine()
+        let watched = try engine.add(watch(), title: "Thread", task: nil, repeats: false, at: start).id
+        let inbox = try engine.add(.schedule(.every(minutes: 30)), title: "Inbox", task: "Check it", repeats: true, at: start).id
+        let call = try engine.add(.schedule(.once(at(20))), title: "Call Ana", task: "Remind me", repeats: false, at: start).id
+        for id in [watched, inbox, call] { engine.setPaused(true, id, at: at(1)) }
+        let outdated = engine.relaunch(at: at(3_000))
+        #expect(outdated.isEmpty)
+        #expect(engine.due(at: at(3_000)).isEmpty)
+
+        for id in [watched, inbox, call] { engine.setPaused(false, id, at: at(3_000)) }
+        #expect(engine.monitors.map(\.isPaused) == [false, false, true])
+        #expect(engine.monitors.map { $0.isOverdue(at: at(3_000)) } == [false, false, true])
+        #expect(engine.due(at: at(3_000)).map(\.id) == [watched])
+        #expect(engine.monitors[1].nextCheck == at(3_030))
+
+        engine.runNow(call)
+        #expect(engine.due(at: at(3_001)).map(\.id).contains(call))
+        let news = engine.observe(call, .due, at: at(3_001))
+        #expect(news == .due)
+        #expect(!engine.due(at: at(3_001)).map(\.id).contains(call))
+        _ = engine.finish(call, .due, .done)
+        #expect(engine.monitors.map(\.id) == [watched, inbox])
+
+        for (outcome, result) in [(MonitorEngine.Outcome.done, Monitor.Result.succeeded), (.failed, .failed), (.stopped, .stopped), (.nothingYet, .succeeded), (.told, nil)]
+            as [(MonitorEngine.Outcome, Monitor.Result?)]
+        {
+            _ = engine.finish(inbox, .due, outcome)
+            #expect(engine.monitors[1].lastResult == result)
+        }
+    }
+
+    @Test func `monitors saved before pausing existed still load`() throws {
+        let url = FileManager.default.temporaryDirectory.appending(path: "monitors-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let saved = #"[{"id":"m1","title":"Inbox","trigger":{"schedule":{"_0":{"every":{"minutes":30}}}},"task":"Check it","repeats":true,"nextCheck":0,"confirming":false,"armed":true,"minutesLost":0,"saidLost":false,"misses":0}]"#
+        try Data(saved.utf8).write(to: url)
+        let monitor = try #require(try MonitorStore(url: url).load().first)
+        #expect(!monitor.isPaused)
+        #expect(monitor.lastResult == nil)
+    }
+
     @Test func `the assistant's calls reach the engine and survive a restart`() async throws {
         let folder = FileManager.default.temporaryDirectory.appending(path: "monitor-\(UUID().uuidString.prefix(8))")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

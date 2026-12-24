@@ -57,6 +57,7 @@ QJsonObject minutes(const QString &description) {
 
 Monitors::Monitors(Settings &settings) : m_settings(settings) {
     m_timer.setSingleShot(true);
+    connect(this, &Monitors::changed, this, &Monitors::entriesChanged);
     connect(&m_timer, &QTimer::timeout, this, &Monitors::check);
     connect(&m_look, &ActionJob::finished, this, [this](const QJsonObject &reply) {
         if (!m_current)
@@ -76,7 +77,29 @@ Monitors::Monitors(Settings &settings) : m_settings(settings) {
 QVariantList Monitors::items() const {
     QVariantList result;
     for (const auto &monitor : m_engine.monitors())
-        result.append(QVariantMap{{"id", monitor.id}, {"title", monitor.title}});
+        if (!monitor.paused)
+            result.append(QVariantMap{{"id", monitor.id}, {"title", monitor.title}});
+    return result;
+}
+
+QVariantList Monitors::entries() const {
+    static const QStringList kinds{"every", "once", "daily"}, results{{}, "succeeded", "failed", "stopped"};
+    QVariantList result;
+    for (const auto &monitor : m_engine.monitors()) {
+        const auto &schedule = monitor.trigger.schedule;
+        const auto &watch = monitor.trigger.window;
+        const bool window = monitor.trigger.isWindow();
+        result.append(QVariantMap{
+            {"id", monitor.id}, {"title", monitor.title}, {"task", monitor.task},
+            {"kind", window ? QStringLiteral("window") : kinds[static_cast<int>(schedule.kind)]},
+            {"minutes", window ? watch.plan.minutes : schedule.minutes},
+            {"at", schedule.at}, {"hour", schedule.hour}, {"minute", schedule.minute}, {"weekdays", QVariantList(schedule.weekdays.begin(), schedule.weekdays.end())},
+            {"app", watch.window.app}, {"sign", watch.plan.sign.text}, {"disappears", watch.plan.sign.kind == Sign::Kind::Disappears},
+            {"nextCheck", monitor.nextCheck}, {"paused", monitor.paused},
+            {"due", m_engine.isRequested(monitor.id) || isTelling(monitor.id)},
+            {"result", results[static_cast<int>(monitor.lastResult)]},
+        });
+    }
     return result;
 }
 
@@ -88,14 +111,16 @@ QJsonObject Monitors::definitions(bool windows) {
         days.append(day);
     QJsonObject tools{
         {"schedule_task", tool("schedule_task", "Do something later or regularly, such as a reminder or a morning summary. "
-            "Hexpert wakes you with the task at that time, also in a later session. Pass one of in_minutes, every_minutes or time.",
+            "Hexpert wakes you with the task at that time, also in a later session. Pass one of in_minutes, every_minutes or time. "
+            "To change one, schedule it again with the full task from list_monitors, then stop the old one.",
             {{"title", title}, {"task", text("What to do at that time, in full, with everything needed to do it without this conversation.")},
              {"in_minutes", minutes("Do it once, this many minutes from now.")},
              {"every_minutes", minutes("Do it again and again, this many minutes apart.")},
              {"time", text("Do it at this time, as HH:MM in 24-hour time. The next one, unless repeats is true.")},
              {"days", QJsonObject{{"type", "array"}, {"items", QJsonObject{{"type", "string"}, {"enum", days}}}}},
              {"repeats", flag}}, {"title", "task"})},
-        {"list_monitors", tool("list_monitors", "List what Hexpert is watching and what is scheduled, with their IDs.", {}, {})},
+        {"list_monitors", tool("list_monitors", "List what Hexpert is watching and what is scheduled, with their IDs and tasks. "
+            "The user pauses and resumes them in Settings, under Monitors.", {}, {})},
         {"stop_monitor", tool("stop_monitor", "Stop one watch or scheduled task, or all of them when id is left out.",
             {{"id", text("The ID from list_monitors, such as m3.")}}, {})},
     };
@@ -117,7 +142,7 @@ void Monitors::run(const QString &tool, const QJsonObject &args, Reply reply) {
     if (tool == "list_monitors") {
         QStringList lines;
         for (const auto &monitor : m_engine.monitors())
-            lines.append(Engine::summary(monitor));
+            lines.append(Engine::summary(monitor) + (monitor.task.isEmpty() ? QString{} : ": " + monitor.task));
         return reply({{"text", lines.isEmpty() ? QStringLiteral("Nothing is being watched or scheduled.") : lines.join('\n')}});
     }
     if (tool == "stop_monitor") {
@@ -213,18 +238,38 @@ void Monitors::resume() {
 void Monitors::pause() {
     m_paused = true;
     m_timer.stop();
+    release();
+}
+
+void Monitors::release() {
     m_look.cancel();
     m_current.reset();
+    m_telling = false;
 }
 
 void Monitors::stop(const QString &id) {
     m_engine.remove(id);
-    if (m_current && m_current->id == id) {
-        m_look.cancel();
-        m_current.reset();
-    }
+    if (m_current && m_current->id == id)
+        release();
     save();
     emit changed();
+    check();
+}
+
+void Monitors::setPaused(const QString &id, bool paused) {
+    if (isTelling(id))
+        return;
+    m_engine.setPaused(id, paused, QDateTime::currentDateTime());
+    if (m_current && m_current->id == id)
+        release();
+    save();
+    emit changed();
+    check();
+}
+
+void Monitors::runNow(const QString &id) {
+    m_engine.runNow(id);
+    emit entriesChanged();
     check();
 }
 
@@ -244,7 +289,8 @@ void Monitors::check() {
     if (due.isEmpty()) {
         qint64 wait = 3600000;
         for (const auto &monitor : m_engine.monitors())
-            wait = std::min(wait, now.msecsTo(monitor.nextCheck));
+            if (!monitor.paused)
+                wait = std::min(wait, now.msecsTo(monitor.nextCheck));
         m_timer.start(static_cast<int>(std::max<qint64>(wait, 200)));
         return;
     }
@@ -259,6 +305,8 @@ void Monitors::observed(const Observation &observation) {
     const auto monitor = *m_current;
     const auto result = m_engine.observe(monitor.id, observation, QDateTime::currentDateTime());
     save();
+    m_telling = result.has_value();
+    emit entriesChanged();
     if (result)
         return emit news(monitor, *result);
     m_current.reset();
@@ -270,10 +318,11 @@ void Monitors::settle(const Monitor &monitor, const News &told, Outcome outcome)
         return;
     const auto last = m_engine.finish(monitor.id, told, outcome);
     save();
+    if (!last)
+        release();
     emit changed();
     if (last)
         return emit news(monitor, *last);
-    m_current.reset();
     check();
 }
 

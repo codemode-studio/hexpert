@@ -610,10 +610,13 @@ bool Assistant::wake(const QString &title, const QString &prompt, const QString 
     return !m_busy && ask(title, "task", {}, {{"wake", task}, {"prompt", prompt}});
 }
 
-Assistant::WakeOutcome Assistant::wakeOutcome() const {
+Monitoring::Outcome Assistant::wakeOutcome() const {
+    using Monitoring::Outcome;
     if (m_abstained)
-        return WakeOutcome::NothingYet;
-    return m_stopped || (error().isEmpty() && !answer().isEmpty()) ? WakeOutcome::Told : WakeOutcome::Failed;
+        return Outcome::NothingYet;
+    if (m_stopped)
+        return Outcome::Stopped;
+    return error().isEmpty() && !answer().isEmpty() ? Outcome::Done : Outcome::Failed;
 }
 
 void Assistant::beginLocal(const QString &question) {

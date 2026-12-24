@@ -26,6 +26,7 @@
         <file>InlineText.qml</file>
         <file>BuiltInApps.qml</file>
         <file>MemoryPage.qml</file>
+        <file>MonitorsPage.qml</file>
         <file>Main.qml</file>
         <file>MeetingReminder.qml</file>
         <file>MeetingsPage.qml</file>

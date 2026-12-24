@@ -3,9 +3,9 @@ import HexpertCore
 import SwiftUI
 
 enum SettingsPage: Identifiable {
-    case general, voice, assistant, control, memory, meetings, labs
+    case general, voice, assistant, control, memory, meetings, monitors, labs
 
-    static let groups: [[Self]] = [[.general], [.voice, .assistant, .control, .memory, .meetings], [.labs]]
+    static let groups: [[Self]] = [[.general], [.voice, .assistant, .control, .memory, .meetings, .monitors], [.labs]]
 
     var id: Self { self }
 
@@ -17,6 +17,7 @@ enum SettingsPage: Identifiable {
         case .control: "Mac Control"
         case .memory: "Memory"
         case .meetings: "Meetings"
+        case .monitors: "Monitors"
         case .labs: "Labs"
         }
     }
@@ -29,6 +30,7 @@ enum SettingsPage: Identifiable {
         case .control: "cursorarrow.motionlines"
         case .memory: "brain.fill"
         case .meetings: "person.2.fill"
+        case .monitors: "eye.fill"
         case .labs: "flask.fill"
         }
     }
@@ -41,6 +43,7 @@ enum SettingsPage: Identifiable {
         case .control: .purple
         case .memory: .orange
         case .meetings: .green
+        case .monitors: .blue
         case .labs: .pink
         }
     }
@@ -53,6 +56,7 @@ enum SettingsPage: Identifiable {
         case .control: "computer use cua accessibility screen recording screenshots cursor allowed apps click type scroll permissions supervised autonomous hands-free ask first integrations finder files spotlight search contacts mail messages imessage shortcuts automation"
         case .memory: "knowledge base remember forget erase delete quick facts files folders context resume notes habits earlier work history"
         case .meetings: (["recording microphone system audio calendar reminders video join search transcripts history suggest instructions presets keyboard shortcuts hotkey"] + InstructionPreset.all.map(\.name)).joined(separator: " ")
+        case .monitors: "monitoring watch window schedule scheduled tasks reminders recurring repeat pause resume run now"
         case .labs: "experimental beta hex follow routing log voice recordings audio"
         }
     }
@@ -91,6 +95,7 @@ struct SettingsView: View {
                 case .control: MacControlPage(coordinator: coordinator)
                 case .memory: MemoryPage(coordinator: coordinator)
                 case .meetings: MeetingsPage(coordinator: coordinator)
+                case .monitors: MonitorsPage(coordinator: coordinator)
                 case .labs: LabsPage(coordinator: coordinator)
                 }
             }
