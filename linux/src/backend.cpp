@@ -297,7 +297,7 @@ Backend::Backend() : m_placement(m_settings, QGuiApplication::platformName() == 
                                   || (!m_dictation && (listening() || transcribing()))))
                    || (continuous() && !keepsListening()))
             cancel();
-        if (!listening() && !transcribing() && m_speechModel != m_settings.speechModel())
+        if (!listening() && !transcribing() && m_speechModel != m_settings.modelInUse())
             m_transcriber.stop();
         updateStandby();
     });
@@ -701,8 +701,8 @@ void Backend::beginCapture(bool dictation, bool held) {
     else if (!m_actions.pending())
         m_screen.prepare();
     const int limit = dictation ? Speech::dictationSeconds : Speech::seconds;
-    m_speechModel = m_settings.speechModel();
-    m_language = m_settings.speechLanguage();
+    m_speechModel = m_settings.modelInUse();
+    m_language = m_settings.languageInUse();
     if (!m_vocabularyReady && !m_settings.privateMode())
         QTimer::singleShot(0, this, [this] {
             if (!m_quitting && !m_settings.privateMode())

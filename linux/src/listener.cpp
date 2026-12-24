@@ -68,22 +68,20 @@ void Listener::read(bool final) {
 
 void Listener::ingest(const QByteArray &audio, bool final) {
     m_meter.ingest(audio);
-    const auto chunks = m_segments.feed("command", audio, final);
-    const bool hearing = m_segments.speaking() || (m_heard && chunks.isEmpty());
-    const bool changed = m_heard != hearing;
-    m_heard = hearing;
-    if (m_idle.isActive() && (!chunks.isEmpty() || m_segments.speaking()))
+    const bool wasSpeaking = m_voice.speaking();
+    const auto phrases = m_voice.feed(audio, final);
+    if (m_idle.isActive() && (!phrases.isEmpty() || m_voice.speaking()))
         m_idle.start();
-    for (const auto &chunk : chunks) {
+    for (const auto &phrase : phrases) {
         if (m_queue.size() >= 8) {
             emit failed(tr("Speech recognition fell behind. Listening stopped."));
             return;
         }
-        m_queue.append(chunk.audio);
+        m_queue.append(phrase);
     }
-    if (final || !chunks.isEmpty())
+    if (final || !phrases.isEmpty())
         emit ready();
-    if (changed)
+    if (wasSpeaking != m_voice.speaking())
         emit speechChanged();
 }
 
@@ -92,8 +90,7 @@ QByteArray Listener::takeAudio() {
 }
 
 void Listener::discardPending() {
-    m_segments = {};
-    m_heard = false;
+    m_voice = {};
     m_queue.clear();
 }
 

@@ -174,6 +174,8 @@ int main(int argc, char *argv[]) {
     QObject::connect(backend.control(), &Control::activate, window, activate);
     if (!offscreen && !backend.control()->listen())
         qWarning("Could not listen for Hexpert commands.");
+    if (!offscreen)
+        backend.setup()->refresh();
     const auto &config = backend.preferences()->data();
     if (first == "--setup" || (first.isEmpty() && !config.value("setupComplete").toBool(!config.isEmpty())))
         QTimer::singleShot(0, &backend, &Backend::setupRequested);

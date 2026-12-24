@@ -202,8 +202,8 @@ bool Meeting::start(const QString &title) {
     }
     m_id = m_archive.id();
     m_title = m_archive.title();
-    m_model = m_settings.speechModel();
-    m_language = m_settings.speechLanguage();
+    m_model = m_settings.modelInUse();
+    m_language = m_settings.languageInUse();
     m_skipped = false;
     m_active = true;
     updateFollowing();

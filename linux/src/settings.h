@@ -56,6 +56,8 @@ public:
     QString microphone() const { return m_config.value("microphone").toString(); }
     QString speechModel() const { return m_config.value("speechModel").toString(); }
     QString speechLanguage() const { return m_config.value("speechLanguage").toString(); }
+    QString modelInUse() const { return speechModel().isEmpty() ? m_defaultModelId : speechModel(); }
+    QString languageInUse() const;
     bool saveFailed() const { return m_saveFailed; }
     QVariantList inputs() const { return m_inputs; }
     bool withoutMicrophone() const { return m_inputsRead && m_inputs.isEmpty(); }

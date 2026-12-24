@@ -327,7 +327,9 @@ Apps::Apps() {
 
     const auto liveWindows = Desktop::windows();
     for (const auto &window : liveWindows) {
-        const auto id = names.value(window[QStringLiteral("class")].toString().toLower());
+        const auto windowClass = window[QStringLiteral("class")].toString().toLower();
+        const auto id = names.contains(windowClass) ? names.value(windowClass)
+                                                    : names.value(windowClass.section(QLatin1Char('.'), -1));
         if (!id.isEmpty()) {
             const auto current = m_windows.value(id);
             if (current.isEmpty() || window[QStringLiteral("focusHistoryID")].toInt() < current[QStringLiteral("focusHistoryID")].toInt())

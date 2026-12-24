@@ -18,7 +18,6 @@ public:
     static bool quiet(QByteArrayView samples);
     QList<Utterance> feed(const QString &source, const QByteArray &audio, bool finish = false);
     bool echoes(const Utterance &chunk) const;
-    bool speaking() const { return m_voice >= 5 && m_quiet < 5; }
 
 private:
     QByteArray m_partial;

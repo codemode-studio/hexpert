@@ -18,6 +18,7 @@
 #include <QQuickItem>
 #include <QQuickStyle>
 #include <QQuickWindow>
+#include <QRegularExpression>
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QTcpServer>
@@ -43,6 +44,41 @@ static QJsonObject provider(const QString &mode) {
             {"args", QJsonArray{QFINDTESTDATA("provider.py"), mode}}, {"options", QJsonObject{{"model","fast"}}}};
 }
 
+static bool speechService(QTcpServer &server, QByteArrayList &requests) {
+    if (!server.listen(QHostAddress::LocalHost))
+        return false;
+    QObject::connect(&server, &QTcpServer::newConnection, &server, [&server, &requests] {
+        auto *socket = server.nextPendingConnection();
+        QObject::connect(socket, &QTcpSocket::readyRead, socket, [socket, &requests] {
+            const auto request = socket->peek(socket->bytesAvailable());
+            const auto header = request.indexOf("\r\n\r\n");
+            static const QRegularExpression length("content-length: (\\d+)", QRegularExpression::CaseInsensitiveOption);
+            if (header < 0 || request.size() < header + 4 + length.match(QString::fromLatin1(request.first(header))).captured(1).toInt())
+                return;
+            socket->readAll();
+            if (!request.contains("Authorization: Bearer session-key"))
+                return socket->abort();
+            requests.append(request.first(request.indexOf(" HTTP/")));
+            const QByteArray body = request.startsWith("GET /models ")
+                ? R"([{"id":"local","name":"Local","installed":true,"languages":["*"],"supportsLanguageDetection":true}])"
+                : R"({"transcript":""})";
+            socket->write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: "
+                          + QByteArray::number(body.size()) + "\r\n\r\n" + body);
+            socket->disconnectFromHost();
+        });
+    });
+    QByteArray script =
+        "case \"$*\" in\n"
+        "  'model list --json') echo '{\"status\":\"error\",\"code\":\"not-running\"}'; exit 3;;\n"
+        "  'model status') printf 'installed\\tverified\\tLocal\\t/unused\\n';;\n"
+        "  'service --embedded')\n"
+        "    echo '{\"type\":\"ready\",\"pid\":'$$',\"token\":\"session-key\",\"url\":\"http://127.0.0.1:PORT\"}'\n"
+        "    read -r line || exit 0;;\n"
+        "  *) exit 1;;\n"
+        "esac";
+    return tool("hex", script.replace("PORT", QByteArray::number(server.serverPort())));
+}
+
 class HexpertTests : public QObject {
     Q_OBJECT
 
@@ -56,6 +92,19 @@ private slots:
         QVERIFY(writeFile(QDir::home().filePath("applications/chromium.desktop"), entry));
         QVERIFY(writeFile(QDir::home().filePath("applications/hidden.desktop"), entry + "NoDisplay=true\n"));
         QVERIFY(writeFile(QDir::home().filePath("applications/hexpert.desktop"), entry));
+        QVERIFY(writeFile(QDir::home().filePath("applications/code-studio.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Code Studio\nExec=/usr/bin/true\nStartupWMClass=codestudio\n"));
+    }
+
+    void findsTheOpenWindowOfAnAppThatReportsItsFullId() {
+        QVERIFY(tool("hyprctl", R"(echo '[{"address":"0x1","pid":42,"class":"com.example.CodeStudio","mapped":true},
+            {"address":"0x2","pid":43,"class":"com.example.Unrelated","mapped":true}]')"));
+        qputenv("HYPRLAND_INSTANCE_SIGNATURE", "test");
+        const Apps apps;
+        qunsetenv("HYPRLAND_INSTANCE_SIGNATURE");
+        QVERIFY(QFile::remove(QDir::home().filePath("bin/hyprctl")));
+        QCOMPARE(apps.window("code-studio.desktop")["pid"].toInt(), 42);
+        QVERIFY(apps.window("chromium.desktop").isEmpty());
     }
 
     void rejectsUnknownHiddenAndSelf() {
@@ -629,31 +678,8 @@ printf '{"status":"transcript","text":"%s"}\n' "$(/usr/bin/wc -c < /dev/stdin)")
 
     void speechModelsRemainSelectableWithHexClosed() {
         QTcpServer server;
-        QVERIFY(server.listen(QHostAddress::LocalHost));
-        connect(&server, &QTcpServer::newConnection, this, [&server] {
-            auto *socket = server.nextPendingConnection();
-            connect(socket, &QTcpSocket::readyRead, socket, [socket] {
-                if (!socket->peek(socket->bytesAvailable()).contains("\r\n\r\n"))
-                    return;
-                const auto request = socket->readAll();
-                QVERIFY(request.startsWith("GET /models "));
-                QVERIFY(request.contains("Authorization: Bearer session-key"));
-                const QByteArray body = R"([{"id":"local","name":"Local","installed":true,"languages":["*"],"supportsLanguageDetection":true}])";
-                socket->write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: "
-                              + QByteArray::number(body.size()) + "\r\n\r\n" + body);
-                socket->disconnectFromHost();
-            });
-        });
-        QByteArray script =
-            "case \"$*\" in\n"
-            "  'model list --json') echo '{\"status\":\"error\",\"code\":\"not-running\"}'; exit 3;;\n"
-            "  'model status') printf 'installed\\tverified\\tLocal\\t/unused\\n';;\n"
-            "  'service --embedded')\n"
-            "    echo '{\"type\":\"ready\",\"pid\":'$$',\"token\":\"session-key\",\"url\":\"http://127.0.0.1:PORT\"}'\n"
-            "    read -r line || exit 0;;\n"
-            "  *) exit 1;;\n"
-            "esac";
-        QVERIFY(tool("hex", script.replace("PORT", QByteArray::number(server.serverPort()))));
+        QByteArrayList requests;
+        QVERIFY(speechService(server, requests));
         Settings settings;
         QSignalSpy catalog(&settings, &Settings::languagesChanged);
         settings.refreshSpeech();
@@ -664,6 +690,24 @@ printf '{"status":"transcript","text":"%s"}\n' "$(/usr/bin/wc -c < /dev/stdin)")
         QVERIFY(std::any_of(languages.begin(), languages.end(), [](const QVariant &entry) {
             return entry.toMap().value("value") == "pt";
         }));
+        QCOMPARE(requests, QByteArrayList{"GET /models"});
+    }
+
+    void theSpeechServiceIsToldWhichModelIsTheDefault() {
+        QTcpServer server;
+        QByteArrayList requests;
+        QVERIFY(speechService(server, requests));
+        QVERIFY(tool("pw-record", "exec /usr/bin/python3 -c 'import os; os.write(1, b\"11\" * 8000)'"));
+        Backend backend;
+        QVERIFY(backend.preferences()->save({{"continuousListening", false}}));
+        QSignalSpy catalog(backend.preferences(), &Settings::languagesChanged);
+        backend.preferences()->refreshSpeech();
+        QVERIFY(catalog.wait());
+        requests.clear();
+        backend.toggle();
+        QTRY_COMPARE(requests, QByteArrayList{"POST /transcriptions?model=local&language=auto"});
+        backend.cancel();
+        QVERIFY(QFile::remove(QDir::home().filePath("hexpert/config.json")));
     }
 
     void speechInstallsSelectsAndRemovesOnlyPrivateModels() {
@@ -1368,7 +1412,7 @@ printf '{"status":"transcript","text":"%s"}\n' "$(/usr/bin/wc -c < /dev/stdin)")
 
     void stoppingContinuousSpeechKeepsLongUnfinishedWordsLocalUntilConfirmed() {
         const QByteArray words = "Please send a message to the whole team explaining the changes we discussed yesterday and the timeline for the upcoming project";
-        QVERIFY(tool("pw-record", "exec /usr/bin/python3 -c 'import os, signal; os.write(1, b\"11\" * 3200); signal.pause()'"));
+        QVERIFY(tool("pw-record", "exec /usr/bin/python3 -c 'import os, signal; os.write(1, b\"11\" * 8000); signal.pause()'"));
         QVERIFY(tool("hex", "test \"$1\" = transcribe || exit 2\necho '{\"status\":\"transcript\",\"text\":\"" + words + "\"}'"));
         Backend backend;
         QVERIFY(backend.preferences()->save({{"continuousListening", true}, {"agents", QJsonArray{provider("demo")}}}));
@@ -1396,7 +1440,7 @@ printf '{"status":"transcript","text":"%s"}\n' "$(/usr/bin/wc -c < /dev/stdin)")
 
     void heldSpeechCanBeConfirmedOutLoud() {
         const QByteArray words = "Please send a message to the whole team explaining the changes we discussed yesterday and the timeline for the upcoming project";
-        QVERIFY(tool("pw-record", "exec /usr/bin/python3 -c 'import os, signal; os.write(1, b\"11\" * 3200); signal.pause()'"));
+        QVERIFY(tool("pw-record", "exec /usr/bin/python3 -c 'import os, signal; os.write(1, b\"11\" * 8000); signal.pause()'"));
         QVERIFY(tool("hex", "test \"$1\" = transcribe || exit 2\necho '{\"status\":\"transcript\",\"text\":\"" + words + "\"}'"));
         Backend backend;
         QVERIFY(backend.preferences()->save({{"continuousListening", true}, {"agents", QJsonArray{provider("demo")}}}));

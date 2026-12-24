@@ -523,10 +523,14 @@ QVariantList Settings::languages() const {
     return result;
 }
 
+QString Settings::languageInUse() const {
+    return speechLanguage().isEmpty() && m_languages.value(modelInUse()).contains("auto") ? "auto" : speechLanguage();
+}
+
 bool Settings::currentModelSupports(const QString &language) const {
     if (language.isEmpty())
         return true;
-    const auto activeId = speechModel().isEmpty() ? m_defaultModelId : speechModel();
+    const auto activeId = modelInUse();
     for (const auto &model : m_speechModels)
         if (!activeId.isEmpty() && model.installed && model.id == activeId)
             return model.supports(language);

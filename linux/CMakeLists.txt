@@ -49,7 +49,7 @@ add_library(hexpert_core STATIC
     src/settings.cpp src/tray.cpp src/backend.cpp src/apps.cpp src/theme.cpp src/translator.cpp src/vocabulary.cpp
     src/speech.cpp src/speechcatalog.cpp src/hexservice.cpp src/modelstore.cpp src/transcriber.cpp src/listener.cpp src/audiometer.cpp src/microphone.cpp
     src/history.cpp src/agentsession.cpp src/assistant.cpp src/providers.cpp src/providerregistry.cpp src/texttarget.cpp src/desktop.cpp
-    src/meeting.cpp src/meetingarchive.cpp src/speechsegments.cpp src/decisionstore.cpp src/router.cpp src/download.cpp
+    src/meeting.cpp src/meetingarchive.cpp src/speechsegments.cpp src/voicesegmenter.cpp src/decisionstore.cpp src/router.cpp src/download.cpp
     src/control.cpp src/commands.cpp src/hexfollower.cpp src/routinglog.cpp src/filepicker.h src/portalfilepicker.cpp)
 target_include_directories(hexpert_core PUBLIC src PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 target_link_libraries(hexpert_core PUBLIC Qt6::Widgets Qt6::Quick Qt6::QuickControls2 Qt6::Network LayerShellQt::Interface

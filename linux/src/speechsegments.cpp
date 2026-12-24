@@ -50,7 +50,6 @@ bool SpeechSegments::quiet(QByteArrayView samples) {
 
 QList<Utterance> SpeechSegments::feed(const QString &source, const QByteArray &audio, bool finish) {
     QList<Utterance> chunks;
-    const bool command = source == "command";
     auto flush = [&] {
         if (m_voice >= 5)
             chunks.append({source, m_audio, m_samples - m_audio.size() / 2, m_start, m_end});
@@ -83,10 +82,10 @@ QList<Utterance> SpeechSegments::feed(const QString &source, const QByteArray &a
         }
         if (!m_voice && m_audio.size() > 10 * bytes)
             m_audio.remove(0, bytes);
-        else if (m_voice && m_quiet >= (command ? 38 : 18))
+        else if (m_voice && m_quiet >= 18)
             flush();
-        else if (m_audio.size() >= (command ? 30 : 5) * Speech::rate * 2) {
-            const auto overlap = command ? QByteArray{} : m_audio.right(12 * bytes);
+        else if (m_audio.size() >= 5 * Speech::rate * 2) {
+            const auto overlap = m_audio.right(12 * bytes);
             flush();
             m_audio = overlap;
         }

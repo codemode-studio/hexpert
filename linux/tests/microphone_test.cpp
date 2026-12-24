@@ -568,8 +568,8 @@ def loud(byte_count, amp):
     n = byte_count // 2
     return b''.join(struct.pack('<h', amp if i % 2 == 0 else -amp) for i in range(n))
 
-# Standby delivers silence followed by 3840 bytes (120 ms) of speech onset at the tail of the 250 ms pre-roll.
-os.write(1, b'\x00' * 12000 + loud(3840, 12000))
+# Standby delivers silence followed by 6400 bytes (200 ms) of speech onset at the tail of the 250 ms pre-roll.
+os.write(1, b'\x00' * 12000 + loud(6400, 12000))
 open(os.path.join(home, 'listen.ready'), 'wb').close()
 
 with open(os.path.join(home, 'listen.go'), 'rb') as f:
@@ -593,7 +593,7 @@ signal.pause()
         listener.start("mic.a", 60, &mic);
         QVERIFY(paused.isEmpty());
         QVERIFY(listener.active());
-        // Pre-roll already had 120 ms (6 frames >= 5) of voice onset!
+        // The 200 ms of voice in the pre-roll is enough to start a phrase.
         QVERIFY(listener.speaking());
 
         {
@@ -606,8 +606,8 @@ signal.pause()
         QVERIFY(ready.wait(5000));
         QVERIFY(failed.isEmpty());
         const auto utterance = listener.takeAudio();
-        QVERIFY(utterance.contains(loudAudio(3840)));
-        QVERIFY(utterance.size() >= 3840 + 2560);
+        QVERIFY(utterance.contains(loudAudio(6400)));
+        QVERIFY(utterance.size() >= 6400 + 2560);
 
         const auto invocations = QString::fromUtf8(readFile(log)).split('\n', Qt::SkipEmptyParts);
         QCOMPARE(invocations.size(), 1);
@@ -637,6 +637,29 @@ signal.pause()
         if (ready.isEmpty())
             QVERIFY(ready.wait(5000));
         QVERIFY(!listener.takeAudio().isEmpty());
+        listener.cancel();
+    }
+
+    void listenerEndsAPhraseOnAHissyMicrophone() {
+        QVERIFY(installPythonTool("pw-record", R"(
+import os, random, signal, struct
+signal.signal(signal.SIGTERM, lambda s, f: os._exit(1))
+rng = random.Random(1)
+hiss = lambda seconds: b''.join(struct.pack('<h', int(rng.gauss(0, 280))) for _ in range(int(16000 * seconds)))
+voice = b''.join(struct.pack('<h', 12000 if i % 2 == 0 else -12000) for i in range(16000))
+os.write(1, hiss(1.5) + voice)
+os.write(1, hiss(2))
+signal.pause()
+)"));
+
+        Listener listener;
+        QSignalSpy ready(&listener, &Listener::ready);
+        listener.start("mic.a", 60);
+        QVERIFY(ready.wait(5000));
+        const auto phrase = listener.takeAudio();
+        QVERIFY(phrase.contains(loudAudio(32000)));
+        QVERIFY(phrase.size() < 32000 * 2.5);
+        QTRY_VERIFY(!listener.speaking());
         listener.cancel();
     }
 
