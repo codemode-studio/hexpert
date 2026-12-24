@@ -1,5 +1,6 @@
 #include "agentsession.h"
 #include "actions.h"
+#include "background.h"
 #include "desktop.h"
 #include "habits.h"
 #include "providers.h"
@@ -234,6 +235,32 @@ class AgentSessionTest : public QObject {
     Q_OBJECT
 
 private slots:
+    void hiddenDesktopOffersOnlyItsBrowser() {
+        Settings settings;
+        Desktop desktop(settings);
+        Habits habits(settings);
+        const auto others = [&] {
+            const auto names = Actions(settings, desktop, habits).tools().keys();
+            return std::count_if(names.begin(), names.end(), [](const QString &name) {
+                return name != "ask_user" && !name.startsWith("computer_");
+            });
+        };
+        QVERIFY(others() > 0);
+        qputenv("HEXPERT_HIDDEN_DESKTOP", "1");
+        const auto hidden = others();
+        qunsetenv("HEXPERT_HIDDEN_DESKTOP");
+        QCOMPARE(hidden, 0);
+    }
+    void backgroundTasksRespectPrivateModeAndAskFirst() {
+        Settings settings;
+        Background background(settings);
+        const QJsonObject handsFree{{"enabled", true}, {"autonomy", "autonomous"}, {"allowInteraction", true}};
+        QVERIFY(settings.save({{"privateMode", true}, {"computerUse", handsFree}}));
+        QVERIFY(!background.start("Check the price").isEmpty());
+        QVERIFY(settings.save({{"privateMode", false}, {"computerUse", QJsonObject{{"autonomy", "supervised"}}}}));
+        QVERIFY(!background.start("Check the price").isEmpty());
+        QVERIFY(!background.busy());
+    }
     void exposesCategoryDeduplicatesGroupedChoicesAndFiltersClaudeDefault() {
         AgentSession session(makeSpec(QStringLiteral("claude"), QStringLiteral("claude-desktop"),
                                       {{"thinking", QStringLiteral("high")}}, {QStringLiteral("opus")}),

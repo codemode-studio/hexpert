@@ -660,5 +660,14 @@
   "Ask a follow-up": "اطرح سؤال متابعة",
   "%1 of %2": "%1 من %2",
   "Recording": "جارٍ التسجيل",
-  "Say “Hexpert” to ask": "قل “Hexpert” للطلب"
+  "Say “Hexpert” to ask": "قل “Hexpert” للطلب",
+  "In the background: %1": "في الخلفية: %1",
+  "Browser for Background Tasks": "متصفح مهام الخلفية",
+  "Sign In to Sites": "تسجيل الدخول إلى المواقع",
+  "Stop Background Task": "إيقاف مهمة الخلفية",
+  "A background task is already running.": "هناك مهمة تعمل في الخلفية بالفعل.",
+  "Turn off Private Mode for background tasks.": "أوقف الوضع الخاص لاستخدام مهام الخلفية.",
+  "Turn on Hands-Free in Settings for background tasks.": "فعّل وضع «دون تدخّل» في الإعدادات لاستخدام مهام الخلفية.",
+  "Close Hexpert’s browser first.": "أغلق متصفح Hexpert أولاً.",
+  "The background task stopped unexpectedly.": "توقفت مهمة الخلفية بشكل غير متوقع."
 }

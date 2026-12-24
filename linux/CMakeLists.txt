@@ -24,12 +24,16 @@ foreach(protocol ext-idle-notify ext-foreign-toplevel-list ext-image-capture-sou
         DEPENDS "${xml}" VERBATIM)
     list(APPEND generated_protocols ${header} ${source})
 endforeach()
-set(xml "${CMAKE_CURRENT_SOURCE_DIR}/protocols/wlr-virtual-pointer-unstable-v1.xml")
-add_custom_command(OUTPUT wlr-virtual-pointer-unstable-v1-client-protocol.h wlr-virtual-pointer-unstable-v1-protocol.c
-    COMMAND ${WAYLAND_SCANNER} client-header "${xml}" wlr-virtual-pointer-unstable-v1-client-protocol.h
-    COMMAND ${WAYLAND_SCANNER} private-code "${xml}" wlr-virtual-pointer-unstable-v1-protocol.c
-    DEPENDS "${xml}" VERBATIM)
-list(APPEND generated_protocols wlr-virtual-pointer-unstable-v1-client-protocol.h wlr-virtual-pointer-unstable-v1-protocol.c)
+foreach(protocol wlr-virtual-pointer virtual-keyboard)
+    set(xml "${CMAKE_CURRENT_SOURCE_DIR}/protocols/${protocol}-unstable-v1.xml")
+    set(header "${protocol}-unstable-v1-client-protocol.h")
+    set(source "${protocol}-unstable-v1-protocol.c")
+    add_custom_command(OUTPUT ${header} ${source}
+        COMMAND ${WAYLAND_SCANNER} client-header "${xml}" ${header}
+        COMMAND ${WAYLAND_SCANNER} private-code "${xml}" ${source}
+        DEPENDS "${xml}" VERBATIM)
+    list(APPEND generated_protocols ${header} ${source})
+endforeach()
 find_program(CARGO cargo REQUIRED)
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 set(preset_source "${CMAKE_CURRENT_SOURCE_DIR}/../Sources/HexpertCore/Presets.swift")
@@ -51,6 +55,7 @@ add_library(hexpert_core STATIC
     src/screencontext.cpp src/inputguard.cpp ${generated_protocols} src/calendar.cpp
     src/computeruse.cpp src/computerbatch.cpp src/appfocus.cpp src/windowcapture.cpp src/windowframe.cpp src/windowgesture.cpp src/virtualpointer.cpp src/screenreader.cpp
     src/autostart.cpp src/callwatch.cpp src/setupneeds.cpp src/spokenanswer.cpp src/sending.cpp src/monitor.cpp src/monitors.cpp src/habits.cpp src/chimes.cpp src/knowledge.cpp
+    src/background.cpp src/hiddendesktop.cpp
     src/integrations.cpp src/actionjob.cpp src/overlayposition.cpp src/windowdriver.cpp src/webfield.cpp src/clipboard.cpp
     src/settings.cpp src/tray.cpp src/backend.cpp src/apps.cpp src/theme.cpp src/translator.cpp src/vocabulary.cpp
     src/speech.cpp src/speechcatalog.cpp src/hexservice.cpp src/modelstore.cpp src/transcriber.cpp src/listener.cpp src/audiometer.cpp src/microphone.cpp
@@ -64,6 +69,11 @@ target_compile_options(hexpert_core PUBLIC -Wall -Wextra)
 add_dependencies(hexpert_core decide)
 add_executable(hexpert src/main.cpp src/resources.qrc)
 target_link_libraries(hexpert PRIVATE hexpert_core Qt6::DBus)
+
+add_library(hexpert_sway MODULE src/swaycompat.c)
+set_target_properties(hexpert_sway PROPERTIES PREFIX "" OUTPUT_NAME hexpert-sway)
+target_link_libraries(hexpert_sway PRIVATE ${CMAKE_DL_LIBS})
+add_dependencies(hexpert hexpert_sway)
 
 enable_testing()
 add_executable(hexpert_tests tests/hexpert_tests.cpp src/resources.qrc)
@@ -93,6 +103,7 @@ set_tests_properties(${qt_tests}
 
 include(GNUInstallDirs)
 install(TARGETS hexpert RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(TARGETS hexpert_sway LIBRARY DESTINATION lib/hexpert)
 install(PROGRAMS "${CMAKE_BINARY_DIR}/hexpert-decide" DESTINATION ${CMAKE_INSTALL_BINDIR})
 install(FILES share/hexpert.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
 install(FILES ../assets/hexpert-1024.png DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/512x512@2/apps RENAME hexpert.png)

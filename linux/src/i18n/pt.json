@@ -223,7 +223,7 @@
   "Previous Question": "Pergunta anterior",
   "Next Question": "Próxima pergunta",
   "Show Reply": "Mostrar resposta",
-  "Turn off Private Mode to view History.": "Desative o Modo Privado para ver o Histórico.",
+  "Turn off Private Mode to view History.": "Desative o Modo privado para ver o Histórico.",
   "Hide replies and History. Stop recording and skip saving new requests.": "Oculta as respostas e o Histórico. Para a gravação e não salva novos pedidos.",
   "Log Routing Decisions": "Registrar decisões de roteamento",
   "Save Voice Recordings": "Salvar gravações de voz",
@@ -660,5 +660,14 @@
   "Ask a follow-up": "Continue a conversa",
   "%1 of %2": "%1 de %2",
   "Recording": "Gravando",
-  "Say “Hexpert” to ask": "Diga “Hexpert” para pedir"
+  "Say “Hexpert” to ask": "Diga “Hexpert” para pedir",
+  "In the background: %1": "Em segundo plano: %1",
+  "Browser for Background Tasks": "Navegador para tarefas em segundo plano",
+  "Sign In to Sites": "Entrar nos sites",
+  "Stop Background Task": "Parar tarefa em segundo plano",
+  "A background task is already running.": "Já há uma tarefa em segundo plano.",
+  "Turn off Private Mode for background tasks.": "Desative o Modo privado para usar tarefas em segundo plano.",
+  "Turn on Hands-Free in Settings for background tasks.": "Ative Mãos livres nas Configurações para usar tarefas em segundo plano.",
+  "Close Hexpert’s browser first.": "Feche primeiro o navegador do Hexpert.",
+  "The background task stopped unexpectedly.": "A tarefa em segundo plano parou inesperadamente."
 }

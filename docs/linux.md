@@ -63,6 +63,12 @@ In Hands-Free mode, when you name an app or window and it uniquely matches the a
 
 **Browsers and Electron apps** let accessibility tools read their fields but not edit them. Hexpert pastes there instead, for dictation and for typing, then puts your clipboard back. The borrowed text is marked so Omarchy's clipboard history skips it. If the clipboard holds a password, Hexpert leaves it alone and inserts nothing.
 
+**Background tasks** let Hexpert work on a website while you keep using your computer. Say or type **“in the background”**, such as “In the background, find the cheapest flight to Lisbon on May 3”. Hexpert does it in its own browser on a hidden desktop, so your windows, pointer, keyboard and clipboard stay yours. The bubble shows the task with a **Stop** button, brings up any question it has, and shows the answer when it’s done.
+
+- It needs **Hands-Free**, and Omarchy already includes everything else. One task runs at a time.
+- It can’t use the apps, tabs or sign-ins on your own desktop. For sites that need an account, choose **App Control → Sign In to Sites**, sign in once, then close that browser.
+- **Esc twice** stops it too. Moving the pointer doesn’t.
+
 **Apps that hide their controls**, such as Electron apps, need no special setup. Hexpert reads the text in a picture of the window on this computer, clicks where that text is, and checks that typed text appeared. Your pointer moves to each click. In Hands-Free mode your provider also gets a small numbered picture of the window with your request and after each call. It can send several steps at once. Hexpert waits for the text each step names, and stops before a step whose text isn’t there. Hexpert stops at anything that looks like a password prompt. It reads Latin letters best, and icons only through your provider. Dictating into these apps gives you **Copy to Clipboard**, and watching a window needs accessible controls. Private Mode turns off clicking by position.
 
 Move the mouse or press **Esc twice** to stop a desktop task. Hexpert waits until your hands have been still for a second before it takes control. Between actions, while the assistant is thinking, moving the mouse only makes it wait. Hexpert checks that it has the right window, and that the spot it is about to click hasn't changed. Protected apps, terminals and password fields are unavailable. If you have to take over, check which steps completed before trying again.

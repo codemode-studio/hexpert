@@ -6,6 +6,7 @@
 #include "computeruse.h"
 #include "desktop.h"
 #include "spokenanswer.h"
+#include "hiddendesktop.h"
 #include "integrations.h"
 #include "windowdriver.h"
 #include "windowgesture.h"
@@ -104,13 +105,20 @@ QJsonObject Actions::tools() const {
     const QJsonObject text{{"type", "string"}};
     const QJsonObject options{{"type", "array"}, {"items", text}, {"maxItems", 4}};
     const QJsonObject goals{{"type", "array"}, {"items", text}, {"minItems", 1}};
-    auto tools = m_request.isEmpty() ? Integrations::tools(m_settings.section("macIntegrations")) : m_integrationTools;
+    const auto ask = definition("ask_user", "Ask a question with up to four short choices. End your turn right away. "
+        "The user's answer arrives in the next prompt.",
+        {{"question", text}, {"choices", options}}, {"question"});
+    auto tools = HiddenDesktop::active() ? QJsonObject{} : m_request.isEmpty()
+        ? Integrations::tools(m_settings.section("macIntegrations")) : m_integrationTools;
     const auto current = policy();
     const auto computer = ComputerUse::tools(current, !m_settings.privateMode());
     for (auto it = computer.begin(); it != computer.end(); ++it)
         tools.insert(it.key(), it.value());
     if (!m_settings.privateMode() && ComputerUse::autonomous(current) && computer.contains("computer_click"))
         tools.insert("computer_batch", ComputerBatch::definition());
+    tools.insert("ask_user", ask);
+    if (HiddenDesktop::active())
+        return tools;
     const auto monitors = Monitors::definitions(!computer.isEmpty());
     for (auto it = monitors.begin(); it != monitors.end(); ++it)
         tools.insert(it.key(), it.value());
@@ -120,9 +128,6 @@ QJsonObject Actions::tools() const {
             {{"habit", text}, {"replaces", text}}, {"habit"}));
         tools.insert("forget_habit", definition("forget_habit", "Forget a habit by ID when the user asks.", {{"id", text}}, {"id"}));
     }
-    tools.insert("ask_user", definition("ask_user", "Ask a question with up to four short choices. End your turn right away. "
-        "The user's answer arrives in the next prompt.",
-        {{"question", text}, {"choices", options}}, {"question"}));
     tools.insert("plan_setup", definition("plan_setup", "Check setup for dictation, software, creative, office, research or meetings.",
         {{"goals", goals}}, {"goals"}));
     return tools;
@@ -142,6 +147,12 @@ QString Actions::begin(const QString &question) {
             guidance += "\nCall tools sequentially. Group known steps in computer_batch. Verify typed text in its field "
                 "before submitting it. If a step fails, inspect the returned state and never repeat completed steps.";
     }
+    if (HiddenDesktop::active())
+        return guidance + "\nYou work on a hidden desktop while the user does something else. Its only app is a web browser, whose window is "
+            "already open. Open addresses with computer_focus and url. The user can't see it, so your reply has to hold everything they asked for, "
+            "with the facts and links you found. Nothing here is theirs except what they signed in to. If a site asks to sign in, or shows "
+            "a CAPTCHA, stop and say which site they should sign in to from Settings › App Control › Sign In to Sites. Ask with ask_user before you buy, "
+            "book, post, send or delete anything the user didn't clearly ask for.";
     guidance += QString("\nYou can keep going after your turn ends. ") + (policy()["enabled"].toBool()
         ? "When the user asks you to monitor, keep an eye on or check back on something, or to tell them when it's done, read its window and call watch_window. " : "")
         + "For something later or regular, such as a reminder, call schedule_task. Then confirm in a few words and end your turn. "

@@ -1,4 +1,5 @@
 #include "agentsession.h"
+#include "hiddendesktop.h"
 #include "providers.h"
 #include "speech.h"
 #include "storage.h"
@@ -667,7 +668,7 @@ void AgentSession::start() {
         return;
     const auto program = m_spec["command"].toString();
     const auto path = Providers::findExecutable(program);
-    m_directory = Storage::root() + "/providers/" + id();
+    m_directory = (HiddenDesktop::active() ? HiddenDesktop::userData() : Storage::root()) + "/providers/" + id();
     if (path.isEmpty() || QFileInfo(path).canonicalFilePath() == QCoreApplication::applicationFilePath()) {
         fail(tr("Could not find %1.").arg(program));
         return;
@@ -680,6 +681,8 @@ void AgentSession::start() {
     m_process->setWorkingDirectory(m_directory);
     m_process->setStandardErrorFile(QProcess::nullDevice());
     auto env = QProcessEnvironment::systemEnvironment();
+    if (HiddenDesktop::active())
+        HiddenDesktop::restoreFolders(env);
     env.insert("PATH", Providers::searchPaths().join(QDir::listSeparator()));
     for (const auto *key : {"ANTHROPIC_API_KEY", "OPENAI_API_KEY", "XAI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"})
         env.remove(key);

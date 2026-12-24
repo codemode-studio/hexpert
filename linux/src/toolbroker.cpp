@@ -1,4 +1,5 @@
 #include "toolbroker.h"
+#include "hiddendesktop.h"
 #include "actions.h"
 #include "computeruse.h"
 #include "windowdriver.h"
@@ -136,7 +137,8 @@ QString ToolBroker::begin(const QString &id, const QString &request, const QStri
         : "\nThese tools are ready to call by their full name, without searching for them first: "
           "hexpert-actions__computer_windows {request}, hexpert-actions__computer_read {request, window_id}, "
           "hexpert-actions__computer_batch {request, window_id, steps: [{action: click, id or query}, "
-          "{action: type, query, text, submit}, {action: key, key, modifiers}, {action: verify, text}]}. Numbers in id are strings.";
+          "{action: type, query, text, submit}, {action: key, key, modifiers}, {action: verify, text}]}. Numbers in id are strings."
+        + QString(HiddenDesktop::active() ? " To open an address: hexpert-actions__computer_focus {request, url}, with nothing else." : "");
     return "Request ID: " + request + "\nUse this ID as request in every hexpert-actions call this turn. "
         "Use only these tools for actions. Ask for missing information with ask_user. Never repeat a refused or completed action." + guidance + known;
 }

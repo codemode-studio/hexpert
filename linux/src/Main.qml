@@ -17,7 +17,7 @@ ApplicationWindow {
     readonly property bool editing: backend.editing && !followingUp
     readonly property Item pinned: !win.editing ? null : prompt.visible ? prompt : glance.visible ? glance : null
     readonly property Item panel: approval.visible ? approval : prompt.visible && !pinned ? prompt : card.visible ? card
-        : status.visible ? status : dictation.visible ? dictation : glance.visible ? glance : reminder.visible ? reminder : recording.visible ? recording : null
+        : status.visible ? status : dictation.visible ? dictation : glance.visible ? glance : reminder.visible ? reminder : recording.visible ? recording : elsewhere.visible ? elsewhere : null
     width: 90
     height: 86
     readonly property var editorMenu: backend.editingMeeting ? meetingPreset.popup : providerMenu.popup
@@ -27,6 +27,7 @@ ApplicationWindow {
     readonly property bool bottom: !backend.placement.below
     readonly property bool working: showReply && replyAgent.busy
     readonly property bool driving: !!backend.actions.activity
+    readonly property var asking: backend.actions.pending ? backend.actions : backend.background
     readonly property bool stopped: showReply && !backend.editing && !replyAgent.busy && Boolean(reply.entry.stopped) && !reply.current.answer
         && reply.latest && !reply.revealed && !reply.isMeeting
     Timer { running: win.stopped; interval: 3000; onTriggered: win.showReply = false }
@@ -77,6 +78,10 @@ ApplicationWindow {
     Connections {
         target: backend.actions
         function onChanged() { if (win.followingUp && backend.actions.needsAnswer) backend.cancel() }
+    }
+    Connections {
+        target: backend.background
+        function onChanged() { if (win.followingUp && backend.background.needsAnswer) backend.cancel() }
     }
     Connections {
         target: backend
@@ -167,7 +172,7 @@ ApplicationWindow {
                         backend.cancel()
                     else
                         backend.edit()
-                } else if (reply.agent.busy && !backend.listening && !backend.actions.needsAnswer) {
+                } else if (reply.agent.busy && !backend.listening && !win.asking.needsAnswer) {
                     reply.agent.stop()
                 } else {
                     backend.toggle()
@@ -270,8 +275,8 @@ ApplicationWindow {
                     backend.cancel()
                 else if (backend.control.pending)
                     backend.control.respond(false)
-                else if (backend.actions.pending && !backend.editing)
-                    backend.actions.decline()
+                else if (win.asking.pending && !backend.editing)
+                    win.asking.decline()
                 else if (response.visible && !backend.editing)
                     win.showReply = false
                 else
@@ -283,7 +288,7 @@ ApplicationWindow {
 
         ActionPrompt {
             id: prompt
-            visible: backend.actions.pending && !(win.editing && backend.actions.needsAnswer) && !approval.visible && !backend.manualCopy
+            visible: win.asking.pending && !(win.editing && win.asking.needsAnswer) && !approval.visible && !backend.manualCopy
             anchors.horizontalCenter: parent.horizontalCenter
             y: win.bottom && win.pinned ? panels.menuSpace + card.height + 8 : 0
         }
@@ -343,6 +348,17 @@ ApplicationWindow {
         MeetingBar {
             id: recording
             visible: backend.meeting.active && win.free && !glance.visible && !reminder.visible
+        }
+
+        StatusPill {
+            id: elsewhere
+            anchors.horizontalCenter: parent.horizontalCenter
+            visible: win.free && backend.background.busy && !glance.visible && !reminder.visible && !recording.visible && !response.visible
+            width: Math.min(implicitWidth, widest)
+            moving: true
+            stoppable: true
+            text: qsTr("In the background: %1").arg(backend.background.task)
+            onStop: backend.background.stop()
         }
 
         IslandPanel {
@@ -415,7 +431,7 @@ ApplicationWindow {
             visible: win.editing && !backend.manualCopy && !approval.visible && !prompt.visible
             width: widest
             height: 50 + contextHeight
-            readonly property var monitors: backend.editing && !backend.editingMeeting && !backend.actions.needsAnswer ? backend.actions.monitors.items : []
+            readonly property var monitors: backend.editing && !backend.editingMeeting && !win.asking.needsAnswer ? backend.actions.monitors.items : []
             readonly property real contextHeight: (monitors.length ? watching.height + 6 : 0) + (contextRow.visible ? contextRow.implicitHeight + 8
                 : answerContext.visible ? answerContext.height + 8 : 0)
             readonly property var currentAgent: backend.editingMeeting ? backend.meeting.assistant : backend.assistant
@@ -461,7 +477,7 @@ ApplicationWindow {
             }
             PanelScroll {
                 id: answerContext
-                visible: backend.editing && backend.actions.needsAnswer
+                visible: backend.editing && win.asking.needsAnswer
                 anchors.top: parent.top
                 anchors.left: parent.left
                 anchors.right: parent.right
@@ -470,7 +486,7 @@ ApplicationWindow {
                 Label {
                     id: answerLabel
                     width: answerContext.availableWidth - 8
-                    text: backend.actions.question
+                    text: win.asking.question
                     textFormat: Text.PlainText
                     color: theme.foreground
                     font.pixelSize: theme.textSize
@@ -479,7 +495,7 @@ ApplicationWindow {
             }
             RowLayout {
                 id: contextRow
-                visible: backend.editing && !backend.actions.needsAnswer
+                visible: backend.editing && !win.asking.needsAnswer
                 anchors.top: parent.top
                 anchors.left: parent.left
                 anchors.right: parent.right
@@ -543,7 +559,7 @@ ApplicationWindow {
                     id: request
                     Layout.fillWidth: true
                     Layout.fillHeight: true
-                    prompt: backend.actions.needsAnswer ? qsTr("Type Answer")
+                    prompt: win.asking.needsAnswer ? qsTr("Type Answer")
                         : backend.editingMeeting ? qsTr("Ask about this meeting") : qsTr("Ask Hexpert")
                     canSend: !backend.editingMeeting || win.canAskMeeting
                     onSubmitted: text => backend.submit(text)

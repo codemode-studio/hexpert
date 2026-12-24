@@ -3,6 +3,7 @@
 #include "settings.h"
 #include "assistant.h"
 #include "actions.h"
+#include "background.h"
 #include "toolbroker.h"
 #include "texttarget.h"
 #include "desktop.h"
@@ -38,6 +39,7 @@ class Backend : public QObject {
     Q_PROPERTY(Settings *preferences READ preferences CONSTANT)
     Q_PROPERTY(Assistant *assistant READ assistant CONSTANT)
     Q_PROPERTY(Actions *actions READ actions CONSTANT)
+    Q_PROPERTY(Background *background READ background CONSTANT)
     Q_PROPERTY(Habits *habits READ habits CONSTANT)
     Q_PROPERTY(History *history READ history CONSTANT)
     Q_PROPERTY(Desktop *desktop READ desktop CONSTANT)
@@ -104,6 +106,7 @@ public:
     Settings *preferences() { return &m_settings; }
     Assistant *assistant() { return &m_assistant; }
     Actions *actions() { return &m_actions; }
+    Background *background() { return &m_background; }
     Habits *habits() { return &m_habits; }
     History *history() { return &m_history; }
     Desktop *desktop() { return &m_desktop; }
@@ -133,7 +136,7 @@ private slots:
     void prepareForSleep(bool sleeping);
 
 private:
-    void stopRequests();
+    void stopRequests(bool background = true);
     bool quiet() const;
     bool answersPrompt(const QString &text);
     void deliverNews();
@@ -188,6 +191,7 @@ private:
     History m_history{m_settings};
     Habits m_habits{m_settings};
     Actions m_actions{m_settings, m_desktop, m_habits};
+    Background m_background{m_settings};
     ScreenContext m_screen{m_settings, m_actions};
     ToolBroker m_broker{m_actions};
     LocalTask m_localTask{m_actions, m_router};
@@ -212,6 +216,14 @@ private:
         bool asked = false;
     };
     std::optional<Wake> m_wake;
+    struct Finished {
+        QString task;
+        QString answer;
+        QString error;
+        QString provider;
+        double seconds;
+    };
+    std::optional<Finished> m_finished;
     QString m_heldSpeech;
     QStringList m_outdated;
     CallWatch m_call;

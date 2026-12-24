@@ -3,6 +3,7 @@ mod dictation;
 mod integrations;
 mod json;
 mod long_speech;
+mod background;
 mod on_call;
 mod rules;
 mod scratch;
@@ -136,6 +137,17 @@ fn handle_line(line: &str, engine: &mut SystemOneEngine, workflows: &mut workflo
                         if let Some(name) = intent.destination {
                             map.insert("destination".into(), Value::String(name));
                         }
+                    }
+                }
+                if background::stops(&decide_req.text) {
+                    map.insert("stopsBackground".into(), Value::Bool(true));
+                }
+                if params.get("backgroundAllowed").and_then(Value::as_bool).unwrap_or(false)
+                    && !decide_req.awaiting_answer
+                    && !matches!(decision.action, Action::Ignore | Action::StopAction | Action::StopListening | Action::QuitHexpert)
+                {
+                    if let Some(task) = background::task(&decide_req.text) {
+                        map.insert("backgroundTask".into(), Value::String(task));
                     }
                 }
             }

@@ -660,5 +660,14 @@
   "Ask a follow-up": "Ask a follow-up",
   "%1 of %2": "%1 of %2",
   "Recording": "Recording",
-  "Say “Hexpert” to ask": "Say “Hexpert” to ask"
+  "Say “Hexpert” to ask": "Say “Hexpert” to ask",
+  "In the background: %1": "In the background: %1",
+  "Browser for Background Tasks": "Browser for Background Tasks",
+  "Sign In to Sites": "Sign In to Sites",
+  "Stop Background Task": "Stop Background Task",
+  "A background task is already running.": "A background task is already running.",
+  "Turn off Private Mode for background tasks.": "Turn off Private Mode for background tasks.",
+  "Turn on Hands-Free in Settings for background tasks.": "Turn on Hands-Free in Settings for background tasks.",
+  "Close Hexpert’s browser first.": "Close Hexpert’s browser first.",
+  "The background task stopped unexpectedly.": "The background task stopped unexpectedly."
 }

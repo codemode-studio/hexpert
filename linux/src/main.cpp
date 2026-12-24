@@ -15,6 +15,7 @@
 #include <QUrl>
 
 #include "backend.h"
+#include "hiddendesktop.h"
 #include "actionjob.h"
 #include "clipboard.h"
 #include "commands.h"
@@ -45,6 +46,12 @@ int main(int argc, char *argv[]) {
     const auto first = argc > 1 ? QString::fromLocal8Bit(argv[1]) : QString{};
     if (first == "--clipboard-loan")
         return ClipboardLoan::serve();
+    if (first == "--hidden-desktop") {
+        QCoreApplication setup(argc, argv);
+        return HiddenDesktop::start();
+    }
+    if (first == "--hidden-task")
+        return HiddenDesktop::run(argc, argv);
     if (first == "--action-worker") {
         QCoreApplication worker(argc, argv);
         return argc == 3 ? ActionJob::worker(atoi(argv[2])) : 1;

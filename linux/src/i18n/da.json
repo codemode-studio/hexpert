@@ -660,5 +660,14 @@
   "Ask a follow-up": "Stil et opfølgende spørgsmål",
   "%1 of %2": "%1 af %2",
   "Recording": "Optager",
-  "Say “Hexpert” to ask": "Sig “Hexpert” for at spørge"
+  "Say “Hexpert” to ask": "Sig “Hexpert” for at spørge",
+  "In the background: %1": "I baggrunden: %1",
+  "Browser for Background Tasks": "Browser til baggrundsopgaver",
+  "Sign In to Sites": "Log ind på sider",
+  "Stop Background Task": "Stop baggrundsopgave",
+  "A background task is already running.": "En baggrundsopgave kører allerede.",
+  "Turn off Private Mode for background tasks.": "Slå Privat tilstand fra for at bruge baggrundsopgaver.",
+  "Turn on Hands-Free in Settings for background tasks.": "Slå Håndfri til i Indstillinger for at bruge baggrundsopgaver.",
+  "Close Hexpert’s browser first.": "Luk først Hexperts browser.",
+  "The background task stopped unexpectedly.": "Baggrundsopgaven stoppede uventet."
 }

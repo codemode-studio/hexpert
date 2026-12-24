@@ -579,6 +579,7 @@ void Assistant::beginTurn(const QString &question, const QString &kind, const QS
             m_earlier.removeLast();
     }
     m_local = local;
+    m_presenting.clear();
     m_pending = providers;
     m_request = QUuid::createUuid().toString(QUuid::WithoutBraces);
     m_private = m_settings.privateMode();
@@ -635,11 +636,18 @@ void Assistant::finishLocal(const QString &answer, const QString &error) {
         return;
     auto &attempt = m_attempts["local"];
     attempt.text = answer;
-    if (!answer.isEmpty())
+    if (!answer.isEmpty() && m_presenting.isEmpty())
         attempt.firstWords = m_clock.elapsed() / 1000.0;
     if (m_mode == Personal && error.isEmpty() && !m_private && !m_settings.privateMode())
         recordLocalAction(m_question, answer);
     complete("local", error.isEmpty() ? "answered" : "failed", error);
+}
+
+void Assistant::present(const QString &question, const QString &answer, const QString &error, const QString &provider, double seconds) {
+    beginLocal(question);
+    m_presenting = provider;
+    m_attempts["local"].firstWords = seconds;
+    finishLocal(answer, error);
 }
 
 void Assistant::recordLocalAction(const QString &question, const QString &answer) {
@@ -823,7 +831,7 @@ void Assistant::complete(const QString &id, const QString &outcome, const QStrin
     }
     m_abstained = m_context.contains("wake") && outcome == "answered" && attempt.text.trimmed() == kAbstain;
     if (!m_private && !m_settings.privateMode()) {
-        QJsonObject event{{"type", "attempt"}, {"request", m_request}, {"agent", id}, {"outcome", m_abstained ? QStringLiteral("abstained") : outcome},
+        QJsonObject event{{"type", "attempt"}, {"request", m_request}, {"agent", m_presenting.isEmpty() ? id : m_presenting}, {"outcome", m_abstained ? QStringLiteral("abstained") : outcome},
             {"options", m_local ? QJsonObject{} : m_sessions[id]->selectedOptions()}, {"prompt", m_question}, {"text", attempt.text},
             {"seconds", m_clock.elapsed() / 1000.0}};
         if (!error.isEmpty())
@@ -938,9 +946,11 @@ QStringList Assistant::active() const {
 
 QVariantMap Assistant::card() const {
     QVariantList responses;
-    for (const auto &id : active()) {
-        const auto &attempt = m_attempts[id];
-        responses.append(QVariantMap{{"id", m_local ? QStringLiteral("local") : id}, {"provider", m_local ? tr("On Device") : m_sessions.contains(id) ? m_sessions[id]->name() : id},
+    for (const auto &key : active()) {
+        const auto &attempt = m_attempts[key];
+        const auto &id = m_presenting.isEmpty() ? key : m_presenting;
+        const bool onDevice = m_local && m_presenting.isEmpty();
+        responses.append(QVariantMap{{"id", onDevice ? QStringLiteral("local") : id}, {"provider", onDevice ? tr("On Device") : m_sessions.contains(id) ? m_sessions[id]->name() : id},
             {"answer", attempt.text}, {"error", attempt.error}, {"firstWords", attempt.firstWords}, {"done", attempt.done}});
     }
     return {{"question", m_question}, {"responses", responses}, {"stopped", m_stopped}, {"learned", m_learned}};
@@ -955,7 +965,7 @@ QVariantList Assistant::cards() const {
 
 QString Assistant::provider() const {
     if (m_local && !m_order.isEmpty())
-        return tr("On Device");
+        return m_presenting.isEmpty() ? tr("On Device") : m_sessions.contains(m_presenting) ? m_sessions[m_presenting]->name() : m_presenting;
     QStringList names;
     for (const auto &id : active())
         names.append(m_sessions.contains(id) ? m_sessions[id]->name() : id);

@@ -117,13 +117,23 @@ Backend::Backend() : m_placement(m_settings, QGuiApplication::platformName() == 
     m_draftPool.setExpiryTimeout(-1);
     const auto updateStopKey = [this] {
         m_desktop.setInterruptible(listening() || transcribing() || routing() || m_state == Choosing
-            || m_assistant.busy() || m_meeting.assistant()->busy() || m_control.pending() || m_actions.pending());
+            || m_assistant.busy() || m_background.busy() || m_meeting.assistant()->busy() || m_control.pending() || m_actions.pending());
     };
     connect(this, &Backend::changed, this, updateStopKey);
     connect(&m_assistant, &Assistant::changed, this, updateStopKey);
     connect(m_meeting.assistant(), &Assistant::changed, this, updateStopKey);
     connect(&m_control, &Control::changed, this, updateStopKey);
     connect(&m_actions, &Actions::changed, this, updateStopKey);
+    connect(&m_background, &Background::changed, this, updateStopKey);
+    connect(&m_background, &Background::prompted, this, [this] {
+        m_chimes.play(Chimes::Sound::Question);
+        emit overlayRequested(false);
+    });
+    connect(&m_background, &Background::finished, this, [this](const QString &task, const QString &answer, const QString &error,
+            const QString &provider, double seconds) {
+        m_finished = Finished{task, answer, error, provider, seconds};
+        deliverNews();
+    });
     connect(&m_assistant, &Assistant::requested, this, [this] { m_lastRequestAt.restart(); });
     connect(&m_actions, &Actions::changed, this, [this, awaiting = false]() mutable {
         const bool now = m_actions.needsAnswer();
@@ -138,7 +148,7 @@ Backend::Backend() : m_placement(m_settings, QGuiApplication::platformName() == 
             m_chimes.play(Chimes::Sound::Question);
         emit overlayRequested(false);
     });
-    connect(&m_actions, &Actions::takeover, this, &Backend::stopRequests);
+    connect(&m_actions, &Actions::takeover, this, [this] { stopRequests(false); });
     connect(m_actions.monitors(), &Monitors::news, this, [this](const Monitoring::Monitor &monitor, const Monitoring::News &news) {
         m_wake = Wake{monitor, news};
         deliverNews();
@@ -330,6 +340,12 @@ bool Backend::quiet() const {
 void Backend::deliverNews() {
     if (!quiet())
         return;
+    if (const auto done = std::exchange(m_finished, {})) {
+        m_assistant.present(done->task, done->answer, done->error, done->provider, done->seconds);
+        m_chimes.play(Chimes::Sound::Question);
+        emit answerArrived();
+        return;
+    }
     if (!m_outdated.isEmpty()) {
         tell(tr("Outdated monitors"), tr("Hexpert was closed for more than a day, so it stopped monitoring: %1.")
             .arg(std::exchange(m_outdated, {}).join("; ")));
@@ -379,7 +395,9 @@ Backend::~Backend() {
     m_draftPool.waitForDone();
 }
 
-void Backend::stopRequests() {
+void Backend::stopRequests(bool background) {
+    if (background)
+        m_background.stop();
     m_control.respond(false);
     cancel();
     m_assistant.stop();
@@ -530,9 +548,12 @@ void Backend::submit(const QString &text) {
     if (m_state == Editing && !text.trimmed().isEmpty()) {
         if (answerAppChoice(text))
             return;
-        if (!m_editingMeeting && m_actions.needsAnswer()) {
+        if (!m_editingMeeting && (m_actions.needsAnswer() || m_background.needsAnswer())) {
             update(Idle);
-            m_actions.answer(text);
+            if (m_actions.needsAnswer())
+                m_actions.answer(text);
+            else
+                m_background.answer(text);
             return;
         }
         if (m_editingMeeting) {
@@ -803,6 +824,11 @@ void Backend::hear(const QString &text) {
 void Backend::understand(const QString &text) {
     if (answersPrompt(text) || answerAppChoice(text))
         return;
+    if (m_background.needsAnswer() && !m_actions.pending() && SpokenAnswer::choice(m_background.choices(), text) >= 0) {
+        update(Idle);
+        m_background.answer(text);
+        return;
+    }
     if (const auto held = std::exchange(m_heldSpeech, {}); !held.isEmpty()) {
         const auto answer = SpokenAnswer::plain(text);
         if (answer == false)
@@ -1043,7 +1069,7 @@ void Backend::decide(const QString &phrase, bool settled) {
     const Apps apps;
     QJsonObject params{{"text", text}, {"apps", apps.choices()}, {"continuousMode", continuous()},
                       {"settled", settled}, {"computerUseAllowed", m_actions.canDrive()}, {"meetingsEnabled", m_settings.meetingsEnabled()},
-                      {"awaitingAnswer", m_actions.needsAnswer()},
+                      {"awaitingAnswer", m_actions.needsAnswer()}, {"backgroundAllowed", Background::available()},
                       {"recordingActive", m_meeting.recording()}};
     if (m_actions.canDrive() && ComputerUse::autonomous(m_actions.policy()) && !m_settings.privateMode())
         params.insert("batchApps", LocalTask::batchApps(params["apps"].toArray()));
@@ -1096,6 +1122,17 @@ void Backend::route(const Apps &apps, const QString &phrase, const QJsonObject &
         }
         if (result["ask"].toBool()) {
             choose(tr("Was that for Hexpert?"), {tr("Ask Hexpert")}, [this, text](int) { ask(text); });
+            return;
+        }
+        if (result["stopsBackground"].toBool() && m_background.busy()) {
+            m_background.stop();
+            update(Idle);
+            return;
+        }
+        if (const auto task = result["backgroundTask"].toString(); !task.isEmpty()) {
+            update(Idle);
+            if (const auto problem = m_background.start(task); !problem.isEmpty())
+                report(problem);
             return;
         }
         if (result["afterCurrent"].toBool() && m_assistant.busy()) {
@@ -1152,15 +1189,17 @@ void Backend::route(const Apps &apps, const QString &phrase, const QJsonObject &
         } else if (action == "stop_action" || action == "scratch") {
             if (action == "scratch")
                 m_assistant.withdraw();
-            else
+            else if (m_assistant.busy())
                 m_assistant.stop();
+            else
+                m_background.stop();
             update(Idle);
             if (const auto rest = result.value("rest").toString(); !rest.isEmpty() && rest != text)
                 decide(rest);
         } else if (action == "ignore")
             update(Idle);
         else if (action == "stop_listening")
-            stopRequests();
+            stopRequests(false);
         else if (action == "dictate" && continuous()) {
             const auto rest = result.value("rest").toString();
             const auto id = result["appId"].toString();

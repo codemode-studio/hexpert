@@ -49,6 +49,7 @@ Tray::Tray(QWindow &window, Backend &backend, Theme &theme, Translator &translat
         emit backend.replyRequested(backend.assistant());
     });
     auto *stop = m_menu.addAction(QString(), backend.assistant(), &Assistant::stop);
+    auto *background = m_menu.addAction(QString(), backend.background(), &Background::stop);
     auto *afterMonitors = m_menu.addSeparator();
     auto *dictate = m_menu.addAction(QString(), [&] {
         window.show();
@@ -114,6 +115,8 @@ Tray::Tray(QWindow &window, Backend &backend, Theme &theme, Translator &translat
         reply->setEnabled(!busy && !backend.listening());
         stop->setText(tr("Stop Request"));
         stop->setVisible(backend.assistant()->busy());
+        background->setText(tr("Stop Background Task"));
+        background->setVisible(backend.background()->busy());
         privacy->setText(session->recording() ? tr("Private Mode (Stops Recording)") : tr("Private Mode"));
         privacy->setChecked(backend.preferences()->privateMode());
         settings->setText(tr("Settings…"));
@@ -138,6 +141,7 @@ Tray::Tray(QWindow &window, Backend &backend, Theme &theme, Translator &translat
     listMonitors();
     connect(&backend, &Backend::changed, this, refresh);
     connect(backend.assistant(), &Assistant::changed, this, refresh);
+    connect(backend.background(), &Background::changed, this, refresh);
     connect(backend.preferences(), &Settings::changed, this, refresh);
     connect(backend.meeting(), &Meeting::changed, this, refresh);
     connect(backend.meeting()->assistant(), &Assistant::changed, this, refresh);

@@ -150,6 +150,19 @@ ColumnLayout {
                 : qsTr("Reads allowed apps only. Asks before sharing a screenshot."))
     }
 
+    SettingsGroup {
+        visible: page.cuEnabled && page.autonomous && page.allowInteraction && backend.background.available
+        SettingRow {
+            label: qsTr("Browser for Background Tasks")
+            symbol: "visible"
+            ActionButton {
+                text: qsTr("Sign In to Sites")
+                enabled: !backend.background.busy
+                onClicked: backend.background.openBrowser()
+            }
+        }
+    }
+
     InlineText { visible: page.saveFailed; text: qsTr("Could not save this change.") }
 
     RowLayout {

@@ -57,6 +57,8 @@ public:
     Monitoring::Outcome wakeOutcome() const;
     void beginLocal(const QString &question);
     void finishLocal(const QString &answer, const QString &error);
+    // An answer a provider already gave elsewhere, shown as its own.
+    void present(const QString &question, const QString &answer, const QString &error, const QString &provider, double seconds);
     Q_INVOKABLE void refreshProviders();
     Q_INVOKABLE bool enable(const QString &id, bool enabled, bool select = false, const QString &expectedCommand = {});
     Q_INVOKABLE void check(const QString &id);
@@ -138,6 +140,7 @@ private:
     QString m_redirect;
     QJsonObject m_context;
     bool m_local = false;
+    QString m_presenting;
     QStringList m_learned;
     QStringList m_queue;
     QList<LocalAction> m_localSince;

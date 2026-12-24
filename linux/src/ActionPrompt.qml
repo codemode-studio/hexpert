@@ -2,7 +2,7 @@ import QtQuick
 
 PromptLayout {
     id: prompt
-    readonly property var actions: backend.actions
+    readonly property var actions: backend.actions.pending ? backend.actions : backend.background
     readonly property var choices: actions.needsAnswer ? actions.choices : []
     symbol: actions.reviewRequired ? "lock" : actions.needsAnswer ? "question" : ""
     text: actions.reviewRequired ? qsTr("Private request") : actions.question

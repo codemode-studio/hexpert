@@ -33,7 +33,7 @@ IslandPanel {
     readonly property real maxScrollHeight: Screen.height > 0 ? Math.min(360, Math.max(120, Screen.height * 0.42)) : 360
     readonly property bool isMeeting: agent === backend.meeting.assistant || backend.meeting.active
     readonly property bool userBusy: backend.editing || backend.hearingSpeech || backend.transcribing || backend.routing
-        || backend.actions.pending || backend.choices.length > 0 || backend.control.pending || backend.placement.dragging
+        || backend.actions.pending || backend.background.pending || backend.choices.length > 0 || backend.control.pending || backend.placement.dragging
     readonly property bool localDone: !card.entry.stopped && !card.hasError && card.current.id === "local"
     readonly property bool completed: !card.agent.busy && (Boolean(card.current.done) || Boolean(card.entry.stopped))
         && (Boolean(card.entry.stopped) || !!card.current.answer || !!card.current.error || card.hasLearned)

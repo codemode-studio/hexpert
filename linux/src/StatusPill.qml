@@ -10,6 +10,7 @@ IslandPanel {
     property string provider
     property string queued
     property bool driving: false
+    property bool stoppable: driving
     property bool moving: false
     property bool clickable: false
     property int lines: 1
@@ -19,8 +20,8 @@ IslandPanel {
 
     radius: theme.radius <= 0 ? 0 : label.lineCount > 1 ? Math.min(20, height / 2) : height / 2
     border.color: driving ? Qt.alpha(symbol === "pause" ? theme.warning : Qt.rgba(1, 0.41, 0.38, 1), 0.5) : theme.border
-    implicitWidth: row.implicitWidth + (driving ? 23 : 28)
-    implicitHeight: Math.max(row.implicitHeight, driving ? 26 : 0) + 16
+    implicitWidth: row.implicitWidth + (stoppable ? 23 : 28)
+    implicitHeight: Math.max(row.implicitHeight, stoppable ? 26 : 0) + 16
     Accessible.role: clickable ? Accessible.Button : Accessible.StaticText
     Accessible.name: pill.text
     Accessible.onPressAction: if (clickable) pill.clicked()
@@ -34,8 +35,8 @@ IslandPanel {
     RowLayout {
         id: row
         anchors.fill: parent
-        anchors.leftMargin: pill.driving ? 15 : 14
-        anchors.rightMargin: pill.driving ? 8 : 14
+        anchors.leftMargin: pill.stoppable ? 15 : 14
+        anchors.rightMargin: pill.stoppable ? 8 : 14
         spacing: 8
         ProviderTile {
             visible: !!pill.provider
@@ -113,7 +114,7 @@ IslandPanel {
         }
         IslandButton {
             compact: true
-            visible: pill.driving
+            visible: pill.stoppable
             text: qsTr("Stop")
             symbol: "stop"
             leftPadding: 11
