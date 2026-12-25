@@ -128,6 +128,8 @@ private:
     int m_prompt = 0;
     bool m_steering = false;
     bool m_acted = false;
+    bool m_refused = false;
+    int m_continued = 0;
     bool m_supportsImage = false;
     QString m_redirect;
     QJsonObject m_earlyReply;

@@ -669,5 +669,6 @@
   "Turn off Private Mode for background tasks.": "Slå Privat tilstand fra for at bruge baggrundsopgaver.",
   "Turn on Hands-Free in Settings for background tasks.": "Slå Håndfri til i Indstillinger for at bruge baggrundsopgaver.",
   "Close Hexpert’s browser first.": "Luk først Hexperts browser.",
+  "The background task ended without an answer.": "Baggrundsopgaven sluttede uden et svar.",
   "The background task stopped unexpectedly.": "Baggrundsopgaven stoppede uventet."
 }

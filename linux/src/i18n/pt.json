@@ -669,5 +669,6 @@
   "Turn off Private Mode for background tasks.": "Desative o Modo privado para usar tarefas em segundo plano.",
   "Turn on Hands-Free in Settings for background tasks.": "Ative Mãos livres nas Configurações para usar tarefas em segundo plano.",
   "Close Hexpert’s browser first.": "Feche primeiro o navegador do Hexpert.",
+  "The background task ended without an answer.": "A tarefa em segundo plano terminou sem uma resposta.",
   "The background task stopped unexpectedly.": "A tarefa em segundo plano parou inesperadamente."
 }

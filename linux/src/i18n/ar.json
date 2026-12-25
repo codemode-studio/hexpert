@@ -669,5 +669,6 @@
   "Turn off Private Mode for background tasks.": "أوقف الوضع الخاص لاستخدام مهام الخلفية.",
   "Turn on Hands-Free in Settings for background tasks.": "فعّل وضع «دون تدخّل» في الإعدادات لاستخدام مهام الخلفية.",
   "Close Hexpert’s browser first.": "أغلق متصفح Hexpert أولاً.",
+  "The background task ended without an answer.": "انتهت مهمة الخلفية دون إجابة.",
   "The background task stopped unexpectedly.": "توقفت مهمة الخلفية بشكل غير متوقع."
 }

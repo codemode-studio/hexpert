@@ -96,8 +96,12 @@ void Background::read() {
             m_choices = message["choices"].toVariant().toStringList();
             emit changed();
             emit prompted();
-        } else if (type == "done")
-            end(message["answer"].toString(), message["error"].toString(), message["provider"].toString());
+        } else if (type == "done") {
+            const auto answer = message["answer"].toString();
+            const auto error = message["error"].toString();
+            end(answer, answer.isEmpty() && error.isEmpty() ? tr("The background task ended without an answer.") : error,
+                message["provider"].toString());
+        }
     }
 }
 

@@ -1695,6 +1695,54 @@ private slots:
         QCOMPARE(agyActs, (QStringList{QStringLiteral("Checking the meeting…"), QString{}}));
     }
 
+    void finishesARequestAfterRefusingOneOfTheProvidersOwnTools() {
+        QTemporaryDir sandbox;
+        QVERIFY(sandbox.isValid());
+        const auto scriptPath = sandbox.filePath(QStringLiteral("refused_provider.py"));
+        QVERIFY(writeFile(scriptPath, R"(import json, sys
+def send(**msg):
+    print(json.dumps({"jsonrpc": "2.0", **msg}), flush=True)
+def say(text):
+    send(method="session/update", params={"sessionId": "local", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}})
+turns = 0
+for line in sys.stdin:
+    req = json.loads(line)
+    seq, method = req.get("id"), req.get("method")
+    if method == "initialize":
+        send(id=seq, result={"protocolVersion": 1})
+    elif method == "session/new":
+        send(id=seq, result={"sessionId": "local"})
+    elif method == "session/prompt":
+        turns += 1
+        text = req["params"]["prompt"][0]["text"]
+        if text == "stubborn" or turns == 1:
+            stubborn = text == "stubborn"
+        if turns == 1 or stubborn:
+            send(id=90, method="session/request_permission", params={"sessionId": "local",
+                 "toolCall": {"toolCallId": f"t{turns}", "kind": "execute", "title": "Execute `ls`"},
+                 "options": [{"kind": "allow_once", "optionId": "allow"}, {"kind": "reject_once", "optionId": "reject"}]})
+            assert json.loads(next(sys.stdin))["result"]["outcome"]["optionId"] == "reject"
+            send(id=seq, result={"stopReason": "cancelled"})
+        else:
+            say("The answer")
+            send(id=seq, result={"stopReason": "end_turn"})
+)"));
+        const QJsonObject spec{{"id", "grok"}, {"name", "Grok"}, {"command", "/usr/bin/python3"}, {"args", QJsonArray{"-u", scriptPath}}};
+        for (const auto &[request, wanted, ending] : {std::tuple{"ask", "The answer", "end_turn"}, std::tuple{"stubborn", "", "cancelled"}}) {
+            AgentSession session(spec, this);
+            session.start();
+            QVERIFY(QTest::qWaitFor([&] { return session.ready() || !session.error().isEmpty(); }, 5000));
+            QString text;
+            QStringList endings;
+            connect(&session, &AgentSession::chunk, this, [&](const QString &part) { text += part; });
+            connect(&session, &AgentSession::completed, this, [&](const QString &reason) { endings.append(reason); });
+            session.prompt(request);
+            QVERIFY(QTest::qWaitFor([&] { return !endings.isEmpty() || !session.error().isEmpty(); }, 5000));
+            QCOMPARE(text, QString(wanted));
+            QCOMPARE(endings, QStringList{ending});
+        }
+    }
+
     void suppressesPreToolNarrationWhenRepliesOnlyAndPreservesLongAndFinalReplies() {
         QTemporaryDir sandbox;
         QVERIFY(sandbox.isValid());

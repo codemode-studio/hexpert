@@ -669,5 +669,6 @@
   "Turn off Private Mode for background tasks.": "Turn off Private Mode for background tasks.",
   "Turn on Hands-Free in Settings for background tasks.": "Turn on Hands-Free in Settings for background tasks.",
   "Close Hexpert’s browser first.": "Close Hexpert’s browser first.",
+  "The background task ended without an answer.": "The background task ended without an answer.",
   "The background task stopped unexpectedly.": "The background task stopped unexpectedly."
 }

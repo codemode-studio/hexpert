@@ -735,6 +735,7 @@ void AgentSession::start() {
 void AgentSession::cancel() {
     if (m_state != Prompting)
         return close();
+    m_continued = 0;
     const bool settled = !m_earlyReply.isEmpty();
     clearConnectorState(true);
     m_announced.clear();
@@ -1039,6 +1040,7 @@ void AgentSession::prompt(const QString &text, const QJsonObject &image) {
         resetTurnOutputState(false);
         m_waiting = false;
         m_acted = false;
+        m_refused = false;
         request(Prompting, "session/prompt", params);
         m_prompt = m_sequence;
         m_hasContext = true;
@@ -1167,6 +1169,7 @@ QJsonObject AgentSession::permission(const QJsonObject &params, bool duplicateKe
         if (const auto decision = onceOption(params, true))
             return *decision;
     }
+    m_refused = true;
     if (const auto reject = onceOption(params, false))
         return *reject;
     return cancelled;
@@ -1446,6 +1449,14 @@ void AgentSession::receive(const QJsonObject &message, bool duplicateKeys) {
         if (m_state != Prompting)
             return;
         m_state = Ready;
+        // Some providers end the whole turn when one of their own tools is refused.
+        if (stopReason == "cancelled" && m_refused && m_continued < 2) {
+            ++m_continued;
+            prompt("That tool isn't allowed here, so it didn't run. Finish the request without it, using only the tools you were given.");
+            m_acted = true;
+            return;
+        }
+        m_continued = 0;
         emit completed(stopReason);
     }
 }
