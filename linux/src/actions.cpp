@@ -149,7 +149,7 @@ QString Actions::begin(const QString &question) {
     }
     if (HiddenDesktop::active())
         return guidance + "\nYou work on a hidden desktop while the user does something else. Its only app is a web browser, whose window is "
-            "already open. Open addresses with computer_focus and url. The user can't see it, so your reply has to hold everything they asked for, "
+            "already open. Open addresses with computer_focus and url. computer_read returns the text of the whole page, so scroll only to reach a control. The user can't see it, so your reply has to hold everything they asked for, "
             "with the facts and links you found. Nothing here is theirs except what they signed in to. If a site asks to sign in, or shows "
             "a CAPTCHA, stop and say which site they should sign in to from Settings › App Control › Sign In to Sites. Ask with ask_user before you buy, "
             "book, post, send or delete anything the user didn't clearly ask for.";
@@ -419,6 +419,8 @@ void Actions::computerAction() {
             continue;
         return finish({{"error", "Unexpected Computer Use argument: " + it.key()}});
     }
+    if (m_tool == "computer_read" && HiddenDesktop::active())
+        m_args.insert("whole_page", true);
     for (const auto &field : schema["required"].toArray()) {
         if (!m_args.contains(field.toString()))
             return finish({{"error", "Missing Computer Use argument: " + field.toString()}});

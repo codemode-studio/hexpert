@@ -45,6 +45,7 @@ private:
     void defer(bool question);
     void continueTurn();
     QJsonObject withItems(QJsonObject answer);
+    static QJsonObject page(QJsonObject answer);
     void look(const QJsonObject &window, const QString &tool, const QJsonObject &args, std::function<void(QJsonObject)> ready);
     void finish(const QJsonObject &answer);
     Actions &m_actions;

@@ -167,6 +167,8 @@ void finalizeRelationTargets(gpointer data, GObject *) {
 struct Harness {
     bool initialized = true;
     AtspiAccessible *desktop = nullptr;
+    int scrolled = 0;
+    int scrollable = 0;
     std::vector<std::unique_ptr<FakeNode>> nodes;
     std::vector<AtspiAccessible *> objs;
     std::vector<AtspiApplication *> apps;
@@ -183,6 +185,7 @@ struct Harness {
         apps.clear();
         nodes.clear();
         desktop = nullptr;
+        scrolled = scrollable = 0;
     }
 
     AtspiAccessible *make(FakeNode spec) {
@@ -406,6 +409,25 @@ gboolean atspi_value_set_current_value(AtspiValue *, gdouble, GError **) { retur
 gboolean atspi_selection_select_child(AtspiSelection *, gint, GError **) { return FALSE; }
 gboolean atspi_component_scroll_to(AtspiComponent *, AtspiScrollType, GError **) { return FALSE; }
 
+gboolean atspi_component_scroll_to_point(AtspiComponent *, AtspiCoordType, gint, gint y, GError **) {
+    harness().scrolled = std::clamp(10 - y, 0, harness().scrollable);
+    return TRUE;
+}
+
+AtspiHypertext *atspi_accessible_get_hypertext_iface(AtspiAccessible *obj) {
+    g_object_ref(obj);
+    return reinterpret_cast<AtspiHypertext *>(obj);
+}
+
+AtspiHyperlink *atspi_hypertext_get_link(AtspiHypertext *obj, gint index, GError **) {
+    return reinterpret_cast<AtspiHyperlink *>(atspi_accessible_get_child_at_index(reinterpret_cast<AtspiAccessible *>(obj), index, nullptr));
+}
+
+AtspiAccessible *atspi_hyperlink_get_object(AtspiHyperlink *obj, gint, GError **) {
+    g_object_ref(obj);
+    return reinterpret_cast<AtspiAccessible *>(obj);
+}
+
 gboolean atspi_component_grab_focus(AtspiComponent *obj, GError **) {
     auto *n = nodeOf(obj);
     if (!n || n->failGrabFocus)
@@ -419,7 +441,7 @@ gboolean atspi_component_grab_focus(AtspiComponent *obj, GError **) {
 AtspiRect *atspi_component_get_extents(AtspiComponent *, AtspiCoordType, GError **) {
     auto *r = g_new0(AtspiRect, 1);
     r->x = 10;
-    r->y = 10;
+    r->y = 10 - harness().scrolled;
     r->width = 200;
     r->height = 40;
     return r;
@@ -867,6 +889,49 @@ private slots:
         QVERIFY(!WebField::changed("ok", "ok", "ok", false));
         QVERIFY(WebField::changed("old", "new\n", "new", true));
         QVERIFY(!WebField::changed("old", "old new", "new", true));
+    }
+
+    AtspiAccessible *webNode(AtspiRole role, const QString &text, std::vector<AtspiAccessible *> children, bool showing = true) {
+        FakeNode node;
+        node.role = role;
+        node.roleName = QStringLiteral("node");
+        node.pid = static_cast<guint>(m_pid);
+        node.path = "/web/" + QByteArray::number(harness().nodes.size());
+        node.hasText = node.hasComponent = true;
+        node.states = {ATSPI_STATE_VISIBLE, ATSPI_STATE_SENSITIVE};
+        if (showing)
+            node.states.insert(ATSPI_STATE_SHOWING);
+        node.text = text;
+        node.children = std::move(children);
+        return harness().make(std::move(node));
+    }
+
+    void readsAWholePageInOrderWithoutItsPasswords() {
+        harness().clear();
+        const QString object(QChar::ObjectReplacementCharacter);
+        auto *link = webNode(ATSPI_ROLE_LINK, "the guide", {});
+        auto *first = webNode(ATSPI_ROLE_PARAGRAPH, "Read " + object + " first.", {link});
+        auto *secret = webNode(ATSPI_ROLE_PASSWORD_TEXT, "hunter2", {}, false);
+        auto *last = webNode(ATSPI_ROLE_PARAGRAPH, "Far below the fold", {}, false);
+        setupTree({webNode(ATSPI_ROLE_DOCUMENT_WEB, object.repeated(3), {first, secret, last})});
+        const auto page = WindowDriver::perform(windowObj(), QStringLiteral("computer_read"), {{"whole_page", true}});
+        QCOMPARE(page[QStringLiteral("text")].toString(), QStringLiteral("Read the guide first.\nFar below the fold"));
+        const auto visible = WindowDriver::perform(windowObj(), QStringLiteral("computer_read"), {});
+        QVERIFY(!visible[QStringLiteral("text")].toString().contains(QStringLiteral("Far below")));
+    }
+
+    void scrollingAPageOnlySucceedsWhenItMoves() {
+        harness().clear();
+        setupTree({webNode(ATSPI_ROLE_DOCUMENT_WEB, {}, {webNode(ATSPI_ROLE_PARAGRAPH, "Story", {})})});
+        harness().scrollable = 500;
+        const auto scroll = [this](const char *direction) {
+            return WindowDriver::perform(windowObj(), QStringLiteral("computer_scroll"), {{"direction", direction}, {"amount", 5}})[QStringLiteral("ok")].toBool();
+        };
+        QVERIFY(scroll("down"));
+        QCOMPARE(harness().scrolled, 500);
+        QVERIFY(!scroll("down"));
+        QVERIFY(scroll("up"));
+        QCOMPARE(harness().scrolled, 0);
     }
 
     void longPagesCannotHideAPasswordField() {

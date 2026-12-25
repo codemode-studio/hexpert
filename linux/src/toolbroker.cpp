@@ -138,7 +138,7 @@ QString ToolBroker::begin(const QString &id, const QString &request, const QStri
           "hexpert-actions__computer_windows {request}, hexpert-actions__computer_read {request, window_id}, "
           "hexpert-actions__computer_batch {request, window_id, steps: [{action: click, id or query}, "
           "{action: type, query, text, submit}, {action: key, key, modifiers}, {action: verify, text}]}. Numbers in id are strings."
-        + QString(HiddenDesktop::active() ? " To open an address: hexpert-actions__computer_focus {request, url}, with nothing else." : "");
+        + QString(HiddenDesktop::active() ? " To open an address: hexpert-actions__computer_focus {request, url}, with nothing else. To use an id in computer_batch, also pass the snapshot from the latest read." : "");
     return "Request ID: " + request + "\nUse this ID as request in every hexpert-actions call this turn. "
         "Use only these tools for actions. Ask for missing information with ask_user. Never repeat a refused or completed action." + guidance + known;
 }
@@ -342,8 +342,31 @@ QJsonObject ToolBroker::withItems(QJsonObject answer) {
     return answer;
 }
 
+// Providers cut long results short, so the page's text goes first and the controls keep only what's needed to use them.
+QJsonObject ToolBroker::page(QJsonObject answer) {
+    if (!HiddenDesktop::active() || !answer.contains("controls"))
+        return answer;
+    QJsonArray controls;
+    for (const QJsonValue value : answer.take("controls").toArray()) {
+        auto control = value.toObject();
+        for (const auto *key : {"actions", "bounds"})
+            control.remove(key);
+        for (const auto &[key, usual] : {std::pair{"enabled", true}, std::pair{"visible", true}, std::pair{"focused", false}, std::pair{"expanded", false}})
+            if (control.value(key) == QJsonValue(usual))
+                control.remove(key);
+        if (!control["name"].toString().isEmpty() || control["editable"].toBool() || control.contains("checked") || control.contains("description"))
+            controls.append(control);
+    }
+    const auto text = answer.take("text").toString();
+    answer.insert("controls", controls);
+    if (text.isEmpty() || answer.contains("error"))
+        return answer;
+    const auto part = [](const QString &content) { return QJsonObject{{"type", "text"}, {"text", content}}; };
+    return {{"content", QJsonArray{part("Text:\n" + text), part(QString::fromUtf8(QJsonDocument(answer).toJson(QJsonDocument::Compact)))}}};
+}
+
 void ToolBroker::finish(const QJsonObject &reply) {
-    const auto answer = withItems(reply);
+    const auto answer = page(withItems(reply));
     m_actions.releaseInput();
     if (m_followup) {
         m_followup->reply = answer;

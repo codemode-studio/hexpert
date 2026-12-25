@@ -1478,6 +1478,13 @@ QJsonObject handleRead(const PinnedTarget &pinned, const AtspiWindowMatch &winMa
         return fail(recheckErr);
 
     QString text = textPieces.join(QLatin1Char('\n'));
+    if (arguments[QStringLiteral("whole_page")].toBool()) {
+        const auto document = std::find_if(scan.nodes.begin(), scan.nodes.end(), [](const WalkedNode &wn) {
+            return wn.meta.role == ATSPI_ROLE_DOCUMENT_WEB && wn.meta.visible && wn.meta.showing;
+        });
+        if (document != scan.nodes.end())
+            text = WebField::page(document->node.get(), maxText);
+    }
     if (text.size() > maxText) {
         text = text.left(maxText);
         truncated = true;
@@ -1986,6 +1993,42 @@ bool isDescendantOf(AtspiAccessible *candidate, AtspiAccessible *ancestor) {
     return false;
 }
 
+// A web page has no scroll bar to set. Moving something in it to a new spot scrolls whatever holds it.
+QJsonObject scrollPage(const TreeScan &scan, const WalkedNode *wanted, const QString &direction, int amount) {
+    const WalkedNode *anchor = wanted;
+    const auto page = std::find_if(scan.nodes.begin(), scan.nodes.end(), [](const WalkedNode &wn) {
+        return wn.meta.role == ATSPI_ROLE_DOCUMENT_WEB && wn.meta.visible && wn.meta.showing && wn.hasBounds;
+    });
+    if (!anchor && page != scan.nodes.end()) {
+        const auto middle = [](const QJsonObject &box) {
+            return QPoint(box["x"].toInt() + box["w"].toInt() / 2, box["y"].toInt() + box["h"].toInt() / 2);
+        };
+        // Something small near the middle is the most likely to sit inside the part that scrolls.
+        const auto fit = [&](const QJsonObject &box) {
+            return std::pair{box["h"].toInt() * 2 >= page->bounds["h"].toInt(), (middle(box) - middle(page->bounds)).manhattanLength()};
+        };
+        for (auto wn = page + 1; wn != scan.nodes.end() && wn->depth > page->depth; ++wn)
+            if (wn->hasBounds && wn->meta.showing && (!anchor || fit(wn->bounds) < fit(anchor->bounds)))
+                anchor = &*wn;
+    }
+    const auto component = anchor && anchor->hasBounds ? gRef(atspi_accessible_get_component_iface(anchor->node.get())) : gRef<AtspiComponent>(nullptr);
+    if (!component)
+        return fail(QStringLiteral("No semantic scrollable control found."));
+    constexpr int notch = 100;
+    const int distance = direction == QStringLiteral("down") || direction == QStringLiteral("right") ? -notch * amount : notch * amount;
+    const bool vertical = direction == QStringLiteral("up") || direction == QStringLiteral("down");
+    const int x = anchor->bounds["x"].toInt(), y = anchor->bounds["y"].toInt();
+    GErrorGuard err;
+    atspi_component_scroll_to_point(component.get(), ATSPI_COORD_TYPE_WINDOW, vertical ? x : x + distance, vertical ? y + distance : y, err.slot());
+    for (int attempt = 0; !err.failed() && attempt < 10; ++attempt) {
+        QJsonObject now;
+        if (readBounds(anchor->node.get(), now) && (now["x"].toInt() != x || now["y"].toInt() != y))
+            return {{"ok", true}, {"direction", direction}};
+        QThread::msleep(30);
+    }
+    return fail(QStringLiteral("The page didn't move. It may already be at the end."));
+}
+
 QJsonObject handleScroll(const PinnedTarget &pinned, const AtspiWindowMatch &winMatch, const QJsonObject &arguments) {
     const auto dir = arguments[QStringLiteral("direction")].toString().trimmed().toLower();
     if (dir != QStringLiteral("up") && dir != QStringLiteral("down")
@@ -2068,6 +2111,9 @@ QJsonObject handleScroll(const PinnedTarget &pinned, const AtspiWindowMatch &win
             {"max", scrollBar->valMax},
         };
     }
+
+    if (winMatch.toolkit == QStringLiteral("Chromium"))
+        return scrollPage(scan, explicitTarget, dir, amount);
 
     if (explicitTarget && explicitTarget->meta.hasComponentIface) {
         if (auto comp = gRef(atspi_accessible_get_component_iface(explicitTarget->node.get()))) {

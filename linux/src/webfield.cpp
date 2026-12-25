@@ -1,6 +1,8 @@
 #include "webfield.h"
 #include "clipboard.h"
 
+#include <QDeadlineTimer>
+#include <QRegularExpression>
 #include <QThread>
 #include <algorithm>
 #include <memory>
@@ -40,6 +42,38 @@ QString collect(AtspiAccessible *node, int depth, int &budget) {
             result += (result.isEmpty() ? QString{} : QStringLiteral("\n")) + part;
     }
     return result;
+}
+
+bool inlined(AtspiRole role) {
+    return role == ATSPI_ROLE_LINK || role == ATSPI_ROLE_STATIC || role == ATSPI_ROLE_LABEL || role == ATSPI_ROLE_IMAGE;
+}
+
+// Each object replacement character stands for the next object embedded in the text.
+void gather(AtspiAccessible *node, int depth, const QDeadlineTimer &deadline, int longest, QString &result) {
+    const auto readable = depth < 60 && !deadline.hasExpired() ? ref(atspi_accessible_get_text_iface(node)) : ref<AtspiText>(nullptr);
+    const int length = readable ? atspi_text_get_character_count(readable.get(), nullptr) : 0;
+    if (length <= 0)
+        return;
+    g_autofree gchar *raw = atspi_text_get_text(readable.get(), 0, length, nullptr);
+    const auto embedded = ref(atspi_accessible_get_hypertext_iface(node));
+    int next = 0;
+    for (const QChar character : plain(raw)) {
+        if (result.size() >= longest)
+            return;
+        if (character != QChar::ObjectReplacementCharacter) {
+            result += character;
+            continue;
+        }
+        const auto link = embedded ? ref(atspi_hypertext_get_link(embedded.get(), next++, nullptr)) : ref<AtspiHyperlink>(nullptr);
+        const auto child = link ? ref(atspi_hyperlink_get_object(link.get(), 0, nullptr)) : ref<AtspiAccessible>(nullptr);
+        const auto role = child ? atspi_accessible_get_role(child.get(), nullptr) : ATSPI_ROLE_INVALID;
+        if (role == ATSPI_ROLE_INVALID || role == ATSPI_ROLE_ENTRY || role == ATSPI_ROLE_PASSWORD_TEXT)
+            continue;
+        const auto edge = inlined(role) ? QString{} : QStringLiteral("\n");
+        result += edge;
+        gather(child.get(), depth + 1, deadline, longest, result);
+        result += edge;
+    }
 }
 
 QString compact(const QString &text) {
@@ -93,6 +127,13 @@ AtspiAccessible *WebField::focused(AtspiAccessible *window, bool *known) {
 QString WebField::text(AtspiAccessible *field) {
     int budget = 400;
     return collect(field, 0, budget);
+}
+
+QString WebField::page(AtspiAccessible *document, int longest) {
+    QString result;
+    gather(document, 0, QDeadlineTimer(1500), longest, result);
+    static const QRegularExpression blank("[ \\t]*\\n\\s*");
+    return result.replace(blank, "\n").trimmed();
 }
 
 QString WebField::beforeCaret(AtspiAccessible *field) {
