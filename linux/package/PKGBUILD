@@ -1,0 +1,48 @@
+# Builds the checkout it sits in. scripts/release-linux runs it against Omarchy's mirror.
+pkgname=hexpert
+pkgver=${HEXPERT_VERSION:-0.0.0}
+pkgrel=1
+pkgdesc='Use your computer by voice'
+arch=(x86_64 aarch64)
+url=https://codemode.studio/hexpert
+license=(custom)
+options=(!debug)
+depends=(
+  at-spi2-core
+  glib2
+  grim
+  hex-bin
+  hicolor-icon-theme
+  hyprland
+  layer-shell-qt
+  libarchive
+  pipewire
+  pipewire-audio
+  qt6-base
+  qt6-declarative
+  qt6-svg
+  qt6-wayland
+  tesseract
+  tesseract-data-eng
+  tomlplusplus
+  wayland
+  xdg-utils
+)
+makedepends=(cargo cmake python wayland-protocols)
+optdepends=(
+  'poppler: read PDFs added to Memory'
+  'sway: work on websites in the background'
+)
+
+build() {
+  cmake -S "$startdir/.." -B "$srcdir/build" -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
+  cmake --build "$srcdir/build"
+}
+
+check() {
+  TMPDIR="$srcdir" ctest --test-dir "$srcdir/build" --output-on-failure --no-tests=error
+}
+
+package() {
+  DESTDIR="$pkgdir" cmake --install "$srcdir/build"
+}

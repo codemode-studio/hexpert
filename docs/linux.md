@@ -1,6 +1,18 @@
 # Hexpert on Omarchy
 
-The Linux preview uses a Qt Quick overlay and the same Rust decision engine as the Mac app. It targets **Wayland with Lua-based Hyprland**. Omarchy supplies the theme, language and system tray. The bubble keeps its original artwork.
+Hexpert for Linux is in beta and has only been tested on Omarchy. It uses a Qt Quick overlay and the same Rust decision engine as the Mac app. It targets **Wayland with Lua-based Hyprland**. Omarchy supplies the theme, language and system tray. The bubble keeps its original artwork.
+
+## Install
+
+Run this in a terminal. If it says there’s no package yet, [build Hexpert from source](#build-and-run).
+
+```sh
+curl -fsSL https://codemode.studio/hexpert/install.sh | sh
+```
+
+It checks the newest release’s package against its checksum, then pacman installs it with everything it needs, including the Hex speech engine. Run it again to update. Remove Hexpert with `sudo pacman -Rs hexpert`. Your settings and history stay in your home folder.
+
+Releases have packages for x86-64 and ARM64. The ARM64 package hasn’t been tried on a real computer yet. A copy you built into `~/.local` opens before the installed one, so remove it first.
 
 ## Build and run
 
@@ -101,7 +113,7 @@ For local call reminders, turn on **Meetings → Remind Me Before Video Calls** 
 | `~/.local/share/hexpert/` | `habits.json`, `monitors.json`, `contacts/`, `history/`, `meetings/`, `routing/`, speech models in `engine/`, local models in `decision/`, provider working directories in `providers/` and downloaded executables in `agents/` |
 | `$XDG_RUNTIME_DIR/hexpert.sock` | Local commands for the running app |
 
-The preview honors `XDG_CONFIG_HOME` and `XDG_DATA_HOME`. The Mac updater does not run on Linux. Rebuild and reinstall to update.
+The preview honors `XDG_CONFIG_HOME` and `XDG_DATA_HOME`. The Mac updater does not run on Linux. Run the install command again to update, or rebuild a copy you built yourself.
 
 ### Optional window exclusion on Hyprland 0.57.2
 

@@ -2,12 +2,12 @@ name: Release
 
 # Run from the Actions tab or with
 #   gh workflow run release.yml -f version=0.2.0
-# It builds main, signs and notarizes the disk image, and publishes it as
-# vX.Y.Z on the commit it built.
+# It builds main, signs and notarizes the disk image, packages Hexpert for
+# Omarchy, and publishes both as vX.Y.Z on the commit it built.
 #
-# With -f test_build=true it stops before publishing. Download the signed disk
-# image within 7 days with
-#   gh run download <run id> -n release
+# With -f test_build=true it stops before publishing. Download the files within
+# 7 days with
+#   gh run download <run id> -p 'release*'
 #
 # Signing and notarizing use these secrets:
 #   CSC_LINK           base64 of the Developer ID Application .p12
@@ -136,10 +136,38 @@ jobs:
           compression-level: 0
           retention-days: 7
 
+  build-linux:
+    name: Omarchy (${{ matrix.arch }})
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: nscloud-ubuntu-24.04-amd64-8x16
+          - arch: aarch64
+            runner: nscloud-ubuntu-24.04-arm64-8x16
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      # It builds, runs the tests, then installs the package in a clean container.
+      - env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: scripts/release-linux "$VERSION" ${{ matrix.arch }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-linux-${{ matrix.arch }}
+          path: build/dist-linux/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
   publish:
     name: Publish
     if: ${{ !inputs.test_build }}
-    needs: [check, build]
+    needs: [check, build, build-linux]
     runs-on: nscloud-ubuntu-24.04-amd64-2x4
     permissions:
       contents: write
@@ -160,7 +188,8 @@ jobs:
         run: scripts/release-notes "$VERSION" "$PREVIOUS_TAG" "$GITHUB_SHA" "$RUNNER_TEMP/notes.md"
       - uses: actions/download-artifact@v4
         with:
-          name: release
+          pattern: release*
+          merge-multiple: true
           path: dist
       - env:
           GH_TOKEN: ${{ github.token }}

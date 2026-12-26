@@ -14,7 +14,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/codemode-studio/hexpert/releases/latest"><strong>Download for Mac</strong></a>
+  <a href="https://codemode.studio/hexpert/downloads"><strong>Download</strong></a>
   &nbsp;·&nbsp;
   <a href="#say-it">What you can say</a>
   &nbsp;·&nbsp;
@@ -22,7 +22,7 @@
 </p>
 
 <p align="center">
-  <sub>macOS 26 or later on Apple silicon · <a href="docs/linux.md">Omarchy preview</a></sub>
+  <sub>In beta. Only tested on <a href="docs/linux.md">Omarchy</a> and on macOS 26 with Apple silicon so far.</sub>
 </p>
 
 ## Say it
@@ -78,7 +78,7 @@ New setups start **Hands-Free**, where Hexpert uses your apps without asking abo
 
 ## Get started
 
-1. [Download Hexpert](https://github.com/codemode-studio/hexpert/releases/latest) and drag it into Applications.
+1. [Download Hexpert](https://codemode.studio/hexpert/downloads) and drag it into Applications. On Omarchy, follow [its guide](docs/linux.md) instead.
 2. In **Set Up Hexpert**, download the speech model and the `d1-2B` model that recognizes everyday commands (1.1 GB).
 3. Allow the microphone, Accessibility and screen recording access that Hexpert explains as it asks.
 4. To take on bigger jobs, connect Claude, Codex, Grok, Antigravity, Gemini or GitHub Copilot. You can also skip this and stay fully on your Mac.
@@ -99,7 +99,7 @@ You can [change any of them](docs/using-hexpert.md#shortcuts).
 ## Guides
 
 - **[Using Hexpert](docs/using-hexpert.md):** talking, dictating, long explanations and changing your mind
-- **[Omarchy preview](docs/linux.md)** covers Linux setup, local actions, dictation, providers, meetings and History
+- **[Hexpert on Omarchy](docs/linux.md)** covers installing it, setup, local actions, dictation, providers, meetings and History
 - **[Controlling your Mac](docs/mac-control.md):** Mail, Messages, Finder and Shortcuts, plus how Hexpert uses other apps
 - **[Meetings](docs/meetings.md):** recording, transcripts and suggestions during a call
 - **[Providers](docs/providers.md):** connecting AI agents and the services they can reach

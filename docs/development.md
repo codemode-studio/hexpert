@@ -108,3 +108,5 @@ gh workflow run release.yml -f version=0.2.0
 Leave out the version to release one patch past the last one. The workflow tests `main`, builds the app, signs it with the Developer ID certificate, notarizes the disk image and publishes it as a GitHub release `vX.Y.Z`. The secrets it needs are listed at the top of `.github/workflows/release.yml`.
 
 `scripts/release 0.2.0` builds the same disk image locally, signed ad hoc, and publishes nothing.
+
+The workflow also builds Omarchy packages for x86-64 and ARM64 with `scripts/release-linux 0.2.0`. It needs Podman or Docker, builds against Omarchy’s stable mirror, runs the Linux tests, and installs the package in a clean container with `linux/install.sh`. The site links to a release’s files by name, so keep the names if you change the scripts.
