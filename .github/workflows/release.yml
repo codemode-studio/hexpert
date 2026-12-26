@@ -39,7 +39,7 @@ concurrency:
 jobs:
   check:
     name: macOS
-    runs-on: blacksmith-6vcpu-macos-26
+    runs-on: namespace-profile-donnes
     steps:
       - uses: actions/checkout@v4
       - name: Rust tests
@@ -54,7 +54,7 @@ jobs:
 
   build:
     name: Build
-    runs-on: blacksmith-6vcpu-macos-26
+    runs-on: namespace-profile-donnes
     outputs:
       version: ${{ steps.plan.outputs.version }}
       previous_tag: ${{ steps.plan.outputs.previous_tag }}
@@ -140,7 +140,7 @@ jobs:
     name: Publish
     if: ${{ !inputs.test_build }}
     needs: [check, build]
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: nscloud-ubuntu-24.04-amd64-2x4
     permissions:
       contents: write
     steps:
