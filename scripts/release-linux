@@ -20,30 +20,27 @@ engine=$(command -v podman || command -v docker)
 root=hexpert-omarchy-$arch
 dist=build/dist-linux
 package=Hexpert-$version-$arch.pkg.tar.zst
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+mkdir "$tmp/image"
 
 case $arch in
   x86_64)
     platform=linux/amd64
-    base=docker.io/library/archlinux:base-devel
+    base='FROM docker.io/library/archlinux:base-devel'
     mirror='https://stable-mirror.omarchy.org/$repo/os/$arch'
     ;;
   aarch64)
     platform=linux/arm64
-    base=hexpert-archlinuxarm
     mirror='https://arm-stable-mirror.omarchy.org/$arch/$repo'
-    if ! "$engine" image inspect "$base" >/dev/null 2>&1; then
-      # Arch Linux ARM publishes a signed root filesystem instead of an image.
-      tmp=$(mktemp -d)
-      trap 'rm -rf "$tmp"' EXIT
-      tarball=http://os.archlinuxarm.org/os/ArchLinuxARM-aarch64-latest.tar.gz
-      curl -fsSL -o "$tmp/root.tar.gz" "$tarball"
-      curl -fsSL -o "$tmp/root.tar.gz.sig" "$tarball.sig"
-      mkdir -m 700 "$tmp/gnupg"
-      gpg --homedir "$tmp/gnupg" --quiet --keyserver hkps://keyserver.ubuntu.com --recv-keys 68B3537F39A313B3E574D06777193F152BDBE6A6
-      gpg --homedir "$tmp/gnupg" --quiet --verify "$tmp/root.tar.gz.sig" "$tmp/root.tar.gz"
-      printf 'FROM scratch\nADD root.tar.gz /\n' > "$tmp/Dockerfile"
-      "$engine" build --platform "$platform" --tag "$base" "$tmp"
-    fi
+    # Arch Linux ARM publishes a signed root filesystem instead of an image.
+    base=$'FROM scratch\nADD root.tar.gz /'
+    tarball=http://os.archlinuxarm.org/os/ArchLinuxARM-aarch64-latest.tar.gz
+    curl -fsSL -o "$tmp/image/root.tar.gz" "$tarball"
+    curl -fsSL -o "$tmp/root.tar.gz.sig" "$tarball.sig"
+    mkdir -m 700 "$tmp/gnupg"
+    gpg --homedir "$tmp/gnupg" --quiet --keyserver hkps://keyserver.ubuntu.com --recv-keys 68B3537F39A313B3E574D06777193F152BDBE6A6
+    gpg --homedir "$tmp/gnupg" --quiet --verify "$tmp/root.tar.gz.sig" "$tmp/image/root.tar.gz"
     ;;
   *)
     echo "Hexpert is built for x86_64 and aarch64, not $arch." >&2
@@ -52,9 +49,7 @@ case $arch in
 esac
 
 # An Omarchy machine's package sources, without its desktop.
-"$engine" build --platform "$platform" --tag "$root" --build-arg "BASE=$base" --build-arg "MIRROR=$mirror" - <<'DOCKERFILE'
-ARG BASE
-FROM $BASE
+{ echo "$base"; cat; } > "$tmp/image/Dockerfile" <<'DOCKERFILE'
 ARG MIRROR
 RUN echo "Server = $MIRROR" > /etc/pacman.d/mirrorlist \
  && sed -i 's/^#\?DisableSandbox.*//; s/^\[options\]/[options]\nDisableSandbox/' /etc/pacman.conf \
@@ -68,6 +63,7 @@ RUN echo "Server = $MIRROR" > /etc/pacman.d/mirrorlist \
  && useradd --create-home builder \
  && echo 'builder ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/builder
 DOCKERFILE
+"$engine" build --platform "$platform" --tag "$root" --build-arg "MIRROR=$mirror" "$tmp/image"
 
 mkdir -p "$dist"
 rm -f "$dist/$package" "$dist/$package.sha256"
