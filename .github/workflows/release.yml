@@ -39,7 +39,7 @@ concurrency:
 jobs:
   check:
     name: macOS
-    runs-on: namespace-profile-donnes
+    runs-on: nscloud-macos-tahoe-arm64-6x14
     steps:
       - uses: actions/checkout@v4
       - name: Rust tests
@@ -54,7 +54,7 @@ jobs:
 
   build:
     name: Build
-    runs-on: namespace-profile-donnes
+    runs-on: nscloud-macos-tahoe-arm64-6x14
     outputs:
       version: ${{ steps.plan.outputs.version }}
       previous_tag: ${{ steps.plan.outputs.previous_tag }}
