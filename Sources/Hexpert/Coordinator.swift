@@ -1662,6 +1662,20 @@ enum ProbeResult: Equatable {
         case .reply(let reply):
             showLocal(.done(reply), reply: reply)
             return true
+        case .media(let request):
+            if request.isVague, !CallActivity.othersArePlaying() { return true }
+            guard makeRoom(usesScreen: request.opens) else { return true }
+            localActionID = turnID
+            do {
+                if request.opens, let id = request.appID { try await openApp(id, name: request.appName ?? id, owner: turnID) }
+                guard let reply = try MediaControl.run(request) else { return false }
+                showLocal(.done(reply), reply: reply)
+            } catch let error as MediaControl.Failure {
+                showLocal(.failed(error.localizedDescription), reply: "")
+            } catch {
+                return stopLocal(error)
+            }
+            return true
         case .stopListening:
             stopContinuousAssistant()
             keep([text], audio: [])

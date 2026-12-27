@@ -291,6 +291,8 @@ pub enum Action {
     },
     /// The speaker takes back what they asked, and may ask for something else instead.
     Scratch { rest: Option<String> },
+    /// Skip, pause, or change the volume.
+    Media(crate::media::Media),
     /// Answer the speaker right away with `text`.
     Reply { text: &'static str },
     Ignore,
@@ -544,6 +546,32 @@ impl Decision {
                 map.insert("action".into(), Value::String("scratch".into()));
                 if let Some(rest) = rest {
                     map.insert("rest".into(), Value::String(rest.clone()));
+                }
+            }
+            Action::Media(media) => {
+                use crate::media::Command;
+                map.insert("action".into(), Value::String("media".into()));
+                let (command, amount) = match media.command {
+                    Command::Next => ("next", None),
+                    Command::Previous => ("previous", None),
+                    Command::Play => ("play", None),
+                    Command::Pause => ("pause", None),
+                    Command::Mute => ("mute", None),
+                    Command::Unmute => ("unmute", None),
+                    Command::Change(points) => ("change_volume", Some(f64::from(points))),
+                    Command::Set(percent) => ("set_volume", Some(f64::from(percent))),
+                };
+                map.insert("command".into(), Value::String(command.into()));
+                if let Some(amount) = amount {
+                    map.insert("amount".into(), Value::Number(amount));
+                }
+                if media.vague {
+                    map.insert("vague".into(), Value::Bool(true));
+                }
+                if let Some(app) = &media.app {
+                    map.insert("appId".into(), Value::String(app.id.clone()));
+                    map.insert("appName".into(), Value::String(app.name.clone()));
+                    map.insert("opens".into(), Value::Bool(media.opens));
                 }
             }
             Action::Reply { text } => {

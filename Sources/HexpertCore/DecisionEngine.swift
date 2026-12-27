@@ -109,6 +109,45 @@ public enum LocalStep: Sendable, Equatable {
     }
 }
 
+/// A playback or volume command, like "skip this song" or "volume to 30".
+public struct MediaRequest: Sendable, Equatable {
+    public enum Command: Sendable, Equatable {
+        case next, previous, play, pause, mute, unmute
+        /// Percentage points up or down.
+        case changeVolume(Int)
+        /// Percent.
+        case setVolume(Int)
+    }
+
+    public let command: Command
+    /// The player named, when one was.
+    public let appID: String?
+    public let appName: String?
+    /// The speaker also asked to open the player.
+    public let opens: Bool
+    /// Words like "next" may be meant for someone in the room, so they only count while something plays.
+    public let isVague: Bool
+
+    init?(_ value: JSONValue) {
+        let amount: Int? = if case .number(let number) = value["amount"] { Int(exactly: number) } else { nil }
+        switch (value["command"]?.stringValue, amount) {
+        case ("next", _): command = .next
+        case ("previous", _): command = .previous
+        case ("play", _): command = .play
+        case ("pause", _): command = .pause
+        case ("mute", _): command = .mute
+        case ("unmute", _): command = .unmute
+        case ("change_volume", let points?) where (-100...100).contains(points): command = .changeVolume(points)
+        case ("set_volume", let percent?) where (0...100).contains(percent): command = .setVolume(percent)
+        default: return nil
+        }
+        appID = value["appId"]?.stringValue
+        appName = value["appName"]?.stringValue
+        opens = value["opens"] == true
+        isVague = value["vague"] == true
+    }
+}
+
 public enum LocalDecision: Sendable, Equatable {
     case integration(LocalIntegration)
     case desktopBatch(DesktopPlan)
@@ -121,6 +160,7 @@ public enum LocalDecision: Sendable, Equatable {
     case quitApp(id: String, name: String, force: Bool)
     case confirmApp(AppConfirmation)
     case openURL(URL, site: String, query: String)
+    case media(MediaRequest)
     case startRecording
     case stopRecording
     case stopAction
@@ -216,6 +256,12 @@ public struct DecisionResult: Sendable, Equatable {
     package var repeats: Bool { raw["repeats"] == true }
     /// Running it twice does nothing the user would need to undo.
     package var isRepeatable: Bool {
+        if case .media(let request) = decision {
+            return switch request.command {
+            case .next, .previous, .changeVolume: true
+            default: false
+            }
+        }
         guard let (steps, cloudTask) = decision.workflow, cloudTask == nil else { return false }
         return steps.contains { if case .scroll = $0 { true } else { false } } && steps.allSatisfy {
             switch $0 {
@@ -352,6 +398,8 @@ public struct DecisionResult: Sendable, Equatable {
                 {
                     .openURL(url, site: site, query: query)
                 } else { .delegate }
+            case "media":
+                if let request = MediaRequest(result) { .media(request) } else { .delegate }
             case "start_recording": .startRecording
             case "stop_recording": .stopRecording
             case "stop_action": .stopAction

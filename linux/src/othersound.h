@@ -14,15 +14,20 @@ public:
     bool raise();
     void restore();
 
+    // The volume the user picked, which is what the speakers go back to after being turned down.
+    std::optional<double> chosen() const;
+    bool choose(double volume);
+    static bool mute(bool on);
+
 private:
     struct Change {
-        int speakers;
+        QString speakers;
         double before;
         double now;
     };
     bool move(double target);
-    static std::optional<double> volume(int speakers);
-    static bool setVolume(int speakers, double volume);
+    static std::optional<double> volume(const QString &speakers);
+    static bool setVolume(const QString &speakers, double volume);
     static QString recordPath();
 
     std::optional<Change> m_change;

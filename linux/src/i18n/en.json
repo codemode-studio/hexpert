@@ -679,5 +679,17 @@
   "Add Word": "Add Word",
   "Added Automatically": "Added Automatically",
   "Save": "Save",
-  "Could not save vocabulary.": "Could not save vocabulary."
+  "Could not save vocabulary.": "Could not save vocabulary.",
+  "Nothing is playing.": "Nothing is playing.",
+  "The player didn’t respond.": "The player didn’t respond.",
+  "Paused.": "Paused.",
+  "Already playing.": "Already playing.",
+  "Playing.": "Playing.",
+  "%1 can’t change tracks.": "%1 can’t change tracks.",
+  "Skipped.": "Skipped.",
+  "Went back.": "Went back.",
+  "Could not change the volume.": "Could not change the volume.",
+  "Muted.": "Muted.",
+  "Sound on.": "Sound on.",
+  "Volume %1%.": "Volume %1%."
 }

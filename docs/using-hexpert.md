@@ -54,6 +54,10 @@ You never have to start with “Hexpert”. Direct commands like **Open Safari**
 
 While Hexpert is working and for three minutes afterward, d1 also knows a conversation is under way, which helps it recognize short follow-ups like “Make it darker”. Speech that d1 finds only likely to be for Hexpert also goes to the assistant, and never clicks or types on its own. Without d1, nothing can tell a request from talk in the room, so continuous listening needs the name. Holding the shortcut doesn’t.
 
+## Music and volume
+
+Say “Skip this song”, “Pause the music”, “Turn the volume down a bit” or “Volume to 30%”, in English or Portuguese. Hexpert does it itself, without a provider, even while the assistant works on something else. Name the player to be specific, like “Skip this song on Spotify”. While continuous listening is on, short words like “Next” or “Louder” only count while something is playing. To play something in particular, like “Play some jazz”, Hexpert asks the assistant.
+
 ## Change your mind or add more
 
 **To explain something long**, keep talking while continuous listening is on. Hexpert acts soon after a finished sentence, and waits up to about five seconds when you trail off, joining the rest to what you already said. A request of 20 words or more waits a moment longer. Hexpert then does it, or does it in the app you name, like “do this in T3 Code”. If you keep explaining after it starts, the rest joins the same work. A long explanation reaches the assistant even when Hexpert isn’t sure it was meant for it. If you stop listening before it acts, it asks **Should I do this?** Choose **Do it** or **Copy it**, or say where to do it. A command like “Stop listening” or “Open T3 Code” still runs right away, even while Hexpert is waiting for the rest.

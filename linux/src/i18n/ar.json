@@ -679,5 +679,17 @@
   "Add Word": "إضافة كلمة",
   "Added Automatically": "أُضيفت تلقائيًا",
   "Save": "حفظ",
-  "Could not save vocabulary.": "تعذر حفظ المفردات."
+  "Could not save vocabulary.": "تعذر حفظ المفردات.",
+  "Nothing is playing.": "لا يوجد شيء قيد التشغيل.",
+  "The player didn’t respond.": "لم يستجب المشغّل.",
+  "Paused.": "تم الإيقاف المؤقت.",
+  "Already playing.": "قيد التشغيل بالفعل.",
+  "Playing.": "جارٍ التشغيل.",
+  "%1 can’t change tracks.": "لا يستطيع %1 تغيير المقطع.",
+  "Skipped.": "تم التخطي.",
+  "Went back.": "تم الرجوع.",
+  "Could not change the volume.": "تعذّر تغيير مستوى الصوت.",
+  "Muted.": "تم كتم الصوت.",
+  "Sound on.": "تم تشغيل الصوت.",
+  "Volume %1%.": "مستوى الصوت %1%."
 }

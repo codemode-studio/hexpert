@@ -3,6 +3,7 @@ mod dictation;
 mod integrations;
 mod json;
 mod long_speech;
+mod media;
 mod background;
 mod on_call;
 mod rules;
@@ -309,6 +310,15 @@ fn run_decide(req: &DecideRequest, engine: &mut SystemOneEngine) -> Decision {
             latency_ms: started.elapsed().as_secs_f64() * 1000.0,
         };
     }
+    if let Some(action) = media::vague_command(req) {
+        let ignored = !engine.is_ready() || matches!(engine.route(req), Some((Action::Ignore, _)) | None);
+        return Decision {
+            action: if ignored { Action::Ignore } else { action },
+            source: "rules",
+            confidence: 1.0,
+            latency_ms: started.elapsed().as_secs_f64() * 1000.0,
+        };
+    }
     if check_audience && !engine.is_ready() {
         // Without d1 nothing can tell a request from talk in the room, so only speech addressed to Hexpert counts.
         return Decision {
@@ -605,7 +615,7 @@ mod tests {
         for (text, name) in [
             ("Open T3 Code and see if the tests passed.", "T3 Code (Nightly)"),
             ("Okay, open T3 Code to check on the release.", "T3 Code (Nightly)"),
-            ("Go to Spotify and change the music.", "Spotify"),
+            ("Go to Spotify and play some jazz.", "Spotify"),
             ("Open Slack and draft a reply to Ana. Don't send it.", "Slack"),
             ("Abre o Spotify e toca alguma coisa animada.", "Spotify"),
         ] {

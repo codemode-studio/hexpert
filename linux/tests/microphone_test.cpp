@@ -708,6 +708,16 @@ esac)"));
             sound.restore();
             QCOMPARE(readFile(level), "0.65\n");
             QVERIFY(!QFile::exists(change));
+
+            sound.lower(59);
+            QVERIFY(sound.choose(0.9));
+            QCOMPARE(sound.chosen(), 0.9);
+            while (sound.raise()) {}
+            QCOMPARE(readFile(level), "0.90\n");
+            sound.lower(59);
+            QVERIFY(sound.choose(0.2));
+            sound.restore();
+            QCOMPARE(readFile(level), "0.20\n");
         }
         QVERIFY(writeFile(level, "0.30\n"));
         QVERIFY(writeFile(change, R"({"speakers":59,"before":0.6,"now":0.3})"));

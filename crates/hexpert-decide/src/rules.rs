@@ -55,6 +55,10 @@ pub fn decide(req: &DecideRequest) -> Option<Action> {
         return open_app(req, &norm).or_else(|| trails_off(&norm).then_some(Action::Ignore));
     }
 
+    if let Some(action) = crate::media::command(req) {
+        return Some(action);
+    }
+
     // Mid-action stop/cancel commands ("stop", "stop doing that", "hold on", "never mind")
     // stop the active task immediately without stopping continuous listening.
     if is_stop_action_command(&norm) {
@@ -169,7 +173,7 @@ pub(crate) fn taken_back(text: &str) -> Option<(Action, bool)> {
 }
 
 /// Opens or switches to an app named clearly enough to need no confirmation.
-fn open_app(req: &DecideRequest, norm: &str) -> Option<Action> {
+pub(crate) fn open_app(req: &DecideRequest, norm: &str) -> Option<Action> {
     if not_a_command(norm) || requires_message_tool(norm) || opens_new_document(norm) || is_compound_or_compose_request(norm) {
         return None;
     }
@@ -476,7 +480,7 @@ fn is_general_negation(norm: &str) -> bool {
 }
 
 /// Every place a sentence can move on to its next part, as (end of the part before, separator).
-fn clause_breaks(lower: &str) -> Vec<(usize, &str)> {
+pub(crate) fn clause_breaks(lower: &str) -> Vec<(usize, &str)> {
     const SEPARATORS: &[&str] = &[", ", ". ", "; ", " and ", " then ", " e ", " depois ", " to ", " pra ", " para "];
     let mut breaks: Vec<_> = SEPARATORS.iter().flat_map(|separator| lower.match_indices(separator)).collect();
     breaks.sort_unstable();

@@ -679,5 +679,17 @@
   "Add Word": "Tilføj ord",
   "Added Automatically": "Tilføjet automatisk",
   "Save": "Gem",
-  "Could not save vocabulary.": "Ordforrådet kunne ikke gemmes."
+  "Could not save vocabulary.": "Ordforrådet kunne ikke gemmes.",
+  "Nothing is playing.": "Der afspilles ikke noget.",
+  "The player didn’t respond.": "Afspilleren svarede ikke.",
+  "Paused.": "Sat på pause.",
+  "Already playing.": "Afspiller allerede.",
+  "Playing.": "Afspiller.",
+  "%1 can’t change tracks.": "%1 kan ikke skifte nummer.",
+  "Skipped.": "Sprunget over.",
+  "Went back.": "Gik tilbage.",
+  "Could not change the volume.": "Lydstyrken kunne ikke ændres.",
+  "Muted.": "Lyden er slået fra.",
+  "Sound on.": "Lyden er slået til.",
+  "Volume %1%.": "Lydstyrke %1 %."
 }

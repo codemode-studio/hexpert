@@ -10,6 +10,13 @@
 namespace {
 constexpr double share = 0.5; // 18 dB, since the volume scale is cubic
 constexpr int steps = 6;
+const QString defaultSpeakers = "@DEFAULT_AUDIO_SINK@";
+
+bool changes(const QStringList &args) {
+    QProcess process;
+    process.start("wpctl", args);
+    return process.waitForFinished(400) && process.exitCode() == 0;
+}
 
 QString wpctl(const QStringList &args) {
     QProcess process;
@@ -26,16 +33,16 @@ OtherSound::OtherSound() {
     if (!file.open(QIODevice::ReadOnly))
         return;
     const auto saved = QJsonDocument::fromJson(file.readAll()).object();
-    m_change = Change{saved["speakers"].toInt(), saved["before"].toDouble(), saved["now"].toDouble()};
+    m_change = Change{QString::number(saved["speakers"].toInt()), saved["before"].toDouble(), saved["now"].toDouble()};
     restore();
 }
 
 void OtherSound::lower(int speakers) {
     if (!m_change) {
-        const auto before = speakers > 0 ? volume(speakers) : std::nullopt;
+        const auto before = speakers > 0 ? volume(QString::number(speakers)) : std::nullopt;
         if (!before || *before <= 0)
             return;
-        m_change = Change{speakers, *before, *before};
+        m_change = Change{QString::number(speakers), *before, *before};
     }
     move(m_change->before * share);
 }
@@ -68,7 +75,7 @@ bool OtherSound::move(double target) {
     QFile file(recordPath());
     if (!file.open(QIODevice::WriteOnly))
         return false;
-    file.write(QJsonDocument(QJsonObject{{"speakers", m_change->speakers}, {"before", m_change->before}, {"now", target}}).toJson());
+    file.write(QJsonDocument(QJsonObject{{"speakers", m_change->speakers.toInt()}, {"before", m_change->before}, {"now", target}}).toJson());
     file.close();
     if (!setVolume(m_change->speakers, target))
         return false;
@@ -76,17 +83,30 @@ bool OtherSound::move(double target) {
     return true;
 }
 
-std::optional<double> OtherSound::volume(int speakers) {
-    const auto parts = wpctl({"get-volume", QString::number(speakers)}).simplified().split(' ');
+std::optional<double> OtherSound::chosen() const {
+    return m_change ? std::optional(m_change->before) : volume(defaultSpeakers);
+}
+
+bool OtherSound::choose(double volume) {
+    if (!m_change)
+        return setVolume(defaultSpeakers, volume);
+    m_change->before = volume;
+    return move(std::min(m_change->now, volume));
+}
+
+bool OtherSound::mute(bool on) {
+    return changes({"set-mute", defaultSpeakers, on ? "1" : "0"});
+}
+
+std::optional<double> OtherSound::volume(const QString &speakers) {
+    const auto parts = wpctl({"get-volume", speakers}).simplified().split(' ');
     bool ok = false;
     const double value = parts.value(1).toDouble(&ok);
     return ok ? std::optional(value) : std::nullopt;
 }
 
-bool OtherSound::setVolume(int speakers, double volume) {
-    QProcess process;
-    process.start("wpctl", {"set-volume", QString::number(speakers), QString::number(volume, 'f', 2)});
-    return process.waitForFinished(400) && process.exitCode() == 0;
+bool OtherSound::setVolume(const QString &speakers, double volume) {
+    return changes({"set-volume", speakers, QString::number(volume, 'f', 2)});
 }
 
 QString OtherSound::recordPath() {

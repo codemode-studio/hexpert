@@ -31,7 +31,12 @@ public enum CallActivity {
 
     /// Whether another app plays sound that this Mac's microphone would hear too.
     public static func othersArePlaying() -> Bool {
-        audioApps().contains { $0.pid != getpid() && $0.plays }
+        !playingProcesses().isEmpty
+    }
+
+    /// The processes of other apps that play sound now.
+    public static func playingProcesses() -> [pid_t] {
+        audioApps().filter { $0.pid != getpid() && $0.plays }.map(\.pid)
     }
 
     /// A call listens and plays at once, while recorders and dictation tools only listen. Browsers stop using the

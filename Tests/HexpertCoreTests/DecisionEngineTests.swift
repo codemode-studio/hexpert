@@ -280,6 +280,11 @@ struct DecisionEngineTests {
             text: "Open Atlas and see if the tests passed", apps: [DecisionApp(id: "example.atlas", name: "Atlas", running: true)],
             computerUseAllowed: true, recordingActive: false, meetingsEnabled: false)
         #expect(opening.decision == .delegate && opening.opensApp?.id == "example.atlas")
+        for (text, command) in [("Skip this song", MediaRequest.Command.next), ("Volume to 30%", .setVolume(30)), ("Abaixa o volume", .changeVolume(-10))] {
+            let heard = await engine.decide(text: text, apps: [], recordingActive: false, meetingsEnabled: false)
+            guard case .media(let request) = heard.decision else { Issue.record("\(text) became \(heard.decision)"); continue }
+            #expect(request.command == command && !request.isVague)
+        }
         let compound = await engine.decide(
             text: "In Project Atlas, find the report and draft a reply. Don't send it.",
             apps: [], computerUseAllowed: true, recordingActive: false, meetingsEnabled: false)

@@ -257,6 +257,32 @@ private slots:
         QVERIFY(QFile::remove(marker));
     }
 
+    void changesTheVolumeWithoutTheAssistant() {
+        const auto level = QDir::home().filePath("volume");
+        QVERIFY(writeFile(level, "0.40"));
+        QVERIFY(tool("wpctl", R"(case "$1" in
+get-volume) read -r v < "$HOME/volume"; echo "Volume: $v" ;;
+set-volume) echo "$3" > "$HOME/volume" ;;
+esac)"));
+        Backend backend;
+        QSignalSpy changes(&backend, &Backend::changed);
+        const auto say = [&](const QString &text) {
+            backend.edit();
+            backend.submit(text);
+            for (int i = 0; i < 5 && backend.routing(); ++i)
+                changes.wait();
+            QFile file(level);
+            return file.open(QIODevice::ReadOnly) ? file.readAll().trimmed() : QByteArray{};
+        };
+        QCOMPARE(say("Turn the volume up"), "0.50");
+        QCOMPARE(backend.message(), "Volume 50%.");
+        QCOMPARE(say("Abaixa um pouco o volume"), "0.45");
+        QCOMPARE(say("Set the volume to 30%"), "0.30");
+        QCOMPARE(say("Skip this song"), "0.30");
+        QCOMPARE(backend.message(), "Nothing is playing.");
+        QVERIFY(QFile::remove(QDir::home().filePath("bin/wpctl")));
+    }
+
     void unsupportedRequestDoesNotLaunch() {
         Backend backend;
         backend.edit();

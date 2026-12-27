@@ -1,6 +1,7 @@
 #include "backend.h"
 #include "apps.h"
 #include "computeruse.h"
+#include "media.h"
 #include "speech.h"
 #include "spokenanswer.h"
 #include "vocabulary.h"
@@ -1218,6 +1219,16 @@ void Backend::route(const Apps &apps, const QString &phrase, const QJsonObject &
             m_assistant.beginLocal(text);
             update(Idle);
             m_localTask.start(text, result);
+        } else if (action == "media") {
+            if (result["opens"].toBool())
+                apps.launch(result["appId"].toString());
+            const auto [outcome, message] = Media::run(result, m_otherSound);
+            if (outcome == Media::Outcome::NeedsAssistant)
+                return ask(text);
+            if (outcome == Media::Outcome::Failed)
+                return report(message);
+            update(Idle, message);
+            m_timer.start(3000);
         } else if (action == "open_url") {
             const QUrl url(result["url"].toString(), QUrl::StrictMode);
             const auto site = result["site"].toString();

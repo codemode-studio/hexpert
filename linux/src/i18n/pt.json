@@ -679,5 +679,17 @@
   "Add Word": "Adicionar palavra",
   "Added Automatically": "Adicionadas automaticamente",
   "Save": "Salvar",
-  "Could not save vocabulary.": "Não foi possível salvar o vocabulário."
+  "Could not save vocabulary.": "Não foi possível salvar o vocabulário.",
+  "Nothing is playing.": "Nada está tocando.",
+  "The player didn’t respond.": "O player não respondeu.",
+  "Paused.": "Pausado.",
+  "Already playing.": "Já está tocando.",
+  "Playing.": "Tocando.",
+  "%1 can’t change tracks.": "%1 não consegue trocar de faixa.",
+  "Skipped.": "Música pulada.",
+  "Went back.": "Voltou.",
+  "Could not change the volume.": "Não foi possível mudar o volume.",
+  "Muted.": "Sem som.",
+  "Sound on.": "Som ligado.",
+  "Volume %1%.": "Volume em %1%."
 }
