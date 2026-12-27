@@ -671,5 +671,13 @@
   "Turn on Hands-Free in Settings for background tasks.": "فعّل وضع «دون تدخّل» في الإعدادات لاستخدام مهام الخلفية.",
   "Close Hexpert’s browser first.": "أغلق متصفح Hexpert أولاً.",
   "The background task ended without an answer.": "انتهت مهمة الخلفية دون إجابة.",
-  "The background task stopped unexpectedly.": "توقفت مهمة الخلفية بشكل غير متوقع."
+  "The background task stopped unexpectedly.": "توقفت مهمة الخلفية بشكل غير متوقع.",
+  "Vocabulary": "المفردات",
+  "Edit…": "تعديل…",
+  "Word": "الكلمة",
+  "Misheard As, Separated by Commas": "يُسمع خطأً على أنه، مفصولًا بفواصل",
+  "Add Word": "إضافة كلمة",
+  "Added Automatically": "أُضيفت تلقائيًا",
+  "Save": "حفظ",
+  "Could not save vocabulary.": "تعذر حفظ المفردات."
 }

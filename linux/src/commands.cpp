@@ -300,6 +300,13 @@ QJsonObject tools(const Settings &settings, Mode mode) {
                     {"description", "Built-in provider IDs to skip during discovery. Configured agents are unaffected."}});
                 continue;
             }
+            if (it.key() == "vocabulary") {
+                const QJsonObject word{{"type", "object"}, {"properties", QJsonObject{{"term", text}, {"soundsLike", QJsonObject{{"type", "array"}, {"items", text}}}}},
+                    {"required", QJsonArray{"term"}}, {"additionalProperties", false}};
+                editable.insert(it.key(), QJsonObject{{"type", "array"}, {"items", word},
+                    {"description", "Replace the user's own words to spell a certain way in speech and dictation. Read settings first and pass back the words to keep. soundsLike lists what the speech model writes instead, such as TL draw for tldraw. Leave out ordinary phrases, because each one is replaced."}});
+                continue;
+            }
             const bool nullable = it.value().isString() && it.key() != "position" && it.key() != "talkMode";
             editable.insert(it.key(), QJsonObject{{"type", nullable ? QJsonValue(QJsonArray{"string", "null"})
                 : QJsonValue(it.value().isBool() ? "boolean" : "string")}});

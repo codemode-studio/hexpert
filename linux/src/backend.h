@@ -206,6 +206,7 @@ private:
     bool m_quitting = false;
     bool m_sleeping = false;
     bool m_vocabularyReady = false;
+    void syncVocabulary();
     TextTarget m_target;
     Transcriber m_transcriber;
     Microphone m_microphone;

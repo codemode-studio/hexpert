@@ -121,6 +121,10 @@ public actor HexEngine {
         self.transport = transport
     }
 
+    deinit {
+        try? lease?.close()
+    }
+
     /// Downloads the model if needed and loads it, reporting progress on the way.
     public func prepare(model: String = defaultModel, language: String = "auto", progress: @Sendable (Progress) -> Void = { _ in }) async throws {
         let (bytes, response) = try await session.bytes(for: request("/models/\(model)/prepare?language=\(language)", method: "POST"))

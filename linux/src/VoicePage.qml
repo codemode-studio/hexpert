@@ -7,7 +7,7 @@ ColumnLayout {
     readonly property var store: prefs.modelStore
     readonly property bool busy: backend.listening || backend.transcribing || backend.meeting.active
     spacing: 10
-    Component.onDestruction: languageConfirm.close()
+    Component.onDestruction: { languageConfirm.close(); vocabulary.close() }
 
     SetupSection { page: "voice" }
     SettingsGroup {
@@ -48,6 +48,12 @@ ColumnLayout {
                     }
                 }
             }
+        }
+        SettingRule {}
+        SettingRow {
+            label: qsTr("Vocabulary")
+            symbol: "list"
+            ActionButton { text: qsTr("Edit…"); Accessible.name: qsTr("Vocabulary"); onClicked: vocabulary.open() }
         }
         SettingRule {}
         SettingRow {
@@ -235,6 +241,7 @@ ColumnLayout {
         }
     }
     InlineText { visible: !!text && !backend.setup.missing.includes("speechModel"); text: page.store.problem }
+    VocabularySheet { id: vocabulary }
     ConfirmDialog {
         id: confirm
         property var item: ({name: "", size: ""})

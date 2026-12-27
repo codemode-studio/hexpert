@@ -26,6 +26,7 @@ Linux starts with `localRouting` and `hideFromSharing` on, and with `continuousL
 | `decisionModelPath`, `llamaServerPath` | Use an absolute path to a readable GGUF and an installed `llama-server` on the launcher’s PATH or the managed server. Use `null` to reset either override. Set other executable paths directly in `config.json`. |
 | `turnOffMicWhenIdle` | Defaults to true. Ask before keeping the microphone open. |
 | `lowerOtherSound` | Defaults to true. Turns the speakers down while the user talks to Hexpert and another app plays sound. |
+| `vocabulary` | Words to spell a certain way, e.g. `[{"term":"tldraw","soundsLike":["TL draw"]}]`. Replaces the whole list. |
 | `openAtLogin` | Defaults to false. Adds `hexpert.desktop` to `~/.config/autostart/`. An entry you edited or turned off stays as it is. |
 | `meetingReminders`, `calendarPath` | Opt in to reminders and choose the absolute path to a local iCalendar file or folder. `calendarReminders` is a compatibility alias for the same switch. |
 
@@ -46,7 +47,7 @@ For other agents, run `/Applications/Hexpert.app/Contents/MacOS/Hexpert` with th
 | --- | --- |
 | `plan_setup` | Suggests checks for a `goals` array containing `dictation`, `software`, `creative`, `office`, `research` or `meetings`. Also available through `Hexpert actions`. Returns only relevant settings and makes no changes. |
 | `get_settings` | Reads `agents` (provider IDs, names and enabled states), `assistant`, `preferredAssistant`, speech, `privateMode`, Mac integrations, `computerUse`, profile, knowledge, meeting, preset and overlay settings |
-| `update_settings` | Changes only the supplied settings, including `assistant` (a provider ID or `null` for Automatic), `preferredAssistant` (provider ID Automatic tries first, or `null` for the first enabled provider), `privateMode`, `openAtLogin`, `localRouting`, `routingLog`, `routingAudio`, `decisionModelPath`, `llamaServerPath`, `talkKey`, `dictationKey`, `overlayKey`, `suggestKey`, `recordKey`, `talkMode`, `speechModel`, `speechLanguage`, `turnOffMicWhenIdle`, `lowerOtherSound`, `autoSleepListening`, `autoSleepSeconds`, `computerUse`, `meetingsEnabled`, `meetingReminders`, `autoSuggest`, `searchMeetings`, `rememberWork` and `followHexMeetings`. For example, `{"macIntegrations":{"messages":false}}` disables Messages and preserves the other switches |
+| `update_settings` | Changes only the supplied settings, including `assistant` (a provider ID or `null` for Automatic), `preferredAssistant` (provider ID Automatic tries first, or `null` for the first enabled provider), `privateMode`, `openAtLogin`, `localRouting`, `routingLog`, `routingAudio`, `decisionModelPath`, `llamaServerPath`, `talkKey`, `dictationKey`, `overlayKey`, `suggestKey`, `recordKey`, `talkMode`, `speechModel`, `speechLanguage`, `vocabulary`, `turnOffMicWhenIdle`, `lowerOtherSound`, `autoSleepListening`, `autoSleepSeconds`, `computerUse`, `meetingsEnabled`, `meetingReminders`, `autoSuggest`, `searchMeetings`, `rememberWork` and `followHexMeetings`. For example, `{"macIntegrations":{"messages":false}}` disables Messages and preserves the other switches |
 | `add_knowledge` | Adds files or folders to the knowledge base |
 | `remove_knowledge` | Removes files or folders from the knowledge base |
 | `write_note` | Saves a Markdown note, such as research about the company, to `~/.config/hexpert/notes/` and adds that folder to the knowledge base |
@@ -62,6 +63,8 @@ For other agents, run `/Applications/Hexpert.app/Contents/MacOS/Hexpert` with th
 The settings server edits `~/.config/hexpert/config.json`. A running Hexpert picks up changes within a couple of seconds. Meetings start enabled, with reminders off. Disable `meetingsEnabled` to turn off the meeting tools or `searchMeetings` to disable listing, reading and searching transcripts through MCP and the CLI.
 
 For language detection, pass a compatible model and language together, for example `{"speechModel":"parakeet_v3","speechLanguage":"auto"}`. Hexpert downloads the specified model if needed.
+
+`{"vocabulary":[{"term":"tldraw","soundsLike":["TL draw"]}]}` sets the user’s own words for speech and dictation. It replaces the whole list, so read it with `get_settings` first. Each `soundsLike` spelling is replaced with the term wherever it’s heard.
 
 Use distinct shortcuts for `talkKey`, `dictationKey`, `overlayKey`, `suggestKey` and `recordKey`, for example `{"dictationKey":{"key":"V","modifiers":["control","option"]},"talkMode":"hold"}`. For a modifier-only shortcut use `{"dictationKey":{"key":"Modifiers","modifiers":["control","command"]}}`. The mode can be `hold` or `toggle`. If your existing assistant shortcut is ⌃⌥V, dictation defaults to ⌃⌥D.
 

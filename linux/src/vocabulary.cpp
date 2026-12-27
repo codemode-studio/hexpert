@@ -11,11 +11,13 @@
 #include <QRegularExpression>
 #include <QSet>
 #include <QStandardPaths>
+#include <algorithm>
 
 namespace {
 
 constexpr qint64 kMaxJsonBytes = 2 * 1024 * 1024;
 constexpr int kMaxLearnedAliases = 200;
+constexpr int kMaxEntries = 120;
 
 bool hasControlChars(const QString &text) {
     for (const QChar ch : text) {
@@ -112,11 +114,28 @@ bool writeSettingsObject(const QString &directory, const QJsonArray &vocabulary,
     object.insert(QStringLiteral("vocabulary"), vocabulary);
     if (!object.contains(QStringLiteral("vocabulary_boost")))
         object.insert(QStringLiteral("vocabulary_boost"), defaultBoost.isEmpty() ? QStringLiteral("normal") : defaultBoost);
+    // Speech models that take no vocabulary still get the "sounds like" spellings corrected.
+    auto labs = object.value(QStringLiteral("labs")).toObject();
+    if (!labs.contains(QStringLiteral("vocabulary_spellings"))) {
+        labs.insert(QStringLiteral("vocabulary_spellings"), true);
+        object.insert(QStringLiteral("labs"), labs);
+    }
 
     const auto payload = QJsonDocument(object).toJson(QJsonDocument::Compact);
     if (!existingBytes.isEmpty() && existingBytes == payload)
         return true;
     return Storage::write(targetPath, payload);
+}
+
+QList<Vocabulary::Entry> ownEntries(const QJsonArray &words) {
+    QList<Vocabulary::Entry> entries;
+    for (const auto &word : words) {
+        QStringList sounds;
+        for (const auto &sound : word[QStringLiteral("soundsLike")].toArray())
+            sounds.append(sound.toString());
+        entries.append({word[QStringLiteral("term")].toString(), sounds});
+    }
+    return entries;
 }
 
 bool isSensitiveWindowTitle(const QString &title) {
@@ -456,7 +475,8 @@ QList<Vocabulary::Entry> Vocabulary::merge(const QList<Alias> &learned,
                                            const QList<Entry> &hexEntries,
                                            const QJsonArray &apps,
                                            const QStringList &windowTerms,
-                                           int maxEntries) {
+                                           int maxEntries,
+                                           const QList<Entry> &own) {
     if (maxEntries <= 0)
         return {};
     QList<Entry> result;
@@ -503,7 +523,9 @@ QList<Vocabulary::Entry> Vocabulary::merge(const QList<Alias> &learned,
         result.append({term, deduped});
     };
 
-    // 1. Auto-learned pronunciation aliases have highest priority.
+    // 1. The user's own words, then auto-learned pronunciation aliases.
+    for (const auto &entry : own)
+        upsert(entry.term, entry.soundsLike);
     for (const auto &alias : learned)
         upsert(baseAppName(alias.appName), {alias.spoken});
 
@@ -615,7 +637,37 @@ QJsonArray Vocabulary::attach(const QJsonArray &apps) {
     return attachAliases(loadAliases(), apps);
 }
 
-bool Vocabulary::sync(const QJsonArray &apps, const QStringList &windowTitles) {
+bool Vocabulary::validWords(const QJsonValue &words) {
+    const auto usable = [](const QJsonValue &text) {
+        const auto value = text.toString();
+        return !value.trimmed().isEmpty() && value.size() <= 128 && !hasControlChars(value);
+    };
+    const auto list = words.toArray();
+    return words.isArray() && std::all_of(list.begin(), list.end(), [&](const QJsonValue &word) {
+        const auto sounds = word[QStringLiteral("soundsLike")];
+        const auto spellings = sounds.toArray();
+        return usable(word[QStringLiteral("term")]) && (sounds.isUndefined() || sounds.isArray())
+            && std::all_of(spellings.begin(), spellings.end(), usable);
+    });
+}
+
+QStringList Vocabulary::automaticTerms(const QJsonArray &own) {
+    QByteArray raw;
+    if (!readRegularFile(engineDirectory() + QStringLiteral("/settings.json"), raw))
+        return {};
+    QSet<QString> listed;
+    for (const auto &entry : ownEntries(own))
+        listed.insert(entry.term.trimmed().toLower());
+    QStringList terms;
+    for (const auto &entry : QJsonDocument::fromJson(raw)[QStringLiteral("vocabulary")].toArray()) {
+        const auto term = entry[QStringLiteral("term")].toString();
+        if (!listed.contains(term.toLower()))
+            terms.append(term);
+    }
+    return terms;
+}
+
+bool Vocabulary::sync(const QJsonArray &apps, const QStringList &windowTitles, const QJsonArray &own) {
     const auto engineDir = engineDirectory();
     if (!ensureSafeEngineRoot(engineDir))
         return false;
@@ -623,7 +675,7 @@ bool Vocabulary::sync(const QJsonArray &apps, const QStringList &windowTitles) {
     const auto learned = loadAliases();
     const auto hexEntries = loadHexVocabulary();
     const auto windowTerms = extractWindowTerms(windowTitles);
-    const auto merged = merge(learned, hexEntries, apps, windowTerms);
+    const auto merged = merge(learned, hexEntries, apps, windowTerms, kMaxEntries, ownEntries(own));
     const auto encoded = encodeEntries(merged);
 
     if (!writeSettingsObject(engineDir, encoded, QStringLiteral("normal")))

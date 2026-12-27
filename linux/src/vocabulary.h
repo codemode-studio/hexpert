@@ -29,7 +29,10 @@ public:
 
     static bool learn(const QString &spoken, const QString &appId, const QString &appName);
     static QJsonArray attach(const QJsonArray &apps);
-    static bool sync(const QJsonArray &apps, const QStringList &windowTitles = {});
+    static bool sync(const QJsonArray &apps, const QStringList &windowTitles = {}, const QJsonArray &own = {});
+    static bool validWords(const QJsonValue &words);
+    // The words the engine expects besides the user's own.
+    static QStringList automaticTerms(const QJsonArray &own);
 
     static QList<Alias> loadAliases();
     static QList<Entry> loadHexVocabulary();
@@ -40,7 +43,8 @@ public:
                               const QList<Entry> &hexEntries,
                               const QJsonArray &apps,
                               const QStringList &windowTerms = {},
-                              int maxEntries = 120);
+                              int maxEntries = 120,
+                              const QList<Entry> &own = {});
     static QJsonArray attachAliases(const QList<Alias> &aliases, const QJsonArray &apps);
 
     static QString engineDirectory();

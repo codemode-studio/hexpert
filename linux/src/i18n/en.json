@@ -671,5 +671,13 @@
   "Turn on Hands-Free in Settings for background tasks.": "Turn on Hands-Free in Settings for background tasks.",
   "Close Hexpert’s browser first.": "Close Hexpert’s browser first.",
   "The background task ended without an answer.": "The background task ended without an answer.",
-  "The background task stopped unexpectedly.": "The background task stopped unexpectedly."
+  "The background task stopped unexpectedly.": "The background task stopped unexpectedly.",
+  "Vocabulary": "Vocabulary",
+  "Edit…": "Edit…",
+  "Word": "Word",
+  "Misheard As, Separated by Commas": "Misheard As, Separated by Commas",
+  "Add Word": "Add Word",
+  "Added Automatically": "Added Automatically",
+  "Save": "Save",
+  "Could not save vocabulary.": "Could not save vocabulary."
 }

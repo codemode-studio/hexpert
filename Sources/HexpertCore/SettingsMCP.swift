@@ -137,6 +137,20 @@ public struct SettingsMCP: MCPStdioServer {
                         ],
                         "speechModel": text("The id of the speech model Hexpert transcribes with, such as parakeet_unified_en (English) or parakeet_v3 (25 European languages). Hexpert downloads it if needed."),
                         "speechLanguage": text("The language the user speaks to Hexpert, as a code like en or pt, or auto for a model that detects it. Set speechModel in the same update if the current model does not support the language."),
+                        "vocabulary": [
+                            "type": "array",
+                            "description": "Replace the user's own list of names and words to spell a certain way in speech and dictation. Read get_settings first and pass back the words to keep.",
+                            "items": [
+                                "type": "object", "additionalProperties": false, "required": ["term"],
+                                "properties": [
+                                    "term": text("The word as it should be written, such as tldraw."),
+                                    "soundsLike": [
+                                        "type": "array", "items": ["type": "string"],
+                                        "description": "What the speech model writes instead, such as TL draw. Each is replaced with the term, so leave out ordinary phrases.",
+                                    ],
+                                ],
+                            ],
+                        ],
                         "talkKey": shortcut("Ask the assistant."),
                         "dictationKey": shortcut("Dictate locally into the focused field or copy to the clipboard."),
                         "overlayKey": shortcut("Show or hide the overlay."),
@@ -327,6 +341,11 @@ public struct SettingsMCP: MCPStdioServer {
         case "computerUse": try config.computerUse.update(value)
         case "speechModel": config.speechModel = try text()
         case "speechLanguage": config.speechLanguage = try text()
+        case "vocabulary":
+            guard let words = try? JSONDecoder().decode([SpeechVocabularyEntry].self, from: value.encoded()),
+                words.allSatisfy({ !$0.term.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
+            else { throw ToolError("vocabulary takes a list of words, each with a term and an optional soundsLike list.") }
+            config.vocabulary = words
         case "talkKey", "dictationKey", "overlayKey", "suggestKey", "recordKey":
             guard let shortcut = try? JSONDecoder().decode(TalkKey.self, from: value.encoded()) else {
                 throw ToolError("\(key) needs a valid key or Modifiers with at least one modifier.")
@@ -438,6 +457,9 @@ public struct SettingsMCP: MCPStdioServer {
             ],
             "speechModel": .string(config.speechModel),
             "speechLanguage": .string(config.speechLanguage),
+            "vocabulary": .array(config.vocabulary.map {
+                ["term": .string($0.term), "soundsLike": .array($0.soundsLike.map(JSONValue.string))]
+            }),
             "talkKey": config.talkKey.json,
             "dictationKey": config.dictationKey.json,
             "overlayKey": config.overlayKey.json,

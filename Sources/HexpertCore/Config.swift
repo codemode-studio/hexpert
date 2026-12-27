@@ -161,6 +161,8 @@ public struct OverlayConfig: Codable, Sendable, Equatable {
     public var speechModel: String
     /// The language spoken to Hexpert, as a code like "en", or "auto" for a model that detects it.
     public var speechLanguage: String
+    /// The user's own words for the speech engine, ahead of the app and window names Hexpert adds itself.
+    public var vocabulary: [SpeechVocabularyEntry]
     public var talkKey: TalkKey
     public var dictationKey: TalkKey
     public var overlayKey: TalkKey
@@ -219,6 +221,7 @@ public struct OverlayConfig: Codable, Sendable, Equatable {
             computerUse: ComputerUseSettings(),
             speechModel: HexEngine.defaultModel,
             speechLanguage: "auto",
+            vocabulary: [],
             talkKey: .standard,
             dictationKey: .dictation,
             overlayKey: .overlay,
@@ -312,6 +315,7 @@ extension OverlayConfig {
         computerUse = try value(.computerUse, defaults.computerUse)
         speechModel = try value(.speechModel, defaults.speechModel)
         speechLanguage = try value(.speechLanguage, defaults.speechLanguage)
+        vocabulary = try value(.vocabulary, defaults.vocabulary)
         func shortcut(_ key: CodingKeys, excluding used: Set<TalkKey> = []) -> TalkKey? {
             guard let parsed = try? container.decode(TalkKey.self, forKey: key),
                 !TalkKey.taken.contains(parsed), !used.contains(parsed)

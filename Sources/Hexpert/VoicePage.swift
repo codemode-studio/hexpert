@@ -56,6 +56,7 @@ struct VoicePage: View {
     @State private var inputs = AudioInput.all()
     @State private var deviceObserver: AudioDeviceObserver?
     @State private var sleepUnit: SleepUnit = .minutes
+    @State private var editingVocabulary = false
     @Environment(SetupStatus.self) private var status
 
     var body: some View {
@@ -81,6 +82,11 @@ struct VoicePage: View {
                     RowLabel("Language", symbol: "character.bubble")
                 }
                 .disabled(recording)
+                LabeledContent {
+                    Button("Edit…") { editingVocabulary = true }
+                } label: {
+                    RowLabel("Vocabulary", symbol: "character.book.closed")
+                }
             }
             Section("Shortcuts") {
                 ShortcutRecorderRow(coordinator: coordinator, slot: .talk)
@@ -156,6 +162,7 @@ struct VoicePage: View {
             }
         }
         .onDisappear { deviceObserver = nil }
+        .sheet(isPresented: $editingVocabulary) { VocabularySheet(coordinator: coordinator) }
         .alert("Download \(download?.name ?? "Speech Model")?", isPresented: Binding(
             get: { download != nil }, set: { if !$0 { download = nil } }
         ), presenting: download) { model in

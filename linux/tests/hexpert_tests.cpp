@@ -7,6 +7,7 @@
 #include "replytext.h"
 #include "translator.h"
 #include "tray.h"
+#include "vocabulary.h"
 
 #include <QApplication>
 #include <QClipboard>
@@ -1429,6 +1430,25 @@ printf '{"status":"transcript","text":"%s"}\n' "$(/usr/bin/wc -c < /dev/stdin)")
         QVERIFY(agent->busy());
         agent->stop();
         QVERIFY(backend.history()->erase(History::day()));
+        QVERIFY(QFile::remove(QDir::home().filePath("hexpert/config.json")));
+    }
+
+    void savedWordsReachTheSpeechEngine() {
+        const auto expected = [] {
+            QFile file(Vocabulary::engineDirectory() + "/settings.json");
+            return file.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(file.readAll())["vocabulary"][0] : QJsonValue{};
+        };
+        Backend backend;
+        auto *settings = backend.preferences();
+        for (const auto &invalid : {QJsonArray{"tldraw"}, QJsonArray{QJsonObject{{"term", " "}}},
+                                    QJsonArray{QJsonObject{{"term", "tldraw"}, {"soundsLike", "TL draw"}}}})
+            QVERIFY(!settings->setValue("vocabulary", invalid));
+        QVERIFY(settings->setValue("vocabulary", QJsonArray{QJsonObject{{"term", "tldraw"}, {"soundsLike", QJsonArray{"TL draw"}}}}));
+        QCOMPARE(expected()["term"], "tldraw");
+        QCOMPARE(expected()["sounds_like"], QJsonArray{"TL draw"});
+        QVERIFY(!settings->automaticVocabulary().contains("tldraw"));
+        QVERIFY(settings->setValue("vocabulary", QJsonArray{}));
+        QVERIFY(expected()["term"] != "tldraw");
         QVERIFY(QFile::remove(QDir::home().filePath("hexpert/config.json")));
     }
 

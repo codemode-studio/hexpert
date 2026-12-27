@@ -50,6 +50,7 @@ public:
     Q_INVOKABLE bool changeKnowledge(const QString &id, bool enabled, bool remove);
     Q_INVOKABLE bool setValue(const QString &key, const QJsonValue &value);
     Q_INVOKABLE void setSleep(int seconds);
+    Q_INVOKABLE QStringList automaticVocabulary() const;
     static QJsonObject defaults();
     static bool valid(const QString &key, const QJsonValue &value);
     QString position() const;

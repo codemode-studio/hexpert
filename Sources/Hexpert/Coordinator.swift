@@ -204,6 +204,9 @@ enum ProbeResult: Equatable {
     @ObservationIgnored private var trigger: QuestionTrigger
     @ObservationIgnored private var sessions: [String: AgentSession] = [:]
     @ObservationIgnored private var engine: HexEngine?
+    @ObservationIgnored private var engineRenewal: Task<Void, Never>?
+    /// The vocabulary changed after the engine read it.
+    @ObservationIgnored private var engineIsStale = false
     @ObservationIgnored private var decider: DecisionEngine?
     @ObservationIgnored private var decisionInstallTask: Task<Void, Never>?
     @ObservationIgnored private var decisionSyncTask: Task<Void, Never>?
@@ -550,6 +553,7 @@ enum ProbeResult: Equatable {
             if assistantListening { stopContinuousAssistant() }
             reloadSpeechModel()
         }
+        if config.vocabulary != old.vocabulary { refreshVocabulary() }
         if !config.setupComplete, old.setupComplete { startAssistant() }
         if config.setupComplete != old.setupComplete || config.turnOffMicWhenIdle != old.turnOffMicWhenIdle || config.microphone != old.microphone {
             syncMicStandby()
@@ -665,27 +669,59 @@ enum ProbeResult: Equatable {
         if engine != nil { return reloadSpeechModel() }
         engineState = .starting
         let started = ContinuousClock.now
-        let initialApps = MacApps.list()
-        let initialAliases = learnedAliases
-        let initialWindowTitles = (!config.privateMode && config.computerUse.autonomy == .autonomous)
-            ? ComputerAccess.openWindowTitles(for: config.computerUse)
-            : []
+        syncVocabulary()
+        engineIsStale = false
         Task {
             do {
-                ConfigFile.vocabularyStore.syncEngineSettings(
-                    apps: initialApps, aliases: initialAliases, windowTitles: initialWindowTitles)
-                let engine = try await HexEngine(
-                    executable: ConfigFile.engineExecutable, supportFolder: ConfigFile.engineFolder, logURL: ConfigFile.logURL(for: "engine"))
+                let engine = try await launchEngine()
                 self.engine = engine
                 speechModels = (try? await engine.models()) ?? []
                 try await prepare(engine)
                 engineState = .ready
                 logger.info("Engine ready after \(ContinuousClock.now - started, privacy: .public)")
+                renewEngine()
             } catch {
                 await engine?.stop()
                 engine = nil
                 engineState = .failed(error.localizedDescription)
                 logger.error("Engine failed: \(error.localizedDescription, privacy: .public)")
+            }
+        }
+    }
+
+    private func launchEngine() async throws -> HexEngine {
+        try await HexEngine(
+            executable: ConfigFile.engineExecutable, supportFolder: ConfigFile.engineFolder, logURL: ConfigFile.logURL(for: "engine"))
+    }
+
+    /// Writes the words the speech engine should expect, and returns whether they changed.
+    @discardableResult private func syncVocabulary() -> Bool {
+        let windowTitles = !config.privateMode && config.computerUse.autonomy == .autonomous
+            ? ComputerAccess.openWindowTitles(for: config.computerUse) : []
+        return ConfigFile.vocabularyStore.syncEngineSettings(
+            own: config.vocabulary, apps: MacApps.list(), aliases: learnedAliases, windowTitles: windowTitles)
+    }
+
+    private func refreshVocabulary() {
+        if syncVocabulary() { engineIsStale = true }
+        renewEngine()
+    }
+
+    /// The engine reads its vocabulary only when it starts, so this starts another and switches to it once it's ready.
+    /// Speech being transcribed finishes on the engine it began with.
+    private func renewEngine() {
+        guard engineIsStale, engineState == .ready else { return }
+        engineRenewal?.cancel()
+        engineRenewal = Task {
+            do {
+                let next = try await launchEngine()
+                try await next.prepare(model: config.speechModel, language: config.speechLanguage)
+                guard !Task.isCancelled, engineState == .ready else { return }
+                engine = next
+                engineIsStale = false
+                logger.info("Engine restarted with the new vocabulary")
+            } catch {
+                logger.error("Engine didn't restart with the new vocabulary: \(error.localizedDescription, privacy: .public)")
             }
         }
     }
@@ -703,12 +739,14 @@ enum ProbeResult: Equatable {
     /// Switches to the chosen model or language, keeping the engine running.
     private func reloadSpeechModel() {
         guard let engine else { return startEngine() }
+        engineRenewal?.cancel()
         engineState = .starting
         Task {
             do {
                 try await prepare(engine)
                 engineState = .ready
                 logger.info("Speech model \(self.config.speechModel, privacy: .public) ready")
+                renewEngine()
             } catch {
                 engineState = .failed(error.localizedDescription)
                 logger.error("Speech model failed: \(error.localizedDescription, privacy: .public)")
@@ -2615,7 +2653,7 @@ enum ProbeResult: Equatable {
             if !config.privateMode {
                 learnedAliases = ConfigFile.vocabularyStore.recordAlias(
                     spoken: pending.confirmation.spoken, appID: app.id, appName: app.name)
-                ConfigFile.vocabularyStore.syncEngineSettings(apps: MacApps.list(), aliases: learnedAliases)
+                refreshVocabulary()
             }
             runConfirmedApp(pending.confirmation, app: app, voice: voice ?? pending.voice)
             return true

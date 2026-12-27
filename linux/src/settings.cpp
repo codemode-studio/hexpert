@@ -6,6 +6,7 @@
 #include "presets.h"
 #include "providers.h"
 #include "desktop.h"
+#include "vocabulary.h"
 
 #include <QDir>
 #include <QJsonArray>
@@ -221,7 +222,7 @@ QJsonObject Settings::defaults() {
             {"turnOffMicWhenIdle", true}, {"lowerOtherSound", true}, {"continuousListening", true}, {"autoSleepListening", true}, {"autoSleepSeconds", 60},
             {"name", ""}, {"about", ""}, {"facts", ""}, {"instructions", ""}, {"preset", ""},
             {"decisionModelPath", ""}, {"llamaServerPath", ""},
-            {"hiddenProviders", QJsonArray{}},
+            {"hiddenProviders", QJsonArray{}}, {"vocabulary", QJsonArray{}},
             {"assistant", ""}, {"preferredAssistant", ""}, {"speechModel", ""}, {"speechLanguage", ""},
             {"microphone", ""}, {"position", "topCenter"}, {"allSpaces", true},
             {"talkMode", "toggle"}, {"shortcutsEnabled", false}, {"localRouting", true}};
@@ -248,6 +249,8 @@ bool Settings::valid(const QString &key, const QJsonValue &value) {
         return value == "hold" || value == "toggle";
     if (key == "autoSleepSeconds")
         return value.toInt() >= 10 && value.toInt() <= 3600;
+    if (key == "vocabulary")
+        return Vocabulary::validWords(value);
     if (key == "hiddenProviders") {
         auto ids = Providers::builtInIds();
         for (const auto id : value.toArray())
@@ -308,6 +311,10 @@ QVariantMap Settings::values() const {
 
 bool Settings::setValue(const QString &key, const QJsonValue &value) {
     return valid(key, value) && save({{key, value}});
+}
+
+QStringList Settings::automaticVocabulary() const {
+    return Vocabulary::automaticTerms(m_config["vocabulary"].toArray());
 }
 
 void Settings::setSleep(int seconds) {

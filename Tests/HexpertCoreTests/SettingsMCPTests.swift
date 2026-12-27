@@ -128,6 +128,7 @@ final class SettingsMCPTests {
             "computerUse": ["autonomy": "autonomous", "model": "gpt-6-luna", "effort": "low", "fastMode": true],
             "turnOffMicWhenIdle": true,
             "lowerOtherSound": false,
+            "vocabulary": [["term": "tldraw", "soundsLike": ["TL draw"]], ["term": "Ardia"]],
             "autoSleepListening": true,
             "autoSleepSeconds": 120,
         ])
@@ -142,6 +143,8 @@ final class SettingsMCPTests {
         #expect(savedCU.fastMode == true)
         #expect(autoConfig.turnOffMicWhenIdle == true)
         #expect(autoConfig.lowerOtherSound == false)
+        #expect(autoConfig.vocabulary == [.init(term: "tldraw", soundsLike: ["TL draw"]), .init(term: "Ardia")])
+        #expect(try await call("update_settings", ["vocabulary": [["term": " "]]])["isError"] == true)
         #expect(autoConfig.autoSleepListening == true)
         #expect(autoConfig.autoSleepSeconds == 120)
 

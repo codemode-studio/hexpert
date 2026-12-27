@@ -1,13 +1,9 @@
 import Foundation
 
+/// A name or word to spell a certain way, and what the speech model tends to write instead.
 public struct SpeechVocabularyEntry: Codable, Sendable, Equatable {
     public var term: String
     public var soundsLike: [String]
-
-    enum CodingKeys: String, CodingKey {
-        case term
-        case soundsLike = "sounds_like"
-    }
 
     public init(term: String, soundsLike: [String] = []) {
         self.term = term
@@ -33,8 +29,8 @@ public struct LearnedAppAlias: Codable, Sendable, Equatable {
     }
 }
 
-/// Keeps Hex's embedded speech engine seeded with the Mac's distinctive app names, any existing Hex vocabulary,
-/// and pronunciation aliases learned automatically when the user confirms a "Did you mean?" prompt.
+/// Keeps Hex's embedded speech engine seeded with the user's own words, the Mac's distinctive app names, any existing
+/// Hex vocabulary, and pronunciation aliases learned automatically when the user confirms a "Did you mean?" prompt.
 public struct SpeechVocabularyStore: Sendable {
     public let engineFolder: URL
     public let hexSettingsURL: URL?
@@ -93,22 +89,18 @@ public struct SpeechVocabularyStore: Sendable {
         }
     }
 
-    /// Writes `settings.json` for `hex service --embedded` so Parakeet biases toward the user's apps,
-    /// distinctive open window titles, and learned terms.
-    public func syncEngineSettings(
-        apps: [DecisionApp], aliases: [LearnedAppAlias]? = nil, windowTitles: [String] = []
-    ) {
+    /// Writes `settings.json` for `hex service --embedded` so Parakeet biases toward the user's words, apps,
+    /// distinctive open window titles, and learned terms. Returns whether the file changed.
+    @discardableResult public func syncEngineSettings(
+        own: [SpeechVocabularyEntry] = [], apps: [DecisionApp], aliases: [LearnedAppAlias]? = nil, windowTitles: [String] = []
+    ) -> Bool {
         let learned = aliases ?? loadAliases()
         let hexEntries = loadHexVocabulary()
         let windowTerms = Self.extractWindowTerms(from: windowTitles)
-        let merged = Self.mergeVocabulary(learned: learned, hexEntries: hexEntries, apps: apps, windowTerms: windowTerms)
+        let merged = Self.mergeVocabulary(own: own, learned: learned, hexEntries: hexEntries, apps: apps, windowTerms: windowTerms)
 
-        var object: [String: JSONValue] = [:]
-        if let data = try? Data(contentsOf: engineSettingsURL),
-            case .object(let existing) = try? JSONValue.decode(data)
-        {
-            object = existing
-        }
+        let saved = engineSettings
+        var object = saved
         object["vocabulary"] = .array(merged.map { entry in
             [
                 "term": .string(entry.term),
@@ -118,10 +110,26 @@ public struct SpeechVocabularyStore: Sendable {
         if object["vocabulary_boost"] == nil {
             object["vocabulary_boost"] = .string("normal")
         }
+        // Speech models that take no vocabulary still get the "sounds like" spellings corrected.
+        var labs: [String: JSONValue] = if case .object(let existing) = object["labs"] { existing } else { [:] }
+        if labs["vocabulary_spellings"] == nil { labs["vocabulary_spellings"] = true }
+        object["labs"] = .object(labs)
+        guard object != saved, let data = try? JSONEncoder().encode(JSONValue.object(object)) else { return false }
         try? FileManager.default.createDirectory(at: engineFolder, withIntermediateDirectories: true)
-        if let data = try? JSONEncoder().encode(JSONValue.object(object)) {
-            try? data.write(to: engineSettingsURL, options: .atomic)
-        }
+        return (try? data.write(to: engineSettingsURL, options: .atomic)) != nil
+    }
+
+    private var engineSettings: [String: JSONValue] {
+        guard let data = try? Data(contentsOf: engineSettingsURL), case .object(let saved) = try? JSONValue.decode(data)
+        else { return [:] }
+        return saved
+    }
+
+    /// The words the engine expects besides the user's own.
+    public func automaticTerms(besides own: [SpeechVocabularyEntry]) -> [String] {
+        let listed = Set(own.map { $0.term.lowercased() })
+        return (engineSettings["vocabulary"]?.arrayValue ?? []).compactMap { $0["term"]?.stringValue }
+            .filter { !listed.contains($0.lowercased()) }
     }
 
     public static func baseAppName(_ name: String) -> String {
@@ -211,6 +219,7 @@ public struct SpeechVocabularyStore: Sendable {
     }
 
     public static func mergeVocabulary(
+        own: [SpeechVocabularyEntry] = [],
         learned: [LearnedAppAlias],
         hexEntries: [SpeechVocabularyEntry],
         apps: [DecisionApp],
@@ -241,7 +250,10 @@ public struct SpeechVocabularyStore: Sendable {
             }
         }
 
-        // 1. Auto-learned pronunciation aliases have highest priority.
+        // 1. The user's own words, then auto-learned pronunciation aliases.
+        for entry in own {
+            upsert(term: entry.term, soundsLike: entry.soundsLike)
+        }
         for alias in learned {
             upsert(term: baseAppName(alias.appName), soundsLike: [alias.spoken])
         }

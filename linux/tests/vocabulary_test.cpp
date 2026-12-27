@@ -274,6 +274,7 @@ private slots:
         const auto synced = readJson(engineSettings).object();
         QCOMPARE(synced.value(QStringLiteral("custom_key")).toString(), QStringLiteral("keep-me"));
         QCOMPARE(synced.value(QStringLiteral("vocabulary_boost")).toString(), QStringLiteral("normal"));
+        QCOMPARE(synced.value(QStringLiteral("labs")).toObject().value(QStringLiteral("vocabulary_spellings")).toBool(), true);
 
         const auto vocab = synced.value(QStringLiteral("vocabulary")).toArray();
         QHash<QString, QStringList> soundsByTerm;
@@ -397,6 +398,11 @@ private slots:
             appObj(QStringLiteral("a.running"), QStringLiteral("RunningApp"), true),
         };
         const QStringList windowTerms{QStringLiteral("WindowBrand")};
+
+        const auto own = Vocabulary::merge(learned, hexEntries, apps, windowTerms, 2, {{QStringLiteral("hexterm"), {QStringLiteral("hacks term")}}});
+        QCOMPARE(own.size(), 2);
+        QCOMPARE(own.at(0), (Vocabulary::Entry{QStringLiteral("hexterm"), {QStringLiteral("hacks term"), QStringLiteral("hex term")}}));
+        QCOMPARE(own.at(1).term, QStringLiteral("LearnedApp"));
 
         const auto full = Vocabulary::merge(learned, hexEntries, apps, windowTerms, 10);
         QCOMPARE(full.size(), 5);

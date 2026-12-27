@@ -671,5 +671,13 @@
   "Turn on Hands-Free in Settings for background tasks.": "Slå Håndfri til i Indstillinger for at bruge baggrundsopgaver.",
   "Close Hexpert’s browser first.": "Luk først Hexperts browser.",
   "The background task ended without an answer.": "Baggrundsopgaven sluttede uden et svar.",
-  "The background task stopped unexpectedly.": "Baggrundsopgaven stoppede uventet."
+  "The background task stopped unexpectedly.": "Baggrundsopgaven stoppede uventet.",
+  "Vocabulary": "Ordforråd",
+  "Edit…": "Rediger…",
+  "Word": "Ord",
+  "Misheard As, Separated by Commas": "Hørt forkert som, adskilt med komma",
+  "Add Word": "Tilføj ord",
+  "Added Automatically": "Tilføjet automatisk",
+  "Save": "Gem",
+  "Could not save vocabulary.": "Ordforrådet kunne ikke gemmes."
 }

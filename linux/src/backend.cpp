@@ -314,6 +314,12 @@ Backend::Backend() : m_placement(m_settings, QGuiApplication::platformName() == 
     });
     connect(&m_settings, &Settings::changed, this, &Backend::keepsListeningChanged);
     connect(&m_router, &Router::changed, this, &Backend::keepsListeningChanged);
+    connect(&m_settings, &Settings::changed, this, [this, words = m_settings.data()["vocabulary"].toArray()]() mutable {
+        if (const auto next = m_settings.data()["vocabulary"].toArray(); next != words) {
+            words = next;
+            syncVocabulary();
+        }
+    });
     connect(&m_settings, &Settings::changed, this, [this, wasPrivate = m_settings.privateMode(),
             wasLocal = m_settings.data()["localRouting"].toBool(true)]() mutable {
         const auto &prefs = m_settings.data();
@@ -726,6 +732,13 @@ void Backend::dictate() {
         beginCapture(true);
 }
 
+// Private Mode leaves out app names. They come back with the next capture after it ends.
+void Backend::syncVocabulary() {
+    const bool complete = !m_settings.privateMode();
+    const auto own = m_settings.values()["vocabulary"].toJsonArray();
+    m_vocabularyReady = Vocabulary::sync(complete ? Apps().choices() : QJsonArray{}, {}, own) && complete;
+}
+
 void Backend::beginCapture(bool dictation, bool held) {
     if (m_control.pending() || m_sleeping || m_quitting)
         return;
@@ -748,7 +761,7 @@ void Backend::beginCapture(bool dictation, bool held) {
     if (!m_vocabularyReady && !m_settings.privateMode())
         QTimer::singleShot(0, this, [this] {
             if (!m_quitting && !m_settings.privateMode())
-                m_vocabularyReady = Vocabulary::sync(Apps().choices());
+                syncVocabulary();
         });
     const auto &preferences = m_settings.data();
     if (!dictation && m_appChoice == AppChoice::None && m_heldSpeech.isEmpty() && !m_settings.privateMode() && !m_meeting.active()
@@ -1280,7 +1293,7 @@ void Backend::route(const Apps &apps, const QString &phrase, const QJsonObject &
                 else if (!close && !apps.launch(id))
                     report(tr("Could not open that app."));
                 else if (!spoken.isEmpty() && !m_settings.privateMode() && Vocabulary::learn(spoken, id, apps.name(id)))
-                    m_vocabularyReady = Vocabulary::sync(apps.choices());
+                    syncVocabulary();
             }, close ? AppChoice::Close : AppChoice::Open);
         } else if (action != "open_app")
             report(tr("Try “open” followed by an installed app’s name."));

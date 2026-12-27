@@ -836,17 +836,25 @@ struct DecisionEngineTests {
         #expect(savedChannel.contains(LearnedAppAlias(spoken: "t3 code", appID: "com.t3tools.t3code.nightly", appName: "T3 Code")))
         #expect(store.loadAliases() == savedChannel)
 
-        store.syncEngineSettings(
-            apps: apps, aliases: savedChannel,
-            windowTitles: ["Excalidraw Whiteboard", "! aws-alerts (Channel) - Slack", "ENG-4810 Feature review"])
+        let own = [SpeechVocabularyEntry(term: "tldraw", soundsLike: ["TL draw"]), SpeechVocabularyEntry(term: "Rune", soundsLike: ["ruin"])]
+        func sync() -> Bool {
+            store.syncEngineSettings(
+                own: own, apps: apps, aliases: savedChannel,
+                windowTitles: ["Excalidraw Whiteboard", "! aws-alerts (Channel) - Slack", "ENG-4810 Feature review"])
+        }
+        #expect(sync())
+        #expect(!sync())
         let rawSettings = try Data(contentsOf: engineDir.appending(path: "settings.json"))
         let json = try JSONValue.decode(rawSettings)
         #expect(json["custom_key"] == "keep-me")
         #expect(json["vocabulary_boost"] == "normal")
+        #expect(json["labs"] == ["vocabulary_spellings": true])
         let vocab = json["vocabulary"]?.arrayValue ?? []
         let terms = vocab.compactMap { $0["term"]?.stringValue }
+        #expect(terms.prefix(2) == ["tldraw", "Rune"])
+        #expect(vocab.first?["sounds_like"] == ["TL draw"])
+        #expect(store.automaticTerms(besides: own) == Array(terms.dropFirst(2)))
         #expect(terms.contains("Purpose OS"))
-        #expect(terms.contains("Rune"))
         #expect(terms.contains("T3 Code"))
         #expect(terms.contains("Hexpert"))
         #expect(terms.contains("Excalidraw"))

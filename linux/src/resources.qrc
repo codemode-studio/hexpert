@@ -7,6 +7,7 @@
         <file>OverlayDragArea.qml</file>
         <file>AssistantPage.qml</file>
         <file>AdvancedSection.qml</file>
+        <file>VocabularySheet.qml</file>
         <file>DisclosureRow.qml</file>
         <file>GeneralPage.qml</file>
         <file>LabsPage.qml</file>
