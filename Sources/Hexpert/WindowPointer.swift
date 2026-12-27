@@ -1,5 +1,6 @@
 import AppKit
 import HexpertCore
+import os
 
 // Setting a CGEvent's global location resets its window-local location for events posted to a different process.
 @_silgen_name("CGEventSetWindowLocation")
@@ -13,7 +14,13 @@ private func setWindowLocation(_ event: CGEvent, _ location: CGPoint)
             let app = NSRunningApplication(processIdentifier: window.pid),
             app.bundleIdentifier == window.bundleID, ComputerUseSettings.canAdd(window.bundleID),
             AXIsProcessTrusted(), CGPreflightScreenCaptureAccess()
-        else { throw DesktopBlock.changed }
+        else {
+            Logger(subsystem: "dev.donnes.hexpert", category: "computer").error("""
+                Stroke refused: window at \(String(describing: visibleBounds(of: window)), privacy: .public), \
+                capture \(String(describing: size), privacy: .public)
+                """)
+            throw DesktopBlock.changed
+        }
         let number = Int(window.id)
         let height = primary.frame.maxY
         func events(_ type: NSEvent.EventType, at point: CGPoint) throws -> (input: CGEvent, up: CGEvent) {

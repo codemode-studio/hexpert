@@ -3629,9 +3629,10 @@ enum ProbeResult: Equatable {
         var firstWords: Duration?
         var firstActivity: Duration?
         let answer: Answer
-        let options = await session.optionValues
+        var options: [String: String] = [:]
         do {
             let updates = if let assistantUpdates { assistantUpdates } else { try await session.prompt(prompt) }
+            options = await session.turnOptions
             for try await update in updates {
                 try Task.checkCancellation()
                 if firstActivity == nil { firstActivity = .now - asked }

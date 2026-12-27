@@ -87,6 +87,13 @@ struct WindowSnapshot {
         }
     }
 
+    /// Names never satisfy `hasOutput`, which compares the text a window shows.
+    func namesControl(_ text: String) -> Bool {
+        (elements + observations).contains {
+            $0["role"] != "AXStaticText" && Self.displayLabel(of: $0)?.caseInsensitiveCompare(text) == .orderedSame
+        }
+    }
+
     var hasTextArea: Bool {
         elements.contains { $0["role"]?.stringValue == "AXTextArea" && $0["enabled"] != false }
     }

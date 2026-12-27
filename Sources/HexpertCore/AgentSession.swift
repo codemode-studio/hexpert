@@ -155,7 +155,10 @@ public actor AgentSession {
     private var sessionID: String?
     private var canSteer = false
     package func needsCancelBeforeRedirect(hasReview: Bool) -> Bool {
-        turnRequestID != nil && (!canSteer || turn == nil || hasReview || self.review != nil)
+        turnRequestID != nil && (!canSteer || turn == nil || hasReview || self.review != nil || modelChanged)
+    }
+    private var modelChanged: Bool {
+        modelOptionID.map { turnOptions[$0] != optionValues[$0] } ?? false
     }
     public private(set) var supportsImage = false
     private var steeringID: Int?
@@ -185,6 +188,9 @@ public actor AgentSession {
     private var exitError: AgentError?
     /// The session's option values, as the agent last accepted them.
     public private(set) var optionValues: [String: String] = [:]
+    /// The option values the latest turn started with. Agents keep them until it ends, whatever is set meanwhile.
+    package private(set) var turnOptions: [String: String] = [:]
+    private var modelOptionID: String?
     /// Options reported by the agent for each probed or selected model value.
     public private(set) var modelOptions: [String: [SessionOption]] = [:]
     public var hasStopped: Bool { exitError != nil }
@@ -274,6 +280,7 @@ public actor AgentSession {
         modelOptions = [:]
 
         if let modelOption = options.first(where: { $0.category == "model" }) {
+            modelOptionID = modelOption.id
             var currentModel = modelOption.currentValue
             modelOptions[currentModel] = options
             let targetModel = spec.defaultModelValue(in: modelOption)
@@ -377,6 +384,7 @@ public actor AgentSession {
         let id = takeID()
         turn = continuation
         turnRequestID = id
+        turnOptions = optionValues
         self.review = review
         producedOutput = false
         do {
@@ -409,7 +417,7 @@ public actor AgentSession {
         try Task.checkCancellation()
         guard exitError == nil else { throw UnsentCorrection() }
         guard turnRequestID != nil else { return try prompt(text, image: image, review: review) }
-        guard canSteer, turn != nil, let sessionID, review == nil, self.review == nil else {
+        guard let sessionID, !needsCancelBeforeRedirect(hasReview: review != nil) else {
             return try await replaceTurn(with: text, image: image, review: review)
         }
         guard steeringID == nil else { throw AgentError.busy }

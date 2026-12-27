@@ -1635,6 +1635,61 @@ func testWindowJPEG(mark: CGRect = .zero) throws -> Data {
         #expect(driver.inputs.isEmpty)
     }
 
+    @Test func `a stroke the window refuses is retried before the pen goes down, and keeps the finished steps if it still fails`() async throws {
+        let (host, server) = try session(autonomy: .autonomous) { _ in false }
+        defer { host.stop() }
+        let blank = try testWindowJPEG()
+        let stroke = try testWindowJPEG(mark: CGRect(x: 30, y: 64, width: 180, height: 80))
+        driver.jpeg = blank
+        var refusals = 1
+        var attempts = 0
+        var lifted = false
+        host.beginStroke = { _, _, _ in
+            attempts += 1
+            guard attempts > refusals else { throw DesktopBlock.changed }
+            return PointerContact(drag: { _ in }, lift: { lifted = true })
+        }
+        host.captureFrame = { _ in lifted ? stroke : blank }
+        let plan: JSONValue = ["window_id": 16, "steps": [
+            ["action": "key", "key": "d"],
+            ["action": "drag", "from_x": 32, "from_y": 66, "via": [[70, 145]], "to_x": 208, "to_y": 80, "duration_ms": 0],
+            ["action": "key", "key": "v"],
+        ]]
+        host.beginTurn()
+        let drawn = try await server.call("computer_batch", arguments: plan)
+        #expect(drawn?["completed"] == 3)
+        #expect(attempts == 2)
+
+        host.beginTurn()
+        (refusals, attempts, lifted) = (.max, 0, false)
+        driver.inputs.removeAll()
+        let refused = try await server.call("computer_batch", arguments: plan)
+        #expect(refused?["status"] == "needs_recovery")
+        #expect(refused?["completed"] == 1)
+        #expect(refused?["failed_step"] == 1)
+        #expect(refused?["_image"]?["type"] == "image")
+        #expect(attempts == 2)
+        #expect(driver.inputs.count == 1, "No later step may run after a refused stroke")
+
+        host.beginTurn()
+        host.beginStroke = { _, _, _ in throw DesktopBlock.password }
+        await #expect(throws: (any Error).self) { try await server.call("computer_batch", arguments: plan) }
+    }
+
+    @Test func `verifying the name of a control says why it cannot match`() async throws {
+        let (host, server) = try session(autonomy: .autonomous) { _ in false }
+        defer { host.stop() }
+        host.beginTurn()
+        for (text, namesControl) in [("Save", true), ("Saved", false)] {
+            let result = try await server.call("computer_batch", arguments: [
+                "window_id": 16, "steps": [["action": "key", "key": "d"], ["action": "verify", "text": .string(text)]],
+            ])
+            #expect(result?["status"] == "needs_recovery")
+            #expect(result?["completed"] == 1)
+            #expect(result?["step_error"]?.stringValue?.contains("name of a control") == namesControl)
+        }
+    }
+
     @Test func `an unchanged drag stops a sequence for inspection without replaying input`() async throws {
         let (host, server) = try session(autonomy: .autonomous) { _ in false }
         defer { host.stop() }

@@ -1082,7 +1082,9 @@ package struct ComputerWindow: Codable, Equatable, Sendable {
             throw ToolError("Couldn't find a unique match for “\(query)” in \(window.displayName).")
         }
 
-        func recoveryPayload(failedStep: Int, message: String, dialog: Bool = false) async throws -> JSONValue {
+        func recoveryPayload(
+            failedStep: Int, message: String, dialog: Bool = false, windowLost: Bool = false
+        ) async throws -> JSONValue {
             if localPlan != nil { throw ToolError(message) }
             var payload: [String: JSONValue] = [
                 "status": "needs_recovery",
@@ -1093,8 +1095,8 @@ package struct ComputerWindow: Codable, Equatable, Sendable {
                 "verified": .array(verified),
                 "hint": "Inspect the live state. Do not repeat completed steps or any input whose effect is uncertain.",
             ]
-            if dialog {
-                payload["reason"] = "dialog"
+            if dialog { payload["reason"] = "dialog" }
+            if dialog || windowLost {
                 try await check(turn)
                 guard (try? await canDrive(window)) == true else { return .object(payload) }
             }
@@ -1158,6 +1160,7 @@ package struct ComputerWindow: Codable, Equatable, Sendable {
                     guard let expected = step["text"]?.stringValue
                     else { throw ToolError("Missing expected value.") }
                     var matched = false
+                    var namesControl = false
                     for delay in [60, 120, 240, 0] {
                         let revision = changes?.revision
                         try await checkInput()
@@ -1174,11 +1177,16 @@ package struct ComputerWindow: Codable, Equatable, Sendable {
                             matched = true
                             break
                         }
+                        namesControl = typedField == nil && state.namesControl(expected)
                         guard delay > 0, let changes, let revision else { break }
                         try await changes.wait(after: revision, timeout: .milliseconds(delay))
                     }
                     if !matched {
-                        return try await recoveryPayload(failedStep: stepIndex, message: "Expected value not confirmed. No later steps ran.")
+                        return try await recoveryPayload(
+                            failedStep: stepIndex,
+                            message: namesControl
+                                ? "“\(expected)” is the name of a control. Verify only compares text the window shows, so this says nothing about the steps before it. No later steps ran."
+                                : "Expected value not confirmed. No later steps ran.")
                     }
                 case "focus":
                     try await checkInput()
@@ -1425,6 +1433,8 @@ package struct ComputerWindow: Codable, Equatable, Sendable {
                 }
             } catch is BlockingDialog {
                 return try await dialogRecovery(at: stepIndex)
+            } catch let block as DesktopBlock where localPlan == nil && [.changed, .needsForeground].contains(block) {
+                return try await recoveryPayload(failedStep: stepIndex, message: block.localizedDescription, windowLost: true)
             } catch let error as ToolError {
                 // Only recover on UI lookup/focus misses; security refusals (passwords, denials, ended turns) must still throw.
                 let msg = error.errorDescription ?? ""
@@ -1707,7 +1717,15 @@ package struct ComputerWindow: Codable, Equatable, Sendable {
             guard try await prepareInput(window, .foreground) == .foreground else { throw DesktopBlock.needsForeground }
             try await validateCapture(window, turn: turn)
             try await validateDelivery(window, turn: turn)
-            let press = try beginStroke(window, size, gesture.start)
+            let press: PointerContact
+            do {
+                press = try beginStroke(window, size, gesture.start)
+            } catch DesktopBlock.changed {
+                // Beginning throws only before the pen goes down, so nothing is drawn twice.
+                try await validateCapture(window, turn: turn)
+                try await validateDelivery(window, turn: turn)
+                press = try beginStroke(window, size, gesture.start)
+            }
             recordInteraction()
             contact = press
             defer {

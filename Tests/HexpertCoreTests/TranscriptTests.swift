@@ -507,6 +507,42 @@ struct PermissionPolicyTests {
         await session.stop()
     }
 
+    @Test func `a request that needs another model replaces the running turn instead of joining it`() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "model-switch-\(UUID())")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let provider = #"""
+            model() { echo '"configOptions":[{"id":"model","name":"Model","category":"model","type":"select","currentValue":"'$1'","options":[{"value":"small","name":"Small"},{"value":"large","name":"Large"}]}]'; }
+            running=
+            while read -r line; do
+                echo "$line" >> "$0"
+                id=$(echo "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+                case "$line" in
+                    *initialize*) echo '{"id":'$id',"result":{"_meta":{"steering":{"supported":true}}}}' ;;
+                    *set_config_option*) echo '{"id":'$id',"result":{'"$(model large)"'}}' ;;
+                    *steering*) echo '{"id":'$id',"result":{"outcome":"injected"}}'; echo '{"id":'$running',"result":{"stopReason":"end_turn"}}' ;;
+                    *cancel*) echo '{"id":'$running',"result":{"stopReason":"cancelled"}}' ;;
+                    *First*) running=$id ;;
+                    *Draw*) echo '{"id":'$id',"result":{"stopReason":"end_turn"}}' ;;
+                    *) echo '{"id":'$id',"result":{"sessionId":"s",'"$(model small)"'}}' ;;
+                esac
+            done
+            """#
+        let log = folder.appending(path: "calls")
+        let spec = AgentSpec(id: "test", name: "Test", command: "/bin/sh", args: ["-c", provider, log.path], enabled: true)
+        let session = try AgentSession(spec: spec, environment: [:], logURL: folder.appending(path: "log"))
+        _ = try await session.start(cwd: folder, mcpServers: [])
+        _ = try await session.prompt("First")
+        #expect(await session.turnOptions["model"] == "small")
+        try await session.setOption("model", to: "large")
+        #expect(await session.turnOptions["model"] == "small", "A running turn keeps the model it started with")
+        for try await _ in try await session.redirect("Draw") {}
+        #expect(await session.turnOptions["model"] == "large")
+        await session.stop()
+        let methods = try Data(contentsOf: log).split(separator: 10).map(JSONValue.decode).compactMap { $0["method"]?.stringValue }
+        #expect(methods.suffix(3) == ["session/set_config_option", "session/cancel", "session/prompt"])
+    }
+
     @Test(arguments: ["injected", "unsupported", "promptRequired", "failed", "startedNewTurn", "stop", "replace", "disconnected"])
     func `corrections steer a live turn and only unconsumed prompts are resent`(_ outcome: String) async throws {
         let folder = FileManager.default.temporaryDirectory.appending(path: "steering-\(UUID())")
