@@ -13,7 +13,20 @@ struct CallActivityTests {
         #expect(CallActivity.inCall(apps: [player], awake: ["WebRTC has active PeerConnections"], own: 1))
     }
 
-    @Test func `on a call only speech that names Hexpert gets through`() async throws {
+    @Test func `the speakers leave the recording while something plays and stay in it on a call`() {
+        var policy = SpeakerIsolationPolicy()
+        let start = ContinuousClock.now
+        let steps: [(second: Int, playing: Bool, inCall: Bool, isolated: Bool)] = [
+            (0, false, false, false), (1, true, false, true), (4, false, false, true), (12, false, false, false),
+            (13, true, false, true), (14, true, true, false), (15, false, false, false),
+        ]
+        for step in steps {
+            let isolated = policy.shouldIsolate(playing: step.playing, inCall: step.inCall, at: start + .seconds(step.second))
+            #expect(isolated == step.isolated, "after \(step.second) s")
+        }
+    }
+
+    @Test func `without the model, only speech that names Hexpert gets through a call`() async throws {
         let engine = try makeDecisionEngine()
         defer { Task { await engine.stop() } }
         #expect(await engine.addressed("Who owns this one?", continues: false) == nil)

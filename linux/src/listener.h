@@ -1,6 +1,7 @@
 #pragma once
 
 #include "audiometer.h"
+#include "ownvoice.h"
 #include "voicesegmenter.h"
 #include <QProcess>
 #include <QTimer>
@@ -17,6 +18,8 @@ public:
     void finish();
     void stayAwake(bool awake);
     void discardPending();
+    // Leaves out what the speakers play.
+    void setOwnVoiceOnly(bool enabled);
     void cancel();
     bool active() const { return m_recorder != nullptr; }
     QVector3D voice() const { return m_meter.bands(); }
@@ -38,6 +41,8 @@ private:
     QTimer m_watchdog;
     VoiceSegmenter m_voice;
     AudioMeter m_meter;
+    OwnVoice m_ownVoice;
+    QString m_microphone;
     QList<QByteArray> m_queue;
     bool m_ending = false;
     bool m_awake = false;

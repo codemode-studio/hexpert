@@ -1477,6 +1477,20 @@ printf '{"status":"transcript","text":"%s"}\n' "$(/usr/bin/wc -c < /dev/stdin)")
         const auto call = clients + stream("Stream/Input/Audio", 80) + stream("Stream/Output/Audio", 81) + "]";
         QVERIFY(CallWatch::inCall(QJsonDocument::fromJson(call).array()));
         QVERIFY(!CallWatch::inCall(QJsonDocument::fromJson(clients + stream("Stream/Input/Audio", 82) + stream("Stream/Output/Audio", 81) + "]").array()));
+        const auto sound = [](const QString &state, const QString &speakers, const QJsonObject &extra = {}) {
+            const auto node = [](int id, QJsonObject info) { return QJsonObject{{"id", id}, {"info", info}}; };
+            QJsonObject stream{{"media.class", "Stream/Output/Audio"}};
+            for (auto entry = extra.begin(); entry != extra.end(); ++entry)
+                stream.insert(entry.key(), entry.value());
+            const QJsonObject fallback{{"key", "default.audio.sink"}, {"value", QJsonObject{{"name", speakers}}}};
+            return QJsonArray{QJsonObject{{"id", 40}, {"metadata", QJsonArray{fallback}}},
+                node(59, {{"props", QJsonObject{{"media.class", "Audio/Sink"}, {"node.name", speakers}}}}),
+                node(90, {{"state", state}, {"props", stream}})};
+        };
+        QCOMPARE(CallWatch::speakersPlaying(sound("running", "alsa_output.speakers")), 59);
+        QCOMPARE(CallWatch::speakersPlaying(sound("suspended", "alsa_output.speakers")), 0);
+        QCOMPARE(CallWatch::speakersPlaying(sound("running", "bluez_output.headphones")), 0);
+        QCOMPARE(CallWatch::speakersPlaying(sound("running", "alsa_output.speakers", {{"node.link-group", "echo-cancel"}})), 0);
         QVERIFY(tool("pw-dump", "/usr/bin/cat <<'END'\n" + call + "\nEND"));
         QVERIFY(tool("pw-record", "exec /usr/bin/python3 -c 'import os, signal; os.write(1, b\"11\" * 8000 + bytes(48000)); signal.pause()'"));
         QVERIFY(tool("hex", "test \"$1\" = transcribe || exit 2\nsleep 0.3\necho '{\"status\":\"transcript\",\"text\":\"" + words + "\"}'"));

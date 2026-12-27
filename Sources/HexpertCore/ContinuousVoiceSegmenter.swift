@@ -34,6 +34,9 @@ public struct ContinuousVoiceSegmenter: Sendable {
         }
     }
 
+    /// Set while the speakers are taken out of the recording: a faint voice then is what's left of theirs.
+    public var ignoresFaintSpeech = false
+
     private let config: Configuration
     private let frameSize: Int
     private let preRollLimit: Int
@@ -151,7 +154,7 @@ public struct ContinuousVoiceSegmenter: Sendable {
         let quietThreshold = max(ambientFloor * 1.45, max(ambientFloor + 0.004, min(speechThreshold * 0.85, adaptiveQuiet)))
         let classifierSaysSpeech = speechConfidence.map { $0 >= config.speechConfirmThreshold } ?? false
         let classifierSaysNonSpeech = speechConfidence.map { $0 < config.speechContinueThreshold } ?? false
-        let quietSpeechOnset = classifierSaysSpeech && rms >= max(0.005, ambientFloor * 1.4)
+        let quietSpeechOnset = !ignoresFaintSpeech && classifierSaysSpeech && rms >= max(0.005, ambientFloor * 1.4)
 
         if !inSpeech {
             appendPreRoll(frame)

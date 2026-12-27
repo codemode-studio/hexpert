@@ -1,4 +1,5 @@
 #include "settings.h"
+#include "ownvoice.h"
 #include "storage.h"
 #include "knowledge.h"
 #include "speech.h"
@@ -101,7 +102,8 @@ Settings::Settings() {
             for (const QJsonValue node : nodes) {
                 const auto props = node["info"]["props"];
                 const auto name = props["node.name"].toString();
-                if ((props["media.class"] == "Audio/Source" || props["media.class"] == "Audio/Source/Virtual") && !name.isEmpty())
+                if ((props["media.class"] == "Audio/Source" || props["media.class"] == "Audio/Source/Virtual") && !name.isEmpty()
+                    && name != OwnVoice::nodeName)
                     m_inputs.append(option(name, props["node.description"].toString(name)));
             }
         }
@@ -216,7 +218,7 @@ QJsonObject Settings::defaults() {
                 {"mail", true}, {"messages", true}, {"shortcuts", true}}},
             {"rememberWork", false}, {"autoSuggest", false}, {"followHexMeetings", false},
             {"routingLog", false}, {"routingAudio", false},
-            {"turnOffMicWhenIdle", true}, {"continuousListening", true}, {"autoSleepListening", true}, {"autoSleepSeconds", 60},
+            {"turnOffMicWhenIdle", true}, {"lowerOtherSound", true}, {"continuousListening", true}, {"autoSleepListening", true}, {"autoSleepSeconds", 60},
             {"name", ""}, {"about", ""}, {"facts", ""}, {"instructions", ""}, {"preset", ""},
             {"decisionModelPath", ""}, {"llamaServerPath", ""},
             {"hiddenProviders", QJsonArray{}},

@@ -112,6 +112,9 @@ struct VoicePage: View {
                         detail: [.starting, .loading].contains(coordinator.engineState) ? coordinator.engineState.detail(model: coordinator.speechModelName) : nil)
                 }
                 .disabled(models.isEmpty || recording)
+                Toggle(isOn: coordinator.binding(\.lowerOtherSound)) {
+                    RowLabel("Lower Other Sound While You Talk", symbol: "speaker.wave.1")
+                }
                 Toggle(isOn: coordinator.binding(\.autoSleepListening)) {
                     RowLabel(
                         "Stop Listening When Idle", symbol: "moon.zzz")

@@ -20,6 +20,7 @@
 #include "providerregistry.h"
 #include "control.h"
 #include "listener.h"
+#include "othersound.h"
 #include "microphone.h"
 #include "setupneeds.h"
 #include "chimes.h"
@@ -149,6 +150,7 @@ private:
     void transcribe(const QByteArray &audio);
     void transcribed(const QString &text, const QString &problem);
     void hear(const QString &text);
+    void followSound();
     void understand(const QString &text);
     void beginCapture(bool dictation, bool held = false);
     void nextPhrase();
@@ -227,6 +229,10 @@ private:
     QString m_heldSpeech;
     QStringList m_outdated;
     CallWatch m_call;
+    OtherSound m_otherSound;
+    QTimer m_soundCheck;
+    QTimer m_quietAgain;
+    QElapsedTimer m_played;
     QElapsedTimer m_calledAt;
     QElapsedTimer m_prompted;
     QElapsedTimer m_spoke;

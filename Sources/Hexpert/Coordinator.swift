@@ -2839,6 +2839,9 @@ enum ProbeResult: Equatable {
             var pausePreview: PausePreview?
             var lastSpeculation = ContinuousClock.now - .milliseconds(500)
             var lastScreenSync = ContinuousClock.now - .seconds(1)
+            var lastSpeakerCheck = ContinuousClock.now - .seconds(1)
+            var isolationPolicy = SpeakerIsolationPolicy()
+            var lastSpoke: ContinuousClock.Instant?
             var currentSpeechStart: ContinuousClock.Instant?
             var speculationTask: Task<Void, Never>?
             var screenSyncTask: Task<Void, Never>?
@@ -2936,6 +2939,13 @@ enum ProbeResult: Equatable {
                     }
                 }
 
+                if ContinuousClock.now - lastSpeakerCheck >= .milliseconds(500) {
+                    lastSpeakerCheck = .now
+                    let isolate = isolationPolicy.shouldIsolate(playing: othersReachMicrophone(), inCall: inCall())
+                    if isolate || !segmenter.isSpeaking { microphone.setIsolated(isolate) }
+                    segmenter.ignoresFaintSpeech = microphone.isIsolated
+                }
+
                 let chunk: [Float]
                 do {
                     chunk = try microphone.drain()
@@ -2974,6 +2984,9 @@ enum ProbeResult: Equatable {
                     }
                 }
                 continuousSpeaking = segmenter.isSpeaking
+                if segmenter.isSpeaking { lastSpoke = .now }
+                // A beat longer than the speech, so music doesn't jump up between two sentences.
+                microphone.setOthersQuiet(config.lowerOtherSound && lastSpoke.map { ContinuousClock.now - $0 < .seconds(1) } ?? false)
                 // Only silence counts toward the end of an explanation, however long the next part takes to say.
                 if segmenter.isSpeaking, let explanation, .now < explanation.until {
                     self.explanation?.until = .now + .seconds(20)
@@ -3056,7 +3069,7 @@ enum ProbeResult: Equatable {
                                     if self.onCall {
                                         let continues = calledAt.map { item.startedAt - $0 < .seconds(6) } ?? false
                                         calledAt = nil
-                                        guard let speech = await self.decider?.addressed(text, continues: continues) else { continue }
+                                        guard let speech = await self.decider?.addressed(text, continues: continues, answering: self.promptIsShowing || self.pendingQuestion != nil) else { continue }
                                         guard !Task.isCancelled, self.assistantListening else { continue }
                                         if speech.open { calledAt = item.capturedAt }
                                         text = speech.text
@@ -3125,7 +3138,7 @@ enum ProbeResult: Equatable {
 
                 if segmenter.isSpeaking {
                     if continuousVoice != .speaking {
-                        onCall = dictation == nil && (recordingPhase == .recording || CallActivity.isActive())
+                        onCall = dictation == nil && inCall()
                     }
                     continuousVoice = .speaking
                 } else if activeTranscription != nil || !pendingAudio.isEmpty {
@@ -3259,6 +3272,21 @@ enum ProbeResult: Equatable {
         }
     }
 
+    private func inCall() -> Bool {
+        recordingPhase == .recording || CallActivity.isActive()
+    }
+
+    private func othersReachMicrophone() -> Bool {
+        CallActivity.othersArePlaying() && AudioInput.outputIsAudible
+    }
+
+    /// Holding the shortcut means the user is about to talk, so other apps go quiet right away.
+    private func quietOthersForSpeech() {
+        guard config.lowerOtherSound, othersReachMicrophone(), !inCall() else { return }
+        microphone.setIsolated(true)
+        microphone.setOthersQuiet(true)
+    }
+
     private func startSpeechCapture(since pressed: ContinuousClock.Instant) throws {
         try microphone.start(deviceID: config.microphone)
         microphoneStart = .now - pressed
@@ -3343,6 +3371,7 @@ enum ProbeResult: Equatable {
                     return
                 }
                 try startSpeechCapture(since: pressed)
+                quietOthersForSpeech()
             } catch {
                 cancelSpeech()
                 speechIssue = SpeechIssue(message: error.localizedDescription)

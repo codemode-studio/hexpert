@@ -215,6 +215,19 @@ Backend::Backend() : m_placement(m_settings, QGuiApplication::platformName() == 
             m_call.refresh();
     });
     connect(&m_call, &CallWatch::changed, this, &Backend::changed);
+    connect(&m_call, &CallWatch::refreshed, this, &Backend::followSound);
+    connect(&m_listener, &Listener::speechChanged, this, &Backend::followSound);
+    m_soundCheck.setInterval(1500);
+    connect(&m_soundCheck, &QTimer::timeout, this, [this] {
+        if (continuous() || m_microphone.active() || m_otherSound.lowered())
+            m_call.refresh();
+        else
+            m_soundCheck.stop();
+    });
+    // A beat longer than the speech, so music doesn't jump up between two sentences.
+    m_quietAgain.setSingleShot(true);
+    m_quietAgain.setInterval(1000);
+    connect(&m_quietAgain, &QTimer::timeout, this, [this] { m_otherSound.restore(); });
     connect(&m_listener, &Listener::speechChanged, this, &Backend::changed);
     connect(&m_listener, &Listener::speechChanged, this, [this] {
         if (m_listener.speaking())
@@ -721,6 +734,7 @@ void Backend::beginCapture(bool dictation, bool held) {
     }
     m_held = held;
     m_spoke.start();
+    m_soundCheck.start();
     m_dictation = dictation;
     clearDraftTarget();
     if (dictation)
@@ -744,6 +758,7 @@ void Backend::beginCapture(bool dictation, bool held) {
         m_listener.start(m_settings.microphone(), preferences["autoSleepListening"].toBool(true) ? seconds : 0,
                          &m_microphone);
         if (continuous()) {
+            m_call.refresh();
             update(Idle);
             beginListeningCue();
         }
@@ -753,8 +768,10 @@ void Backend::beginCapture(bool dictation, bool held) {
         m_routingLog.begin("held");
     update(Listening);
     m_microphone.start(m_settings.microphone(), limit);
-    if (m_microphone.active())
+    if (m_microphone.active()) {
+        m_call.refresh();
         beginListeningCue();
+    }
 }
 
 void Backend::transcribe(const QByteArray &audio) {
@@ -813,12 +830,31 @@ void Backend::hear(const QString &text) {
             return pass(text);
         const bool continues = m_calledAt.isValid() && !m_calledAt.hasExpired(6000);
         m_calledAt.invalidate();
-        m_router.addressed(text, continues, [this, pass](const QJsonObject &result) {
+        const bool answering = choosing || m_actions.pending() || m_control.pending() || m_background.needsAnswer() || !m_heldSpeech.isEmpty();
+        m_router.addressed(text, continues, answering, [this, pass](const QJsonObject &result) {
             if (result["open"].toBool())
                 m_calledAt.start();
             pass(result["text"].toString());
         });
     });
+}
+
+// Keeps what another app plays out of what Hexpert hears, and turns it down while the user talks.
+void Backend::followSound() {
+    const bool inCall = m_call.active() || m_meeting.recording();
+    const int speakers = inCall ? 0 : m_call.speakersPlaying();
+    if (speakers)
+        m_played.start();
+    if (!inCall && m_played.isValid() && !m_played.hasExpired(10000))
+        m_listener.setOwnVoiceOnly(true);
+    else if (!m_listener.speaking())
+        m_listener.setOwnVoiceOnly(false);
+    const bool talking = m_listener.speaking() || m_microphone.active();
+    if (talking && speakers && m_settings.data()["lowerOtherSound"].toBool(true)) {
+        m_quietAgain.stop();
+        m_otherSound.lower(speakers);
+    } else if (!talking && m_otherSound.lowered() && !m_quietAgain.isActive())
+        m_quietAgain.start();
 }
 
 void Backend::understand(const QString &text) {

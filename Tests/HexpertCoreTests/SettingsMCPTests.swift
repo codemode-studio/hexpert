@@ -127,6 +127,7 @@ final class SettingsMCPTests {
             "preferredAssistant": "codex",
             "computerUse": ["autonomy": "autonomous", "model": "gpt-6-luna", "effort": "low", "fastMode": true],
             "turnOffMicWhenIdle": true,
+            "lowerOtherSound": false,
             "autoSleepListening": true,
             "autoSleepSeconds": 120,
         ])
@@ -140,6 +141,7 @@ final class SettingsMCPTests {
         #expect(savedCU.effort == "low")
         #expect(savedCU.fastMode == true)
         #expect(autoConfig.turnOffMicWhenIdle == true)
+        #expect(autoConfig.lowerOtherSound == false)
         #expect(autoConfig.autoSleepListening == true)
         #expect(autoConfig.autoSleepSeconds == 120)
 

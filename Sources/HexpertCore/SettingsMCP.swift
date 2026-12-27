@@ -151,6 +151,7 @@ public struct SettingsMCP: MCPStdioServer {
                             "description": "The Core Audio unique id of the microphone to listen with, or null for the system's default input.",
                         ],
                         "turnOffMicWhenIdle": flag("Close the microphone whenever not dictating or listening. Default false keeps a short standby buffer so the first syllable isn't clipped."),
+                        "lowerOtherSound": flag("Play other apps quietly while the user talks to Hexpert, so music or a video doesn't cover their voice. On by default. Never applies during calls."),
                         "autoSleepListening": flag("Automatically stop continuous assistant listening after a period of silence. Off by default."),
                         "autoSleepSeconds": [
                             "type": "integer",
@@ -346,6 +347,7 @@ public struct SettingsMCP: MCPStdioServer {
         case "microphone":
             config.microphone = value == .null || value == "" ? nil : try text()
         case "turnOffMicWhenIdle": config.turnOffMicWhenIdle = try flag()
+        case "lowerOtherSound": config.lowerOtherSound = try flag()
         case "autoSleepListening": config.autoSleepListening = try flag()
         case "autoSleepSeconds":
             guard case .number(let raw) = value, raw.isFinite, raw.rounded() == raw,
@@ -444,6 +446,7 @@ public struct SettingsMCP: MCPStdioServer {
             "talkMode": .string(config.talkMode.rawValue),
             "microphone": config.microphone.map(JSONValue.string) ?? .null,
             "turnOffMicWhenIdle": .bool(config.turnOffMicWhenIdle),
+            "lowerOtherSound": .bool(config.lowerOtherSound),
             "autoSleepListening": .bool(config.autoSleepListening),
             "autoSleepSeconds": .number(Double(config.autoSleepSeconds)),
             "meetingsEnabled": .bool(config.meetingsEnabled),

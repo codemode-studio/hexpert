@@ -7,11 +7,12 @@
 
 CallWatch::CallWatch(QObject *parent) : QObject(parent) {
     connect(&m_dump, &QProcess::finished, this, [this](int code) {
-        finish(code == 0 && inCall(QJsonDocument::fromJson(m_dump.readAllStandardOutput()).array()));
+        const auto objects = code == 0 ? QJsonDocument::fromJson(m_dump.readAllStandardOutput()).array() : QJsonArray{};
+        finish(inCall(objects), speakersPlaying(objects));
     });
     connect(&m_dump, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
         if (error == QProcess::FailedToStart)
-            finish(false);
+            finish(false, 0);
     });
 }
 
@@ -21,11 +22,13 @@ CallWatch::~CallWatch() {
     m_dump.waitForFinished(150);
 }
 
-void CallWatch::finish(bool active) {
+void CallWatch::finish(bool active, int speakers) {
+    m_speakers = speakers;
     if (std::exchange(m_active, active) != active)
         emit changed();
     if (const auto then = std::exchange(m_then, {}))
         then();
+    emit refreshed();
 }
 
 void CallWatch::check(std::function<void()> then) {
@@ -57,4 +60,22 @@ bool CallWatch::inCall(const QJsonArray &objects) {
             playing.insert(app);
     }
     return listening.intersects(playing);
+}
+
+int CallWatch::speakersPlaying(const QJsonArray &objects) {
+    QString name;
+    bool playing = false;
+    for (const QJsonValue object : objects) {
+        for (const QJsonValue entry : object["metadata"].toArray())
+            if (entry["key"] == "default.audio.sink")
+                name = entry["value"]["name"].toString();
+        const auto props = object["info"]["props"].toObject();
+        playing |= props["media.class"] == "Stream/Output/Audio" && object["info"]["state"] == "running" && !props.contains("node.link-group");
+    }
+    if (!playing || name.isEmpty() || name.startsWith("bluez_output"))
+        return 0;
+    for (const QJsonValue object : objects)
+        if (object["info"]["props"]["node.name"] == name)
+            return object["id"].toInt();
+    return 0;
 }

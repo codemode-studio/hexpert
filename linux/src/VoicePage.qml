@@ -215,6 +215,15 @@ ColumnLayout {
         }
         SettingRule {}
         SettingRow {
+            label: qsTr("Lower Other Sound While You Talk")
+            SettingSwitch {
+                Accessible.name: parent.label
+                checked: page.prefs.values.lowerOtherSound
+                onToggled: page.prefs.setValue("lowerOtherSound", checked)
+            }
+        }
+        SettingRule {}
+        SettingRow {
             label: qsTr("Turn Off Microphone Between Uses")
             detail: qsTr("The first moment of speech can be clipped.")
             SettingSwitch {

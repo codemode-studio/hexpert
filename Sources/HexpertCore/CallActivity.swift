@@ -2,6 +2,21 @@ import CoreAudio
 import Foundation
 import IOKit.pwr_mgt
 
+/// When to take what the Mac plays out of the recording: from the moment something plays until it has been quiet for a
+/// while, and never during a call, whose own echo cancellation it would upset.
+public struct SpeakerIsolationPolicy: Sendable {
+    private static let linger: Duration = .seconds(10)
+    private var lastPlaying: ContinuousClock.Instant?
+
+    public init() {}
+
+    public mutating func shouldIsolate(playing: Bool, inCall: Bool, at now: ContinuousClock.Instant = .now) -> Bool {
+        if inCall { lastPlaying = nil }
+        else if playing { lastPlaying = now }
+        return lastPlaying.map { now - $0 < Self.linger } ?? false
+    }
+}
+
 /// Whether another app is in a call, so the microphone also hears people talking to each other.
 public enum CallActivity {
     struct AudioApp: Equatable {
@@ -12,6 +27,11 @@ public enum CallActivity {
 
     public static func isActive() -> Bool {
         inCall(apps: audioApps(), awake: wakeReasons(), own: getpid())
+    }
+
+    /// Whether another app plays sound that this Mac's microphone would hear too.
+    public static func othersArePlaying() -> Bool {
+        audioApps().contains { $0.pid != getpid() && $0.plays }
     }
 
     /// A call listens and plays at once, while recorders and dictation tools only listen. Browsers stop using the

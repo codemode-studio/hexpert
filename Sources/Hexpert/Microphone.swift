@@ -2,6 +2,7 @@ import AVFoundation
 import CoreAudio
 import HexpertCore
 import Synchronization
+import os
 
 nonisolated struct AudioInput: Identifiable, Hashable {
     /// Core Audio's unique id, which stays the same across restarts.
@@ -34,9 +35,25 @@ nonisolated struct AudioInput: Identifiable, Hashable {
         return format.mSampleRate
     }
 
+    /// Whether sound from the current output reaches a microphone, which it doesn't from headphones.
+    static var outputIsAudible: Bool {
+        guard let output = defaultDevice(kAudioHardwarePropertyDefaultOutputDevice) else { return false }
+        let transport = number(output, kAudioDevicePropertyTransportType, scope: kAudioObjectPropertyScopeGlobal)
+        if transport == kAudioDeviceTransportTypeBluetooth || transport == kAudioDeviceTransportTypeBluetoothLE { return false }
+        let headphones: UInt32 = 0x6864_706E // 'hdpn'
+        return number(output, kAudioDevicePropertyDataSource, scope: kAudioObjectPropertyScopeOutput) != headphones
+    }
+
+    private static func number(_ device: AudioDeviceID, _ selector: AudioObjectPropertySelector, scope: AudioObjectPropertyScope) -> UInt32? {
+        var address = AudioObjectPropertyAddress(mSelector: selector, mScope: scope, mElement: kAudioObjectPropertyElementMain)
+        var value: UInt32 = 0
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        return AudioObjectGetPropertyData(device, &address, 0, nil, &size, &value) == noErr ? value : nil
+    }
+
     private static func input(_ device: AudioDeviceID) -> AudioInput? {
         guard hasInput(device), !isHidden(device), let id = string(device, kAudioDevicePropertyDeviceUID),
-            !id.hasPrefix(SystemAudioTap.uidPrefix), let name = string(device, kAudioObjectPropertyName)
+            !id.hasPrefix(SystemAudioTap.uidPrefix), !id.hasPrefix("VPAUAggregateAudioDevice"), let name = string(device, kAudioObjectPropertyName)
         else { return nil }
         let temporaryPrefix = "CADefaultDeviceAggregate-"
         guard !id.hasPrefix(temporaryPrefix), !name.hasPrefix(temporaryPrefix) else { return nil }
@@ -125,6 +142,7 @@ nonisolated final class AudioDeviceObserver {
 /// Records the microphone as 16 kHz mono samples, the format Hex's engine reads.
 nonisolated final class Microphone {
     private var active: (input: InputStream?, deviceID: String?, recording: Recording)?
+    private var isolation: SpeakerIsolation?
     private let onDeviceChange: (@Sendable () -> Void)?
 
     /// Calls `onDeviceChange`, on any thread, when the open microphone may need `restartIfNeeded()`.
@@ -186,9 +204,24 @@ nonisolated final class Microphone {
     /// Reopens the microphone after an audio device changed, keeping what it already heard.
     func restartIfNeeded() throws {
         guard let active, needsRestart else { return }
+        isolation = nil
         active.input?.close()
         self.active?.input = nil
         self.active?.input = try openInput(deviceID: active.deviceID, recording: active.recording)
+    }
+
+    /// Whether the recording leaves out what the Mac plays.
+    var isIsolated: Bool { isolation != nil }
+
+    func setIsolated(_ isolated: Bool) {
+        guard isolated != isIsolated else { return }
+        guard isolated, let active, let device = active.input?.device else { return isolation = nil }
+        isolation = SpeakerIsolation(device: device, recording: active.recording)
+    }
+
+    /// Turns other apps down so they don't cover a voice, which needs an isolated recording.
+    func setOthersQuiet(_ quiet: Bool) {
+        isolation?.setOthersQuiet(quiet)
     }
 
     private func open(deviceID: String?, standby: Bool) throws {
@@ -205,6 +238,7 @@ nonisolated final class Microphone {
 
     /// Stops recording and returns everything recorded since `start()`.
     func stop(keepWarm: Bool = false) -> [Float] {
+        isolation = nil
         guard let active else { return [] }
         let captured = active.recording.samples.withLock {
             let out = $0
@@ -221,6 +255,7 @@ nonisolated final class Microphone {
     }
 
     private func tearDown() {
+        isolation = nil
         active?.input?.close()
         active = nil
     }
@@ -268,6 +303,151 @@ nonisolated private final class InputStream {
     deinit { close() }
 }
 
+/// Records through Apple's voice processing, which takes what the Mac plays out of the microphone and can turn other apps
+/// down. Until it delivers, and when it can't start, the plain microphone keeps recording.
+nonisolated private final class SpeakerIsolation: Sendable {
+    private let input = Mutex<IsolatedInput?>(nil)
+    private let quiet = Mutex(false)
+    private let recording: Recording
+    // Starting takes over 100 ms, too long for the main thread.
+    private let queue = DispatchQueue(label: "dev.donnes.hexpert.isolation", qos: .userInitiated)
+
+    init(device: AudioDeviceID, recording: Recording) {
+        self.recording = recording
+        queue.async { [weak self] in
+            do {
+                let started = try IsolatedInput(device: device, recording: recording)
+                guard let self else {
+                    started.close()
+                    return recording.endIsolation()
+                }
+                started.setOthersQuiet(quiet.withLock { $0 })
+                input.withLock { $0 = started }
+            } catch {
+                Logger(subsystem: "dev.donnes.hexpert", category: "microphone")
+                    .error("Couldn't isolate the voice: \(error.localizedDescription, privacy: .public)")
+            }
+        }
+    }
+
+    func setOthersQuiet(_ value: Bool) {
+        let changed = quiet.withLock { current in
+            defer { current = value }
+            return current != value
+        }
+        guard changed else { return }
+        queue.async { [weak self] in self?.input.withLock { $0?.setOthersQuiet(value) } }
+    }
+
+    deinit {
+        let started = input.withLock { $0 }
+        queue.async { [recording] in
+            started?.close()
+            recording.endIsolation()
+        }
+    }
+}
+
+nonisolated private final class IsolatedInput: @unchecked Sendable {
+    private static let maxFrames = 8192
+    private let recording: Recording
+    private let unit: AudioUnit
+    private let format: AVAudioFormat
+    private let buffer = UnsafeMutablePointer<Float>.allocate(capacity: maxFrames)
+    private let isOpen = Mutex(true)
+
+    init(device: AudioDeviceID, recording: Recording) throws {
+        var description = AudioComponentDescription(
+            componentType: kAudioUnitType_Output, componentSubType: kAudioUnitSubType_VoiceProcessingIO,
+            componentManufacturer: kAudioUnitManufacturer_Apple, componentFlags: 0, componentFlagsMask: 0)
+        var instance: AudioUnit?
+        guard let component = AudioComponentFindNext(nil, &description), AudioComponentInstanceNew(component, &instance) == noErr,
+            let unit = instance
+        else { throw HexEngineError(message: "Voice processing is unavailable.") }
+        func set<Value>(_ property: AudioUnitPropertyID, _ scope: AudioUnitScope, _ bus: AudioUnitElement, _ value: Value) throws {
+            let status = withUnsafePointer(to: value) {
+                AudioUnitSetProperty(unit, property, scope, bus, $0, UInt32(MemoryLayout<Value>.size))
+            }
+            guard status == noErr else { throw HexEngineError(message: "Voice processing refused a setting (\(property), \(status)).") }
+        }
+        do {
+            try set(kAudioOutputUnitProperty_EnableIO, kAudioUnitScope_Input, 1, UInt32(1))
+            if device != AudioInput.defaultDevice() {
+                try set(kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 1, device)
+            }
+            var native = AudioStreamBasicDescription()
+            var size = UInt32(MemoryLayout.size(ofValue: native))
+            guard AudioUnitGetProperty(unit, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Output, 1, &native, &size) == noErr,
+                native.mFormatFlags & kAudioFormatFlagIsFloat != 0, native.mBitsPerChannel == 32, native.mChannelsPerFrame == 1,
+                let format = AVAudioFormat(standardFormatWithSampleRate: native.mSampleRate, channels: 1)
+            else { throw HexEngineError(message: "Voice processing uses an unsupported format.") }
+            self.format = format
+        } catch {
+            AudioComponentInstanceDispose(unit)
+            throw error
+        }
+        self.unit = unit
+        self.recording = recording
+        do {
+            let context = Unmanaged.passUnretained(self).toOpaque()
+            try set(kAudioOutputUnitProperty_SetInputCallback, kAudioUnitScope_Global, 0, AURenderCallbackStruct(
+                inputProc: { context, flags, time, _, frames, _ in
+                    Unmanaged<IsolatedInput>.fromOpaque(context).takeUnretainedValue().render(flags, time, frames)
+                }, inputProcRefCon: context))
+            // It only runs with something to play, so it plays silence.
+            try set(kAudioUnitProperty_SetRenderCallback, kAudioUnitScope_Input, 0, AURenderCallbackStruct(
+                inputProc: { _, flags, _, _, _, output in
+                    flags.pointee.insert(.unitRenderAction_OutputIsSilence)
+                    if let output {
+                        for buffer in UnsafeMutableAudioBufferListPointer(output) { memset(buffer.mData, 0, Int(buffer.mDataByteSize)) }
+                    }
+                    return noErr
+                }, inputProcRefCon: nil))
+            setOthersQuiet(false)
+            var status = AudioUnitInitialize(unit)
+            if status == noErr { status = AudioOutputUnitStart(unit) }
+            guard status == noErr else { throw HexEngineError(message: "Voice processing didn't start (\(status)).") }
+        } catch {
+            close()
+            throw error
+        }
+    }
+
+    func setOthersQuiet(_ quiet: Bool) {
+        var ducking = AUVoiceIOOtherAudioDuckingConfiguration(mEnableAdvancedDucking: false, mDuckingLevel: quiet ? .max : .min)
+        AudioUnitSetProperty(
+            unit, kAUVoiceIOProperty_OtherAudioDuckingConfiguration, kAudioUnitScope_Global, 0, &ducking,
+            UInt32(MemoryLayout.size(ofValue: ducking)))
+    }
+
+    func close() {
+        let wasOpen = isOpen.withLock { open in
+            defer { open = false }
+            return open
+        }
+        guard wasOpen else { return }
+        AudioOutputUnitStop(unit)
+        AudioUnitUninitialize(unit)
+        AudioComponentInstanceDispose(unit)
+    }
+
+    private func render(_ flags: UnsafeMutablePointer<AudioUnitRenderActionFlags>, _ time: UnsafePointer<AudioTimeStamp>, _ frames: UInt32) -> OSStatus {
+        guard Int(frames) <= Self.maxFrames else { return kAudioUnitErr_TooManyFramesToProcess }
+        var list = AudioBufferList(
+            mNumberBuffers: 1, mBuffers: AudioBuffer(mNumberChannels: 1, mDataByteSize: frames * 4, mData: buffer))
+        let status = AudioUnitRender(unit, flags, time, 1, frames, &list)
+        if status == noErr {
+            recording.receiveIsolated(Array(UnsafeBufferPointer(start: buffer, count: Int(frames))), format: format)
+        }
+        return status
+    }
+
+    deinit {
+        close()
+        buffer.deallocate()
+    }
+}
+
 /// Converts the audio a microphone delivers and keeps the samples, even when the microphone changes.
 nonisolated private final class Recording: @unchecked Sendable {
     private static let preRollSamples = WAV.sampleRate / 4 // 250 ms warm ring buffer
@@ -278,6 +458,7 @@ nonisolated private final class Recording: @unchecked Sendable {
     let queue = DispatchQueue(label: "dev.donnes.hexpert.microphone", qos: .userInteractive)
     // Core Audio delivers a few milliseconds at a time on `queue`, the only place that uses these.
     private var pending: [Float] = []
+    private var isIsolated = false
     private var source: (format: AVAudioFormat, resampler: AudioResampler)?
 
     var isStandby: Bool { standby.withLock { $0 } }
@@ -291,29 +472,50 @@ nonisolated private final class Recording: @unchecked Sendable {
     }
 
     func receive(_ audio: AudioBuffer, format: AVAudioFormat) {
-        guard let input = audio.mData?.assumingMemoryBound(to: Float.self), audio.mNumberChannels > 0 else { return }
+        guard !isIsolated, let input = audio.mData?.assumingMemoryBound(to: Float.self), audio.mNumberChannels > 0 else { return }
+        let channels = Int(audio.mNumberChannels)
+        add(stride(from: 0, to: Int(audio.mDataByteSize) / MemoryLayout<Float>.size, by: channels).map {
+            channels == 1 ? input[$0] : (input[$0] + input[$0 + 1]) / 2
+        }, format: format)
+    }
+
+    /// Takes over from the plain microphone with the first audio it brings.
+    func receiveIsolated(_ audio: [Float], format: AVAudioFormat) {
+        queue.async {
+            self.isIsolated = true
+            self.add(audio, format: format)
+        }
+    }
+
+    func endIsolation() {
+        queue.async { self.isIsolated = false }
+    }
+
+    private func add(_ audio: [Float], format: AVAudioFormat) {
         do {
             if source?.format != format {
+                // The other microphone's last words are still waiting.
+                try convertPending()
                 source = (format, try AudioResampler(from: format))
-                pending = []
             }
             let start = pending.count
-            let channels = Int(audio.mNumberChannels)
-            for frame in stride(from: 0, to: Int(audio.mDataByteSize) / MemoryLayout<Float>.size, by: channels) {
-                pending.append(channels == 1 ? input[frame] : (input[frame] + input[frame + 1]) / 2)
-            }
+            pending += audio
             if !isStandby { meter.withLock { $0.ingest(pending[start...], sampleRate: format.sampleRate) } }
-            guard pending.count >= Int(format.sampleRate / 10) else { return }
-            guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(pending.count)),
-                let target = buffer.floatChannelData?[0], let resampler = source?.resampler
-            else { throw HexEngineError(message: "Couldn't allocate an audio buffer.") }
-            target.update(from: pending, count: pending.count)
-            buffer.frameLength = AVAudioFrameCount(pending.count)
-            pending.removeAll(keepingCapacity: true)
-            keep(try resampler.convert(buffer))
+            if pending.count >= Int(format.sampleRate / 10) { try convertPending() }
         } catch {
             issue.withLock { $0 = error.localizedDescription }
         }
+    }
+
+    private func convertPending() throws {
+        guard let source, !pending.isEmpty else { return }
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: source.format, frameCapacity: AVAudioFrameCount(pending.count)),
+            let target = buffer.floatChannelData?[0]
+        else { throw HexEngineError(message: "Couldn't allocate an audio buffer.") }
+        target.update(from: pending, count: pending.count)
+        buffer.frameLength = AVAudioFrameCount(pending.count)
+        pending.removeAll(keepingCapacity: true)
+        keep(try source.resampler.convert(buffer))
     }
 
     private func keep(_ converted: [Float]) {

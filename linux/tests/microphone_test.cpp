@@ -1,5 +1,7 @@
 #include "listener.h"
 #include "microphone.h"
+#include "othersound.h"
+#include "ownvoice.h"
 #include "speech.h"
 
 #include <QCoreApplication>
@@ -8,6 +10,7 @@
 #include <QFileInfo>
 #include <QFileSystemWatcher>
 #include <QSignalSpy>
+#include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QtEndian>
@@ -638,6 +641,67 @@ signal.pause()
             QVERIFY(ready.wait(5000));
         QVERIFY(!listener.takeAudio().isEmpty());
         listener.cancel();
+    }
+
+    void onlyTheUsersVoiceGetsPastTheSpeakers() {
+        const auto song = loudAudio(3200), faint = QByteArray(3200, '\0');
+        SpeakerGate untouched;
+        const auto kept = untouched.pass(song.repeated(5));
+        QVERIFY(!kept.isEmpty());
+        QCOMPARE(kept + untouched.flush(), song.repeated(5));
+
+        SpeakerGate gate;
+        QByteArray heard;
+        const auto feed = [&](const QByteArray &cleaned) {
+            gate.hear(cleaned);
+            heard += gate.pass(song);
+        };
+        for (int i = 0; i < 10; ++i)
+            feed(faint);
+        QVERIFY(heard.size() > 3200 * 5);
+        QCOMPARE(heard, QByteArray(heard.size(), '\0'));
+
+        heard.clear();
+        for (int i = 0; i < 5; ++i)
+            feed(song);
+        QVERIFY2(heard.count('\0') < 3200 * 2, "the start of what the user says is lost");
+        QCOMPARE(heard.last(3200), song);
+
+        heard.clear();
+        for (int i = 0; i < 12; ++i)
+            feed(faint);
+        QCOMPARE(heard.last(3200), faint);
+    }
+
+    void otherSoundComesBackAfterTalkingAndAfterACrash() {
+        const auto level = QDir::home().filePath("volume");
+        const auto change = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation) + "/hexpert-volume.json";
+        QFile::remove(change);
+        QVERIFY(writeFile(level, "0.80\n"));
+        QVERIFY(installTool("wpctl", R"(case "$1" in
+get-volume) read -r v < "$HOME/volume"; echo "Volume: $v" ;;
+set-volume) echo "$3" > "$HOME/volume" ;;
+esac)"));
+        {
+            OtherSound sound;
+            sound.lower(59);
+            QCOMPARE(readFile(level), "0.40\n");
+            sound.lower(59);
+            QCOMPARE(readFile(level), "0.40\n");
+            sound.restore();
+            QCOMPARE(readFile(level), "0.80\n");
+
+            sound.lower(59);
+            QVERIFY(writeFile(level, "0.65\n"));
+            sound.restore();
+            QCOMPARE(readFile(level), "0.65\n");
+            QVERIFY(!QFile::exists(change));
+        }
+        QVERIFY(writeFile(level, "0.30\n"));
+        QVERIFY(writeFile(change, R"({"speakers":59,"before":0.6,"lowered":0.3})"));
+        OtherSound restarted;
+        QCOMPARE(readFile(level), "0.60\n");
+        QVERIFY(!QFile::exists(change));
     }
 
     void listenerEndsAPhraseOnAHissyMicrophone() {

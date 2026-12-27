@@ -21,6 +21,7 @@ void Listener::start(const QString &microphone, int sleepSeconds, Microphone *st
     m_ending = false;
     m_closed = false;
     m_meter = {};
+    m_microphone = microphone;
     auto adopted = standby ? standby->takeStandby(microphone) : Microphone::Standby{};
     auto *recorder = adopted.process ? adopted.process : new QProcess(this);
     recorder->setParent(this);
@@ -65,7 +66,19 @@ void Listener::start(const QString &microphone, int sleepSeconds, Microphone *st
 void Listener::read(bool final) {
     if (!final)
         m_watchdog.start(6000);
-    ingest(m_recorder->readAllStandardOutput(), final);
+    auto audio = m_ownVoice.pass(m_recorder->readAllStandardOutput());
+    if (final)
+        audio += m_ownVoice.stop();
+    ingest(audio, final);
+}
+
+void Listener::setOwnVoiceOnly(bool enabled) {
+    if (enabled == m_ownVoice.active() || !m_recorder || m_ending)
+        return;
+    if (enabled)
+        m_ownVoice.start(m_microphone);
+    else
+        ingest(m_ownVoice.stop(), false);
 }
 
 void Listener::ingest(const QByteArray &audio, bool final) {
@@ -118,6 +131,7 @@ void Listener::finish() {
 void Listener::cancel() {
     m_watchdog.stop();
     m_idle.stop();
+    m_ownVoice.stop();
     discardPending();
     if (m_recorder) {
         m_recorder->disconnect(this);
