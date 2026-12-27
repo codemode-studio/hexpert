@@ -240,7 +240,7 @@ fn decide_command(req: &DecideRequest, raw: &str, norm: &str) -> Option<Action> 
     }
 
     // App open / switch / bring-to-front commands (running or installed apps).
-    if let Some(action) = open_app(req, norm) {
+    if let Some(action) = open_app(req, strip_leading_fillers(norm)) {
         return Some(action);
     }
     let open_query = extract_open_target(norm);
@@ -475,15 +475,38 @@ fn is_general_negation(norm: &str) -> bool {
     })
 }
 
+/// Every place a sentence can move on to its next part, as (end of the part before, separator).
+fn clause_breaks(lower: &str) -> Vec<(usize, &str)> {
+    const SEPARATORS: &[&str] = &[", ", ". ", "; ", " and ", " then ", " e ", " depois ", " to ", " pra ", " para "];
+    let mut breaks: Vec<_> = SEPARATORS.iter().flat_map(|separator| lower.match_indices(separator)).collect();
+    breaks.sort_unstable();
+    breaks
+}
+
+/// The app a request for the assistant starts by opening, so it comes up without waiting for the assistant.
+pub(crate) fn opens_first(req: &DecideRequest) -> Option<AppInfo> {
+    if req.awaiting_answer || (req.assistant_busy && !interrupts(req)) {
+        return None;
+    }
+    let lower = req.text.to_lowercase();
+    let breaks = clause_breaks(&lower);
+    breaks.iter().find_map(|&(end, separator)| {
+        let Action::OpenApp { app_id, .. } = open_app(req, strip_leading_fillers(&normalize(&lower[..end])))? else { return None };
+        let next = end + separator.len();
+        let next_end = breaks.iter().map(|&(at, _)| at).find(|&at| at >= next).unwrap_or(lower.len());
+        let changed_mind = is_explicit_cancel_or_prohibition(&normalize(&lower[next..next_end]));
+        req.apps.iter().find(|app| app.id == app_id && !changed_mind).cloned()
+    })
+}
+
 /// "Open T3 Code and see if the tests passed" wants more than the app, so opening it would drop the rest.
 pub(crate) fn asks_for_more(text: &str, apps: &[AppInfo]) -> bool {
-    const SEPARATORS: &[&str] = &[", ", ". ", "; ", " and ", " then ", " e ", " depois ", " to ", " pra ", " para "];
     const COURTESY: &[&str] = &[
         "please", "thanks", "thank you", "thank you so much", "por favor", "obrigado", "obrigada", "bring it to the front",
         "bring it to front", "bring it up", "show it", "show it to me", "focus it", "focus on it", "right now", "now", "agora",
     ];
     let lower = text.to_lowercase();
-    SEPARATORS.iter().flat_map(|separator| lower.match_indices(separator)).any(|(at, separator)| {
+    clause_breaks(&lower).into_iter().any(|(at, separator)| {
         let rest = normalize(&lower[at + separator.len()..]);
         let rest = strip_leading_polite(["and ", "then ", "e "].iter().find_map(|word| rest.strip_prefix(word)).unwrap_or(&rest));
         let is_purpose = matches!(separator, " to " | " pra " | " para ");
@@ -639,7 +662,7 @@ pub(crate) fn hexpert_command(norm: &str) -> Option<Action> {
 /// Drops the polite openers and spoken filler before a command ("um, okay, now type this").
 pub(crate) fn strip_leading_fillers(mut s: &str) -> &str {
     const FILLERS: &[&str] = &[
-        "uh", "um", "ok", "okay", "now", "so", "no", "yeah", "yes", "alright", "and", "just", "agora", "ta", "beleza", "expert",
+        "uh", "um", "ok", "okay", "now", "so", "no", "yeah", "yes", "alright", "and", "just", "agora", "ta", "beleza", "expert", "expat",
     ];
     loop {
         let polite = strip_leading_polite(s);

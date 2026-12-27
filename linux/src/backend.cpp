@@ -1206,7 +1206,10 @@ void Backend::route(const Apps &apps, const QString &phrase, const QJsonObject &
             report(tr("The local router failed."));
         else if (action == "delegate") {
             auto context = result;
-            if (target["active"].toBool() && !m_meeting.active() && !m_assistant.busy() && !result["connector"].toBool())
+            const auto opens = result["opensApp"].toObject()["id"].toString();
+            if (!opens.isEmpty() && !apps.launch(opens))
+                context.remove("opensApp");
+            if ((opens.isEmpty() || target["desktopId"] == opens) && target["active"].toBool() && !m_meeting.active() && !m_assistant.busy() && !result["connector"].toBool())
                 context.insert("initialWindow", target);
             ask(text, context);
         }

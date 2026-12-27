@@ -244,6 +244,19 @@ private slots:
         QVERIFY(QFile::remove(QDir::home().filePath("hexpert/config.json")));
     }
 
+    void opensTheAppWithoutWaitingForTheAssistant() {
+        Backend backend;
+        const auto marker = QDir::home().filePath("launched");
+        QFileSystemWatcher files({QDir::homePath()});
+        QSignalSpy launched(&files, &QFileSystemWatcher::directoryChanged);
+        QSignalSpy changes(&backend, &Backend::changed);
+        backend.edit();
+        backend.submit("Open Chromium and see if the tests passed");
+        QVERIFY(!backend.routing() || changes.wait());
+        QVERIFY(QFile::exists(marker) || launched.wait());
+        QVERIFY(QFile::remove(marker));
+    }
+
     void unsupportedRequestDoesNotLaunch() {
         Backend backend;
         backend.edit();

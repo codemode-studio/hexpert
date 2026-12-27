@@ -225,6 +225,11 @@ public struct DecisionResult: Sendable, Equatable {
         }
     }
     package var afterCurrent: Bool { !interrupts && raw["afterCurrent"] == true }
+    /// The app the request starts by opening, which doesn't wait for the assistant.
+    package var opensApp: DecisionApp? {
+        guard decision == .delegate, !connector, let id = raw["opensApp"]?["id"]?.stringValue else { return nil }
+        return DecisionApp(id: id, name: raw["opensApp"]?["name"]?.stringValue ?? id, running: false)
+    }
     package var windowTarget: String? { decision == .delegate && !connector && !interrupts ? raw["windowTarget"]?.stringValue : nil }
     package struct DesktopRequest: Equatable, Sendable {
         package enum Expectation { case interaction, draft }

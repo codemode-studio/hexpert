@@ -1612,6 +1612,17 @@ enum ProbeResult: Equatable {
 
         switch outcome.decision {
         case .delegate:
+            if let app = outcome.opensApp, outcome.windowTarget == nil {
+                localActionID = turnID
+                working("Opening \(app.name)…")
+                do {
+                    try await openApp(app.id, name: app.name, owner: turnID)
+                    if !config.privateMode { localSince.append((.now, "opened \(app.name) for this request")) }
+                } catch {
+                    logger.error("Leaving the app to the assistant: \(error.localizedDescription, privacy: .private)")
+                }
+                return false
+            }
             guard let target = outcome.windowTarget, assistantRequest == nil, !config.privateMode,
                 config.computerUse.autonomy == .autonomous else { return false }
             localActionID = turnID

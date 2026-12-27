@@ -125,6 +125,9 @@ fn handle_line(line: &str, engine: &mut SystemOneEngine, workflows: &mut workflo
                 if matches!(decision.action, Action::Delegate) && rules::requests_connector(&decide_req.text) {
                     map.insert("connector".into(), Value::Bool(true));
                 } else if matches!(decision.action, Action::Delegate) {
+                    if let Some(app) = rules::opens_first(&decide_req) {
+                        map.insert("opensApp".into(), obj([("id", Value::String(app.id)), ("name", Value::String(app.name))]));
+                    }
                     if let Some(target) = rules::window_target(&decide_req) {
                         map.insert("windowTarget".into(), Value::String(target));
                     } else if let Some((name, focus)) = rules::context_window(&decide_req) {
@@ -591,7 +594,40 @@ mod tests {
     }
 
     #[test]
+    fn opens_the_app_at_once_when_the_request_wants_more_than_that() {
+        let opens = |text: &str, state: &str| {
+            let apps = r#"[{"id":"com.t3tools.t3code","name":"T3 Code (Nightly)","running":true},{"id":"com.spotify.client","name":"Spotify"},{"id":"com.tinyspeck.slackmacgap","name":"Slack"}]"#;
+            let line = format!(r#"{{"id":1,"method":"decide","params":{{"text":"{text}","computerUseAllowed":true,"apps":{apps}{state}}}}}"#);
+            let result = handle_line(&line, &mut SystemOneEngine::new(), &mut workflow::Workflows::default()).get("result").unwrap().clone();
+            assert_eq!(result.get("action").and_then(Value::as_str), Some("delegate"), "{text}");
+            result.get("opensApp").and_then(|app| app.get("name")).and_then(Value::as_str).map(String::from)
+        };
+        for (text, name) in [
+            ("Open T3 Code and see if the tests passed.", "T3 Code (Nightly)"),
+            ("Okay, open T3 Code to check on the release.", "T3 Code (Nightly)"),
+            ("Go to Spotify and change the music.", "Spotify"),
+            ("Open Slack and draft a reply to Ana. Don't send it.", "Slack"),
+            ("Abre o Spotify e toca alguma coisa animada.", "Spotify"),
+        ] {
+            assert_eq!(opens(text, "").as_deref(), Some(name), "{text}");
+        }
+        for text in [
+            "Don't open Spotify and tell me the weather.", "Tell me how to open Spotify and make a playlist.",
+            "Do you know if I should open Spotify and pay for it?", "What's new, and is Spotify open?",
+            "Open Spotify, never mind, tell me the weather.",
+        ] {
+            assert_eq!(opens(text, ""), None, "{text}");
+        }
+        assert_eq!(opens("Open Spotify and play some jazz.", r#","assistantBusy":true"#), None);
+    }
+
+    #[test]
     fn opens_apps_in_english_and_portuguese_with_corrections() {
+        for text in ["And open Slack.", "Yes, open Slack", "Expat Open Slack."] {
+            assert!(matches!(rules::decide(&req(text)), Some(Action::OpenApp { app_name, .. }) if app_name == "Slack"), "{text}");
+        }
+        let answer = DecideRequest { awaiting_answer: true, ..req("Yes, open Slack") };
+        assert_eq!(rules::decide(&answer), None);
         let mut web = req("Go to Gmail");
         web.apps.push(AppInfo {
             id: "com.apple.mail".into(), name: "Mail".into(), running: true, background: false, aliases: vec![],

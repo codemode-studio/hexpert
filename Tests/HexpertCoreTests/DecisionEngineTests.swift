@@ -276,6 +276,10 @@ struct DecisionEngineTests {
             text: "Go to my Project Atlas", apps: [], computerUseAllowed: true, recordingActive: false, meetingsEnabled: false,
             matchesWindow: { _ in false })
         #expect(miss.source != "window" && miss.request["checkWindow"] == nil)
+        let opening = await engine.decide(
+            text: "Open Atlas and see if the tests passed", apps: [DecisionApp(id: "example.atlas", name: "Atlas", running: true)],
+            computerUseAllowed: true, recordingActive: false, meetingsEnabled: false)
+        #expect(opening.decision == .delegate && opening.opensApp?.id == "example.atlas")
         let compound = await engine.decide(
             text: "In Project Atlas, find the report and draft a reply. Don't send it.",
             apps: [], computerUseAllowed: true, recordingActive: false, meetingsEnabled: false)
