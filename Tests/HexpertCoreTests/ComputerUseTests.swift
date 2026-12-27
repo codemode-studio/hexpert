@@ -250,6 +250,15 @@ func testWindowJPEG(mark: CGRect = .zero, scale: Int = 1) throws -> Data {
         #expect(driver.inputs.count == 1)
     }
 
+    @Test func `with every window hidden the assistant learns to open what it needs`() async throws {
+        let (host, server) = try session(autonomy: .autonomous, listing: { [] }) { _ in false }
+        defer { host.stop() }
+        host.beginTurn()
+        let windows = try await server.call("computer_windows", arguments: [:])
+        #expect(windows?["windows"] == [])
+        #expect(windows?["hint"]?.stringValue?.contains("computer_focus(app:") == true)
+    }
+
     @Test func `an approved screenshot travels intact as an MCP image even above the socket buffer size`() async throws {
         let (host, server) = try session { $0.verb == "Share" }
         defer { host.stop() }

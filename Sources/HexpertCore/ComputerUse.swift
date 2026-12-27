@@ -363,7 +363,7 @@ package struct ComputerWindow: Codable, Equatable, Sendable {
         }
         if id == nil, let window = await focused?.value { return try await current(window) }
         guard case .number(let number) = id, let id = UInt32(exactly: number) else {
-            throw ToolError("Choose an open window from computer_windows.")
+            throw ToolError(listed.isEmpty ? "No window is showing. \(Self.openWhatIsNeeded)" : "Choose an open window from computer_windows.")
         }
         if let original = listed.first(where: { $0.id == id }) { return try await current(original) }
         if let window = await focused?.value, window.id == id { return try await current(window) }
@@ -576,10 +576,16 @@ package struct ComputerWindow: Codable, Equatable, Sendable {
         }
     }
 
+    private static let openWhatIsNeeded =
+        "Open the app or website it needs with computer_focus(app: \"<App>\") or computer_focus(url: \"https://…\"), which also brings back a hidden app, then continue."
+
     private func listWindows(turn: UUID, keepReader: inout Bool) async throws -> JSONValue {
         if let pending = focused { _ = await pending.value }
         listed = try await allowedWindows(turn: turn).windows
         if let reader { keepReader = listed.contains(reader) }
+        if listed.isEmpty {
+            return ["windows": [], "hint": .string("Every window is closed, hidden or off limits. That doesn't block the request: \(Self.openWhatIsNeeded)")]
+        }
         return .array(listed.map(\.summary))
     }
 
