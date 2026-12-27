@@ -8,11 +8,11 @@ cd "$(dirname "$0")/.."
 config=${1:-release}
 
 # Hex's transcription engine ships inside the app. Bump all three together.
-hex_version=3.8.1
-hex_sha256=dc6046879d69053b1766a3e4dd67eaa85726104b294eae6ef82be9555740a648
+hex_version=3.9.1
+hex_sha256=5ff121c1438710d85830904ccf0c7100b607acbdca07272166e6235ff250e277
 hex_team=5NZ4Q7NXJ4
-cua_version=0.77.0
-cua_sha256=dab1ffe7aceb198fe2c1b28093c1f29261f7b93dd02a984d0b5ba2b5c3663eac
+cua_version=0.87.0
+cua_sha256=41ecbd3418a905c92624c11514ace06728181fbd5d5fde3b46d3e68d311a435a
 cua_team=YCK386LBJ7
 
 if [ "$config" = release ]; then

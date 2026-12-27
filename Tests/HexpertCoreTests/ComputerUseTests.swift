@@ -5,9 +5,10 @@ import Testing
 
 @testable import HexpertCore
 
-func testWindowJPEG(mark: CGRect = .zero) throws -> Data {
-    let context = try #require(CGContext(data: nil, width: 240, height: 180, bitsPerComponent: 8, bytesPerRow: 0,
+func testWindowJPEG(mark: CGRect = .zero, scale: Int = 1) throws -> Data {
+    let context = try #require(CGContext(data: nil, width: 240 * scale, height: 180 * scale, bitsPerComponent: 8, bytesPerRow: 0,
         space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue))
+    context.scaleBy(x: CGFloat(scale), y: CGFloat(scale))
     context.setFillColor(gray: 1, alpha: 1)
     context.fill(CGRect(x: 0, y: 0, width: 240, height: 180))
     context.setFillColor(gray: 0, alpha: 1)
@@ -301,7 +302,7 @@ func testWindowJPEG(mark: CGRect = .zero) throws -> Data {
         #expect(driver.inputs.count == 5)
         #expect(driver.inputs[0]["capture_id"] == "cap-1")
         #expect(driver.inputs[1]["key"] == "return")
-        #expect(driver.inputs[2]["keys"] == ["cmd", "enter"])
+        #expect(driver.inputs[2]["key"] == "enter" && driver.inputs[2]["modifiers"] == ["cmd"])
         #expect(driver.inputs[3]["to_x"] == 100)
         #expect(driver.inputs[3]["delivery_mode"] == "foreground")
         #expect([driver.inputs[0], driver.inputs[1], driver.inputs[2], driver.inputs[4]].allSatisfy { $0["delivery_mode"] == "background" })
@@ -1676,6 +1677,18 @@ func testWindowJPEG(mark: CGRect = .zero) throws -> Data {
         await #expect(throws: (any Error).self) { try await server.call("computer_batch", arguments: plan) }
     }
 
+    @Test func `a click after a zoom is measured in a screenshot of the usual size`() async throws {
+        let (host, server) = try session(autonomy: .autonomous) { _ in false }
+        defer { host.stop() }
+        host.beginTurn()
+        driver.jpeg = try testWindowJPEG()
+        driver.nativeJPEG = try testWindowJPEG(scale: 2)
+        _ = try await server.call("computer_zoom", arguments: ["window_id": 16, "x1": 10, "y1": 20, "x2": 210, "y2": 180])
+        #expect(driver.captureLimits == [1440, 0])
+        _ = try await server.call("computer_click_point", arguments: ["window_id": 16, "x": 88, "y": 99])
+        #expect(driver.captureLimits == [1440, 0, 1440], "The driver reads a point in its newest screenshot")
+    }
+
     @Test func `verifying the name of a control says why it cannot match`() async throws {
         let (host, server) = try session(autonomy: .autonomous) { _ in false }
         defer { host.stop() }
@@ -1754,17 +1767,20 @@ func testWindowJPEG(mark: CGRect = .zero) throws -> Data {
         defer { host.stop() }
         host.beginTurn()
         _ = try await server.call("computer_windows", arguments: [:])
+        driver.jpeg = try testWindowJPEG()
+        driver.nativeJPEG = try testWindowJPEG(scale: 2)
 
         let zoomed = try await server.result(
             for: "tools/call",
             params: ["name": "computer_zoom", "arguments": ["window_id": 16, "x1": 10, "y1": 20, "x2": 210, "y2": 180]])
         #expect(zoomed["content"]?.arrayValue?.first?["type"] == "image")
         #expect(zoomed["content"]?.arrayValue?.first?["mimeType"] == "image/jpeg")
-        #expect(driver.inputs.last?["x1"] == 10)
-        #expect(driver.inputs.last?["delivery_mode"] == nil)
+        let crop = try #require(zoomed["content"]?.arrayValue?.first?["data"]?.stringValue.flatMap { Data(base64Encoded: $0) })
+        #expect(WindowPixels.size(of: crop) == CGSize(width: 400, height: 320), "A crop keeps the window's own resolution")
+        #expect(driver.inputs.isEmpty)
 
         _ = try await server.call("computer_hover", arguments: ["window_id": 16, "x": 55, "y": 75])
-        #expect(driver.lastTool == "move_cursor")
+        #expect(driver.lastTool == "hover")
         #expect(driver.inputs.last?["target"] == ["kind": "window", "pid": 72, "window_id": 16])
         #expect(driver.inputs.last?["delivery_mode"] == nil)
 
@@ -2009,7 +2025,9 @@ func testWindowJPEG(mark: CGRect = .zero) throws -> Data {
     var cursor: Bool?
     var inputs: [JSONValue] = []
     var captures = 0
+    var captureLimits: [JSONValue?] = []
     var jpeg: Data?
+    var nativeJPEG: Data?
     var truncatedSidebar = false
     var hidesTextFields = false
     var lastMaxElements: Int?
@@ -2049,14 +2067,14 @@ func testWindowJPEG(mark: CGRect = .zero) throws -> Data {
                 failNextTypeFocus = false
                 return try CuaDriver.checkedResult([
                     "isError": true, "structuredContent": [
-                        "effect": "refused", "message": "the addressed element did not acquire keyboard focus; no key was dispatched",
+                        "effect": "refused", "code": "target_focus_unconfirmed", "message": "the addressed element did not acquire keyboard focus",
                     ],
                 ], tool: tool)
             }
             lastTool = tool
             inputs.append(.object(arguments))
             if tool == "type_text" { session?.append(arguments["text"]?.stringValue ?? "") }
-            if tool == "press_key" { session?.append("\n% ") }
+            if tool == "press_key", arguments["modifiers"] == nil { session?.append("\n% ") }
             if tool == "click", failNextBackgroundClick, arguments["delivery_mode"] == "background" {
                 failNextBackgroundClick = false
                 return try CuaDriver.checkedResult([
@@ -2065,25 +2083,19 @@ func testWindowJPEG(mark: CGRect = .zero) throws -> Data {
                 ], tool: tool)
             }
             if tool == "click" { onClick?() }
-            if tool == "zoom" {
-                return [
-                    "structuredContent": [
-                        "pid": .number(Double(activeWindow.pid)), "window_id": .number(Double(activeWindow.id)),
-                    ],
-                    "content": [["type": "image", "mimeType": "image/jpeg", "data": .string(String(repeating: "Z", count: 8_192))]],
-                ]
-            }
-            if tool == "hotkey" { onHotkey?() }
+            if tool == "press_key", arguments["modifiers"] != nil { onHotkey?() }
             return ["structuredContent": ["effect": "confirmed"]]
         }
         if arguments["include_screenshot"] == true {
             captures += 1
+            captureLimits.append(arguments["max_image_dimension"])
+            let picture = arguments["max_image_dimension"] == 0 ? nativeJPEG ?? jpeg : jpeg
             return [
                 "structuredContent": [
                     "pid": .number(Double(activeWindow.pid)), "window_id": .number(Double(activeWindow.id)),
                     "screenshot_frame_valid": true, "capture_id": "cap-1",
                 ],
-                "content": [["type": "image", "mimeType": "image/jpeg", "data": .string(jpeg?.base64EncodedString() ?? String(repeating: "A", count: 256_000))]],
+                "content": [["type": "image", "mimeType": "image/jpeg", "data": .string(picture?.base64EncodedString() ?? String(repeating: "A", count: 256_000))]],
             ]
         }
         #expect(arguments["include_screenshot"] == false)

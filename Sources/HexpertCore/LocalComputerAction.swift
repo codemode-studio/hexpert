@@ -378,15 +378,14 @@ package enum LocalTaskOutcome: Sendable, Equatable {
                     window: window, target: step.operation, current: { try await current(window) },
                     review: { await approve(ApprovalRequest(summary: question, verb: "Allow")) })
                 guard permitted else { return .declined }
-                let tool = modifiers.isEmpty ? "press_key" : "hotkey"
                 let newDocument = modifiers == ["cmd"] && key == "n"
-                try await bind(window, tools: [tool])
+                try await bind(window, tools: ["press_key"])
                 let previous = newDocument ? Set(try await windows(window.bundleID).map(\.id)) : []
                 var input = window.target
                 input["post_action_wait"] = "none"
-                if modifiers.isEmpty { input["key"] = .string(key) }
-                else { input["keys"] = .array((modifiers + [key]).map(JSONValue.string)) }
-                let result = try await driver.send(tool, arguments: input, to: window, prepare: prepareInput) {
+                input["key"] = .string(key)
+                if !modifiers.isEmpty { input["modifiers"] = .array(modifiers.map(JSONValue.string)) }
+                let result = try await driver.send("press_key", arguments: input, to: window, prepare: prepareInput) {
                     try await validate(window)
                     if autonomous, newDocument, dismissDialogs(window.pid) { try await validate(window) }
                 }

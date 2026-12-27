@@ -1120,7 +1120,7 @@ struct DecisionEngineTests {
         } catch let error as ToolError {
             #expect(error.localizedDescription == LocalWorkflow.unverified.localizedDescription)
         }
-        #expect(!submitDriver.calls.contains { $0.tool == "hotkey" })
+        #expect(!submitDriver.calls.contains { $0.arguments["modifiers"] != nil })
     }
 
     private func sha256Hex(_ data: Data) -> String {
@@ -1329,14 +1329,14 @@ private final class LocalHTTPFixture: @unchecked Sendable {
             if acceptsTyping { typed = arguments["text"]?.stringValue }
             return ["structuredContent": ["effect": "confirmed"]]
         }
+        if tool == "press_key", arguments["modifiers"] != nil {
+            onHotkey()
+            return ["structuredContent": ["effect": "ok"]]
+        }
         if tool == "press_key", arguments["key"] == "return", let typed {
             if delivery == .visible || delivery == .lostReply { message = typed }
             self.typed = nil
             if delivery == .lostReply { throw ToolError("Driver reply lost") }
-        }
-        if tool == "hotkey" {
-            onHotkey()
-            return ["structuredContent": ["effect": "ok"]]
         }
         if tool == "get_window_state" {
             revision += 1

@@ -170,8 +170,8 @@ package struct ComputerWindow: Codable, Equatable, Sendable {
     private var captureSizes: [UInt32: CGSize] = [:]
 
     private static let autonomousInputs = [
-        "click", "type_text", "set_value", "scroll", "press_key", "hotkey", "drag", "bring_to_front",
-        "move_cursor", "invoke_menu", "set_window_frame", "zoom",
+        "click", "type_text", "set_value", "scroll", "press_key", "drag", "bring_to_front",
+        "hover", "invoke_menu", "set_window_frame",
     ]
 
     package convenience init(
@@ -459,19 +459,19 @@ package struct ComputerWindow: Codable, Equatable, Sendable {
         _ tool: String, _ input: [String: JSONValue], on role: JSONValue? = nil, in window: ComputerWindow, turn: UUID
     ) async throws {
         guard isAutonomous, window.isSystemSettings || window.isTerminal, !approvedApps.contains(window.bundleID),
-            !["scroll", "move_cursor", "set_window_frame"].contains(tool) else { return }
+            !["scroll", "hover", "set_window_frame"].contains(tool) else { return }
         let summary: String
         if window.isSystemSettings {
             summary = "Let Hexpert change System Settings for this request?"
         } else if tool == "type_text", let text = input["text"]?.stringValue {
             summary = "Type “\(text)” in \(window.app)? Hexpert can then run commands there for the rest of this request."
         } else {
-            let keys = input["keys"]?.arrayValue?.compactMap(\.stringValue) ?? [input["key"]?.stringValue].compactMap { $0 }
+            let keys = ((input["modifiers"]?.arrayValue ?? []) + [input["key"] ?? .null]).compactMap(\.stringValue)
             let selectsText = tool == "click" && input["modifier"] == nil && (input["button"] ?? "left") == "left"
                 && role == "AXTextArea"
             if selectsText || keys == ["cmd", "n"] || keys == ["cmd", "t"] { return }
             summary = switch tool {
-            case "press_key", "hotkey": "Press \(keys.joined(separator: "+")) in \(window.app)?"
+            case "press_key": "Press \(keys.joined(separator: "+")) in \(window.app)?"
             case "invoke_menu":
                 "Choose \((input["path"]?.arrayValue ?? []).compactMap(\.stringValue).joined(separator: " › ")) in \(window.app)?"
             default: "Let Hexpert click or drag in \(window.app)?"
@@ -696,28 +696,22 @@ package struct ComputerWindow: Codable, Equatable, Sendable {
             summary: "Share a zoomed region of \(window.displayName) with your assistant provider?", verb: "Share", requestID: requestID)
         guard try await confirm(request) else { throw ToolError("Screenshot declined. Stop here.") }
         try await validateCapture(window, turn: turn)
-        if isAutonomous, settings.allowInteraction {
-            try await startReader(window, turn: turn)
-        } else {
-            stopDriver()
-            try await driver.start(window: window, inputs: ["zoom"], showCursor: false)
-        }
+        try await startReader(window, turn: turn)
         try await validateCapture(window, turn: turn)
         try await ensureCoordinateContext(for: window, turn: turn)
-        var input = window.target
-        input["x1"] = .number(x1)
-        input["y1"] = .number(y1)
-        input["x2"] = .number(x2)
-        input["y2"] = .number(y2)
-        let result = try await driver.call("zoom", arguments: input)
+        let size = captureSizes[window.id] ?? .zero
+        // The driver reads points in its latest screenshot, so the next action needs one of the usual size again.
+        captureSizes[window.id] = nil
+        lastCaptureID[window.id] = nil
+        let full = try await capture(window, maxDimension: 0, quality: 90).data
         try await validateCapture(window, turn: turn)
-        guard let image = result["content"]?.arrayValue?.first(where: { $0["type"] == "image" }),
-            let mime = image["mimeType"]?.stringValue, ["image/jpeg", "image/png"].contains(mime),
-            let data = image["data"]?.stringValue, !data.isEmpty, data.utf8.count < 4_000_000
+        let region = CGRect(x: x1, y: y1, width: x2 - x1, height: y2 - y1)
+        guard let data = Data(base64Encoded: full).flatMap({ WindowPixels.cropped($0, to: region, in: size) })?.base64EncodedString(),
+            data.utf8.count < 4_000_000
         else { throw ToolError("Couldn't capture a zoomed region of that window.") }
         outputBytes += data.utf8.count
         keepReader = isAutonomous && settings.allowInteraction
-        return ["type": "image", "mimeType": .string(mime), "data": .string(data)]
+        return ["type": "image", "mimeType": "image/jpeg", "data": .string(data)]
     }
 
     private func highlightControl(_ arguments: JSONValue, turn: UUID, keepReader: inout Bool) async throws -> JSONValue {
@@ -868,14 +862,14 @@ package struct ComputerWindow: Codable, Equatable, Sendable {
         guard try await confirm(request) else { throw ToolError("Action declined. Stop here.") }
         let config = try await validate(window, turn: turn)
         try await validateInput(window, turn: turn)
-        try await startInputDriver(window, tool: "move_cursor", config: config, turn: turn)
+        try await startInputDriver(window, tool: "hover", config: config, turn: turn)
         try await ensureCoordinateContext(for: window, turn: turn)
         let input: [String: JSONValue] = [
             "target": ["kind": "window", "pid": .number(Double(window.pid)), "window_id": .number(Double(window.id))],
             "x": .number(x),
             "y": .number(y),
         ]
-        let result = try await send("move_cursor", input, to: window, turn: turn)
+        let result = try await send("hover", input, to: window, turn: turn)
         try await check(turn)
         keepReader = isAutonomous
         return ["effect": result["structuredContent"]?["effect"] ?? "unverifiable"]
@@ -891,16 +885,12 @@ package struct ComputerWindow: Codable, Equatable, Sendable {
         let request = ApprovalRequest(summary: summary, verb: "Press", requestID: requestID)
         guard try await confirm(request) else { throw ToolError("Action declined. Stop here.") }
         let config = try await validate(window, turn: turn)
-        let driverTool = modifiers.isEmpty ? "press_key" : "hotkey"
-        try await startInputDriver(window, tool: driverTool, config: config, turn: turn)
+        try await startInputDriver(window, tool: "press_key", config: config, turn: turn)
         var input = window.target
         input["post_action_wait"] = "none"
-        if modifiers.isEmpty {
-            input["key"] = .string(key)
-        } else {
-            input["keys"] = .array((modifiers + [key]).map(JSONValue.string))
-        }
-        let result = try await send(driverTool, input, to: window, turn: turn)
+        input["key"] = .string(key)
+        if !modifiers.isEmpty { input["modifiers"] = .array(modifiers.map(JSONValue.string)) }
+        let result = try await send("press_key", input, to: window, turn: turn)
         try await check(turn)
         var out: [String: JSONValue] = ["effect": result["structuredContent"]?["effect"] ?? "unverifiable"]
         if !modifiers.isEmpty {
@@ -1298,7 +1288,7 @@ package struct ComputerWindow: Codable, Equatable, Sendable {
                         "x": .number(x),
                         "y": .number(y),
                     ]
-                    _ = try await send("move_cursor", input, to: window, turn: turn)
+                    _ = try await send("hover", input, to: window, turn: turn)
                     currentSnapshot = nil
                 case "menu":
                     let path = try Self.parseMenuPath(step["path"])
@@ -1384,14 +1374,13 @@ package struct ComputerWindow: Codable, Equatable, Sendable {
                         preNewWindowIDs = Set(currentSameApp.map(\.id))
                     }
                     if modifiers.isEmpty, key.count == 1 { keyedText = true }
-                    let driverTool = modifiers.isEmpty ? "press_key" : "hotkey"
                     var input = window.target
                     input["post_action_wait"] = "none"
-                    if modifiers.isEmpty { input["key"] = .string(key) }
-                    else { input["keys"] = .array((modifiers + [key]).map(JSONValue.string)) }
+                    input["key"] = .string(key)
+                    if !modifiers.isEmpty { input["modifiers"] = .array(modifiers.map(JSONValue.string)) }
                     try await checkInput()
                     do {
-                        _ = try await send(driverTool, input, to: window, turn: turn)
+                        _ = try await send("press_key", input, to: window, turn: turn)
                     } catch let error as ToolError where modifiers.isEmpty && key.count == 1 &&
                         error.localizedDescription.hasPrefix("Unknown key name:") {
                         try await checkInput()
@@ -1897,7 +1886,7 @@ package struct ComputerWindow: Codable, Equatable, Sendable {
         _ tool: String, _ arguments: [String: JSONValue], matching action: WindowSnapshot.Action? = nil, to window: ComputerWindow, turn: UUID
     ) async throws -> JSONValue {
         try await check(turn)
-        if action == nil, desktopRequest?.destination != nil, ["click", "press_key", "hotkey", "type_text"].contains(tool) {
+        if action == nil, desktopRequest?.destination != nil, ["click", "press_key", "type_text"].contains(tool) {
             let state = try await read(window, query: nil)
             try await check(turn)
             try validateDestination(in: state, turn: turn)
@@ -2005,23 +1994,30 @@ package struct ComputerWindow: Codable, Equatable, Sendable {
     }
 
     private func screenshot(of window: ComputerWindow) async throws -> JSONValue {
+        let (data, captureID) = try await capture(window, maxDimension: 1440, quality: 78)
+        guard data.utf8.count < 4_000_000 else { throw Self.captureFailed }
+        captureSizes[window.id] = Data(base64Encoded: data).flatMap(WindowPixels.size) ?? .zero
+        if let captureID, !captureID.isEmpty { lastCaptureID[window.id] = captureID }
+        return ["type": "image", "mimeType": "image/jpeg", "data": .string(data)]
+    }
+
+    private static let captureFailed = ToolError("Couldn't capture that window. Check Screen Recording in Settings › Mac Control.")
+
+    /// A `maxDimension` of 0 keeps the window's own resolution.
+    private func capture(_ window: ComputerWindow, maxDimension: Int, quality: Int) async throws -> (data: String, id: String?) {
         var arguments = window.target
         arguments["include_accessibility_tree"] = false
         arguments["include_screenshot"] = true
-        arguments["max_dimension"] = 1440
+        arguments["max_image_dimension"] = .number(Double(maxDimension))
         arguments["screenshot_format"] = "jpeg"
-        arguments["screenshot_quality"] = 78
+        arguments["screenshot_quality"] = .number(Double(quality))
         let result = try await driver.call("get_window_state", arguments: arguments)
         let state = result["structuredContent"]
         guard state?["pid"] == arguments["pid"], state?["window_id"] == arguments["window_id"],
             state?["screenshot_frame_valid"] == true,
             let image = result["content"]?.arrayValue?.first(where: { $0["type"] == "image" }),
-            image["mimeType"] == "image/jpeg", let data = image["data"]?.stringValue, !data.isEmpty, data.utf8.count < 4_000_000
-        else { throw ToolError("Couldn't capture that window. Check Screen Recording in Settings › Mac Control.") }
-        captureSizes[window.id] = Data(base64Encoded: data).flatMap(WindowPixels.size) ?? .zero
-        if let cid = state?["capture_id"]?.stringValue, !cid.isEmpty {
-            lastCaptureID[window.id] = cid
-        }
-        return ["type": "image", "mimeType": "image/jpeg", "data": .string(data)]
+            image["mimeType"] == "image/jpeg", let data = image["data"]?.stringValue, !data.isEmpty
+        else { throw Self.captureFailed }
+        return (data, state?["capture_id"]?.stringValue)
     }
 }

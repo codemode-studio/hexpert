@@ -63,14 +63,14 @@ async function stroke(type, x, y) {
 }
 
 async function input(tool, args) {
-  const keys = args.keys || args.modifier || []
+  const keys = args.modifiers || args.modifier || []
   const modifiers = {
     shiftKey: keys.includes("shift"), ctrlKey: keys.includes("ctrl"),
     metaKey: keys.includes("cmd"), altKey: keys.includes("option"),
   }
   const event = { bubbles: true, cancelable: true, ...modifiers }
-  if (tool === "press_key" || tool === "hotkey") {
-    const key = args.key || keys.at(-1)
+  if (tool === "press_key") {
+    const key = args.key
     const dialog = document.querySelector("dialog")
     if (dialog.open && key === "escape") {
       dialog.close()

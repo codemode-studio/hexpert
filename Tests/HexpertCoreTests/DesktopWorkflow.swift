@@ -109,7 +109,6 @@ enum DesktopWorkflow: String {
         guard let target, arguments["window_id"] == target.window.target["window_id"],
             arguments["pid"] == target.window.target["pid"] else { throw DesktopBlock.changed }
         try await select(target)
-        if tool == "zoom" { return try await image(of: target.window, zoom: arguments) }
         if tool == "get_window_state" {
             var state = target.window.target
             if arguments["include_screenshot"] == true {

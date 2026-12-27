@@ -231,9 +231,9 @@ function dispatch(tool, args) {
     if (tool === "type_text") target.setRangeText(args.text, target.selectionStart, target.selectionEnd, "end")
     else target.value = args.value
     target.dispatchEvent(new Event("input",{bubbles:true}))
-  } else if (tool === "press_key" || tool === "hotkey") {
-    const keys = (args.keys || [args.key]).map(k => k.toLowerCase())
-    const key = keys.at(-1)
+  } else if (tool === "press_key") {
+    const keys = (args.modifiers || []).map(k => k.toLowerCase())
+    const key = args.key.toLowerCase()
     if (key === "a" && keys.includes("cmd") && field) target.select()
     else if (key === "escape") target?.blur()
     else if (key === "tab") {

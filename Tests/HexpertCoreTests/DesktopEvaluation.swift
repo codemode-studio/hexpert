@@ -64,9 +64,8 @@ import WebKit
         loaded = nil
     }
 
-    func capture(region: CGRect? = nil) async throws -> Data {
-        let rect = (region ?? view.bounds).intersection(view.bounds).integral
-        guard !rect.isEmpty else { throw ToolError("Zoom region is outside the window.") }
+    func capture() async throws -> Data {
+        let rect = view.bounds.integral
         let config = WKSnapshotConfiguration()
         config.rect = rect
         config.snapshotWidth = NSNumber(value: rect.width / (NSScreen.main?.backingScaleFactor ?? 1))
@@ -77,17 +76,10 @@ import WebKit
         return try #require(bitmap.representation(using: .jpeg, properties: [.compressionFactor: 0.9]))
     }
 
-    func image(of window: ComputerWindow, zoom: [String: JSONValue]? = nil) async throws -> JSONValue {
-        var rect: CGRect?
-        if let zoom {
-            guard case .number(let x) = zoom["x1"], case .number(let y) = zoom["y1"],
-                case .number(let right) = zoom["x2"], case .number(let bottom) = zoom["y2"] else { throw DesktopBlock.changed }
-            rect = CGRect(x: x, y: y, width: right - x, height: bottom - y)
-            trace.append("zoom")
-        }
+    func image(of window: ComputerWindow) async throws -> JSONValue {
         var state = window.target
         state["screenshot_frame_valid"] = true
-        let data = try await capture(region: rect)
+        let data = try await capture()
         return ["structuredContent": .object(state),
                 "content": [["type": "image", "mimeType": "image/jpeg", "data": .string(data.base64EncodedString())]]]
     }
@@ -184,7 +176,6 @@ import WebKit
     func call(_ tool: String, arguments: [String: JSONValue]) async throws -> JSONValue {
         try await finishStroke()
         guard isRunning else { throw ToolError("Board is closed") }
-        if tool == "zoom" { return try await image(of: window, zoom: arguments) }
         var state = window.target
         if tool == "get_window_state" {
             if arguments["include_screenshot"] == true {
@@ -200,7 +191,7 @@ import WebKit
         if tool == "drag", dropNextDrag {
             dropNextDrag = false
             trace.append("dropped")
-        } else if ["press_key", "hotkey", "drag", "click"].contains(tool) {
+        } else if ["press_key", "drag", "click"].contains(tool) {
             let data = try JSONValue.object(arguments).encoded()
             _ = try await view.callAsyncJavaScript("await input(tool, args)",
                 arguments: ["tool": tool, "args": try JSONSerialization.jsonObject(with: data)], in: nil, contentWorld: .page)

@@ -90,10 +90,23 @@ enum WindowPixels {
         else { return nil }
         context.interpolationQuality = .high
         context.draw(image, in: CGRect(origin: .zero, size: size))
+        return context.makeImage().flatMap(jpeg)
+    }
+
+    /// The part of a picture inside `region`, which is measured in a view of the same window that is `size` large.
+    static func cropped(_ data: Data, to region: CGRect, in size: CGSize) -> Data? {
+        let visible = region.intersection(CGRect(origin: .zero, size: size))
+        guard !visible.isEmpty, let source = CGImageSourceCreateWithData(data as CFData, nil),
+            let image = CGImageSourceCreateImageAtIndex(source, 0, nil)
+        else { return nil }
+        let scale = CGAffineTransform(scaleX: CGFloat(image.width) / size.width, y: CGFloat(image.height) / size.height)
+        return image.cropping(to: visible.applying(scale).integral).flatMap(jpeg)
+    }
+
+    private static func jpeg(_ image: CGImage) -> Data? {
         let output = NSMutableData()
-        guard let resized = context.makeImage(),
-            let destination = CGImageDestinationCreateWithData(output, "public.jpeg" as CFString, 1, nil) else { return nil }
-        CGImageDestinationAddImage(destination, resized, [kCGImageDestinationLossyCompressionQuality: 0.8] as CFDictionary)
+        guard let destination = CGImageDestinationCreateWithData(output, "public.jpeg" as CFString, 1, nil) else { return nil }
+        CGImageDestinationAddImage(destination, image, [kCGImageDestinationLossyCompressionQuality: 0.8] as CFDictionary)
         return CGImageDestinationFinalize(destination) ? output as Data : nil
     }
 

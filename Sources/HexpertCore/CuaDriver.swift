@@ -20,9 +20,9 @@ package enum InputDelivery: String {
         case "drag": return .foreground
         case "click": return input["modifier"] != nil ? .foreground : .window
         case "type_text": return window.isElectron ? .foreground : .window
-        case "hotkey":
-            let keys = input["keys"]?.arrayValue?.compactMap { $0.stringValue?.lowercased() } ?? []
-            return keys.contains("cmd") && ["n", "o", "c", "x", "v"].contains(keys.last ?? "") ? .foreground : .window
+        case "press_key":
+            let key = input["key"]?.stringValue?.lowercased() ?? ""
+            return input["modifiers"]?.arrayValue?.contains("cmd") == true && ["n", "o", "c", "x", "v"].contains(key) ? .foreground : .window
         default: return .window
         }
     }
@@ -75,7 +75,7 @@ extension WindowDriver {
                 input["ui_tree_revision"] = checked["ui_tree_revision"]
                 try await validate()
             }
-            if !["set_value", "bring_to_front", "move_cursor", "set_window_frame", "zoom"].contains(tool) {
+            if !["set_value", "bring_to_front", "hover", "set_window_frame"].contains(tool) {
                 input["delivery_mode"] = .string(delivery.rawValue)
             }
             try Task.checkCancellation()
@@ -87,7 +87,7 @@ extension WindowDriver {
             return try await dispatch(delivery)
         } catch InputRefusal.backgroundUnavailable where delivery == .background {
             guard tool != "set_value",
-                action != nil || ["hotkey", "press_key", "scroll", "drag", "invoke_menu", "click"].contains(tool)
+                action != nil || ["press_key", "scroll", "drag", "invoke_menu", "click"].contains(tool)
             else {
                 throw DesktopBlock.needsForeground
             }
@@ -207,12 +207,10 @@ extension WindowDriver {
                 ?? result["content"]?.arrayValue?.first?["text"]?.stringValue
                 ?? "That control is unavailable. Read the window again."
             if effect == nil || effect == "refused" {
-                if (refusal?["code"] ?? structured?["code"]) == "background_unavailable" {
-                    throw InputRefusal.backgroundUnavailable(reason)
-                }
-                if tool == "type_text", refusal != nil || effect == "refused",
-                    reason.contains("did not acquire keyboard focus"), reason.hasSuffix("no key was dispatched") {
-                    throw InputRefusal.keyboardFocus(reason)
+                switch refusal?["code"] ?? structured?["code"] {
+                case "background_unavailable": throw InputRefusal.backgroundUnavailable(reason)
+                case "target_focus_unconfirmed" where tool == "type_text": throw InputRefusal.keyboardFocus(reason)
+                default: break
                 }
             }
             throw ToolError(reason)
