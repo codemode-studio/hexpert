@@ -83,8 +83,8 @@ public actor HexEngine {
         process.standardError = try FileHandle(forWritingTo: logURL)
         try process.run()
 
-        let handshake = try await Self.firstLine(of: stdout.fileHandleForReading)
-        guard let handshake else {
+        guard let handshake = await Self.firstLine(of: stdout.fileHandleForReading) else {
+            try? stdin.fileHandleForWriting.close()
             throw HexEngineError(message: "Hex's engine stopped before it was ready. See \(logURL.path).")
         }
         let endpoint = try Self.endpoint(fromHandshake: handshake)
@@ -291,21 +291,25 @@ public actor HexEngine {
     }
 
     /// Returns the first line, then keeps reading so the engine never blocks on a full pipe.
-    private static func firstLine(of output: FileHandle) async throws -> String? {
-        try await withCheckedThrowingContinuation { continuation in
-            Task.detached {
-                var waiting = true
-                do {
-                    for try await line in output.bytes.lines where waiting {
-                        waiting = false
-                        continuation.resume(returning: line)
-                    }
-                    if waiting { continuation.resume(returning: nil) }
-                } catch {
-                    if waiting { continuation.resume(throwing: error) }
+    private static func firstLine(of output: FileHandle) async -> String? {
+        // FileHandle.bytes reads every handle in turn, so a second engine would wait for the first one to exit.
+        let chunks = AsyncStream<Data> { continuation in
+            output.readabilityHandler = { _ in
+                let data = output.availableData
+                if data.isEmpty {
+                    output.readabilityHandler = nil
+                    continuation.finish()
+                } else {
+                    continuation.yield(data)
                 }
             }
         }
+        var received = Data()
+        for await chunk in chunks {
+            received.append(chunk)
+            if let newline = received.firstIndex(of: 0x0A) { return String(decoding: received[..<newline], as: UTF8.self) }
+        }
+        return nil
     }
 
     public func stop() {

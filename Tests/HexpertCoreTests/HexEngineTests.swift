@@ -18,6 +18,38 @@ struct HexEngineTests {
         #expect(throws: HexEngineError.self) { try HexEngine.endpoint(fromHandshake: "Starting Hex…") }
     }
 
+    @Test(.timeLimit(.minutes(1))) func `a second engine starts beside the first, which exits once nothing uses it`() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "hexpert-engines-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let executable = root.appending(path: "hex")
+        try Data("""
+        #!/bin/sh
+        echo '{"type":"ready","url":"http://127.0.0.1:1","token":"test","pid":'$$'}'
+        cat > /dev/null
+        echo closed > "$HEX_APPLICATION_SUPPORT_DIR/exit"
+        """.utf8).write(to: executable)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable.path)
+        func start(_ name: String) async throws -> HexEngine {
+            let folder = root.appending(path: name)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            #expect(mkfifo(folder.appending(path: "exit").path, 0o600) == 0)
+            return try await HexEngine(executable: executable, supportFolder: folder, logURL: folder.appending(path: "log"))
+        }
+        func waitForExit(_ name: String) throws -> Data? {
+            try FileHandle(forReadingFrom: root.appending(path: "\(name)/exit")).readToEnd()
+        }
+        let second: HexEngine
+        do {
+            let first = try await start("first")
+            second = try await start("second")
+            withExtendedLifetime(first) {}
+        }
+        #expect(try waitForExit("first") == Data("closed\n".utf8))
+        await second.stop()
+        #expect(try waitForExit("second") == Data("closed\n".utf8))
+    }
+
     @Test func `Model loading reports its steps, finishes on ok and passes the engine's error through`() throws {
         #expect(try HexEngine.prepareEvent(from: #"{"type":"downloading","downloadedBytes":250,"totalBytes":1000}"#)
             == .progress(.downloading(fraction: 0.25)))
