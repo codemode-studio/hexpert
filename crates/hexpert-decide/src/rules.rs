@@ -475,6 +475,22 @@ fn is_general_negation(norm: &str) -> bool {
     })
 }
 
+/// "Open T3 Code and see if the tests passed" wants more than the app, so opening it would drop the rest.
+pub(crate) fn asks_for_more(text: &str, apps: &[AppInfo]) -> bool {
+    const SEPARATORS: &[&str] = &[", ", ". ", "; ", " and ", " then ", " e ", " depois ", " to ", " pra ", " para "];
+    const COURTESY: &[&str] = &[
+        "please", "thanks", "thank you", "thank you so much", "por favor", "obrigado", "obrigada", "bring it to the front",
+        "bring it to front", "bring it up", "show it", "show it to me", "focus it", "focus on it", "right now", "now", "agora",
+    ];
+    let lower = text.to_lowercase();
+    SEPARATORS.iter().flat_map(|separator| lower.match_indices(separator)).any(|(at, separator)| {
+        let rest = normalize(&lower[at + separator.len()..]);
+        let rest = strip_leading_polite(["and ", "then ", "e "].iter().find_map(|word| rest.strip_prefix(word)).unwrap_or(&rest));
+        let is_purpose = matches!(separator, " to " | " pra " | " para ");
+        !rest.is_empty() && !COURTESY.contains(&rest) && (!is_purpose || is_task(rest)) && matches!(mentioned_app(&lower[..at], apps), AppMention::Named(_))
+    })
+}
+
 fn is_informational_question(norm: &str) -> bool {
     const PREFIXES: &[&str] = &[
         "how do i ",
@@ -2140,7 +2156,7 @@ fn extract_open_in_app(norm: &str, apps: &[AppInfo]) -> Option<(AppInfo, String)
                 && right.split_whitespace().count() <= 6
             {
                 if let Some(app) = resolve_app(&left, apps, false) {
-                    if is_indefinite(&rest[idx + sep.len()..], portuguese) {
+                    if is_indefinite(&rest[idx + sep.len()..], portuguese) || is_task(&right) {
                         return None;
                     }
                     return Some((app.clone(), right));
@@ -2174,6 +2190,13 @@ fn extract_open_in_app(norm: &str, apps: &[AppInfo]) -> Option<(AppInfo, String)
     }
 
     None
+}
+
+/// "Open T3 Code to check on the release" says why, not what to click.
+fn is_task(target: &str) -> bool {
+    target.split(' ').next().is_some_and(|word| matches!(word,
+        "check" | "see" | "find" | "look" | "read" | "ask" | "tell" | "start" | "play" | "make" | "write" | "get"
+            | "ver" | "checar" | "olhar" | "procurar" | "perguntar" | "tocar" | "escrever"))
 }
 
 /// "A project" or "another thread" names no particular one, so clicking a match would be a guess. "A new tab" names a command.

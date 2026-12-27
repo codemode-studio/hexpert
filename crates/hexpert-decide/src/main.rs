@@ -76,7 +76,11 @@ fn handle_line(line: &str, engine: &mut SystemOneEngine, workflows: &mut workflo
                 return error_reply(id, -32602, "missing text");
             };
             let continues = params.and_then(|p| p.get("continues")).and_then(Value::as_bool).unwrap_or(false);
-            let reply = match on_call::addressed(text, continues) {
+            // Someone else on the call must not answer a question or approve an action.
+            let answering = params.and_then(|p| p.get("answering")).and_then(Value::as_bool).unwrap_or(false);
+            let speech = on_call::addressed(text, continues)
+                .or_else(|| (!answering && engine.calls_on(text)).then(|| (text.to_string(), false)));
+            let reply = match speech {
                 Some((text, open)) => obj([("text", Value::String(text)), ("open", Value::Bool(open))]),
                 None => obj([]),
             };
@@ -771,7 +775,7 @@ mod tests {
     #[test]
     fn audience_and_app_identity_must_support_the_proposed_command() {
         let reply = parse(
-            r#"{"answers":{"route":{"choice":"open_app","confidence":0.98},"app":{"choice":"app_0","confidence":0.98},"audience":{"probabilities":{"assistant":0.05,"someone_else":0.95}}}}"#,
+            r#"{"answers":{"route":{"choice":"open_app","confidence":0.98},"app":{"choice":"app_0","confidence":0.98},"audience":{"probabilities":{"assistant":0.05,"someone_else":0.95}},"wants":{"probabilities":{"computer":0.1,"people":0.9}}}}"#,
         ).unwrap();
         let mut chatter = req("She was explaining how to open OpenCode");
         chatter.continuous_mode = true;
@@ -794,6 +798,7 @@ mod tests {
             let response = obj([("answers", obj([
                 ("route", obj([("choice", Value::String("open_app".into())), ("confidence", Value::Number(confidence))])),
                 ("audience", obj([("probabilities", obj([("assistant", Value::Number(0.96))]))])),
+                ("wants", obj([("probabilities", obj([("computer", Value::Number(0.96))]))])),
             ]))]);
             assert!(matches!(systemone::interpret_response(&response, &request, &[0]), Some((Action::Delegate, _))));
         }
@@ -802,13 +807,12 @@ mod tests {
             ("route", obj([("choice", Value::String("open_app".into())), ("confidence", Value::Number(0.98))])),
             ("app", obj([("choice", Value::String("app_0".into())), ("confidence", Value::Number(0.98))])),
             ("audience", obj([("probabilities", obj([("assistant", Value::Number(assistant))]))])),
+            ("wants", obj([("probabilities", obj([("computer", Value::Number(assistant))]))])),
         ]))]);
         let mut likely = req("Open OpenCode for Marta");
         likely.continuous_mode = true;
         assert!(matches!(systemone::interpret_response(&spoken_to(0.35), &likely, &[0]), Some((Action::Ignore, _))));
-        assert!(matches!(systemone::interpret_response(&spoken_to(0.49), &likely, &[0]), Some((Action::Ignore, _))));
-        likely.in_conversation = true;
-        let heard = systemone::interpret_response(&spoken_to(0.46), &likely, &[0]);
+        let heard = systemone::interpret_response(&spoken_to(0.48), &likely, &[0]);
         assert!(matches!(heard, Some((Action::Delegate, _))), "{heard:?}");
         assert!(systemone::is_tentative_handoff(&heard));
     }
@@ -819,6 +823,7 @@ mod tests {
             ("route", obj([("choice", Value::String(route.into())), ("confidence", Value::Number(sure))])),
             ("app", obj([("choice", Value::String(app.into())), ("confidence", Value::Number(app_sure))])),
             ("audience", obj([("probabilities", obj([("assistant", Value::Number(0.76))]))])),
+            ("wants", obj([("probabilities", obj([("computer", Value::Number(0.76))]))])),
         ]))]);
         let spoken = |text: &str| DecideRequest { continuous_mode: true, ..req(text) };
         let routed = |text: &str, route: &str, sure: f64, app: &str| {
@@ -832,7 +837,17 @@ mod tests {
         ] {
             assert!(matches!(routed(text, "open_app", 0.95, app), Action::OpenApp { app_name, .. } if app_name == name), "{text}");
         }
+        assert_eq!(routed("Quit Slack and tell me what's next.", "quit_app", 0.95, "app_1"), Action::Delegate);
         assert_eq!(routed("Turn up the volume on Spotify.", "open_app", 0.63, "app_2"), Action::Delegate);
+        for text in [
+            "Open T3 Code and see if the tests passed.", "Switch to T3 Code and start a new thread.",
+            "Open T3 Code. Check how the release is going.", "Open T3 Code to check on the release.", "Abre o T3 Code e vê se o teste passou.", "Open T3 Code and Slack.",
+        ] {
+            assert_eq!(routed(text, "open_app", 0.95, "app_3"), Action::Delegate, "{text}");
+        }
+        for text in ["Open T3 Code and bring it to the front.", "Okay, and bring T3 Code to the front, please.", "Open T3 Code. Thank you."] {
+            assert!(matches!(routed(text, "open_app", 0.95, "app_3"), Action::OpenApp { .. }), "{text}");
+        }
         let two_apps = routed("I'm done with Slack, back to OpenCode", "quit_app", 0.95, "app_1");
         assert!(matches!(two_apps, Action::ConfirmApp { intent: "quit", .. }), "{two_apps:?}");
 
@@ -859,6 +874,7 @@ mod tests {
             ])),
             ("app", obj([("choice", Value::String(app.into())), ("confidence", Value::Number(0.95))])),
             ("audience", obj([("probabilities", obj([("assistant", Value::Number(0.8))]))])),
+            ("wants", obj([("probabilities", obj([("computer", Value::Number(0.8))]))])),
         ]))]);
         let spoken = |text: &str| DecideRequest { continuous_mode: true, ..req(text) };
         let routed = |text: &str, answer: &Value| systemone::interpret_response(answer, &spoken(text), &[0, 1, 2, 3]).unwrap().0;
@@ -940,7 +956,7 @@ mod tests {
     fn an_unnamed_thing_in_an_app_is_never_clicked() {
         for text in [
             "Open a project on T3 Code.", "Open another project in T3 Code", "Go to some thread in T3 Code",
-            "Abre um projeto no T3 Code", "Abre outra thread no T3 Code",
+            "Abre um projeto no T3 Code", "Abre outra thread no T3 Code", "Open T3 Code to check on the release",
         ] {
             assert_eq!(rules::decide(&req(text)), None, "{text}");
         }

@@ -152,7 +152,12 @@ void Router::speculate(const QJsonObject &params) {
 }
 
 void Router::decide(const QJsonObject &params, std::function<void(QJsonObject)> handle) {
+    ask("decide", params, std::move(handle));
+}
+
+void Router::ask(const QString &method, const QJsonObject &params, std::function<void(QJsonObject)> handle) {
     m_handler = std::move(handle);
+    m_method = method;
     m_params = params;
     if (m_model && m_status == "ready")
         request(m_model);
@@ -166,7 +171,7 @@ void Router::decide(const QJsonObject &params, std::function<void(QJsonObject)> 
 void Router::request(QProcess *process) {
     m_pending = process;
     m_id = ++m_sequence;
-    process->write(message(m_id, "decide", m_params));
+    process->write(message(m_id, m_method, m_params));
 }
 
 void Router::dictate(const QString &text, const QString &previous, std::function<void(QJsonObject)> handle) {
@@ -178,13 +183,8 @@ void Router::dictate(const QString &text, const QString &previous, std::function
     m_rules->write(message(m_id, "dictation", {{"text", text}, {"previous", previous}}));
 }
 
-void Router::addressed(const QString &text, bool continues, std::function<void(QJsonObject)> handle) {
-    m_handler = std::move(handle);
-    if (!m_rules)
-        m_rules = start(false);
-    m_pending = m_rules;
-    m_id = ++m_sequence;
-    m_rules->write(message(m_id, "on_call", {{"text", text}, {"continues", continues}}));
+void Router::addressed(const QString &text, bool continues, bool answering, std::function<void(QJsonObject)> handle) {
+    ask("on_call", {{"text", text}, {"continues", continues}, {"answering", answering}}, std::move(handle));
 }
 
 void Router::pickControl(const QString &query, const QJsonArray &controls, std::function<void(QJsonObject)> handle) {

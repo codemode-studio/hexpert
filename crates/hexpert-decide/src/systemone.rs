@@ -1,6 +1,6 @@
 use crate::json::{Value, obj, parse};
 use crate::rules::{
-    AppMention, ambiguous_number, heard_apps, is_control_candidate, is_interactive_role, mentioned_app, normalize, requests_control,
+    AppMention, ambiguous_number, asks_for_more, heard_apps, is_control_candidate, is_interactive_role, mentioned_app, normalize, requests_control,
     unclear_app,
 };
 use crate::types::{Action, ControlInfo, DecideRequest, PickControlRequest};
@@ -172,6 +172,28 @@ impl SystemOneEngine {
         })
     }
 
+    /// Whether speech heard on a call that doesn't name Hexpert is still clearly for it.
+    pub fn calls_on(&mut self, text: &str) -> bool {
+        /// 37 of 63 requests in a test set score above this, and 1 of 63 things said in meetings or at home.
+        const MIN_ON_CALL: f64 = 0.78;
+        if text.split_whitespace().count() < 3 || !self.is_ready() {
+            return false;
+        }
+        let request = obj([
+            ("state", Value::String(format!("Voice transcript: {text}"))),
+            ("questions", obj([("call", choice(
+                "The speaker is on a call with colleagues. Is this said to the computer assistant or to the colleagues?",
+                obj([
+                    ("computer", Value::String("The computer assistant: a command or question about apps, files, the web, music, messages, reminders or the weather.".into())),
+                    ("colleagues", Value::String("The colleagues: updates, numbers, deadlines, blockers, sharing a screen, a file or a link, who does or owns what, agreeing, thanking or greeting.".into())),
+                ]),
+            ))])),
+        ]);
+        let response = self.server.as_ref().and_then(|server| parse(&server.post("/v1/systemone", &request.encode()).ok()?).ok());
+        let computer = response.as_ref().and_then(|r| probability(r.get("answers")?.get("call")?, "computer"));
+        computer.is_some_and(|computer| computer >= MIN_ON_CALL)
+    }
+
     pub fn route(&mut self, req: &DecideRequest) -> Option<(Action, f64)> {
         self.is_ready();
         route_with(self.server.as_ref()?, req)
@@ -245,7 +267,7 @@ pub fn build_payload(req: &DecideRequest, selected: &[usize]) -> Value {
             ("criteria", criteria),
         ]))]);
         if req.continuous_mode || req.awaiting_answer {
-            questions.insert("audience".to_string(), audience_question());
+            questions.extend(audience_questions());
         }
         return obj([("state", Value::String(req.text.clone())), ("questions", Value::Object(questions))]);
     }
@@ -396,25 +418,51 @@ pub fn build_payload(req: &DecideRequest, selected: &[usize]) -> Value {
         ("criteria", Value::Object(app_criteria)),
     ]));
     if req.continuous_mode || req.awaiting_answer {
-        questions.insert("audience".to_string(), audience_question());
+        questions.extend(audience_questions());
     }
     obj([("state", Value::String(state)), ("questions", Value::Object(questions))])
 }
 
-fn audience_question() -> Value {
+fn choice(instructions: &str, criteria: Value) -> Value {
     obj([
         ("type", Value::String("choice".into())),
-        ("instructions", Value::String("The microphone is always on in a home. Is the speaker talking to the computer assistant or to a person?".into())),
-        ("criteria", obj([
-            ("assistant", Value::String("The computer assistant: a question or command it can handle, telling it to message or ask someone by name, or a follow-up to its last reply, however short.".into())),
-            ("someone_else", Value::String("A person in the room: asking whether they saw, did, heard or called something or someone, or about what they want, feel, hold or are, such as food, keys, doors, chores, plans or greetings. Also small talk, thinking aloud, or filler.".into())),
-        ])),
+        ("instructions", Value::String(instructions.into())),
+        ("criteria", criteria),
     ])
 }
 
-/// How sure d1 must be that speech is for Hexpert to act on it, and to pass it to the agent while the two are talking.
-/// Family talk scores up to 0.5 and 40 of 44 real requests score above it.
-const MIN_HEARD_TALKING: f64 = 0.45;
+/// Asks who speech is for in two ways, because d1 misjudges different phrases in each. `addressed` averages them.
+fn audience_questions() -> [(String, Value); 2] {
+    const TASKS: &str = "open, draw, write, plan, play, skip, find, check, monitor, send or explain something, how a project or app is going";
+    const FAMILY: &str = "asking whether they saw, did, heard or called something or someone, or about what they want, feel, hold or are, such as food, keys, doors, chores, plans or greetings, or telling them to come, wait, eat, wash, hold something, get dressed or be careful";
+    [
+        ("audience".into(), choice(
+            "The microphone is always on in a home office. Is the speaker talking to the computer assistant or to a person?",
+            obj([
+                ("assistant", Value::String(format!("The computer assistant: {TASKS}, why it did or did not do something, or a follow-up to its last reply, however short."))),
+                ("someone_else", Value::String(format!("A person in the room: {FAMILY}. Also small talk, thinking aloud, or filler. Or a meeting, a song or a video."))),
+            ]),
+        )),
+        ("wants".into(), choice(
+            "Does the speaker want the computer to do or answer this, or is it people talking to each other?",
+            obj([
+                ("computer", Value::String(format!("The computer: {TASKS}, or why it did or did not do something."))),
+                ("people", Value::String(format!("People: {FAMILY}. Also a meeting, a song, a video, a story or filler."))),
+            ]),
+        )),
+    ]
+}
+
+/// How likely the speech is meant for Hexpert, from the answers to `audience_questions`.
+fn addressed(answers: &Value) -> f64 {
+    let share = |question, label| answers.get(question).and_then(|answer| probability(answer, label)).unwrap_or(0.0);
+    (share("audience", "assistant") + share("wants", "computer")) / 2.0
+}
+
+/// How sure d1 must be that speech is for Hexpert to pass it to the agent, and to act on it right away.
+/// Of 81 requests from real use 79 score above the first, and 14 of 97 things family members say to each other.
+/// Knowing about a conversation raises every score, so there only the second counts.
+const MIN_HEARD: f64 = 0.46;
 const MIN_ADDRESSED: f64 = 0.5;
 
 /// Validates a `/v1/systemone` response in deterministic Rust code before authorizing a local action.
@@ -423,11 +471,10 @@ pub fn interpret_response(resp: &Value, req: &DecideRequest, selected: &[usize])
     let route = answers.get("route")?;
     let (route_label, route_prob) = top_choice(route)?;
     let handoff = if (req.continuous_mode || req.awaiting_answer) && !crate::rules::names_hexpert(&req.text) {
-        let addressed = answers.get("audience").and_then(|a| probability(a, "assistant")).unwrap_or(0.0);
+        let addressed = addressed(answers);
         if addressed < MIN_ADDRESSED && route_label != "stop_action" {
-            let talking = (req.in_conversation || req.recent_assistant_reply || req.assistant_busy || req.awaiting_answer)
-                && !crate::long_speech::is_long(&req.text);
-            return Some(if talking && addressed >= MIN_HEARD_TALKING { (Action::Delegate, addressed) } else { (Action::Ignore, 1.0 - addressed) });
+            let talking = req.in_conversation || req.recent_assistant_reply || req.assistant_busy;
+            return Some(if addressed >= MIN_HEARD && !talking { (Action::Delegate, addressed) } else { (Action::Ignore, 1.0 - addressed) });
         }
         (addressed >= MIN_ADDRESSED).then_some((Action::Delegate, addressed))
     } else {
@@ -489,6 +536,12 @@ fn interpret_action(
         };
         Some((named, if named.is_some() { MIN_CONFIDENCE } else { route_prob }))
     };
+
+    let names_several = || matches!(mentioned_app(&req.text, &req.apps), AppMention::Several(_));
+    let one_step = route_label == "open_app" || (route_label == "quit_app" && !names_several());
+    if one_step && asks_for_more(&req.text, &req.apps) {
+        return Some((Action::Delegate, route_prob));
+    }
 
     match route_label {
         "ignore" => Some((Action::Ignore, route_prob)),

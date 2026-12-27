@@ -418,7 +418,7 @@ ApplicationWindow {
                         ? qsTr("Dictating into %1. Say “Done” to finish.").arg(backend.dictatingInto)
                         : qsTr("Dictating. Say “Done” to finish."))
                     : qsTr("Dictating…"))
-                : backend.onCall ? qsTr("Say “Hexpert” to ask")
+                : backend.onCall ? qsTr("Listening for clear requests")
                 : backend.listening ? qsTr("Listening…") : backend.transcribing ? qsTr("Transcribing…")
                 : backend.routing ? qsTr("Opening…") : backend.message
         }
