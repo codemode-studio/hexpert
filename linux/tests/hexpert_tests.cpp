@@ -1414,6 +1414,24 @@ printf '{"status":"transcript","text":"%s"}\n' "$(/usr/bin/wc -c < /dev/stdin)")
         QVERIFY(QFile::remove(QDir::home().filePath("hexpert/config.json")));
     }
 
+    void endingListeningLeavesTheRequestRunning() {
+        QVERIFY(tool("hex", "exit 1"));
+        QVERIFY(tool("pw-record", "exec /usr/bin/cat"));
+        Backend backend;
+        auto *agent = backend.assistant();
+        QVERIFY(backend.preferences()->save({{"continuousListening", true}, {"agents", QJsonArray{provider("wait")}}}));
+        QVERIFY(agent->ask("Keep drawing"));
+        backend.toggle();
+        QVERIFY(backend.continuous());
+        QVERIFY(agent->busy());
+        backend.toggle();
+        QTRY_VERIFY(!backend.continuous());
+        QVERIFY(agent->busy());
+        agent->stop();
+        QVERIFY(backend.history()->erase(History::day()));
+        QVERIFY(QFile::remove(QDir::home().filePath("hexpert/config.json")));
+    }
+
     void dictationIsLocalWhileAssistantIsBusy() {
         QVERIFY(tool("pw-record", "printf '0000'"));
         QVERIFY(tool("hex", "echo '{\"status\":\"transcript\",\"text\":\"open chromium\"}'"));

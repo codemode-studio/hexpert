@@ -175,6 +175,8 @@ ApplicationWindow {
                 } else if (reply.agent.busy && !backend.listening && !win.asking.needsAnswer) {
                     reply.agent.stop()
                 } else {
+                    if (backend.continuous)
+                        reply.agent.stop()
                     backend.toggle()
                 }
             }

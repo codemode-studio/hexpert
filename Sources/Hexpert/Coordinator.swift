@@ -1270,8 +1270,6 @@ enum ProbeResult: Equatable {
             prepared?.cancel()
             return
         }
-        // Holding the key to talk left the prompt up in case the words answered it.
-        if voice != nil, !continuousMode, promptIsShowing { suspendAssistantTools() }
         cancelLocalTurn()
         let id = localID
         let routesLocally = retrying == nil && config.localRouting && decider != nil
@@ -1989,7 +1987,7 @@ enum ProbeResult: Equatable {
         }
         assistantTurn = Task {
             @MainActor func canUseVisualGrounding() -> Bool {
-                !Task.isCancelled && self.assistantRequest?.id == card.id && self.assistantRequest?.suspended == false
+                !Task.isCancelled && self.assistantRequest?.id == card.id
                     && !connector && !self.config.privateMode && !card.privateMode
                     && self.config.computerUse.hasAccess && self.config.computerUse.autonomy == .autonomous
             }
@@ -2112,7 +2110,7 @@ enum ProbeResult: Equatable {
                 finish(answer, card: card, agent: spec.id, prompt: prompt, options: spec.options, text: "", firstWords: nil, asked: asked)
             }
             if let failure, !Self.isCancellation(failure), !Task.isCancelled,
-                let active = assistantRequest, active.id == card.id, !active.suspended, config.assistant == nil {
+                let active = assistantRequest, active.id == card.id, config.assistant == nil {
                 let allowRetry: Bool =
                     if case AgentError.usageLimit(_, let canRetry) = failure { canRetry }
                     else { !producedOutput }
@@ -2375,9 +2373,14 @@ enum ProbeResult: Equatable {
         guard let request = assistantRequest, request.id == id else { return }
         let blocked = computer?.needsRecovery == true && pendingQuestion?.requestID != request.toolID
         lastAssistantReplyAt = .now
-        suspendAssistantTools()
-        noteDropped(conversation.finish(
-            id, at: .now, completed: completed && !blocked && !request.suspended && !Task.isCancelled, replaced: replaced))
+        integrationTurn?.cancel()
+        noteDropped(conversation.finish(id, at: .now, completed: completed && !blocked && !Task.isCancelled, replaced: replaced))
+        control.finish(id)
+        computer?.endTurn()
+        if !assistantListening || config.privateMode { liveWindowBuffer.stop() }
+        for approval in approvals where approval.assistantRequest == id && !approval.deferred {
+            answer(approval.id, approved: false, keepsQueue: true)
+        }
         guard !replaced else { return }
         startNextQueuedRequest()
     }
@@ -2399,18 +2402,6 @@ enum ProbeResult: Equatable {
         guard localTurn == nil, pendingQuestion == nil, approvals.isEmpty, !Task.isCancelled,
             let next = conversation.nextQueued() else { return }
         askAssistant(next.text, focused: focusedWindow(), voice: next.voice)
-    }
-
-    private func suspendAssistantTools() {
-        guard let id = assistantRequest?.id else { return }
-        integrationTurn?.cancel()
-        conversation.suspend()
-        control.finish(id)
-        computer?.endTurn()
-        if !assistantListening || config.privateMode { liveWindowBuffer.stop() }
-        for approval in approvals where approval.assistantRequest == id && !approval.deferred {
-            answer(approval.id, approved: false, keepsQueue: true)
-        }
     }
 
     /// The local MCP servers available to the assistant.
@@ -2761,7 +2752,7 @@ enum ProbeResult: Equatable {
         switch action {
         case .assistant:
             if assistantListening {
-                stopContinuousAssistant(keepingSpeech: true)
+                endListening(keepingSpeech: true)
             } else if speech == .idle {
                 startContinuousAssistant()
             } else {
@@ -2796,7 +2787,7 @@ enum ProbeResult: Equatable {
                 }
                 try startSpeechCapture(since: startedAt)
             } catch {
-                stopContinuousAssistant()
+                endListening()
                 speechIssue = SpeechIssue(message: error.localizedDescription)
                 return
             }
@@ -2951,7 +2942,7 @@ enum ProbeResult: Equatable {
                     chunk = try microphone.drain()
                 } catch {
                     speechIssue = SpeechIssue(message: error.localizedDescription)
-                    stopContinuousAssistant(keepingSpeech: true)
+                    endListening(keepingSpeech: true)
                     break
                 }
                 let confidence: Float? = if let classifier, !chunk.isEmpty { await classifier.ingest(chunk) } else { nil }
@@ -3213,7 +3204,7 @@ enum ProbeResult: Equatable {
                     segmenter.idleSeconds >= Double(config.autoSleepSeconds)
                 {
                     logger.info("Continuous listening auto-slept after \(self.config.autoSleepSeconds)s of silence")
-                    stopContinuousAssistant()
+                    endListening()
                     break
                 }
             }
@@ -3228,16 +3219,26 @@ enum ProbeResult: Equatable {
         if voicePhase != voiceIndicator.phase { voicePhase = voiceIndicator.phase }
     }
 
-    /// With `keepingSpeech`, asks about a long explanation that was cut off instead of dropping it.
+    /// Stops listening along with the request under way and the ones waiting for it.
     func stopContinuousAssistant(keepingSpeech: Bool = false) {
+        let listening = assistantListening || assistantListeningTask != nil
+        endListening(keepingSpeech: keepingSpeech)
+        guard listening else { return }
+        clearQueue()
+        cancelLocalTurn()
+        if let request = assistantRequest { stopAssistantRequest(request.id) }
+    }
+
+    /// Stops listening and leaves work under way running. With `keepingSpeech`, asks about a long explanation that was
+    /// cut off instead of dropping it.
+    func endListening(keepingSpeech: Bool = false) {
         let unfinished = keepingSpeech && dictation == nil ? takeUnfinishedSpeech?() : nil
         takeUnfinishedSpeech = nil
         explanation = nil
         endDictation()
         guard assistantListening || assistantListeningTask != nil else { return }
         defer { if let unfinished { keep(unfinished.text, audio: unfinished.audio) } }
-        clearQueue()
-        cancelLocalTurn()
+        if localActionID == nil { cancelLocalTurn() }
         continuousSpeaking = false
         continuousMerger.clear()
         bufferedContinuousFocus = nil
@@ -3249,11 +3250,7 @@ enum ProbeResult: Equatable {
         voiceIndicator = VoiceIndicator()
         voicePhase = .hidden
         onCall = false
-        if let active = assistantRequest {
-            stopAssistantRequest(active.id)
-        } else {
-            liveWindowBuffer.stop()
-        }
+        if assistantRequest == nil { liveWindowBuffer.stop() }
         if speech == .idle { stopSpeechCapture() }
     }
 
@@ -3322,7 +3319,7 @@ enum ProbeResult: Equatable {
                 guard attempts > 0 else {
                     logger.error("Microphone didn't restart: \(error.localizedDescription, privacy: .public)")
                     guard microphone.isRunning else { return microphone.stopStandby() }
-                    if assistantListening { stopContinuousAssistant(keepingSpeech: true) }
+                    endListening(keepingSpeech: true)
                     speechIssue = SpeechIssue(message: "The microphone stopped. \(error.localizedDescription)")
                     return
                 }
@@ -3336,18 +3333,13 @@ enum ProbeResult: Equatable {
             startContinuousAssistant()
             return
         }
-        if assistantListening { stopContinuousAssistant() }
+        endListening()
         guard speech == .idle else { return }
         let pressed = ContinuousClock.now
         speechIssue = nil
         showOverlay()
         if action == .assistant {
             speechPressedAt = pressed
-            // Pausing would decline the prompt that these words may be answering.
-            if !promptIsShowing {
-                cancelLocalTurn()
-                suspendAssistantTools()
-            }
             dismissHighlight()
             speechWindow = focusedWindow()
         }
@@ -3476,10 +3468,7 @@ enum ProbeResult: Equatable {
                     preparation?.cancel()
                     preparation = nil
                 }
-                if !Task.isCancelled {
-                    speech = .idle
-                    stopSuspendedRequest()
-                }
+                if !Task.isCancelled { speech = .idle }
             }
             guard !Task.isCancelled, samples.count > WAV.sampleRate / 4 else { return }
             guard let engine, engineState == .ready else {
@@ -3532,11 +3521,6 @@ enum ProbeResult: Equatable {
         speechApps = nil
         stopSpeechCapture()
         speech = .idle
-        stopSuspendedRequest()
-    }
-
-    private func stopSuspendedRequest() {
-        if let request = assistantRequest, request.suspended { stopAssistantRequest(request.id) }
     }
 
     // MARK: - Meeting

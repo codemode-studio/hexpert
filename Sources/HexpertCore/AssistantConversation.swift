@@ -10,7 +10,6 @@ package struct AssistantConversation {
         /// Off for work Hexpert starts itself, where nobody asked for an action.
         fileprivate let usesTools: Bool
         package fileprivate(set) var started = false
-        package fileprivate(set) var suspended = false
         package fileprivate(set) var activity: String?
         fileprivate var outcome: String?
         package fileprivate(set) var activeChannel: ToolChannel?
@@ -33,7 +32,7 @@ package struct AssistantConversation {
 
     @discardableResult package mutating func enqueue(_ text: String, voice: HistoryEvent.Attempt.Speech?, after id: UUID) -> Bool {
         if let current {
-            guard current.id == id, !current.suspended else { return false }
+            guard current.id == id else { return false }
         } else {
             guard lastCompleted == id else { return false }
         }
@@ -92,8 +91,6 @@ package struct AssistantConversation {
         current?.activity = label
     }
 
-    package mutating func suspend() { current?.suspended = true }
-
     package mutating func authorizeTool(_ id: String?) -> Bool {
         guard allowsTools(id) else { return false }
         current?.usedTools = true
@@ -102,7 +99,7 @@ package struct AssistantConversation {
 
     package func allowsTools(_ id: String?) -> Bool {
         guard let current else { return false }
-        return current.usesTools && current.started && !current.suspended && current.toolID == id
+        return current.usesTools && current.started && current.toolID == id
     }
 
     /// Requests queued behind this one stay queued when it completed or a correction replaced it. Otherwise they

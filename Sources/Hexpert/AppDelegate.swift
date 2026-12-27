@@ -250,7 +250,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 mode: { [coordinator] in coordinator.config.talkMode },
                 press: { [coordinator] in
                     if action == .assistant && coordinator.assistantListening {
-                        coordinator.stopContinuousAssistant(keepingSpeech: true)
+                        coordinator.endListening(keepingSpeech: true)
                     } else if coordinator.config.talkMode == .toggle {
                         coordinator.toggleSpeech(action)
                     } else {
@@ -262,7 +262,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 },
                 cancel: { [coordinator] in
                     if coordinator.speech == .listening(action) { coordinator.cancelSpeech() }
-                    else if action == .assistant && coordinator.assistantListening { coordinator.stopContinuousAssistant() }
+                    else if action == .assistant { coordinator.endListening() }
                 },
                 toggle: { [coordinator] in coordinator.toggleSpeech(action) }
             )

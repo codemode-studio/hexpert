@@ -688,7 +688,9 @@ struct Halo: View {
     private func tap() {
         switch coordinator.speech {
         case .idle:
-            if !coordinator.assistantListening, let request = coordinator.assistantRequest {
+            if coordinator.assistantListening {
+                coordinator.stopContinuousAssistant(keepingSpeech: true)
+            } else if let request = coordinator.assistantRequest {
                 coordinator.stopAssistantRequest(request.id)
             } else {
                 coordinator.toggleSpeech(.assistant)

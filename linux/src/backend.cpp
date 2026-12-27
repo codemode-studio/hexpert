@@ -695,7 +695,6 @@ void Backend::toggle() {
             }
             m_keepingSpeech = true;
             m_settle.stop();
-            m_assistant.stop();
             if (routing()) {
                 m_unfinished = m_router.pendingText();
                 update(Idle);
