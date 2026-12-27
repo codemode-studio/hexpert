@@ -1457,6 +1457,37 @@ printf '{"status":"transcript","text":"%s"}\n' "$(/usr/bin/wc -c < /dev/stdin)")
         QVERIFY(QFile::remove(QDir::home().filePath("hexpert/config.json")));
     }
 
+    void musicGoesDownWhileTheUserTalks() {
+        const auto volume = QDir::home().filePath("volume");
+        const auto changes = QDir::home().filePath("volume.log");
+        QVERIFY(writeFile(volume, "0.80\n"));
+        QFile::remove(changes);
+        QVERIFY(tool("pw-dump", "echo '[{\"id\":40,\"metadata\":[{\"key\":\"default.audio.sink\",\"value\":{\"name\":\"speakers\"}}]},"
+                     "{\"id\":59,\"info\":{\"props\":{\"node.name\":\"speakers\"}}},"
+                     "{\"id\":90,\"info\":{\"state\":\"running\",\"props\":{\"media.class\":\"Stream/Output/Audio\"}}}]'"));
+        QVERIFY(tool("wpctl", "case \"$1\" in\nget-volume) read -r v < \"$HOME/volume\"; echo \"Volume: $v\" ;;\n"
+                     "set-volume) echo \"$3\" > \"$HOME/volume\"; echo \"$3\" >> \"$HOME/volume.log\" ;;\nesac"));
+        QVERIFY(tool("pipewire", "exec sleep 30"));
+        QVERIFY(tool("pw-record", "exec /usr/bin/python3 -c 'import os, signal, time; time.sleep(1); "
+                     "[(os.write(1, b\"11\" * 1600), time.sleep(0.1)) for _ in range(8)]; "
+                     "[(os.write(1, bytes(3200)), time.sleep(0.1)) for _ in range(12)]; signal.pause()'"));
+        QVERIFY(tool("hex", "test \"$1\" = transcribe || exit 2\necho '{\"status\":\"transcript\",\"text\":\"\"}'"));
+        Backend backend;
+        QVERIFY(backend.preferences()->save({{"continuousListening", true}, {"agents", QJsonArray{provider("demo")}}}));
+        backend.toggle();
+        QVERIFY(backend.continuous());
+        const auto levels = [&] {
+            QFile file(changes);
+            return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray{};
+        };
+        QTRY_COMPARE(levels(), "0.40\n");
+        QTRY_COMPARE(levels(), "0.40\n0.80\n");
+        backend.cancel();
+        for (const auto *name : {"pw-dump", "wpctl", "pipewire"})
+            QVERIFY(QFile::remove(QDir::home().filePath("bin/" + QString(name))));
+        QVERIFY(QFile::remove(QDir::home().filePath("hexpert/config.json")));
+    }
+
     void onlySpeechThatNamesHexpertCountsDuringACall_data() {
         QTest::addColumn<QByteArray>("words");
         QTest::addColumn<QString>("asked");
