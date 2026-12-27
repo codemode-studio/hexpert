@@ -646,9 +646,16 @@ signal.pause()
     void onlyTheUsersVoiceGetsPastTheSpeakers() {
         const auto song = loudAudio(3200), faint = QByteArray(3200, '\0');
         SpeakerGate untouched;
-        const auto kept = untouched.pass(song.repeated(5));
-        QVERIFY(!kept.isEmpty());
-        QCOMPARE(kept + untouched.flush(), song.repeated(5));
+        QVERIFY(untouched.pass(song.repeated(20)).isEmpty());
+        auto kept = untouched.pass(song.repeated(20));
+        QVERIFY(kept.size() > 3200 * 36);
+        kept += untouched.flush();
+        QCOMPARE(kept, song.repeated(40));
+
+        SpeakerGate slow;
+        QVERIFY(slow.pass(song.repeated(8)).isEmpty());
+        slow.hear(song);
+        QVERIFY2(slow.pass(song).startsWith(song), "words said while the canceller starts are lost");
 
         SpeakerGate gate;
         QByteArray heard;
@@ -688,8 +695,13 @@ esac)"));
             QCOMPARE(readFile(level), "0.40\n");
             sound.lower(59);
             QCOMPARE(readFile(level), "0.40\n");
-            sound.restore();
+            QVERIFY(sound.raise());
+            QCOMPARE(readFile(level), "0.47\n");
+            sound.lower(59);
+            QCOMPARE(readFile(level), "0.40\n");
+            while (sound.raise()) {}
             QCOMPARE(readFile(level), "0.80\n");
+            QVERIFY(!sound.lowered());
 
             sound.lower(59);
             QVERIFY(writeFile(level, "0.65\n"));
@@ -698,7 +710,7 @@ esac)"));
             QVERIFY(!QFile::exists(change));
         }
         QVERIFY(writeFile(level, "0.30\n"));
-        QVERIFY(writeFile(change, R"({"speakers":59,"before":0.6,"lowered":0.3})"));
+        QVERIFY(writeFile(change, R"({"speakers":59,"before":0.6,"now":0.3})"));
         OtherSound restarted;
         QCOMPARE(readFile(level), "0.60\n");
         QVERIFY(!QFile::exists(change));

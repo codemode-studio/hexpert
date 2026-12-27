@@ -16,6 +16,7 @@ public:
 
 private:
     bool m_hearing = false;
+    bool m_gaveUp = false;
     qint64 m_received = 0;
     qint64 m_lastVoice = -1;
     QByteArray m_partial;

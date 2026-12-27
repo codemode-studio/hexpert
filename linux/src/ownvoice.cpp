@@ -1,7 +1,6 @@
 #include "ownvoice.h"
 #include "speech.h"
 
-#include <QTimer>
 #include <QtEndian>
 #include <cmath>
 #include <csignal>
@@ -15,6 +14,8 @@ constexpr qint64 millisecond = Speech::rate / 1000 * 2;
 constexpr qint64 lead = 260 * millisecond;
 constexpr qint64 linger = 350 * millisecond;
 constexpr double voiceLevel = 0.004;
+// The canceller answers within a second. Without an answer, everything counts as the user's voice.
+constexpr qint64 patience = 2500 * millisecond;
 
 double loudness(const char *audio) {
     double sum = 0;
@@ -66,7 +67,10 @@ QByteArray SpeakerGate::pass(const QByteArray &recorded) {
     m_waiting += recorded;
     m_received += recorded.size();
     QByteArray out;
-    while (m_waiting.size() - lead >= frameBytes) {
+    // What was said before the first answer waits for it, so a request made right away isn't cut.
+    m_gaveUp |= !m_hearing && m_waiting.size() >= patience;
+    const qint64 held = m_hearing || m_gaveUp ? lead : patience;
+    while (m_waiting.size() - held >= frameBytes) {
         const qint64 position = m_received - m_waiting.size();
         const bool voice = !m_hearing || (m_lastVoice >= 0 && m_lastVoice >= position - linger);
         out += voice ? m_waiting.first(frameBytes) : QByteArray(frameBytes, '\0');
@@ -98,8 +102,7 @@ void OwnVoice::start(const QString &microphone) {
     m_recorder = new QProcess(this);
     m_recorder->setStandardErrorFile(QProcess::nullDevice());
     connect(m_recorder, &QProcess::readyReadStandardOutput, this, [this] { m_gate.hear(m_recorder->readAllStandardOutput()); });
-    // The canceller needs a moment to offer its cleaned recording, and a recorder started before that takes the plain one.
-    QTimer::singleShot(600, m_recorder, [recorder = m_recorder] { Speech::record(*recorder, nodeName, 0); });
+    Speech::record(*m_recorder, nodeName, 0);
 }
 
 QByteArray OwnVoice::stop() {

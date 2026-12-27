@@ -8,19 +8,22 @@ class OtherSound {
 public:
     OtherSound();
     ~OtherSound() { restore(); }
-    bool lowered() const { return m_lowered.has_value(); }
+    bool lowered() const { return m_change.has_value(); }
     void lower(int speakers);
+    // One step back up. A jump would sound like a voice to the echo canceller. Returns whether more steps are left.
+    bool raise();
     void restore();
 
 private:
     struct Change {
         int speakers;
         double before;
-        double lowered;
+        double now;
     };
+    bool move(double target);
     static std::optional<double> volume(int speakers);
     static bool setVolume(int speakers, double volume);
     static QString recordPath();
 
-    std::optional<Change> m_lowered;
+    std::optional<Change> m_change;
 };

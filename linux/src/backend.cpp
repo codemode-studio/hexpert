@@ -226,8 +226,10 @@ Backend::Backend() : m_placement(m_settings, QGuiApplication::platformName() == 
     });
     // A beat longer than the speech, so music doesn't jump up between two sentences.
     m_quietAgain.setSingleShot(true);
-    m_quietAgain.setInterval(1000);
-    connect(&m_quietAgain, &QTimer::timeout, this, [this] { m_otherSound.restore(); });
+    connect(&m_quietAgain, &QTimer::timeout, this, [this] {
+        if (m_otherSound.raise())
+            m_quietAgain.start(150);
+    });
     connect(&m_listener, &Listener::speechChanged, this, &Backend::changed);
     connect(&m_listener, &Listener::speechChanged, this, [this] {
         if (m_listener.speaking())
@@ -854,7 +856,7 @@ void Backend::followSound() {
         m_quietAgain.stop();
         m_otherSound.lower(speakers);
     } else if (!talking && m_otherSound.lowered() && !m_quietAgain.isActive())
-        m_quietAgain.start();
+        m_quietAgain.start(1000);
 }
 
 void Backend::understand(const QString &text) {

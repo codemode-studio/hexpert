@@ -1481,7 +1481,8 @@ printf '{"status":"transcript","text":"%s"}\n' "$(/usr/bin/wc -c < /dev/stdin)")
             return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray{};
         };
         QTRY_COMPARE(levels(), "0.40\n");
-        QTRY_COMPARE(levels(), "0.40\n0.80\n");
+        QTRY_VERIFY(levels().endsWith("\n0.80\n"));
+        QVERIFY2(levels().count('\n') > 4, "a jump back up sounds like a voice to the echo canceller");
         backend.cancel();
         for (const auto *name : {"pw-dump", "wpctl", "pipewire"})
             QVERIFY(QFile::remove(QDir::home().filePath("bin/" + QString(name))));

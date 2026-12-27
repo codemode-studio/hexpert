@@ -1,4 +1,5 @@
 #include "speech.h"
+#include "ownvoice.h"
 #include "modelstore.h"
 #include "settings.h"
 
@@ -53,6 +54,9 @@ void record(QProcess &process, const QString &microphone, int limit, bool system
         args << "--properties" << "{ stream.capture.sink = true }";
     else if (!microphone.isEmpty())
         args << "--target" << microphone;
+    // Until the source is there it waits, instead of recording the default microphone.
+    if (microphone == OwnVoice::nodeName)
+        args << "--properties" << "{ node.dont-fallback = true node.linger = true }";
     args << "-";
     // pw-record holds back 128 ms of sound at a time when its output is a pipe.
     if (QStandardPaths::findExecutable("stdbuf").isEmpty() || QStandardPaths::findExecutable("pw-record").isEmpty())

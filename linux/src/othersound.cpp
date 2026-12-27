@@ -6,10 +6,10 @@
 #include <QProcess>
 #include <QStandardPaths>
 #include <cmath>
-#include <utility>
 
 namespace {
 constexpr double share = 0.5; // 18 dB, since the volume scale is cubic
+constexpr int steps = 6;
 
 QString wpctl(const QStringList &args) {
     QProcess process;
@@ -26,36 +26,54 @@ OtherSound::OtherSound() {
     if (!file.open(QIODevice::ReadOnly))
         return;
     const auto saved = QJsonDocument::fromJson(file.readAll()).object();
-    m_lowered = Change{saved["speakers"].toInt(), saved["before"].toDouble(), saved["lowered"].toDouble()};
+    m_change = Change{saved["speakers"].toInt(), saved["before"].toDouble(), saved["now"].toDouble()};
     restore();
 }
 
 void OtherSound::lower(int speakers) {
-    if (m_lowered || speakers <= 0)
-        return;
-    const auto before = volume(speakers);
-    if (!before || *before <= 0)
-        return;
-    const Change change{speakers, *before, std::round(*before * share * 100) / 100};
-    QFile file(recordPath());
-    if (!file.open(QIODevice::WriteOnly))
-        return;
-    file.write(QJsonDocument(QJsonObject{{"speakers", speakers}, {"before", change.before}, {"lowered", change.lowered}}).toJson());
-    file.close();
-    if (setVolume(speakers, change.lowered))
-        m_lowered = change;
-    else
-        file.remove();
+    if (!m_change) {
+        const auto before = speakers > 0 ? volume(speakers) : std::nullopt;
+        if (!before || *before <= 0)
+            return;
+        m_change = Change{speakers, *before, *before};
+    }
+    move(m_change->before * share);
+}
+
+bool OtherSound::raise() {
+    if (!m_change)
+        return false;
+    const double next = m_change->now + m_change->before * (1 - share) / steps;
+    if (next < m_change->before - 0.005 && move(next))
+        return true;
+    restore();
+    return false;
 }
 
 void OtherSound::restore() {
-    const auto change = std::exchange(m_lowered, {});
-    if (!change)
-        return;
-    // Someone who changed the volume meanwhile keeps their choice.
-    if (const auto now = volume(change->speakers); now && std::abs(*now - change->lowered) < 0.011)
-        setVolume(change->speakers, change->before);
+    if (m_change)
+        move(m_change->before);
+    m_change.reset();
     QFile::remove(recordPath());
+}
+
+bool OtherSound::move(double target) {
+    target = std::round(target * 100) / 100;
+    if (target == m_change->now)
+        return true;
+    // Someone who changed the volume meanwhile keeps their choice.
+    const auto now = volume(m_change->speakers);
+    if (!now || std::abs(*now - m_change->now) >= 0.011)
+        return false;
+    QFile file(recordPath());
+    if (!file.open(QIODevice::WriteOnly))
+        return false;
+    file.write(QJsonDocument(QJsonObject{{"speakers", m_change->speakers}, {"before", m_change->before}, {"now", target}}).toJson());
+    file.close();
+    if (!setVolume(m_change->speakers, target))
+        return false;
+    m_change->now = target;
+    return true;
 }
 
 std::optional<double> OtherSound::volume(int speakers) {
