@@ -18,6 +18,8 @@ import Vision
     private var receiver: StreamReceiver?
     private var startup: Task<Void, Never>?
     private var captureTask: Task<Void, Never>?
+    private var starting: [UUID: Task<Void, Never>] = [:]
+    private var isClosed = false
     private var idle: Task<Void, Never>?
     private var ocrTask: Task<Void, Never>?
     private var ocrDeferredTask: Task<Void, Never>?
@@ -91,9 +93,11 @@ import Vision
     }
 
     private func beginCapture(_ window: ComputerWindow, signal: WindowChanges, continuous: Bool) {
+        guard !isClosed else { return }
         let id = captureID
-        captureTask = Task { [weak self] in
+        let task = Task { [weak self] in
             defer {
+                self?.starting[id] = nil
                 if let self, self.captureID == id, self.stream == nil { self.captureTask = nil }
             }
             guard !Task.isCancelled, CGPreflightScreenCaptureAccess(), await ComputerAccess.focusBlock(window.pid) == nil,
@@ -137,6 +141,8 @@ import Vision
                 }
             } catch { return }
         }
+        captureTask = task
+        starting[id] = task
     }
 
     private func scheduleOCR(for window: ComputerWindow, signal: WindowChanges, captureID id: UUID) {
@@ -250,6 +256,15 @@ import Vision
         startup = nil
         observer?.stop()
         observer = nil
+    }
+
+    var isStarting: Bool { !starting.isEmpty }
+
+    /// macOS keeps a capture in the menu bar's sharing list for good if the app exits while it is starting.
+    func close() async {
+        isClosed = true
+        stop()
+        for task in starting.values { await task.value }
     }
 
     func screenContext(for window: ComputerWindow, onDemand: Bool = false) async -> ScreenContext? {

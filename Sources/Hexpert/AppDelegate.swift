@@ -101,9 +101,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard coordinator.recordingPhase != .idle else { return .terminateNow }
+        guard coordinator.recordingPhase != .idle || coordinator.isStartingCapture else { return .terminateNow }
         Task {
             await coordinator.finishRecordingBeforeQuit()
+            let timeout = Task {
+                try await Task.sleep(for: .seconds(2))
+                sender.reply(toApplicationShouldTerminate: true)
+            }
+            await coordinator.closeCaptures()
+            timeout.cancel()
             sender.reply(toApplicationShouldTerminate: true)
         }
         return .terminateLater

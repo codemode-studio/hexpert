@@ -4033,6 +4033,13 @@ extension Coordinator {
         Task { await capture.stop(error: reason) }
     }
 
+    var isStartingCapture: Bool { localBuffer.isStarting || liveWindowBuffer.isStarting }
+
+    func closeCaptures() async {
+        await localBuffer.close()
+        await liveWindowBuffer.close()
+    }
+
     func finishRecordingBeforeQuit() async {
         stopRecording()
         guard let task = recordingTask else { return }
