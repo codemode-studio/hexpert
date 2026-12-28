@@ -2,6 +2,7 @@
 
 #include "audiometer.h"
 #include "speech.h"
+#include "voicesegmenter.h"
 
 #include <QByteArray>
 #include <QElapsedTimer>
@@ -29,11 +30,16 @@ public:
     void finish();
     void cancel();
     bool active() const { return m_active; }
+    QByteArray recorded() const { return m_pcm; }
+    // Where the last words end in the recording, or 0 before any and while someone talks.
+    qsizetype speechEnd() const { return m_speechEnd; }
+    double silence() const { return m_speechEnd ? double(m_voiceAt - m_speechEnd) / (Speech::rate * 2) : 0; }
     QVector3D voice() const { return m_meter.bands(); }
     Standby takeStandby(const QString &device);
 
 signals:
     void paused(const QByteArray &pcm);
+    void quiet();
     void captured(const QByteArray &pcm);
     void failed(const QString &message);
 
@@ -43,6 +49,8 @@ private:
     void appendPreRoll(const char *data, qsizetype size);
     void readActive(bool final = false);
     void detectPause();
+    void followSpeech();
+    void resetSpeech();
     void handleError(QProcess *process, QProcess::ProcessError error);
     void handleFinished(QProcess *process, int code, QProcess::ExitStatus status);
     void stopProcess();
@@ -61,6 +69,9 @@ private:
         float peak = 0;
         float floor = 0.0006f;
     } m_pause;
+    VoiceSegmenter m_voice;
+    qsizetype m_voiceAt = 0;
+    qsizetype m_speechEnd = 0;
     QByteArray m_preRoll;
     QByteArray m_pcm;
     AudioMeter m_meter;

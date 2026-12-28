@@ -103,7 +103,7 @@ void Microphone::start(const QString &device, int limitSeconds) {
         m_limitBytes = limitBytes;
         m_capturedBytes = 0;
         m_pcm = std::exchange(m_preRoll, {});
-        m_pause = {};
+        resetSpeech();
         if (clampedSeconds > 0)
             m_limitTimer.start(clampedSeconds * 1000);
         return;
@@ -119,6 +119,7 @@ void Microphone::start(const QString &device, int limitSeconds) {
     m_limitBytes = limitBytes;
     m_capturedBytes = 0;
     m_pcm = {};
+    resetSpeech();
     attach(process);
     if (clampedSeconds > 0)
         m_limitTimer.start((clampedSeconds + 2) * 1000);
@@ -151,7 +152,7 @@ void Microphone::cancel() {
     m_failedDevice.clear();
     m_preRoll = {};
     m_pcm = {};
-    m_pause = {};
+    resetSpeech();
     stopProcess();
 }
 
@@ -235,8 +236,31 @@ void Microphone::readActive(bool final) {
     if (!final && m_active && !m_stopRequested && m_limitBytes > 0
         && ((m_warmAdopted && m_capturedBytes >= m_limitBytes) || hitLimit))
         finish();
-    if (!final && m_active && !m_stopRequested)
+    if (!final && m_active && !m_stopRequested) {
         detectPause();
+        followSpeech();
+    }
+}
+
+void Microphone::followSpeech() {
+    constexpr qsizetype step = Speech::rate / 20 * 2;
+    for (; m_voiceAt + step <= m_pcm.size(); m_voiceAt += step) {
+        const bool wasSpeaking = m_voice.speaking();
+        m_voice.feed(m_pcm.sliced(m_voiceAt, step));
+        if (m_voice.speaking())
+            m_speechEnd = 0;
+        else if (wasSpeaking)
+            m_speechEnd = m_voiceAt + step - VoiceSegmenter::endingBytes;
+    }
+    if (m_speechEnd)
+        emit quiet();
+}
+
+void Microphone::resetSpeech() {
+    m_pause = {};
+    m_voice = {};
+    m_voiceAt = 0;
+    m_speechEnd = 0;
 }
 
 void Microphone::detectPause() {
@@ -359,6 +383,6 @@ void Microphone::resetCapture() {
     m_capturedBytes = 0;
     m_device.clear();
     m_pcm = {};
-    m_pause = {};
+    resetSpeech();
     stopProcess();
 }

@@ -19,6 +19,9 @@
 
 namespace {
 constexpr int kMaxDraftAppChars = 48;
+// How long a click waits after the words stop. Hands-free listening can hear the rest later, but this ends the recording.
+constexpr double finishedSeconds = 1.5;
+constexpr double unfinishedSeconds = 3.5;
 
 QString cleanDisplayName(const QString &raw) {
     QString cleaned;
@@ -196,16 +199,20 @@ Backend::Backend() : m_placement(m_settings, QGuiApplication::platformName() == 
             settlePhrase();
     });
     connect(&m_transcriber, &Transcriber::finished, this, &Backend::transcribed);
-    connect(&m_microphone, &Microphone::paused, this, [this](const QByteArray &audio) {
-        if (m_state == Listening && !m_meeting.active())
-            m_transcriber.preview(audio, m_speechModel, m_language);
-    });
+    connect(&m_microphone, &Microphone::paused, this, &Backend::preview);
+    connect(&m_microphone, &Microphone::quiet, this, &Backend::sendWhenDone);
     connect(&m_transcriber, &Transcriber::previewReady, this, [this](const QString &text) {
-        if (m_state != Listening || m_dictation || m_settings.privateMode() || m_meeting.active()
-            || m_actions.pending() || m_appChoice != AppChoice::None || m_router.status() != "ready"
-            || !m_settings.data()["localRouting"].toBool(true))
+        if (m_state != Listening || m_dictation || m_meeting.active())
             return;
-        m_router.speculate({{"text", text}, {"apps", Apps().choices()}, {"computerUseAllowed", m_actions.canDrive()}});
+        if (!m_settings.privateMode() && !m_actions.pending() && m_appChoice == AppChoice::None
+            && m_router.status() == "ready" && m_settings.data()["localRouting"].toBool(true))
+            m_router.speculate({{"text", text}, {"apps", Apps().choices()}, {"computerUseAllowed", m_actions.canDrive()}});
+        if (m_held)
+            return;
+        m_router.addressed(text, true, true, [this](const QJsonObject &result) {
+            m_sendAfter = result["open"].toBool() ? unfinishedSeconds : finishedSeconds;
+            sendWhenDone();
+        });
     });
     connect(&m_microphone, &Microphone::captured, this, &Backend::transcribe);
     connect(&m_microphone, &Microphone::failed, this, &Backend::report);
@@ -781,11 +788,33 @@ void Backend::beginCapture(bool dictation, bool held) {
     }
     if (!dictation)
         m_routingLog.begin("held");
+    m_previewed = 0;
+    m_sendAfter = 0;
     update(Listening);
     m_microphone.start(m_settings.microphone(), limit);
     if (m_microphone.active()) {
         m_call.refresh();
         beginListeningCue();
+    }
+}
+
+void Backend::preview(const QByteArray &audio) {
+    if (m_state != Listening || m_meeting.active() || m_transcriber.busy())
+        return;
+    m_previewed = audio.size();
+    m_sendAfter = 0;
+    m_transcriber.preview(audio, m_speechModel, m_language);
+}
+
+// A click records one request. It ends when the words stop, since a noise alone is not a request.
+void Backend::sendWhenDone() {
+    if (m_state != Listening || m_held || m_dictation || m_meeting.active() || m_transcriber.busy() || !m_microphone.speechEnd())
+        return;
+    if (m_previewed < m_microphone.speechEnd())
+        preview(m_microphone.recorded());
+    else if (m_sendAfter > 0 && m_microphone.silence() >= m_sendAfter) {
+        endListeningCue();
+        m_microphone.finish();
     }
 }
 

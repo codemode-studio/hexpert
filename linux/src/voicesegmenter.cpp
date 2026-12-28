@@ -15,7 +15,7 @@ constexpr qsizetype longestBytes = 30 * Speech::rate * 2;
 constexpr int roomFrames = 60;
 constexpr int settlingFrames = 4;
 constexpr int onsetFrames = 3;
-constexpr int endingFrames = 15;
+constexpr int endingFrames = VoiceSegmenter::endingBytes / frameBytes;
 
 float loudness(const char *audio) {
     double sum = 0;

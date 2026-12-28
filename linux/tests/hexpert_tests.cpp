@@ -581,6 +581,46 @@ printf '{"status":"transcript","text":"%s"}\n' "$(/usr/bin/wc -c < /dev/stdin)")
         QVERIFY(QFile::remove(QDir::home().filePath("hexpert/config.json")));
     }
 
+    void aClickSendsTheRequestAfterAPauseButHoldingTheShortcutDoesNot() {
+        // Half a second of voice, then silence at five times the speed of real sound. Notes how much was recorded.
+        QVERIFY(tool("pw-record", R"(exec /usr/bin/python3 -c '
+import os, signal, struct, time
+sent = 0
+def stop(*_):
+    open(os.environ["HOME"] + "/recorded", "w").write(str(sent))
+    os._exit(1)
+signal.signal(signal.SIGTERM, stop)
+sent += os.write(1, struct.pack("<2h", 12000, -12000) * 4000)
+while True:
+    sent += os.write(1, bytes(1600))
+    time.sleep(0.01)
+')"));
+        const auto recorded = [](const QByteArray &words, bool hold) {
+            const auto note = QDir::home().filePath("recorded");
+            QFile::remove(note);
+            if (!tool("hex", "[ \"$1\" = transcribe ] || exit 1\necho '{\"status\":\"transcript\",\"text\":\"" + words + "\"}'"))
+                return -1.;
+            Backend backend;
+            if (hold && !backend.preferences()->setValue("talkMode", "hold"))
+                return -1.;
+            if (hold)
+                emit backend.desktop()->activated("talkKey", false);
+            else
+                backend.toggle();
+            QSignalSpy changes(&backend, &Backend::changed);
+            while (backend.state() == Backend::Listening && changes.wait(10000)) {}
+            QFile file(note);
+            return file.open(QIODevice::ReadOnly) ? file.readAll().toInt() / (Speech::rate * 2.) - 0.5 : -1.;
+        };
+        const double finished = recorded("Plan a trip to Lisbon.", false);
+        QVERIFY2(finished >= 1.5 && finished < 10, qPrintable(QString::number(finished)));
+        const double unfinished = recorded("Plan a trip to", false);
+        QVERIFY2(unfinished >= 3.5 && unfinished < 12, qPrintable(QString::number(unfinished)));
+        const double held = recorded("Plan a trip to Lisbon.", true);
+        QVERIFY2(held >= Speech::seconds - 0.6, qPrintable(QString::number(held)));
+        QVERIFY(QFile::remove(QDir::home().filePath("hexpert/config.json")));
+    }
+
     void cancelledSpeechCannotLaunch() {
         QVERIFY(tool("pw-record", "printf '0000'"));
         QVERIFY(tool("hex", "echo '{\"status\":\"transcript\",\"text\":\"open chromium\"}'"));

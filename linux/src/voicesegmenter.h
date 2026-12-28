@@ -1,10 +1,15 @@
 #pragma once
 
+#include "speech.h"
+
 #include <QByteArray>
 #include <QList>
 
 class VoiceSegmenter {
 public:
+    // The quiet that ends a phrase.
+    static constexpr qsizetype endingBytes = Speech::rate * 2 * 3 / 4;
+
     QList<QByteArray> feed(const QByteArray &audio, bool finish = false);
     bool speaking() const { return m_speaking; }
 

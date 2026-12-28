@@ -148,6 +148,8 @@ private:
     void update(State state, const QString &message = {});
     void report(const QString &message);
     void transcribe(const QByteArray &audio);
+    void preview(const QByteArray &audio);
+    void sendWhenDone();
     void transcribed(const QString &text, const QString &problem);
     void hear(const QString &text);
     void followSound();
@@ -255,6 +257,8 @@ private:
     QString m_lastDictation;
     bool m_dictation = false;
     bool m_held = false;
+    qsizetype m_previewed = 0;
+    double m_sendAfter = 0;
     bool m_editingMeeting = false;
     bool m_manual = false;
     Chimes m_chimes;
