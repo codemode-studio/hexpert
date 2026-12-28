@@ -3,6 +3,7 @@
 #include "othersound.h"
 #include "ownvoice.h"
 #include "speech.h"
+#include "voicesegmenter.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -551,6 +552,28 @@ signal.pause()
         QCOMPARE(pcm.size(), Microphone::preRollBytes + Speech::rate * 2);
         QCOMPARE(pcm.left(Microphone::preRollBytes), QByteArray(Microphone::preRollBytes, 'W'));
         QCOMPARE(pcm.mid(Microphone::preRollBytes), QByteArray(Speech::rate * 2, 'A'));
+    }
+
+    void hearsSoftSpeechButNotTheRoom() {
+        auto starts = [](const QList<double> &loudness) {
+            VoiceSegmenter voice;
+            voice.feed(QByteArray(Speech::rate * 2, '\0'));
+            for (const double level : loudness) {
+                QByteArray frame;
+                for (int i = 0; i < Speech::rate / 20; ++i) {
+                    const auto sample = qToLittleEndian(qint16((i % 2 ? -1 : 1) * level * 32768));
+                    frame.append(reinterpret_cast<const char *>(&sample), 2);
+                }
+                voice.feed(frame);
+                if (voice.speaking())
+                    return true;
+            }
+            return false;
+        };
+        QVERIFY2(starts({0.008, 0.009, 0.007, 0.008}), "soft speech");
+        QVERIFY2(starts({0.02, 0.014, 0.004, 0.03, 0.02}), "a dip between syllables");
+        QVERIFY2(!starts(QList<double>(100, 0.004)), "steady hiss");
+        QVERIFY2(!starts({0.03, 0.001, 0.03, 0.001, 0.001, 0.03}), "single clicks");
     }
 
     void listenerAdoptsWarmedMicrophoneWithoutSecondRecorder() {

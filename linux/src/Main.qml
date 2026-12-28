@@ -414,8 +414,10 @@ ApplicationWindow {
             visible: win.expanded && !win.editing && !backend.manualCopy && !approval.visible && !prompt.visible
             width: Math.min(implicitWidth, widest)
             lines: moving ? 1 : 4
-            moving: !backend.dictating && (backend.listening || backend.transcribing || backend.routing)
-            text: backend.listening && backend.dictating
+            readonly property bool answering: backend.continuous && !backend.dictating && !backend.hearingSpeech
+                && !backend.routing && backend.message.length > 0
+            moving: !answering && !backend.dictating && (backend.listening || backend.transcribing || backend.routing)
+            text: answering ? backend.message : backend.listening && backend.dictating
                 ? (backend.continuous
                     ? (!backend.preferences.values.privateMode && backend.dictatingInto
                         ? qsTr("Dictating into %1. Say “Done” to finish.").arg(backend.dictatingInto)

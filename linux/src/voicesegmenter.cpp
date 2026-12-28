@@ -57,7 +57,8 @@ bool VoiceSegmenter::endsPhrase(float level) {
         return false;
     const float speech = std::max({0.012f, m_room * 2.2f, m_room + 0.008f});
     if (!m_speaking) {
-        m_loud = level < speech ? 0 : m_loud + 1;
+        const float softest = std::max({0.005f, m_room * 2.2f, m_room + 0.003f});
+        m_loud = level < softest ? std::max(0, m_loud - 1) : m_loud + 1;
         if (m_loud >= onsetFrames) {
             m_speaking = true;
             m_peak = level;
