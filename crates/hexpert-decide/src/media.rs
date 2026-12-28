@@ -50,8 +50,9 @@ fn find(req: &DecideRequest) -> Option<Media> {
         return None;
     }
     let spoken = parse(strip_leading_fillers(&norm), &req.apps);
-    // "Pause" during a task may be about the task.
-    if let Some(media) = spoken.filter(|media| !(media.vague && req.assistant_busy)) {
+    // "Pause" or "skip" during a task may be about the task.
+    let is_sound = |media: &Media| matches!(media.command, Command::Mute | Command::Unmute | Command::Change(_) | Command::Set(_));
+    if let Some(media) = spoken.filter(|media| !media.vague || !req.assistant_busy || is_sound(media)) {
         return Some(media);
     }
     let lower = req.text.to_lowercase();
@@ -307,7 +308,9 @@ mod tests {
             assert!(command(&req(&format!("Hexpert, {text}"))).is_some(), "{text}");
         }
         assert_eq!(find(&DecideRequest { assistant_busy: true, ..req("Pause") }), None);
-        assert!(find(&DecideRequest { assistant_busy: true, ..req("Skip this song") }).is_some());
+        for text in ["Skip this song", "Turn it down a bit"] {
+            assert!(find(&DecideRequest { assistant_busy: true, ..req(text) }).is_some(), "{text}");
+        }
         assert_eq!(find(&DecideRequest { awaiting_answer: true, ..req("Skip") }), None);
     }
 

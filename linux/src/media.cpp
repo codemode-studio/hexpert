@@ -116,7 +116,8 @@ Result changeVolume(const QString &command, const QJsonObject &decision, OtherSo
         return failed;
     const double amount = decision["amount"].toDouble() / 100;
     const double target = std::clamp(command == "set_volume" ? amount : *now + amount, 0., std::max(1., *now));
-    if (!sound.choose(target) || (target > *now && !OtherSound::mute(false)))
+    const bool wantsSound = command == "set_volume" ? target > 0 : amount > 0;
+    if (!sound.choose(target) || (wantsSound && !OtherSound::mute(false)))
         return failed;
     return {Outcome::Done, tr("Volume %1%.").arg(qRound(target * 100))};
 }

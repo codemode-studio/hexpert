@@ -263,7 +263,12 @@ private slots:
         QVERIFY(tool("wpctl", R"(case "$1" in
 get-volume) read -r v < "$HOME/volume"; echo "Volume: $v" ;;
 set-volume) echo "$3" > "$HOME/volume" ;;
+set-mute) echo "$3" > "$HOME/muted" ;;
 esac)"));
+        const auto muted = [] {
+            QFile file(QDir::home().filePath("muted"));
+            return file.open(QIODevice::ReadOnly) && file.readAll().trimmed() == "1";
+        };
         Backend backend;
         QSignalSpy changes(&backend, &Backend::changed);
         const auto say = [&](const QString &text) {
@@ -278,6 +283,10 @@ esac)"));
         QCOMPARE(backend.message(), "Volume 50%.");
         QCOMPARE(say("Abaixa um pouco o volume"), "0.45");
         QCOMPARE(say("Set the volume to 30%"), "0.30");
+        say("Mute the sound");
+        QVERIFY(muted());
+        QCOMPARE(say("Set the volume to 30%"), "0.30");
+        QVERIFY(!muted());
         QCOMPARE(say("Skip this song"), "0.30");
         QCOMPARE(backend.message(), "Nothing is playing.");
         QVERIFY(QFile::remove(QDir::home().filePath("bin/wpctl")));

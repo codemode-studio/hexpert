@@ -18,8 +18,8 @@ enum MediaControl {
     /// What was done, or `nil` when the assistant should do it.
     static func run(_ request: MediaRequest) throws -> String? {
         switch request.command {
-        case .changeVolume(let points): return try setVolume { $0 + Float(points) / 100 }
-        case .setVolume(let percent): return try setVolume { _ in Float(percent) / 100 }
+        case .changeVolume(let points): return try setVolume(unmutes: points > 0) { $0 + Float(points) / 100 }
+        case .setVolume(let percent): return try setVolume(unmutes: percent > 0) { _ in Float(percent) / 100 }
         case .mute: return try setMuted(true)
         case .unmute: return try setMuted(false)
         case .next: return send(.next, for: request) ? "Skipped." : nil
@@ -55,16 +55,15 @@ enum MediaControl {
         return sendCommand?(command.rawValue, nil) ?? false
     }
 
-    private static func setVolume(_ change: (Float) -> Float) throws -> String {
+    private static func setVolume(unmutes: Bool, _ change: (Float) -> Float) throws -> String {
         guard let output = AudioInput.defaultDevice(kAudioHardwarePropertyDefaultOutputDevice) else { throw Failure.fixedVolume }
         var address = outputAddress(kAudioHardwareServiceDeviceProperty_VirtualMainVolume)
         var volume: Float32 = 0
         var size = UInt32(MemoryLayout<Float32>.size)
         guard AudioObjectGetPropertyData(output, &address, 0, nil, &size, &volume) == noErr else { throw Failure.fixedVolume }
-        let before = volume
         volume = min(max(change(volume), 0), 1)
         guard AudioObjectSetPropertyData(output, &address, 0, nil, size, &volume) == noErr else { throw Failure.fixedVolume }
-        if volume > before { _ = try? setMuted(false) }
+        if unmutes { _ = try? setMuted(false) }
         return "Volume \(Int((volume * 100).rounded()))%."
     }
 
