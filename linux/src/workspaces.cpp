@@ -300,7 +300,7 @@ Outcome throughX11(const Target &target) {
     if (!count)
         return std::nullopt;
     auto active = read(root, current);
-    if (!active) {
+    if (!active && target.command != "number") {
         // GNOME leaves the hint out until the first switch, but marks each new window with the workspace it opened on.
         const auto probe = xcb_generate_id(x.get());
         xcb_create_window(x.get(), XCB_COPY_FROM_PARENT, probe, root, 0, 0, 1, 1, 0, XCB_WINDOW_CLASS_INPUT_OUTPUT, XCB_COPY_FROM_PARENT, 0, nullptr);
@@ -316,7 +316,7 @@ Outcome throughX11(const Target &target) {
         if (!active)
             return failed();
     }
-    const auto index = target.pick(*active, *count);
+    const auto index = target.pick(active.value_or(0), *count);
     if (!index)
         return target.missing();
     xcb_client_message_event_t event{};
