@@ -32,6 +32,7 @@ public:
     QString namedTool(const QString &id, const QJsonObject &call) const;
     bool available(const QString &id, const QString &tool) const;
     const Habits &habits() const;
+    QStringList tools() const;
     static QJsonObject forward(const QString &method, const QJsonObject &params);
 
 signals:

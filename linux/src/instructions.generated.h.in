@@ -1,0 +1,3 @@
+constexpr auto assistantInstructions = R"instructions(@assistant_instructions@)instructions";
+constexpr auto meetingInstructions = R"instructions(@meeting_instructions@)instructions";
+constexpr auto privateInstructions = R"instructions(@private_instructions@)instructions";

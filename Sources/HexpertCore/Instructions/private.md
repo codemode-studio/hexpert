@@ -1,0 +1,1 @@
+Private Mode applies to this reply only. Omit sensitive details from displayed text and notes, including contact details, addresses, identification and card numbers, verification codes and credentials. Keep confirmations brief and omit recipients and message contents. Preserve the actual arguments for authorized tools.

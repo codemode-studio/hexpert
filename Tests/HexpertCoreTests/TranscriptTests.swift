@@ -1056,6 +1056,19 @@ struct InstructionTests {
         #expect(OverlayConfig.defaults(name: "Donald").allInstructions.isEmpty)
     }
 
+    @Test func `the shared instructions keep only what this Mac can do`() {
+        func primer(_ tools: [String]) -> String {
+            Prompts.assistantPrimer(
+                name: "Ana", about: "Writes {name} literally", knowledge: [], facts: "", tools: tools, terminal: "Ghostty", autonomous: true)
+        }
+        let full = primer(ActionsMCP.Tool.allCases.map(\.rawValue) + ComputerMCP.Tool.allCases.map(\.rawValue))
+        #expect(full.contains("Ana's assistant on their Mac.") && full.contains("# About Ana\n\nWrites {name} literally"))
+        #expect(full.contains("Hexpert tools in Ghostty") && full.contains("prepare: true") && full.contains("`watch_window`"))
+        #expect(!full.contains("# Quick facts") && !full.contains(#/(?m)^\[[a-z_! ]+\] /#) && !full.contains("computer_drag for"))
+        let bare = primer([])
+        #expect(bare.contains("Actions on this Mac are off.") && !bare.contains("`watch_window`") && !bare.contains("computer_batch"))
+    }
+
     @Test func `instructions switched mid-meeting go out with the next request`() {
         let preset = InstructionPreset.engineeringInterview.instructions
         let switched = Prompts.ask(name: "Donald", newLines: [], request: .suggest, instructions: preset)

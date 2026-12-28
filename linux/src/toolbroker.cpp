@@ -167,6 +167,10 @@ bool ToolBroker::end(const QString &id, const QString &request) {
     return std::exchange(m_used, false);
 }
 
+QStringList ToolBroker::tools() const {
+    return m_actions.tools().keys();
+}
+
 const Habits &ToolBroker::habits() const {
     return m_actions.habits();
 }

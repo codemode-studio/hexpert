@@ -86,6 +86,7 @@ private:
         double firstWords = -1;
         bool sent = false;
         bool done = false;
+        bool abstained = false;
     };
     struct MeetingContext {
         QString transcript;

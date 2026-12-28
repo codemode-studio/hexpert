@@ -11,7 +11,11 @@ let package = Package(
     platforms: [.macOS(.v26)],
     targets: [
         // Transcript parsing, question detection, prompts and the ACP client. Foundation only, so it tests without AppKit.
-        .target(name: "HexpertCore", swiftSettings: concurrency),
+        .target(
+            name: "HexpertCore",
+            resources: ["assistant", "meeting", "private"].map { .embedInCode("Instructions/\($0).md") },
+            swiftSettings: concurrency
+        ),
         .executableTarget(
             name: "Hexpert",
             dependencies: ["HexpertCore"],

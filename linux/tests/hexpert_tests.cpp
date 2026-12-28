@@ -1982,6 +1982,31 @@ printf '{"status":"transcript","text":"%s"}\n' "$(/usr/bin/wc -c < /dev/stdin)")
         QVERIFY(settings->save({{"meetingsEnabled", false}, {"agents", QJsonArray{}}, {"assistant", ""}}));
     }
 
+    void meetingHidesProvidersWithNothingToSuggest() {
+        Backend backend;
+        auto *settings = backend.preferences();
+        const auto id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        QVERIFY(settings->save({{"meetingsEnabled", true}, {"privateMode", false}, {"agents", QJsonArray{provider("nothing-new"), provider("choices")}}}));
+        auto *session = backend.meeting()->assistant();
+        session->activateMeeting(id, Assistant::MeetingSource::Hexpert);
+        QSignalSpy answered(session, &Assistant::finished);
+        const auto shown = [&] {
+            QStringList answers;
+            for (const auto &reply : session->cards().first().toMap()["responses"].toList())
+                answers.append(reply.toMap()["answer"].toString());
+            return answers;
+        };
+        QVERIFY(session->ask("Catch me up", "question", "Synthetic call") && answered.wait());
+        QCOMPARE(shown().size(), 1);
+        QVERIFY(shown().first().startsWith("fast "));
+        QVERIFY(settings->save({{"agents", QJsonArray{provider("nothing-new")}}}));
+        QVERIFY(session->ask("Anything else?", "question", "Synthetic call") && answered.wait());
+        QCOMPARE(shown(), QStringList{"Nothing to suggest"});
+        session->activateMeeting({});
+        QVERIFY(backend.history()->erase(id));
+        QVERIFY(settings->save({{"meetingsEnabled", false}, {"agents", QJsonArray{}}}));
+    }
+
     void settingsPersistListsAndFlags() {
         const auto path = QDir::home().filePath("hexpert/config.json");
         QVERIFY(QDir::home().mkpath("hexpert"));

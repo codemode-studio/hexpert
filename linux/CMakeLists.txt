@@ -42,6 +42,13 @@ add_custom_command(OUTPUT meeting-presets.generated.h
         "${preset_source}" "${CMAKE_CURRENT_BINARY_DIR}/meeting-presets.generated.h"
     DEPENDS scripts/presets.py "${preset_source}" VERBATIM)
 
+foreach(file assistant meeting private)
+    set(source "${CMAKE_CURRENT_SOURCE_DIR}/../Sources/HexpertCore/Instructions/${file}.md")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${source}")
+    file(READ "${source}" ${file}_instructions)
+endforeach()
+configure_file(src/instructions.generated.h.in instructions.generated.h @ONLY)
+
 add_custom_target(decide
   COMMAND ${CARGO} build --locked --release --bin hexpert-decide --target-dir "${CMAKE_BINARY_DIR}/cargo"
   COMMAND ${CMAKE_COMMAND} -E copy_if_different
@@ -50,7 +57,7 @@ add_custom_target(decide
   VERBATIM)
 
 add_library(hexpert_core STATIC
-    src/presets.cpp meeting-presets.generated.h src/questiondetector.cpp src/replytext.cpp
+    src/presets.cpp meeting-presets.generated.h src/instructions.cpp src/questiondetector.cpp src/replytext.cpp
     src/actions.cpp src/toolbroker.cpp src/localtask.cpp src/localworkflow.cpp src/desktopplan.cpp
     src/screencontext.cpp src/inputguard.cpp ${generated_protocols} src/calendar.cpp
     src/computeruse.cpp src/computerbatch.cpp src/appfocus.cpp src/windowcapture.cpp src/windowframe.cpp src/windowgesture.cpp src/virtualpointer.cpp src/screenreader.cpp
@@ -83,7 +90,7 @@ add_test(NAME hexpert_tests COMMAND hexpert_tests)
 set(qt_tests hexpert_tests)
 foreach(test calendar integrations overlayposition texttarget windowdriver windowcapture screenreader habits agentsession localtask
              desktopplan atspidriver screencontext microphone hexpath vocabulary windowframe computerbatch appfocus
-             windowgesture chimes presets questiondetector knowledge replytext history speechlanguage monitor)
+             windowgesture chimes presets instructions questiondetector knowledge replytext history speechlanguage monitor)
     add_executable(${test}_test tests/${test}_test.cpp)
     target_link_libraries(${test}_test PRIVATE hexpert_core Qt6::Test)
     add_test(NAME ${test}_test COMMAND ${test}_test)

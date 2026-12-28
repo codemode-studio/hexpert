@@ -60,6 +60,7 @@ A change usually breaks by working where you tried it and nowhere else. Before y
 - `crates/hexpert-decide/` is the zero-dependency Rust cross-platform local decision core (`rules.rs` Tier 0 fast path, `systemone.rs` loopback `llama-server` `/v1/systemone` client, stdio JSON-RPC). Keep platform-independent routing and matching here so macOS and future Linux shells share one brain.
 - `Sources/HexpertCore/` holds macOS/Swift core logic: ACP client (`AgentSession`), assistant conversation, `DecisionEngine`, `DecisionModelStore`, `ComputerUse` / `LocalComputerAction` / `CuaDriver`, MCP servers, speech/recording, config, knowledge, history, and updater. Keep logic here so it tests without launching the app.
 - `Sources/Hexpert/` is the thin macOS app shell (main-actor isolated): `Coordinator`, `OverlayPanel`, `OverlayView`, `SetupView`, `SettingsView`, `MacApps`, `ComputerAccess`, and `Updater/`. Keep views thin and put coordination in `Coordinator`.
+- `Sources/HexpertCore/Instructions/*.md` is everything providers are told about how to answer and act, built into both the Mac and Linux apps. Change it there, never in one platform's code, and use `[mac]` or `[linux]` lines only where the tools differ. `Instructions.swift` describes the format.
 - `Tests/HexpertCoreTests/` tests Swift core; `crates/hexpert-decide/src/main.rs` holds Rust unit tests.
 - `Support/`, `assets/`, `public/`, and `scripts/` hold bundle metadata, icons, README media, and build/release scripts. `docs/` holds the user guides and the development reference.
 

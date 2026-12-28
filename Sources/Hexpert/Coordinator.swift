@@ -1095,7 +1095,7 @@ enum ProbeResult: Equatable {
 
     private func earlierWork() async -> String? {
         guard config.rememberWork, !config.privateMode else { return nil }
-        return EarlierWork.section(name: config.name, requests: await finishedRequests())
+        return EarlierWork.section(requests: await finishedRequests())
     }
 
     /// Saves a habit with the user's own words from the running request, or drops one.

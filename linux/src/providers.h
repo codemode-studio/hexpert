@@ -17,6 +17,9 @@ QList<QJsonObject> list(const Settings &settings, bool includeHidden = false);
 QString displayCommand(const QJsonObject &spec);
 QStringList presetIds();
 bool update(Settings &settings, const QString &id, const QJsonObject &changes, bool select = false, const QString &expectedCommand = {});
-QString primer(const QJsonObject &config, bool meeting, const QStringList &documents);
+// The whole reply when a provider has nothing to say.
+inline constexpr auto abstain = "...";
+QString primer(const QJsonObject &config, bool meeting, const QStringList &tools = {}, const QStringList &documents = {},
+               const QString &earlierWork = {});
 QString meetingInstructions(const QJsonObject &config);
 }

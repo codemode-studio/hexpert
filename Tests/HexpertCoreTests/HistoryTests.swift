@@ -129,7 +129,7 @@ extension HistoryTests {
         try log.append(.request(.init(id: UUID(), request: .task("From a meeting"), reasons: [], agents: ["codex"])), meeting: "standup", at: monday)
 
         let requests = await log.assistantRequests(limit: 100)
-        let section = try #require(EarlierWork.section(name: "Sam", requests: requests))
+        let section = try #require(EarlierWork.section(requests: requests))
         let expected = [
             "“The bike is a Silver Comet with a blue frame”\n  You replied: Noted.", "12 bagels for Tuesday",
             "“Actually make the frame green”", "You asked: Boston or Austin?", "“Run the tests”\n  Stopped or replaced before it finished.",
@@ -211,7 +211,7 @@ extension HistoryTests {
                     request: id, agent: "codex", options: [:], prompt: "", outcome: .answered, text: "Reply \(index). " + String(repeating: "Done. ", count: 30),
                     error: nil, firstWords: nil, duration: .seconds(1))])
         }
-        let section = try #require(EarlierWork.section(name: "Sam", requests: requests))
+        let section = try #require(EarlierWork.section(requests: requests))
         #expect(section.count < 26_000)
         #expect(section.contains("Reply 399."))
         let oldest = try #require(requests.indices.first { section.contains("Request number \($0) ") })
