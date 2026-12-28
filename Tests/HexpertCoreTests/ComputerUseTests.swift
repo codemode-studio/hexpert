@@ -1354,6 +1354,71 @@ func testWindowJPEG(mark: CGRect = .zero, scale: Int = 1) throws -> Data {
         #expect(driver.inputs.count == 2)
     }
 
+    @Test func `a page that Return opens is checked under its new title, and typed text left in its field proves nothing`() async throws {
+        var title = "Find flights"
+        let (host, server) = try session(autonomy: .autonomous, listing: {
+            [ComputerWindow(id: 16, pid: 72, bundleID: "example.Editor", app: "Editor", title: title)]
+        }) { _ in true }
+        defer { host.stop() }
+        func search(then step: JSONValue) async throws -> JSONValue? {
+            title = "Find flights"
+            (driver.draft, driver.shown, driver.lastTool) = (nil, nil, nil)
+            host.beginTurn()
+            _ = try await server.call("computer_windows", arguments: [:])
+            return try await server.call("computer_batch", arguments: ["window_id": 16, "steps": [
+                ["action": "type", "query": "Message", "text": "Lisbon"], ["action": "keys", "keys": ["return"]], step,
+            ]])
+        }
+        driver.onReturn = { [driver] in
+            title = "Florianópolis to Lisbon"
+            (driver.draft, driver.shown) = ("Lisbon", "FLN–PWM")
+        }
+
+        let found = try await search(then: ["action": "verify", "text": "FLN–PWM"])
+        #expect(found?["verified"] == [2])
+        #expect(found?["window"]?["title"] == "Florianópolis to Lisbon")
+        #expect(found?["hint"]?.stringValue?.contains("Another page opened") == true)
+
+        let echoed = try await search(then: ["action": "verify", "text": "Lisbon"])
+        #expect(echoed?["verified"] == nil && echoed?["verification_warning"] != nil)
+        #expect(echoed?["window"]?["title"] == "Florianópolis to Lisbon")
+        #expect(echoed?["diff"]?.stringValue?.contains("FLN–PWM") == true)
+        let later = try await server.call("computer_batch", arguments: ["window_id": 16, "steps": [
+            ["action": "verify", "text": "Lisbon"], ["action": "click", "query": "Save"],
+        ]])
+        #expect(later?["status"] == "needs_recovery" && later?["completed"] == 0)
+        #expect(driver.lastTool == "press_key")
+
+        let blocked = try await search(then: ["action": "click", "query": "Save"])
+        #expect(blocked?["status"] == "needs_recovery" && blocked?["failed_step"] == 2)
+        #expect(blocked?["tree"]?.stringValue?.contains("FLN–PWM") == true)
+        #expect(driver.inputs.last?["key"] == "return")
+        let next = try await server.call("computer_batch", arguments: ["window_id": 16, "steps": [
+            ["action": "click", "query": "Save"], ["action": "verify"],
+        ]])
+        #expect(next?["completed"] == 1 && next?["verified"] == nil && next?["diff"] != nil)
+    }
+
+    @Test func `typing in a field with suggestions returns them, and typing the same text again changes nothing`() async throws {
+        let (host, server) = try session(autonomy: .autonomous) { _ in true }
+        defer { host.stop() }
+        host.onTrackWindow = { $0 == nil ? nil : WindowChanges() }
+        driver.suggestions = ["Lisbon, Portugal", "Lisbon, Maine, USA"]
+        host.beginTurn(focused: Task { window })
+        let typed = try await server.call("computer_batch", arguments: ["steps": [
+            ["action": "type", "query": "Message", "text": "Lisbon"], ["action": "verify"],
+        ]])
+        #expect(typed?["verified"] == [1])
+        #expect(typed?["diff"]?.stringValue?.contains("Lisbon, Portugal\nLisbon, Maine, USA") == true)
+        #expect(typed?["hint"] != nil)
+
+        driver.draft = "Lisbon"
+        _ = try await server.call("computer_batch", arguments: ["steps": [
+            ["action": "type", "query": "Message", "text": "Lisbon"], ["action": "key", "key": "tab"],
+        ]])
+        #expect(driver.inputs.count { $0["text"] != nil } == 1)
+    }
+
     @Test func `a shortcut cannot redirect the remaining steps to an unrelated document`() async throws {
         let replacement = ComputerWindow(id: 17, pid: window.pid, bundleID: window.bundleID, app: window.app, title: "Other")
         var visible = [window]
@@ -2015,6 +2080,9 @@ func testWindowJPEG(mark: CGRect = .zero, scale: Int = 1) throws -> Data {
     var beforeRead: (() async -> Void)?
     var onHotkey: (() -> Void)?
     var onClick: (() -> Void)?
+    var onReturn: (() -> Void)?
+    var suggestions: [String] = []
+    var shown: String?
     var failNextBackgroundClick = false
     var failNextTypeFocus = false
     var typeError: ToolError?
@@ -2042,6 +2110,7 @@ func testWindowJPEG(mark: CGRect = .zero, scale: Int = 1) throws -> Data {
     var lastMaxElements: Int?
     var readQueries: [String?] = []
     private var allowedInputs: Set<String> = []
+    private var fullReads = 0
 
     func start(window: ComputerWindow, inputs: [String], showCursor: Bool) {
         if let expectedWindowID {
@@ -2093,6 +2162,7 @@ func testWindowJPEG(mark: CGRect = .zero, scale: Int = 1) throws -> Data {
             }
             if tool == "click" { onClick?() }
             if tool == "press_key", arguments["modifiers"] != nil { onHotkey?() }
+            if tool == "press_key", arguments["key"] == "return" { onReturn?() }
             return ["structuredContent": ["effect": "confirmed"]]
         }
         if arguments["include_screenshot"] == true {
@@ -2124,7 +2194,7 @@ func testWindowJPEG(mark: CGRect = .zero, scale: Int = 1) throws -> Data {
             ]
         }
         var editor: [String: JSONValue] = [
-            "element_index": 8, "role": "AXTextArea", "in_web_content": true, "description": "Message",
+            "element_index": 8, "role": suggestions.isEmpty ? "AXTextArea" : "AXComboBox", "in_web_content": true, "description": "Message",
             "placeholder": "Write a message", "element_token": allowedInputs.isEmpty ? "old:8" : "fresh:8",
             "frame": ["x": 40, "y": 520, "w": 420, "h": 80],
         ]
@@ -2139,6 +2209,14 @@ func testWindowJPEG(mark: CGRect = .zero, scale: Int = 1) throws -> Data {
         let headings: [JSONValue] = if let heading, arguments["query"] == nil {
             [["element_index": 9, "role": "AXHeading", "label": .string(heading)]]
         } else { [] }
+        // A site looks suggestions up, so they arrive a moment after the text.
+        let listed = arguments["query"] == nil && lastTool == "type_text" ? suggestions.prefix(max(0, fullReads - 1)) : []
+        if arguments["query"] == nil { fullReads += 1 }
+        let lines = listed + [shown].compactMap(\.self)
+        let texts = lines.enumerated().map { offset, text -> JSONValue in
+            ["element_index": .number(Double(20 + offset)), "role": "AXStaticText", "value": .string(text), "element_token": .string("text:\(offset)")]
+        }
+        let tree = (["- [4] Save"] + lines).joined(separator: "\n")
         if hidesTextFields {
             return ["structuredContent": [
                 "pid": .number(Double(activeWindow.pid)), "window_id": .number(Double(activeWindow.id)),
@@ -2164,7 +2242,7 @@ func testWindowJPEG(mark: CGRect = .zero, scale: Int = 1) throws -> Data {
         }
         return [
             "structuredContent": [
-                "pid": .number(Double(activeWindow.pid)), "window_id": .number(Double(activeWindow.id)), "tree_markdown": "- [4] Save",
+                "pid": .number(Double(activeWindow.pid)), "window_id": .number(Double(activeWindow.id)), "tree_markdown": .string(tree),
                 "elements": .array([
                     [
                         "element_index": 4, "role": "AXButton", "label": .string(label), "element_token": allowedInputs.isEmpty ? "old:4" : "fresh:4",
@@ -2173,7 +2251,7 @@ func testWindowJPEG(mark: CGRect = .zero, scale: Int = 1) throws -> Data {
                     ["element_index": 5, "role": "AXTextField", "subrole": "AXSecureTextField"],
                     .object(note),
                     ["element_index": 7, "role": "AXLink", "label": "Read", "url": .string(destination), "element_token": "link:7"],
-                ] + (session == nil ? [.object(editor)] : []) + headings),
+                ] + (session == nil ? [.object(editor)] : []) + headings + texts),
                 "observations": .array(session.map { [["role": "AXTextArea", "depth": 2, "label": "shell", "value": .string($0)]] } ?? []),
             ]
         ]

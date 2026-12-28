@@ -65,7 +65,8 @@ public:
                                 const QJsonObject &beforeRead, const QJsonObject &afterRead);
     static QJsonObject verificationRead(const QString &windowId, const QString &controlId, bool editorsOnly = false);
     static bool hasExpectedOutput(const QJsonObject &readReply, const QString &expectedText,
-                                  const QString &controlId = {}, const QString &label = {});
+                                  const QString &controlId = {}, const QString &label = {},
+                                  const std::function<bool(const QJsonObject &)> &echoes = {});
 
     static QString stoppedError();
     static QString unverifiedError();

@@ -427,7 +427,8 @@ QJsonObject LocalWorkflow::verificationRead(const QString &windowId, const QStri
 }
 
 bool LocalWorkflow::hasExpectedOutput(const QJsonObject &readReply, const QString &expectedText,
-                                      const QString &controlId, const QString &label) {
+                                      const QString &controlId, const QString &label,
+                                      const std::function<bool(const QJsonObject &)> &echoes) {
     const auto wanted = expectedText.trimmed();
     if (wanted.isEmpty())
         return false;
@@ -436,6 +437,7 @@ bool LocalWorkflow::hasExpectedOutput(const QJsonObject &readReply, const QStrin
         return text.replace(QStringLiteral("…"), "...").simplified().toCaseFolded();
     };
     const auto name = normalized(label);
+    int repeats = 0;
     for (const QJsonValue item : readReply["controls"].toArray()) {
         const auto control = item.toObject();
         if (!control["visible"].toBool() || control["secure"].toBool()
@@ -445,17 +447,17 @@ bool LocalWorkflow::hasExpectedOutput(const QJsonObject &readReply, const QStrin
             && normalized(control["placeholder"].toString()) != name
             && normalized(control["description"].toString()) != name)
             continue;
-        if (control["value"].toString().trimmed() == wanted)
+        if (control["value"].toString().trimmed() != wanted)
+            continue;
+        if (!echoes || !echoes(control))
             return true;
+        ++repeats;
     }
     if (!controlId.isEmpty() || !name.isEmpty())
         return false;
     const auto lines = readReply["text"].toString().split(QLatin1Char('\n'), Qt::SkipEmptyParts);
-    for (const auto &line : lines) {
-        if (line.trimmed() == wanted)
-            return true;
-    }
-    return false;
+    // The window's text repeats what its fields hold.
+    return std::count_if(lines.begin(), lines.end(), [&](const QString &line) { return line.trimmed() == wanted; }) > repeats;
 }
 
 QString LocalWorkflow::stoppedError() {

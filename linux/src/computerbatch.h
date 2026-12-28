@@ -90,6 +90,9 @@ private:
     void finishSuccess();
     void finishRecovery(const QString &message, const QJsonObject &readReply = {}, bool uncertain = false);
     void finishError(const QString &message, bool cancelled = false, bool uncertain = false);
+    bool openedPage() const;
+    void finishWindowChanged(const QString &message, bool uncertain = false);
+    void readSuggestions(const QString &previous, bool arrived, int reads);
     void deliverReply(const QJsonObject &payload);
 
     void focusAndVerify(const QJsonObject &expectedTarget, bool isStep);
@@ -129,4 +132,13 @@ private:
     QString m_windowId;
     QJsonObject m_cachedRead;
     QString m_lastTypedControlId;
+    struct Typed {
+        QString text;
+        QJsonObject field;
+        QJsonObject window;
+        bool submitted = false;
+    } m_typed;
+    QString m_unproven;
+    bool m_choosing = false;
+    QJsonObject m_initialTarget;
 };

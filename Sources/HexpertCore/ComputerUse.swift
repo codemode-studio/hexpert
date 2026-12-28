@@ -164,6 +164,7 @@ package struct ComputerWindow: Codable, Equatable, Sendable {
     private var driverAutonomous = false
     private var listed: [ComputerWindow] = []
     private var snapshot: WindowSnapshot?
+    private var typedText: WindowSnapshot.TypedText?
     /// The window whose last input was a click at a point, which is where typing then goes.
     private var pointed: ComputerWindow?
     private var lastCaptureID: [UInt32: String] = [:]
@@ -289,6 +290,7 @@ package struct ComputerWindow: Codable, Equatable, Sendable {
         activeTool = nil
         listed = []
         snapshot = nil
+        typedText = nil
         lastCaptureID = [:]
         _ = onTrackWindow(nil)
         stopDriver()
@@ -339,9 +341,16 @@ package struct ComputerWindow: Codable, Equatable, Sendable {
             allowed = try await allowedWindows(turn: turn, screenshot: screenshot)
         }
         guard allowed.windows.contains(window) else {
+            if let latest = allowed.windows.first(where: { $0.isSameWindow(as: window) }) { throw RenamedWindow(window: latest) }
             throw ToolError("The window changed. List the allowed windows again.")
         }
         return allowed.config
+    }
+
+    /// The same window under a new title, usually because the last input opened another page.
+    private struct RenamedWindow: LocalizedError {
+        let window: ComputerWindow
+        var errorDescription: String? { "The window now shows \(window.displayName). Read it again, then continue." }
     }
 
     /// Reading follows a window whose title changed. Input stops until the assistant has seen the new title.
@@ -575,6 +584,9 @@ package struct ComputerWindow: Codable, Equatable, Sendable {
             return try await runBatch(arguments, workflow: workflow, turn: turn, keepReader: &keepReader)
         }
     }
+
+    private static let openedPageHint =
+        "Another page opened. Its title and fields can repeat the request without matching it. Compare the names, codes and dates in its results with what was asked. If any differ, the app chose something else: don't report these results, choose again."
 
     private static let openWhatIsNeeded =
         "Open the app or website it needs with computer_focus(app: \"<App>\") or computer_focus(url: \"https://…\"), which also brings back a hidden app, then continue."
@@ -1009,6 +1021,7 @@ package struct ComputerWindow: Codable, Equatable, Sendable {
         } else {
             window = try await target(arguments["window_id"], turn: turn, screenshot: false)
         }
+        let initial = window
         var changes = track(window)
         try await startReader(window, turn: turn)
         if arguments["window_id"] != nil, let front = listed.first(where: { $0.pid == window.pid }),
@@ -1027,6 +1040,9 @@ package struct ComputerWindow: Codable, Equatable, Sendable {
         var canvasWindow: (id: UInt32, pid: Int32, bundleID: String)?
         var typedField: JSONValue?
         var typedQuery: String?
+        var unproven: String?
+        var pressedReturn = false
+        var choosing = false
         var keyedText = false
         var windowMayHaveChanged = false
         var newWindowExpected = false
@@ -1063,6 +1079,15 @@ package struct ComputerWindow: Codable, Equatable, Sendable {
                 try await startReader(window, turn: turn)
             }
         }
+        func openedPage() -> Bool { window.isSameWindow(as: initial) && window != initial }
+        func follow(_ latest: ComputerWindow) {
+            listed = listed.map { $0.isSameWindow(as: latest) ? latest : $0 }
+            if reader?.isSameWindow(as: latest) == true { reader = latest }
+            window = latest
+            focused = Task { latest }
+            changes = track(latest)
+            currentSnapshot = nil
+        }
         func findControl(_ query: String) async throws -> (WindowSnapshot, Int) {
             for delay in [60, 120, 200, 0] {
                 let revision = changes?.revision
@@ -1096,7 +1121,13 @@ package struct ComputerWindow: Codable, Equatable, Sendable {
                 try await check(turn)
                 guard (try? await canDrive(window)) == true else { return .object(payload) }
             }
-            try await checkInput()
+            do {
+                try await checkInput()
+            } catch let renamed as RenamedWindow {
+                follow(renamed.window)
+                payload["window"] = window.summary
+                try await checkInput()
+            }
             keepReader = true
             if let full = try? await read(window, query: nil) {
                 try await check(turn)
@@ -1110,6 +1141,9 @@ package struct ComputerWindow: Codable, Equatable, Sendable {
                 payload["_image"] = await postBatchVisual(for: window, turn: turn)
             } else {
                 payload["_image"] = await visualAttachment(for: window)
+            }
+            if openedPage() {
+                payload["hint"] = .string(Self.openedPageHint + " Do not repeat completed steps or any input whose effect is uncertain.")
             }
             let finalConfig = try await check(turn)
             if finalConfig.privateMode || turnPrivateMode {
@@ -1128,6 +1162,7 @@ package struct ComputerWindow: Codable, Equatable, Sendable {
             if kind != "verify" {
                 typedField = nil
                 typedQuery = nil
+                if kind != "wait" { choosing = false }
             }
             if kind != "wait", await hasDialog(window) {
                 return try await dialogRecovery(at: stepIndex)
@@ -1157,32 +1192,51 @@ package struct ComputerWindow: Codable, Equatable, Sendable {
                     else { throw ToolError("Missing expected value.") }
                     var matched = false
                     var namesControl = false
+                    var onlyTyped = false
                     for delay in [60, 120, 240, 0] {
                         let revision = changes?.revision
-                        try await checkInput()
-                        let state = try await read(window, query: typedField != nil ? typedQuery : nil)
-                        try await checkInput()
+                        let state: WindowSnapshot
+                        do {
+                            try await checkInput()
+                            state = try await read(window, query: typedField != nil ? typedQuery : nil)
+                            try await checkInput()
+                        } catch let renamed as RenamedWindow where localPlan == nil {
+                            follow(renamed.window)
+                            continue
+                        }
                         // A long page can end before its text boxes, so look for those on their own too.
                         let boxes = typedField == nil && state.truncated ? try await read(window, query: WindowSnapshot.textInputQuery) : nil
-                        if [state, boxes].compactMap(\.self).contains(where: {
-                            $0.hasOutput(expected, named: step["query"]?.stringValue, field: typedField)
-                        }) {
+                        func shows(ignoring typed: WindowSnapshot.TypedText?) -> Bool {
+                            [state, boxes].compactMap(\.self).contains {
+                                $0.hasOutput(expected, named: step["query"]?.stringValue, field: typedField, ignoring: typed)
+                            }
+                        }
+                        let echo = typedText.flatMap { typed in
+                            typedField == nil && typed.text == expected && typed.window.isSameWindow(as: window)
+                                && (typed.submitted || typed.window != window) ? typed : nil
+                        }
+                        if shows(ignoring: echo) {
                             if keyedText { activity = .textEntry }
                             verified.append(.number(Double(stepIndex)))
                             currentSnapshot = state
                             matched = true
                             break
                         }
+                        onlyTyped = echo != nil && shows(ignoring: nil)
+                        if onlyTyped { currentSnapshot = state }
                         namesControl = typedField == nil && state.namesControl(expected)
                         guard delay > 0, let changes, let revision else { break }
                         try await changes.wait(after: revision, timeout: .milliseconds(delay))
                     }
-                    if !matched {
+                    if onlyTyped, !matched {
+                        unproven = "“\(expected)” is only in the field it was typed into, which doesn't show what was chosen, found or sent. Compare the names, codes and dates in the results with what was asked. If any differ, the app chose something else: don't report these results, choose again."
+                    }
+                    if !matched, !onlyTyped || stepIndex + 1 < steps.count {
                         return try await recoveryPayload(
                             failedStep: stepIndex,
-                            message: namesControl
+                            message: unproven ?? (namesControl
                                 ? "“\(expected)” is the name of a control. Verify only compares text the window shows, so this says nothing about the steps before it. No later steps ran."
-                                : "Expected value not confirmed. No later steps ran.")
+                                : "Expected value not confirmed. No later steps ran."))
                     }
                 case "focus":
                     try await checkInput()
@@ -1316,6 +1370,7 @@ package struct ComputerWindow: Codable, Equatable, Sendable {
                         elemIndex = idx
                     } else {
                         if try await typeAtPointer(step, in: window, turn: turn) {
+                            typedText = nil
                             typedField = nil
                             typedQuery = nil
                             currentSnapshot = nil
@@ -1334,7 +1389,10 @@ package struct ComputerWindow: Codable, Equatable, Sendable {
                     if localPlan != nil, action.element["role"] != "AXTextArea" {
                         throw ToolError("Couldn’t confirm the document editor. No text was entered.")
                     }
-                    if wholeField, action.element["value"] == .string(text) {
+                    let suggests = localPlan == nil && !window.isTerminal && step["submit"] != true && action.element["role"] == "AXComboBox"
+                    typedText = .init(text: text.trimmingCharacters(in: .whitespacesAndNewlines), field: action.element, window: window)
+                    choosing = suggests
+                    if wholeField || suggests, action.element["value"] == .string(text) {
                         if action.element["subrole"] != "AXSearchField" { activity = .textEntry }
                         typedField = action.element
                         typedQuery = snap.query
@@ -1367,6 +1425,8 @@ package struct ComputerWindow: Codable, Equatable, Sendable {
                     typedQuery = step["submit"] == true ? nil : snap.query
                     if step["submit"] == true {
                         try await submit(action, in: window, turn: turn)
+                        typedText?.submitted = true
+                        pressedReturn = true
                     }
                     currentSnapshot = nil
                 case "key":
@@ -1396,6 +1456,10 @@ package struct ComputerWindow: Codable, Equatable, Sendable {
                         _ = try await send("type_text", input, to: window, turn: turn)
                     }
                     currentSnapshot = nil
+                    if modifiers.isEmpty, ["return", "enter"].contains(key) {
+                        typedText?.submitted = true
+                        pressedReturn = true
+                    }
                     if !modifiers.isEmpty {
                         windowMayHaveChanged = true
                         let nextIsWait = stepIndex + 1 < steps.count && steps[stepIndex + 1]["action"]?.stringValue == "wait"
@@ -1428,6 +1492,9 @@ package struct ComputerWindow: Codable, Equatable, Sendable {
                 }
             } catch is BlockingDialog {
                 return try await dialogRecovery(at: stepIndex)
+            } catch let renamed as RenamedWindow where localPlan == nil {
+                return try await recoveryPayload(
+                    failedStep: stepIndex, message: "The window now shows \(renamed.window.displayName), so this step didn't finish.")
             } catch let block as DesktopBlock where localPlan == nil && [.changed, .needsForeground].contains(block) {
                 return try await recoveryPayload(failedStep: stepIndex, message: block.localizedDescription, windowLost: true)
             } catch let error as ToolError {
@@ -1449,11 +1516,18 @@ package struct ComputerWindow: Codable, Equatable, Sendable {
             try await waitForNavigation(from: window, turn: turn)
         }
         try await syncFrontWindowIfNeeded()
+        if pressedReturn, localPlan == nil,
+            let latest = try await allowedWindows(turn: turn).windows.first(where: { $0.isSameWindow(as: window) }), latest != window
+        {
+            follow(latest)
+        }
         if window.title != previousTitle { onNavigated(window) }
         try await check(turn)
         keepReader = true
         let missedNewWindow = newWindowExpected
-        let diffState: WindowSnapshot? = if steps.last?["action"] == "verify" {
+        let diffState: WindowSnapshot? = if choosing {
+            try? await readSuggestions(in: window, changes: changes)
+        } else if steps.last?["action"] == "verify" {
             currentSnapshot
         } else {
             try? await read(window, query: nil, since: missedNewWindow || steps.last?["action"] == "focus" ? nil : "latest")
@@ -1464,6 +1538,12 @@ package struct ComputerWindow: Codable, Equatable, Sendable {
             "window": window.summary,
         ]
         if !verified.isEmpty { out["verified"] = .array(verified) }
+        if let unproven { out["verification_warning"] = .string(unproven) }
+        if choosing {
+            out["hint"] = "If this field offers suggestions, typing hasn't chosen one yet. Click the right one from this result. Don't type it again or press Return to choose."
+        } else if openedPage() {
+            out["hint"] = .string(Self.openedPageHint)
+        }
         if let diffState {
             snapshot = diffState
             outputBytes += diffState.diffTree.utf8.count
@@ -1489,6 +1569,26 @@ package struct ComputerWindow: Codable, Equatable, Sendable {
             out.removeValue(forKey: "_image")
         }
         return .object(out)
+    }
+
+    /// Suggestions are looked up as you type, so read until they arrive and stop changing.
+    private func readSuggestions(in window: ComputerWindow, changes: WindowChanges?) async throws -> WindowSnapshot {
+        let deadline = ContinuousClock.now + .milliseconds(900)
+        var state = try await read(window, query: nil)
+        var arrived = false
+        while ContinuousClock.now < deadline {
+            if let changes {
+                try await changes.wait(after: changes.revision, timeout: .milliseconds(150))
+            } else {
+                try await Task.sleep(for: .milliseconds(150))
+            }
+            let latest = try await read(window, query: nil)
+            let changed = latest.diffTree != state.diffTree
+            state = latest
+            if arrived, !changed { break }
+            arrived = arrived || changed
+        }
+        return state
     }
 
     /// Apps rename a window a moment after the click that navigates it, so give the new title time to arrive.
@@ -1806,7 +1906,7 @@ package struct ComputerWindow: Codable, Equatable, Sendable {
         let limit = ToolError("Pass 1 to \(count) steps, counting each key separately.")
         guard (1...count).contains(plan.count) else { throw limit }
         var steps: [JSONValue] = []
-        for step in plan {
+        for (offset, step) in plan.enumerated() {
             switch step["action"]?.stringValue {
             case "keys":
                 guard let keys = step["keys"]?.arrayValue, !keys.isEmpty, keys.count <= count - steps.count,
@@ -1829,6 +1929,8 @@ package struct ComputerWindow: Codable, Equatable, Sendable {
                 }
             case "verify":
                 let previous = steps.last
+                // Asking to verify without saying what, as the last step, asks to see the result, which every batch returns.
+                if step["text"] == nil, previous != nil, previous?["action"] != "type", offset == plan.count - 1 { continue }
                 let typed = previous?["action"] == "type" && previous?["submit"] != true ? previous?["text"] : nil
                 guard let text = (step["text"] ?? typed)?.stringValue, text.count <= 1000,
                     !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty

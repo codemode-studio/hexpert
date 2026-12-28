@@ -71,9 +71,32 @@ struct WindowSnapshot {
 
     var diffTree: String { tree }
 
-    func hasOutput(_ expected: String, named label: String?, field: JSONValue?) -> Bool {
+    private static let fieldRoles = ["AXTextArea", "AXTextField", "AXComboBox"]
+
+    /// Text Hexpert typed. Finding it again in its own field shows nothing about what the app did with it.
+    struct TypedText {
+        let text: String
+        let field: JSONValue
+        let window: ComputerWindow
+        var submitted = false
+    }
+
+    private func isEcho(_ item: JSONValue, of typed: TypedText) -> Bool {
+        var next: JSONValue? = item
+        for _ in 0...elements.count {
+            guard let element = next else { return false }
+            if let role = element["role"]?.stringValue, Self.fieldRoles.contains(role) {
+                return window != typed.window
+                    || (element["role"] == typed.field["role"] && Self.displayLabel(of: element) == Self.displayLabel(of: typed.field))
+            }
+            next = element["parent_index"].flatMap { index in elements.first { $0["element_index"] == index } }
+        }
+        return false
+    }
+
+    func hasOutput(_ expected: String, named label: String?, field: JSONValue?, ignoring typed: TypedText? = nil) -> Bool {
         if window.isTerminal { return field.map { showsInsertion(expected, in: $0) } ?? false }
-        let roles = ["AXStaticText", "AXTextArea", "AXTextField", "AXComboBox"]
+        let roles = ["AXStaticText"] + Self.fieldRoles
         return (elements + observations).contains { item in
             guard let role = item["role"]?.stringValue, roles.contains(role),
                 item["secure"] != true, item["subrole"] != "AXSecureTextField",
@@ -83,7 +106,7 @@ struct WindowSnapshot {
                     item["automation_id"] == field["automation_id"] else { return false }
             }
             if let label, Self.displayLabel(of: item)?.caseInsensitiveCompare(label) != .orderedSame { return false }
-            return value.trimmingCharacters(in: .whitespacesAndNewlines) == expected
+            return value.trimmingCharacters(in: .whitespacesAndNewlines) == expected && !(typed.map { isEcho(item, of: $0) } ?? false)
         }
     }
 

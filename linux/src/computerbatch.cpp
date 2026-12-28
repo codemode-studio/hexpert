@@ -352,6 +352,10 @@ QString buildReadFilterQuery(const QString &query) {
     return terms.join(QLatin1Char('|')).left(200);
 }
 
+const QString kOpenedPageHint = QStringLiteral(
+    "Another page opened. Its title and fields can repeat the request without matching it. Compare the names, codes and dates in its "
+    "results with what was asked. If any differ, the app chose something else: don't report these results, choose again.");
+
 void attachReadFields(QJsonObject &payload, const QJsonObject &readReply) {
     if (readReply.isEmpty() || !readReply.value(QStringLiteral("ok")).toBool())
         return;
@@ -625,7 +629,8 @@ bool ComputerBatch::parseArgs(const QJsonObject &args, Plan &plan, QString &erro
         return true;
     };
 
-    for (const QJsonValue raw : rawSteps) {
+    for (qsizetype at = 0; at < rawSteps.size(); ++at) {
+        const auto raw = rawSteps.at(at);
         if (!raw.isObject()) {
             error = QStringLiteral("Each batch step must be an object.");
             return false;
@@ -872,6 +877,9 @@ bool ComputerBatch::parseArgs(const QJsonObject &args, Plan &plan, QString &erro
                 step.text = obj.value(QStringLiteral("text")).toString().trimmed();
             } else if (!plan.steps.isEmpty() && plan.steps.last().kind == StepKind::Type && !plan.steps.last().submit) {
                 step.text = plan.steps.last().text.trimmed();
+            } else if (!plan.steps.isEmpty() && plan.steps.last().kind != StepKind::Type && at + 1 == rawSteps.size()) {
+                // Asking to verify without saying what, as the last step, asks to see the result, which every batch returns.
+                continue;
             }
             if (step.text.isEmpty() || step.text.size() > kMaxTypeChars || hasDisallowedControlChars(step.text, true)) {
                 error = QStringLiteral("Pass the expected visible value as text for verify.");
@@ -942,6 +950,9 @@ void ComputerBatch::clearState() {
     m_windowId.clear();
     m_cachedRead = {};
     m_lastTypedControlId.clear();
+    m_unproven.clear();
+    m_choosing = false;
+    m_initialTarget = {};
 }
 
 bool ComputerBatch::checkPolicy(QString &error, const QString &tool) const {
@@ -1088,6 +1099,7 @@ void ComputerBatch::run(const QJsonObject &args, std::function<void(QJsonObject)
     m_reply = std::move(reply);
     m_steps = std::move(plan.steps);
     m_windowTarget = initialTarget;
+    m_initialTarget = initialTarget;
     m_windowId = initialTarget.value(QStringLiteral("window_id")).toString();
 
     if (needsInitialFocus) {
@@ -1163,6 +1175,8 @@ void ComputerBatch::finishRecovery(const QString &message, const QJsonObject &re
         };
         if (!m_windowTarget.isEmpty())
             payload.insert(QStringLiteral("window"), ComputerUse::summary(m_windowTarget));
+        if (openedPage())
+            payload.insert("hint", kOpenedPageHint + QStringLiteral(" Do not repeat completed steps or any input whose effect is uncertain."));
         if (uncertain)
             payload.insert(QStringLiteral("uncertain"), true);
         attachReadFields(payload, liveRead);
@@ -1184,6 +1198,35 @@ void ComputerBatch::finishRecovery(const QString &message, const QJsonObject &re
         [finalize](const QJsonObject &reply) { finalize(reply); });
 }
 
+bool ComputerBatch::openedPage() const {
+    return WindowDriver::sameWindow(m_initialTarget, m_windowTarget, /*requireSameTitle=*/false)
+        && !WindowDriver::sameWindow(m_initialTarget, m_windowTarget, /*requireSameTitle=*/true);
+}
+
+void ComputerBatch::finishWindowChanged(const QString &message, bool uncertain) {
+    QString err;
+    if (ensureWindowReady(err, /*requireSameTitle=*/false))
+        return finishRecovery(message, {}, uncertain);
+    finishError(message, /*cancelled=*/false, uncertain);
+}
+
+// Suggestions are looked up as you type, so read until they arrive and stop changing.
+void ComputerBatch::readSuggestions(const QString &previous, bool arrived, int reads) {
+    QString err;
+    if (!ensureWindowReady(err, /*requireSameTitle=*/false))
+        return finishSuccess();
+    runAction(QStringLiteral("computer_read"), {{"window_id", m_windowId}, {"max_controls", kMaxReadControls}},
+        [this, previous, arrived, reads](const QJsonObject &reply) {
+            const auto snapshot = reply["snapshot"].toString();
+            const bool changed = !previous.isEmpty() && snapshot != previous;
+            if (reply["ok"].toBool())
+                m_cachedRead = reply;
+            if (!reply["ok"].toBool() || reads <= 1 || (arrived && !changed))
+                return finishSuccess();
+            schedule(150, [this, snapshot, next = arrived || changed, reads] { readSuggestions(snapshot, next, reads - 1); });
+        });
+}
+
 void ComputerBatch::finishSuccess() {
     auto finalize = [this](const QJsonObject &liveRead, const QString &readErr) {
         QJsonObject payload{
@@ -1196,6 +1239,13 @@ void ComputerBatch::finishSuccess() {
             payload.insert(QStringLiteral("window"), ComputerUse::summary(m_windowTarget));
         if (!m_verified.isEmpty())
             payload.insert(QStringLiteral("verified"), m_verified);
+        if (!m_unproven.isEmpty())
+            payload.insert("verification_warning", m_unproven);
+        if (m_choosing)
+            payload.insert("hint", "If this field offers suggestions, typing hasn't chosen one yet. Click the right one from this result. "
+                                   "Don't type it again or press Return to choose.");
+        else if (openedPage())
+            payload.insert("hint", kOpenedPageHint);
         attachReadFields(payload, liveRead);
         if (!readErr.isEmpty())
             payload.insert(QStringLiteral("read_error"), readErr);
@@ -1236,7 +1286,7 @@ void ComputerBatch::runNextStep() {
     if (!m_active)
         return;
     if (m_stepIndex >= m_steps.size())
-        return finishSuccess();
+        return m_choosing ? readSuggestions({}, false, 6) : finishSuccess();
 
     const Step step = m_steps.at(m_stepIndex);
     QString err;
@@ -1246,6 +1296,8 @@ void ComputerBatch::runNextStep() {
         return finishError(err);
     if (step.kind != StepKind::Verify)
         m_lastTypedControlId.clear();
+    if (step.kind != StepKind::Verify && step.kind != StepKind::Wait)
+        m_choosing = false;
 
     switch (step.kind) {
     case StepKind::Click:
@@ -1393,7 +1445,7 @@ void ComputerBatch::resolveClickTarget(const Step &step, bool filteredFallback, 
 
         if (!ensureWindowReady(err, /*requireSameTitle=*/true)
             || !WindowDriver::sameWindow(expectedTarget, m_windowTarget, /*requireSameTitle=*/true))
-            return finishError(err.isEmpty() ? QStringLiteral("The active window changed before clicking.") : err);
+            return finishWindowChanged(QStringLiteral("The active window changed before clicking."));
 
         const auto controlId = control.value(QStringLiteral("id")).toString();
         QJsonObject clickArgs{
@@ -1525,6 +1577,14 @@ void ComputerBatch::resolveTypeTarget(const Step &step, bool filteredFallback, i
         if (step.replace && !isEmpty && !step.hasExpectedText)
             return finishRecovery(QStringLiteral("replace requires expected_text when the field is non-empty."), reply);
 
+        m_typed = {step.text.trimmed(), control, m_windowTarget};
+        m_choosing = !step.submit && (control["role"] == "combo box" || control.contains("expanded"));
+        if (m_choosing && !step.replace && control["value"].toString() == step.text) {
+            m_lastTypedControlId = control["id"].toString();
+            m_cachedRead = {};
+            return completeStep({{"action", "type"}, {"id", m_lastTypedControlId}});
+        }
+
         executeType(step, control, liveSnapshot, expectedTarget);
     });
 }
@@ -1534,7 +1594,7 @@ void ComputerBatch::executeType(const Step &step, const QJsonObject &control, co
     QString err;
     if (!ensureWindowReady(err, /*requireSameTitle=*/true)
         || !WindowDriver::sameWindow(expectedTarget, m_windowTarget, /*requireSameTitle=*/true))
-        return finishError(err.isEmpty() ? QStringLiteral("The active window changed before typing.") : err);
+        return finishWindowChanged(QStringLiteral("The active window changed before typing."));
 
     const auto controlId = control.value(QStringLiteral("id")).toString();
     const auto expectedName = control.value(QStringLiteral("name")).toString();
@@ -1576,8 +1636,8 @@ void ComputerBatch::verifyTypedAndSubmit(const Step &step, const QString &contro
     QString err;
     if (!ensureWindowReady(err, /*requireSameTitle=*/true)
         || !WindowDriver::sameWindow(expectedTarget, m_windowTarget, /*requireSameTitle=*/true)) {
-        return finishError(QStringLiteral("Typed text into the field, but did not press Return because the window changed."),
-                           /*cancelled=*/false, /*uncertain=*/true);
+        return finishWindowChanged(QStringLiteral("Typed text into the field, but did not press Return because the window changed."),
+                                   /*uncertain=*/true);
     }
 
     runAction(QStringLiteral("computer_read"),
@@ -1592,8 +1652,8 @@ void ComputerBatch::verifyTypedAndSubmit(const Step &step, const QString &contro
             QString winErr;
             if (!ensureWindowReady(winErr, /*requireSameTitle=*/true)
                 || !WindowDriver::sameWindow(expectedTarget, m_windowTarget, /*requireSameTitle=*/true)) {
-                return finishError(QStringLiteral("Typed text into the field, but the window changed before pressing Return."),
-                                   /*cancelled=*/false, /*uncertain=*/true);
+                return finishWindowChanged(QStringLiteral("Typed text into the field, but the window changed before pressing Return."),
+                                           /*uncertain=*/true);
             }
 
             const auto focusedVal = readReply.value(QStringLiteral("focused"));
@@ -1630,8 +1690,8 @@ void ComputerBatch::verifyTypedAndSubmit(const Step &step, const QString &contro
             QString preKeyErr;
             if (!ensureWindowReady(preKeyErr, /*requireSameTitle=*/true)
                 || !WindowDriver::sameWindow(expectedTarget, m_windowTarget, /*requireSameTitle=*/true)) {
-                return finishError(QStringLiteral("Typed and verified text, but the window changed before pressing Return."),
-                                   /*cancelled=*/false, /*uncertain=*/true);
+                return finishWindowChanged(QStringLiteral("Typed and verified text, but the window changed before pressing Return."),
+                                           /*uncertain=*/true);
             }
 
             runAction(QStringLiteral("computer_key"),
@@ -1644,6 +1704,7 @@ void ComputerBatch::verifyTypedAndSubmit(const Step &step, const QString &contro
                                            /*cancelled=*/false, /*uncertain=*/true);
                     }
                     m_lastTypedControlId.clear();
+                    m_typed.submitted = true;
                     completeStep({{QStringLiteral("action"), QStringLiteral("type")},
                                   {QStringLiteral("id"), controlId},
                                   {QStringLiteral("submitted"), true}});
@@ -1663,6 +1724,8 @@ void ComputerBatch::runKeyStep(const Step &step) {
         m_cachedRead = {};
         if (reply.contains(QStringLiteral("error")) || !reply.value(QStringLiteral("ok")).toBool())
             return finishError(replyError(reply, QStringLiteral("Could not send key input.")));
+        if (step.modifiers.isEmpty() && (step.key == "return" || step.key == "enter"))
+            m_typed.submitted = true;
         QJsonObject out{{QStringLiteral("action"), QStringLiteral("key")}, {QStringLiteral("key"), step.key}};
         if (!step.modifiers.isEmpty())
             out.insert(QStringLiteral("modifiers"), QJsonArray::fromStringList(step.modifiers));
@@ -1752,7 +1815,7 @@ void ComputerBatch::resolveScrollTarget(const Step &step, bool filteredFallback)
 
         if (!ensureWindowReady(err, /*requireSameTitle=*/true)
             || !WindowDriver::sameWindow(expectedTarget, m_windowTarget, /*requireSameTitle=*/true))
-            return finishError(err.isEmpty() ? QStringLiteral("The active window changed before scrolling.") : err);
+            return finishWindowChanged(QStringLiteral("The active window changed before scrolling."));
 
         const auto controlId = control.value(QStringLiteral("id")).toString();
         QJsonObject scrollArgs{
@@ -1796,7 +1859,7 @@ void ComputerBatch::runWaitStep(const Step &step) {
     auto wait = [this, step] {
         schedule(step.ms, [this, step] {
             QString err;
-            if (!ensureWindowReady(err, true))
+            if (!ensureWindowReady(err, /*requireSameTitle=*/false))
                 return finishError(err);
             completeStep({{"action", "wait"}, {"ms", step.ms}});
         });
@@ -1825,7 +1888,16 @@ void ComputerBatch::pollVerify(const Step &step, const QVector<int> &delays, int
                 QString winErr;
                 if (!ensureWindowReady(winErr, /*requireSameTitle=*/false))
                     return finishError(winErr);
-                if (LocalWorkflow::hasExpectedOutput(readReply, step.text, m_lastTypedControlId, step.query)) {
+                const bool renamed = !WindowDriver::sameWindow(m_typed.window, m_windowTarget, /*requireSameTitle=*/true);
+                std::function<bool(const QJsonObject &)> echoes;
+                if (m_lastTypedControlId.isEmpty() && !m_typed.text.isEmpty() && step.text.trimmed() == m_typed.text
+                    && WindowDriver::sameWindow(m_typed.window, m_windowTarget, /*requireSameTitle=*/false) && (m_typed.submitted || renamed)) {
+                    echoes = [this, renamed](const QJsonObject &control) {
+                        return control["editable"].toBool()
+                            && (renamed || (control["role"] == m_typed.field["role"] && control["name"] == m_typed.field["name"]));
+                    };
+                }
+                if (LocalWorkflow::hasExpectedOutput(readReply, step.text, m_lastTypedControlId, step.query, echoes)) {
                     m_verified.append(m_stepIndex);
                     m_cachedRead = readReply;
                     completeStep({{QStringLiteral("action"), QStringLiteral("verify")}, {QStringLiteral("text"), step.text}});
@@ -1833,8 +1905,17 @@ void ComputerBatch::pollVerify(const Step &step, const QVector<int> &delays, int
                 }
                 if (!editorsOnly && m_lastTypedControlId.isEmpty() && readReply["truncated"].toBool())
                     return pollVerify(step, delays, attempt, true);
-                if (attempt + 1 >= delays.size())
-                    return finishRecovery(QStringLiteral("Expected value not confirmed. No later steps ran."), readReply);
+                if (attempt + 1 >= delays.size()) {
+                    if (!echoes || !LocalWorkflow::hasExpectedOutput(readReply, step.text, {}, step.query))
+                        return finishRecovery(QStringLiteral("Expected value not confirmed. No later steps ran."), readReply);
+                    m_unproven = QStringLiteral("“%1” is only in the field it was typed into, which doesn't show what was chosen, found or sent. "
+                                                "Compare the names, codes and dates in the results with what was asked. If any differ, the app chose "
+                                                "something else: don't report these results, choose again.").arg(step.text.trimmed());
+                    if (m_stepIndex + 1 < m_steps.size())
+                        return finishRecovery(m_unproven, editorsOnly ? QJsonObject{} : readReply);
+                    m_cachedRead = editorsOnly ? QJsonObject{} : readReply;
+                    return finishSuccess();
+                }
                 pollVerify(step, delays, attempt + 1);
             });
     };

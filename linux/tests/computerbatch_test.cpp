@@ -422,6 +422,19 @@ int runTestWorker(int resultFd) {
             }
             const auto limit = args.value("max_controls").toInt(300);
             const bool truncated = outControls.size() > limit;
+            // A site looks suggestions up, so they arrive a moment after the text.
+            const auto arriving = winState.value("arriving").toArray();
+            if (!arriving.isEmpty() && filter.isEmpty()) {
+                if (winState.value("asked").toBool()) {
+                    for (const QJsonValue item : arriving)
+                        allControls.append(item);
+                    winState.insert("controls", allControls);
+                    winState.insert("snapshot", "snap-suggestions");
+                    winState.remove("arriving");
+                }
+                winState.insert("asked", true);
+                saveState();
+            }
             while (outControls.size() > limit)
                 outControls.removeLast();
             QJsonValue focusedVal = QJsonValue::Null;
@@ -537,6 +550,14 @@ int runTestWorker(int resultFd) {
                 }
             }
             winState.insert(QStringLiteral("controls"), controls);
+            if (const auto page = winState.value("return_opens").toObject(); !page.isEmpty()) {
+                for (auto it = page.begin(); it != page.end(); ++it)
+                    winState.insert(it.key(), it.value());
+                auto active = QJsonDocument::fromJson(readFile(activePath)).object();
+                active.insert("title", page.value("title"));
+                writeFile(activePath, QJsonDocument(active).toJson(QJsonDocument::Compact), 0644);
+                writeFile(clientsPath, QJsonDocument(QJsonArray{active}).toJson(QJsonDocument::Compact), 0644);
+            }
             saveState();
         }
         reply = {{"ok", true}, {"key", key}};
@@ -1103,6 +1124,63 @@ private slots:
         if (!longPage)
             for (const auto &entry : workerLog())
                 QVERIFY(entry.value("tool").toString() != "computer_key");
+    }
+
+    void suggestionsAreReturnedAndTypedTextProvesNothingAfterReturn() {
+        QDir(m_dir.filePath("config")).removeRecursively();
+        const QJsonObject field{{"id", "to"}, {"role", "combo box"}, {"name", "Where to?"}, {"focused", true}, {"visible", true},
+                                {"enabled", true}, {"editable", true}, {"empty", true}, {"value", ""}, {"expanded", false}};
+        auto filled = field;
+        filled.insert("value", "Lisbon");
+        filled.insert("empty", false);
+        const auto reset = [&] {
+            setDesktopState({m_notesWin}, m_notesWin);
+            setWorkerState({{"win-notes", QJsonObject{
+                {"controls", QJsonArray{field}},
+                {"arriving", QJsonArray{QJsonObject{{"id", "pt"}, {"role", "list item"}, {"name", "Lisbon, Portugal"}, {"visible", true}}}},
+                {"return_opens", QJsonObject{{"title", "Florianópolis to Lisbon"}, {"controls", QJsonArray{filled}}, {"text", "Lisbon\nFLN–PWM"}}},
+            }}});
+        };
+        Settings settings;
+        Desktop desktop(settings);
+        Habits habits(settings);
+        Actions actions(settings, desktop, habits);
+        ComputerBatch batch(actions);
+        QVERIFY(settings.save({{"computerUse", QJsonObject{{"enabled", true}, {"autonomy", "autonomous"}, {"allowInteraction", true}}}}));
+        QVERIFY(desktop.configure(true));
+        actions.begin("find flights");
+        const QJsonObject type{{"action", "type"}, {"query", "Where to?"}, {"text", "Lisbon"}};
+        const auto run = [&](const QJsonArray &steps) {
+            return runBatchSync(batch, {{"window_id", "win-notes"}, {"steps", steps}});
+        };
+
+        reset();
+        const auto typed = run({type, QJsonObject{{"action", "verify"}, {"text", "Lisbon"}}});
+        QCOMPARE(typed.value("verified").toArray(), QJsonArray{1});
+        QVERIFY(QJsonDocument(typed).toJson().contains("Lisbon, Portugal"));
+        QVERIFY(typed.contains("hint"));
+
+        reset();
+        const auto found = run({type, type, QJsonObject{{"action", "key"}, {"key", "return"}}, QJsonObject{{"action", "wait"}, {"ms", 50}},
+                                QJsonObject{{"action", "verify"}, {"text", "FLN–PWM"}}});
+        QCOMPARE(found.value("completed").toInt(), 5);
+        QCOMPARE(found.value("window").toObject().value("title").toString(), "Florianópolis to Lisbon");
+        QVERIFY(found.value("hint").toString().contains("Another page opened"));
+        int typings = 0;
+        for (const auto &entry : workerLog())
+            typings += entry.value("tool") == "computer_type";
+        QCOMPARE(typings, 1);
+
+        reset();
+        const auto echoed = run({type, QJsonObject{{"action", "key"}, {"key", "return"}}, QJsonObject{{"action", "verify"}, {"text", "Lisbon"}}});
+        QVERIFY(!echoed.contains("verified") && echoed.contains("verification_warning"));
+        QVERIFY(echoed.value("text").toString().contains("FLN–PWM"));
+        const auto later = run({QJsonObject{{"action", "verify"}, {"text", "Lisbon"}}, QJsonObject{{"action", "key"}, {"key", "tab"}}});
+        QCOMPARE(later.value("status").toString(), "needs_recovery");
+        QCOMPARE(later.value("completed").toInt(), 0);
+        const auto shown = run({QJsonObject{{"action", "key"}, {"key", "tab"}}, QJsonObject{{"action", "verify"}}});
+        QCOMPARE(shown.value("completed").toInt(), 1);
+        QVERIFY(!shown.contains("verified") && shown.contains("text"));
     }
 
     void preservesPartialOutcomesOnStaleSnapshotAndMidBatchWindowDrift() {
