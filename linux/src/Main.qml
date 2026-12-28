@@ -154,6 +154,7 @@ ApplicationWindow {
             listening: backend.listening
             hearing: backend.hearingSpeech
             transcribing: win.busy
+            working: reply.agent.busy && !win.asking.pending
         }
         OverlayDragArea {
             bubble: true

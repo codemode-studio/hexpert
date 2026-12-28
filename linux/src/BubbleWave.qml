@@ -5,17 +5,27 @@ Item {
     property bool listening: false
     property bool hearing: false
     property bool transcribing: false
+    property bool working: false
+    readonly property bool reducedMotion: Boolean(Application.styleHints.accessibility?.motionPreference)
     readonly property color red: Qt.rgba(1, 0.41, 0.38, 1)
     readonly property real unit: 90 / 88 * 38 / 604
     property real glow: listening ? 1 : 0
     property real speaking: hearing ? 1 : 0
     property real thinking: transcribing ? 1 : 0
+    property real sway: working && !hearing && !transcribing && !reducedMotion ? 1 : 0
+    property real swing: 0
     property vector3d voice: Qt.vector3d(0, 0, 0)
     property real sweep: 0
     readonly property real volume: speaking * Math.max(voice.x, voice.y, voice.z)
     Behavior on glow { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
     Behavior on speaking { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
     Behavior on thinking { NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
+    Behavior on sway {
+        id: settling
+        NumberAnimation { duration: settling.targetValue ? 700 : 300; easing.type: Easing.OutCubic }
+    }
+    function lean(lag) { return sway * Math.sin(swing - lag * sway) }
+    transform: Rotation { origin.x: 45; origin.y: 63; angle: 4 * wave.lean(0) }
     implicitWidth: 90
     implicitHeight: 86
 
@@ -31,6 +41,13 @@ Item {
         to: 1.48
         duration: 860
         loops: Animation.Infinite
+    }
+    Timer {
+        interval: 33
+        repeat: true
+        running: wave.visible && wave.sway > 0
+        onRunningChanged: if (running) wave.swing = 0
+        onTriggered: wave.swing += interval / 2400 * 2 * Math.PI
     }
     Image {
         anchors.fill: parent
@@ -61,7 +78,7 @@ Item {
             }
             width: 62 * wave.unit
             height: modelData.height * wave.unit * (1 + wave.speaking * (reach - 1))
-            x: wave.width / 2 + (index - 1) * 116 * wave.unit - width / 2
+            x: wave.width / 2 + ((index - 1) * 116 + wave.lean(0.9 + index * 0.25) * 24) * wave.unit - width / 2
             y: wave.height / 2 - 0.9 - height / 2
             radius: width / 2
             antialiasing: true

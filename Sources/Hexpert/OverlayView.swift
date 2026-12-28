@@ -65,16 +65,12 @@ struct OverlayView: View {
         }
     }
 
-    private var awaitingInput: Bool {
-        coordinator.control.status?.phase == .asking || !coordinator.approvals.isEmpty || coordinator.pendingQuestion != nil
-    }
-
     private var control: AssistantControl.Status? {
         attached && coordinator.approvals.isEmpty && coordinator.pendingQuestion == nil ? coordinator.control.status : nil
     }
 
     private var hasIssue: Bool {
-        attached && !awaitingInput && (coordinator.speechIssue != nil || (coordinator.recordingIssue != nil && !typing))
+        attached && !coordinator.awaitingInput && (coordinator.speechIssue != nil || (coordinator.recordingIssue != nil && !typing))
     }
 
     private var latestReply: Card? {
@@ -89,7 +85,7 @@ struct OverlayView: View {
             guard let card = shownCard, let entry = card.answers.first else { return nil }
             return .result(card, agent: entry.key, answer: entry.value)
         }
-        guard coordinator.control.status == nil, !awaitingInput, !hasIssue, !speaking else { return nil }
+        guard coordinator.control.status == nil, !coordinator.awaitingInput, !hasIssue, !speaking else { return nil }
         if let app = coordinator.dictatingInto { return .local("Dictating into \(app). Say “Done” to finish.") }
         let request = coordinator.assistantRequest
         let last = coordinator.cards.last
@@ -118,7 +114,7 @@ struct OverlayView: View {
             if case .done = answer, agent == "local" { return AutoDismiss(id: card.id, delay: .seconds(3), hidesReply: false) }
             return nil
         }
-        guard !meeting, !engaged, !readingHovered, !awaitingInput, !interaction.dragging,
+        guard !meeting, !engaged, !readingHovered, !coordinator.awaitingInput, !interaction.dragging,
             case .result(let card, _, let answer) = glance, answer.isFinished, card.unpromptedAt == nil,
             interaction.openedReply != card.id
         else { return nil }
@@ -502,7 +498,7 @@ struct OverlayView: View {
     }
 
     private var showsTray: Bool {
-        if attached { return !meeting && !speaking && !hasIssue && coordinator.control.status == nil && !awaitingInput && engaged }
+        if attached { return !meeting && !speaking && !hasIssue && coordinator.control.status == nil && !coordinator.awaitingInput && engaged }
         if !meeting { return bodySection == .answer }
         return !speaking && (bodySection == nil || bodySection == .answer) && engaged
     }
@@ -675,6 +671,10 @@ struct Halo: View {
         return coordinator.voicePhase == .transcribing
     }
 
+    private var working: Bool {
+        coordinator.assistantRequest != nil && !coordinator.awaitingInput && !activelySpeaking && !transcribing
+    }
+
     private var actionName: String {
         switch coordinator.speech {
         case .listening(.dictation): "Insert Dictated Text"
@@ -705,9 +705,11 @@ struct Halo: View {
             listening: listening ? 1 : 0,
             speaking: activelySpeaking ? 1 : 0,
             transcribing: transcribing ? 1 : 0,
+            swaying: working && !reduceMotion ? 1 : 0,
             voice: activelySpeaking ? { coordinator.audioMeter().bands } : { .zero },
             reduceMotion: reduceMotion
         )
+        .animation(.easeOut(duration: working ? 0.7 : 0.3), value: working)
         .scaleEffect(inside && !reduceMotion ? 1.04 : 1)
         .animation(.easeOut(duration: 0.14), value: inside)
         .animation(.smooth(duration: reduceMotion ? 0 : 0.22), value: listening)

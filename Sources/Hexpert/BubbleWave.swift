@@ -49,19 +49,27 @@ struct BubbleWave: View, Animatable {
     var listening: Double
     var speaking: Double
     var transcribing: Double
+    /// Rocks the bubble from its tail while Hexpert works, from 0 to 1.
+    var swaying: Double
     let voice: () -> SIMD3<Float>
     let reduceMotion: Bool
+    @State private var swayStart = Date.now
 
-    var animatableData: AnimatablePair<Double, AnimatablePair<Double, Double>> {
-        get { .init(listening, .init(speaking, transcribing)) }
-        set { listening = newValue.first; speaking = newValue.second.first; transcribing = newValue.second.second }
+    var animatableData: AnimatablePair<AnimatablePair<Double, Double>, AnimatablePair<Double, Double>> {
+        get { .init(.init(listening, speaking), .init(transcribing, swaying)) }
+        set {
+            (listening, speaking) = (newValue.first.first, newValue.first.second)
+            (transcribing, swaying) = (newValue.second.first, newValue.second.second)
+        }
     }
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: reduceMotion || (speaking == 0 && transcribing == 0))) { context in
+        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: reduceMotion || (speaking == 0 && transcribing == 0 && swaying == 0))) { context in
             let time = context.date.timeIntervalSinceReferenceDate
             let voice = speaking > 0 && !reduceMotion ? self.voice() : .zero
             let volume = Double(voice.max())
+            let swing = context.date.timeIntervalSince(swayStart) / 2.4 * 2 * .pi
+            let drift = reduceMotion ? 0 : max(speaking, transcribing)
             ZStack {
                 HexBubble().fill(Self.recording)
                     .blur(radius: 6 + volume * 6)
@@ -69,17 +77,56 @@ struct BubbleWave: View, Animatable {
                     .opacity(max(0.7 * listening, speaking * (0.6 + volume * 0.4)))
                 HexBubble().fill(.white)
                     .shadow(color: .black.opacity(0.4), radius: 5, y: 5)
+                Glass(drift: drift, time: drift == 0 ? 0 : time).equatable()
                 Canvas { graphics, size in
-                    drawGlass(in: graphics, size: size, drift: reduceMotion ? 0 : max(speaking, transcribing), time: time)
-                    drawBars(in: &graphics, size: size, time: time, voice: voice)
+                    drawBars(in: &graphics, size: size, time: time, swing: swing, voice: voice)
                 }
             }
+            .rotationEffect(.degrees(4 * lean(at: swing)), anchor: UnitPoint(x: 0.5, y: 0.95))
+        }
+        .onChange(of: swaying > 0) { _, swaying in
+            if swaying { swayStart = .now }
         }
         .frame(width: Self.size.width, height: Self.size.height)
     }
 
-    /// Cyan and violet light inside the bubble, lit along its edges.
-    private func drawGlass(in graphics: GraphicsContext, size: CGSize, drift: Double, time: Double) {
+    private func lean(at swing: Double, lag: Double = 0) -> Double {
+        swaying * sin(swing - lag * swaying)
+    }
+
+    private func drawBars(in graphics: inout GraphicsContext, size: CGSize, time: Double, swing: Double, voice: SIMD3<Float>) {
+        let scale = size.width / HexBubble.bounds.width
+        let center = CGPoint(x: size.width / 2, y: (512 - HexBubble.bounds.minY) * scale)
+        let gradient = Gradient(colors: [Color(red: 0.18, green: 0.71, blue: 0.92), Color(red: 0.42, green: 0.33, blue: 0.94)])
+        let sweep = time.truncatingRemainder(dividingBy: 0.86) / 0.86 * 1.8 - 0.32
+        for (index, height) in Self.bars.enumerated() {
+            let loudness = pow(Double(voice[Self.bands[index]]), 2)
+            let reach = 0.5 + loudness * (index == 1 ? 0.75 : 1.1)
+            let tall = height * scale * (1 + (reduceMotion ? 0 : speaking * (reach - 1)))
+            let width = 62 * scale
+            let trail = lean(at: swing, lag: 0.9 + Double(index) * 0.25) * 24
+            let x = center.x + ((Double(index) - 1) * 116 + trail) * scale
+            let bar = Path(
+                roundedRect: CGRect(x: x - width / 2, y: center.y - tall / 2, width: width, height: tall), cornerRadius: width / 2)
+            let light = reduceMotion ? 0.4 : max(0, 1 - abs(sweep - Double(index) / 2) / 0.45)
+            graphics.opacity = 1 - transcribing * 0.65 * (1 - light)
+            graphics.fill(bar, with: .linearGradient(
+                gradient, startPoint: CGPoint(x: x, y: center.y - 9), endPoint: CGPoint(x: x, y: center.y + 9)))
+            graphics.fill(bar, with: .color(Self.recording.opacity(speaking)))
+        }
+    }
+}
+
+/// Cyan and violet light inside the bubble, lit along its edges.
+private struct Glass: View, Equatable {
+    let drift: Double
+    let time: Double
+
+    var body: some View {
+        Canvas { graphics, size in draw(in: graphics, size: size) }
+    }
+
+    private func draw(in graphics: GraphicsContext, size: CGSize) {
         let logo = HexBubble.transform(to: CGRect(origin: .zero, size: size))
         let scale = size.width / HexBubble.bounds.width
         let bubble = HexBubble().path(in: CGRect(origin: .zero, size: size))
@@ -118,26 +165,5 @@ struct BubbleWave: View, Animatable {
                 shine.applying(logo), with: .color(.white.opacity(0.95)), style: StrokeStyle(lineWidth: 24 * scale, lineCap: .round))
         }
         graphics.stroke(bubble, with: .color(Color(red: 0.44, green: 0.53, blue: 0.85).opacity(0.38)), lineWidth: 12 * scale)
-    }
-
-    private func drawBars(in graphics: inout GraphicsContext, size: CGSize, time: Double, voice: SIMD3<Float>) {
-        let scale = size.width / HexBubble.bounds.width
-        let center = CGPoint(x: size.width / 2, y: (512 - HexBubble.bounds.minY) * scale)
-        let gradient = Gradient(colors: [Color(red: 0.18, green: 0.71, blue: 0.92), Color(red: 0.42, green: 0.33, blue: 0.94)])
-        let sweep = time.truncatingRemainder(dividingBy: 0.86) / 0.86 * 1.8 - 0.32
-        for (index, height) in Self.bars.enumerated() {
-            let loudness = pow(Double(voice[Self.bands[index]]), 2)
-            let reach = 0.5 + loudness * (index == 1 ? 0.75 : 1.1)
-            let tall = height * scale * (1 + (reduceMotion ? 0 : speaking * (reach - 1)))
-            let width = 62 * scale
-            let x = center.x + (Double(index) - 1) * 116 * scale
-            let bar = Path(
-                roundedRect: CGRect(x: x - width / 2, y: center.y - tall / 2, width: width, height: tall), cornerRadius: width / 2)
-            let light = reduceMotion ? 0.4 : max(0, 1 - abs(sweep - Double(index) / 2) / 0.45)
-            graphics.opacity = 1 - transcribing * 0.65 * (1 - light)
-            graphics.fill(bar, with: .linearGradient(
-                gradient, startPoint: CGPoint(x: x, y: center.y - 9), endPoint: CGPoint(x: x, y: center.y + 9)))
-            graphics.fill(bar, with: .color(Self.recording.opacity(speaking)))
-        }
     }
 }

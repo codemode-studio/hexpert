@@ -59,10 +59,11 @@ It floats over whatever you’re doing. Drag it anywhere, or drop it in a corner
 
 <table>
   <tr>
-    <td align="center" valign="top" width="25%"><img src="public/bubble-idle.png" width="110" alt="" /><br /><strong>Ready</strong><br />Click it to talk</td>
-    <td align="center" valign="top" width="25%"><img src="public/bubble-listening.png" width="110" alt="" /><br /><strong>Listening</strong><br />Waiting for you to speak</td>
-    <td align="center" valign="top" width="25%"><img src="public/bubble-speaking.png" width="110" alt="" /><br /><strong>Hearing you</strong><br />The bars follow your voice</td>
-    <td align="center" valign="top" width="25%"><img src="public/bubble-transcribing.png" width="110" alt="" /><br /><strong>Transcribing</strong><br />Turning speech into text</td>
+    <td align="center" valign="top" width="20%"><img src="public/bubble-idle.png" width="110" alt="" /><br /><strong>Ready</strong><br />Click it to talk</td>
+    <td align="center" valign="top" width="20%"><img src="public/bubble-listening.png" width="110" alt="" /><br /><strong>Listening</strong><br />Waiting for you to speak</td>
+    <td align="center" valign="top" width="20%"><img src="public/bubble-speaking.png" width="110" alt="" /><br /><strong>Hearing you</strong><br />The bars follow your voice</td>
+    <td align="center" valign="top" width="20%"><img src="public/bubble-transcribing.png" width="110" alt="" /><br /><strong>Transcribing</strong><br />Turning speech into text</td>
+    <td align="center" valign="top" width="20%"><img src="public/bubble-working.png" width="110" alt="" /><br /><strong>Working</strong><br />Swaying until your request is done</td>
   </tr>
 </table>
 

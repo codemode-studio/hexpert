@@ -160,6 +160,7 @@ enum ProbeResult: Equatable {
         didSet { if oldValue.current?.id != assistantRequest?.id { updateStopGesture() } }
     }
     var assistantRequest: AssistantConversation.Request? { conversation.current }
+    var awaitingInput: Bool { control.status?.phase == .asking || !approvals.isEmpty || pendingQuestion != nil }
     var queuedRequestCount: Int { conversation.queuedCount }
     private(set) var computerIssue: String?
     private(set) var speech = SpeechState.idle {
