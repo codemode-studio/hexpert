@@ -56,6 +56,8 @@ pub struct DecideRequest {
     pub last_request: Option<String>,
     pub last_reply: Option<String>,
     pub awaiting_answer: bool,
+    /// The shell can switch workspaces itself.
+    pub workspaces: bool,
     /// The newest phrase, when `text` joins it to earlier ones.
     pub latest: Option<String>,
     /// The speaker stopped after trailing off, so what they said is all there is.
@@ -144,6 +146,7 @@ impl DecideRequest {
             last_request: said("lastRequest", 200),
             last_reply: said("lastReply", 200),
             awaiting_answer,
+            workspaces: v.get("workspaces").and_then(Value::as_bool).unwrap_or(false),
             latest: v.get("latest").and_then(Value::as_str).map(|s| crate::rules::strip_leading_filler(s).to_string())
                 .filter(|s| !s.is_empty()),
             settled,
@@ -293,6 +296,7 @@ pub enum Action {
     Scratch { rest: Option<String> },
     /// Skip, pause, or change the volume.
     Media(crate::media::Media),
+    Workspace(crate::workspace::Switch),
     /// Answer the speaker right away with `text`.
     Reply { text: &'static str },
     Ignore,
@@ -574,6 +578,7 @@ impl Decision {
                     map.insert("opens".into(), Value::Bool(media.opens));
                 }
             }
+            Action::Workspace(switch) => switch.write_to(&mut map),
             Action::Reply { text } => {
                 map.insert("action".into(), Value::String("reply".into()));
                 map.insert("text".into(), Value::String((*text).into()));

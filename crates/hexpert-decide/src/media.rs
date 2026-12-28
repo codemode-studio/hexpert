@@ -1,6 +1,6 @@
 //! Playback and volume commands ("skip this song", "abaixa o volume", "volume to 30"), which need no assistant.
 
-use crate::rules::{clause_breaks, names_hexpert, normalize, not_a_command, open_app, resolve_app, strip_leading_fillers};
+use crate::rules::{clause_breaks, names_hexpert, normalize, not_a_command, open_app, resolve_app, strip_courtesy, strip_leading_fillers};
 use crate::types::{Action, AppInfo, DecideRequest};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -65,13 +65,7 @@ fn find(req: &DecideRequest) -> Option<Media> {
 }
 
 fn parse(spoken: &str, apps: &[AppInfo]) -> Option<Media> {
-    let mut text = spoken;
-    while let Some(rest) = [
-        " please", " now", " right now", " thanks", " thank you", " for me", " hexpert", " por favor", " agora", " pra mim", " ai",
-    ].iter().find_map(|end| text.strip_suffix(end)) {
-        text = rest;
-    }
-    let (text, app) = named_player(text, apps);
+    let (text, app) = named_player(strip_courtesy(spoken), apps);
     let (text, step) = amount(text);
     let text = text.replace(" back on", " on");
     let words = text.split(' ')

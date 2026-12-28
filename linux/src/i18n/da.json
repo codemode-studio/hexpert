@@ -689,6 +689,12 @@
   "Skipped.": "Sprunget over.",
   "Went back.": "Gik tilbage.",
   "Could not change the volume.": "Lydstyrken kunne ikke ændres.",
+  "There’s no workspace %1.": "Der er intet arbejdsområde %1.",
+  "There’s no next workspace.": "Der er intet næste arbejdsområde.",
+  "There’s no previous workspace.": "Der er intet forrige arbejdsområde.",
+  "There’s no last workspace to go back to.": "Der er intet seneste arbejdsområde at gå tilbage til.",
+  "Could not switch workspaces.": "Arbejdsområdet kunne ikke skiftes.",
+  "Hexpert can’t switch workspaces on this desktop.": "Hexpert kan ikke skifte arbejdsområde på dette skrivebord.",
   "Muted.": "Lyden er slået fra.",
   "Sound on.": "Lyden er slået til.",
   "Volume %1%.": "Lydstyrke %1 %."

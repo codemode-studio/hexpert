@@ -13,6 +13,7 @@ mod planner;
 mod systemone;
 mod types;
 mod workflow;
+mod workspace;
 
 use crate::json::{Value, obj, parse};
 use crate::systemone::SystemOneEngine;

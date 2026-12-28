@@ -689,6 +689,12 @@
   "Skipped.": "تم التخطي.",
   "Went back.": "تم الرجوع.",
   "Could not change the volume.": "تعذّر تغيير مستوى الصوت.",
+  "There’s no workspace %1.": "لا توجد مساحة عمل رقم %1.",
+  "There’s no next workspace.": "لا توجد مساحة عمل تالية.",
+  "There’s no previous workspace.": "لا توجد مساحة عمل سابقة.",
+  "There’s no last workspace to go back to.": "لا توجد مساحة عمل أخيرة للعودة إليها.",
+  "Could not switch workspaces.": "تعذّر تبديل مساحة العمل.",
+  "Hexpert can’t switch workspaces on this desktop.": "لا يستطيع Hexpert تبديل مساحات العمل على سطح المكتب هذا.",
   "Muted.": "تم كتم الصوت.",
   "Sound on.": "تم تشغيل الصوت.",
   "Volume %1%.": "مستوى الصوت %1%."

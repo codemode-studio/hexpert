@@ -55,7 +55,7 @@ pub fn decide(req: &DecideRequest) -> Option<Action> {
         return open_app(req, &norm).or_else(|| trails_off(&norm).then_some(Action::Ignore));
     }
 
-    if let Some(action) = crate::media::command(req) {
+    if let Some(action) = crate::media::command(req).or_else(|| crate::workspace::command(req)) {
         return Some(action);
     }
 
@@ -676,6 +676,15 @@ pub(crate) fn strip_leading_fillers(mut s: &str) -> &str {
         }
         s = next;
     }
+}
+
+pub(crate) fn strip_courtesy(mut text: &str) -> &str {
+    while let Some(rest) = [
+        " please", " now", " right now", " thanks", " thank you", " for me", " hexpert", " por favor", " agora", " pra mim", " ai",
+    ].iter().find_map(|end| text.strip_suffix(end)) {
+        text = rest;
+    }
+    text
 }
 
 pub(crate) fn is_stop_action_command(norm: &str) -> bool {

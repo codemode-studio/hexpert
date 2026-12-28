@@ -32,6 +32,7 @@ public:
     void refreshBounds();
     void refreshWorkspace();
     bool away() const { return m_hiddenByWorkspace; }
+    QString screenName() const { return m_screen ? m_screen->name() : QString{}; }
     void setShown(bool visible);
 
     bool dragging() const { return m_dragTarget != DragNone; }

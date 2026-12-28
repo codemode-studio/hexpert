@@ -27,6 +27,7 @@
 #include <QThread>
 #include <QtEndian>
 #include <QTest>
+#include <QScopeGuard>
 #include <QSignalSpy>
 
 static bool writeFile(const QString &name, const QByteArray &contents) {
@@ -290,6 +291,41 @@ esac)"));
         QCOMPARE(say("Skip this song"), "0.30");
         QCOMPARE(backend.message(), "Nothing is playing.");
         QVERIFY(QFile::remove(QDir::home().filePath("bin/wpctl")));
+    }
+
+    void switchesWorkspacesWithoutTheAssistant() {
+        const auto shown = QDir::home().filePath("workspace");
+        QVERIFY(writeFile(shown, "1"));
+        QVERIFY(tool("swaymsg", R"(read -r at < "$HOME/workspace"
+case "$*" in
+"-t get_workspaces") printf '[{"id":7,"focused":false},{"id":%s,"focused":true}]' "$at" ;;
+"workspace number 2") echo 2 > "$HOME/workspace" ;;
+"workspace number 3") echo 3 > "$HOME/workspace" ;;
+"workspace next_on_output") echo 4 > "$HOME/workspace" ;;
+*) exit 1 ;;
+esac)"));
+        qputenv("SWAYSOCK", "fake");
+        const auto restore = qScopeGuard([] { qunsetenv("SWAYSOCK"); });
+        Backend backend;
+        QSignalSpy changes(&backend, &Backend::changed);
+        const auto say = [&](const QString &text) {
+            backend.edit();
+            backend.submit(text);
+            for (int i = 0; i < 5 && backend.routing(); ++i)
+                changes.wait();
+            QFile file(shown);
+            return file.open(QIODevice::ReadOnly) ? file.readAll().trimmed() : QByteArray{};
+        };
+        QCOMPARE(say("Go to workspace 3"), "3");
+        QCOMPARE(backend.state(), Backend::Idle);
+        QCOMPARE(say("Próxima área de trabalho"), "4");
+        QCOMPARE(say("Next workspace"), "4");
+        QCOMPARE(backend.message(), "There’s no next workspace.");
+        QCOMPARE(say("Previous workspace"), "4");
+        QCOMPARE(backend.message(), "Could not switch workspaces.");
+        QCOMPARE(say("Go to workspace 2 and skip this song"), "2");
+        QCOMPARE(backend.message(), "Nothing is playing.");
+        QVERIFY(QFile::remove(QDir::home().filePath("bin/swaymsg")));
     }
 
     void unsupportedRequestDoesNotLaunch() {

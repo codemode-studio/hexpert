@@ -6,6 +6,7 @@
 #include "spokenanswer.h"
 #include "vocabulary.h"
 #include "windowdriver.h"
+#include "workspaces.h"
 
 #include <QCoreApplication>
 #include <QClipboard>
@@ -1150,7 +1151,7 @@ void Backend::decide(const QString &phrase, bool settled) {
     QJsonObject params{{"text", text}, {"apps", apps.choices()}, {"continuousMode", continuous()},
                       {"settled", settled}, {"computerUseAllowed", m_actions.canDrive()}, {"meetingsEnabled", m_settings.meetingsEnabled()},
                       {"awaitingAnswer", m_actions.needsAnswer()}, {"backgroundAllowed", Background::available()},
-                      {"recordingActive", m_meeting.recording()}};
+                      {"recordingActive", m_meeting.recording()}, {"workspaces", true}};
     if (m_actions.canDrive() && ComputerUse::autonomous(m_actions.policy()) && !m_settings.privateMode())
         params.insert("batchApps", LocalTask::batchApps(params["apps"].toArray()));
     const auto enabled = m_settings.section("macIntegrations");
@@ -1258,6 +1259,12 @@ void Backend::route(const Apps &apps, const QString &phrase, const QJsonObject &
                 return report(message);
             update(Idle, message);
             m_timer.start(3000);
+        } else if (action == "workspace") {
+            if (const auto problem = Workspaces::change(result, m_placement.screenName()); !problem.isEmpty())
+                return report(problem);
+            update(Idle);
+            if (const auto rest = result["rest"].toString(); !rest.isEmpty())
+                decide(rest);
         } else if (action == "open_url") {
             const QUrl url(result["url"].toString(), QUrl::StrictMode);
             const auto site = result["site"].toString();

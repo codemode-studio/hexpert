@@ -689,6 +689,12 @@
   "Skipped.": "Skipped.",
   "Went back.": "Went back.",
   "Could not change the volume.": "Could not change the volume.",
+  "There’s no workspace %1.": "There’s no workspace %1.",
+  "There’s no next workspace.": "There’s no next workspace.",
+  "There’s no previous workspace.": "There’s no previous workspace.",
+  "There’s no last workspace to go back to.": "There’s no last workspace to go back to.",
+  "Could not switch workspaces.": "Could not switch workspaces.",
+  "Hexpert can’t switch workspaces on this desktop.": "Hexpert can’t switch workspaces on this desktop.",
   "Muted.": "Muted.",
   "Sound on.": "Sound on.",
   "Volume %1%.": "Volume %1%."

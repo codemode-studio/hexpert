@@ -689,6 +689,12 @@
   "Skipped.": "Música pulada.",
   "Went back.": "Voltou.",
   "Could not change the volume.": "Não foi possível mudar o volume.",
+  "There’s no workspace %1.": "Não existe a área de trabalho %1.",
+  "There’s no next workspace.": "Não há uma próxima área de trabalho.",
+  "There’s no previous workspace.": "Não há uma área de trabalho anterior.",
+  "There’s no last workspace to go back to.": "Não há uma última área de trabalho para voltar.",
+  "Could not switch workspaces.": "Não foi possível trocar de área de trabalho.",
+  "Hexpert can’t switch workspaces on this desktop.": "O Hexpert não consegue trocar de área de trabalho neste ambiente.",
   "Muted.": "Sem som.",
   "Sound on.": "Som ligado.",
   "Volume %1%.": "Volume em %1%."
