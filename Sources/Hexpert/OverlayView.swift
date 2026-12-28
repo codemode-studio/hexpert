@@ -650,7 +650,7 @@ private struct StatusRow: View {
 
 struct Halo: View {
     let coordinator: Coordinator
-    let toggleControls: () -> Void
+    let interaction: OverlayInteraction
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var inside = false
 
@@ -672,7 +672,7 @@ struct Halo: View {
     }
 
     private var working: Bool {
-        coordinator.assistantRequest != nil && !coordinator.awaitingInput && !activelySpeaking && !transcribing
+        interaction.visible && coordinator.assistantRequest != nil && !coordinator.awaitingInput && !activelySpeaking && !transcribing
     }
 
     private var actionName: String {
@@ -684,6 +684,8 @@ struct Halo: View {
             coordinator.assistantListening ? "Stop Listening" : coordinator.assistantRequest != nil ? "Stop Request" : "Talk to Hexpert"
         }
     }
+
+    private func toggleControls() { interaction.controlsToggles += 1 }
 
     private func tap() {
         switch coordinator.speech {

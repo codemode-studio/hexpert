@@ -4,6 +4,7 @@ import SwiftUI
 
 @Observable
 final class OverlayInteraction {
+    var visible = false
     var controlsToggles = 0
     var dragging = false
     var statusBelow = true
@@ -48,15 +49,13 @@ final class OverlayController: NSObject {
     private let moved: (OverlayPosition) -> Void
     private var placement: OverlayPlacement
     private var dragged: OverlayPanel?
-    private(set) var isVisible = false
+    var isVisible: Bool { interaction.visible }
 
     init(coordinator: Coordinator, openSettings: @escaping () -> Void, moved: @escaping (OverlayPosition) -> Void) {
         placement = .load(preset: coordinator.config.position)
         self.moved = moved
         super.init()
-        launcher.host(Halo(coordinator: coordinator) { [interaction] in
-            interaction.controlsToggles += 1
-        }.environment(\.colorScheme, .dark), size: BubbleWave.size)
+        launcher.host(Halo(coordinator: coordinator, interaction: interaction).environment(\.colorScheme, .dark), size: BubbleWave.size)
         for panel in [status, response] {
             panel.host(OverlayView(coordinator: coordinator, openSettings: openSettings, interaction: interaction,
                                    attached: panel === status) { [weak self, weak panel] layout in
@@ -100,14 +99,14 @@ final class OverlayController: NSObject {
     }
 
     func show() {
-        isVisible = true
+        interaction.visible = true
         launcher.orderFrontRegardless()
         place(status)
         place(response)
     }
 
     func hide() {
-        isVisible = false
+        interaction.visible = false
         response.orderOut(nil)
         status.orderOut(nil)
         launcher.orderOut(nil)
