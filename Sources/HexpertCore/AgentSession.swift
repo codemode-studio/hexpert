@@ -98,6 +98,18 @@ public struct SessionOption: Codable, Sendable, Hashable, Identifiable {
     }
 }
 
+package enum ProviderSignIn {
+    /// Whether an agent's error text says its own sign-in is missing or over.
+    package static func isNeeded(for message: String) -> Bool {
+        let text = message.lowercased()
+        return text.contains(/\b(unauthenticated|unauthorized|not (authenticated|authorized|logged in|signed in))\b/)
+            || text.contains(/\b(authentication|authorization|auth|login|log in|sign in|sign-in) (required|failed|needed|expired|missing|invalid|again)\b/)
+            || text.contains(/\b(please|must|need to) (log ?in|sign ?in|authenticate|run \/?login)\b/)
+            || text.contains(/\b(session|token|credentials?) (has |have )?expired\b/)
+            || text.contains(/\b(claude auth login|codex login|(http|status) ?401)\b/)
+    }
+}
+
 public enum AgentError: Error, LocalizedError {
     case exited(String)
     case rpc(String)

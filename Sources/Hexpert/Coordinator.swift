@@ -192,6 +192,7 @@ enum ProbeResult: Equatable {
     private(set) var probes: [String: ProbeResult] = [:]
     private(set) var loadingOptions: Set<String> = []
     private(set) var optionErrors: [String: String] = [:]
+    private(set) var installedProviders: [AgentSpec] = []
     private(set) var knowledgeDocuments: [UUID: [KnowledgeDocument]] = [:]
     @ObservationIgnored var configDidChange: (OverlayConfig) -> Void = { _ in }
     @ObservationIgnored var showOverlay: () -> Void = {}
@@ -348,6 +349,12 @@ enum ProbeResult: Equatable {
                 loadOptions(agent)
             }
         }
+    }
+
+    /// Built-in providers whose tools are on this Mac, for the list of ones ready to connect.
+    func findInstalledProviders() async {
+        let path = await agentEnvironment()["PATH"] ?? ""
+        installedProviders = AgentSpec.presets.filter { $0.isInstalled(in: path) }
     }
 
     func ensureOptionsLoaded() {

@@ -69,6 +69,14 @@ public struct AgentSpec: Codable, Sendable, Hashable, Identifiable {
         return selectable.first?.value ?? option.currentValue
     }
 
+    /// Whether a built-in provider's own command-line tool is in one of these folders.
+    package func isInstalled(in path: String) -> Bool {
+        let tool = id == "antigravity" ? "agy" : id
+        return Set([tool, command]).allSatisfy { name in
+            path.split(separator: ":").contains { FileManager.default.isExecutableFile(atPath: "\($0)/\(name)") }
+        }
+    }
+
     public var commandLine: String { ([command] + args).joined(separator: " ") }
 
     /// What a running session depends on. Options and hidden models can change while it stays connected.
@@ -256,11 +264,36 @@ public struct OverlayConfig: Codable, Sendable, Equatable {
         return agents.first(where: \.enabled)
     }
 
-    /// Enabled providers ordered with `preferredAssistantAgent` first, matching Automatic failover priority.
+    /// Enabled providers in the order they answer. One pinned with `assistant` comes first and is the only one that does.
     public var orderedEnabledAgents: [AgentSpec] {
         let enabled = agents.filter(\.enabled)
-        guard let preferred = preferredAssistantAgent else { return enabled }
-        return [preferred] + enabled.filter { $0.id != preferred.id }
+        guard let first = enabled.first(where: { $0.id == assistant }) ?? preferredAssistantAgent else { return enabled }
+        let rest = preferredAssistantAgent.map { preferred in [preferred] + enabled.filter { $0.id != preferred.id } } ?? enabled
+        return [first] + rest.filter { $0.id != first.id }
+    }
+
+    /// Keeps the order in the agents list itself, so versions without an ordered page still follow it.
+    package mutating func setAnswerOrder(_ ids: [String]) {
+        let enabled = ids.compactMap { id in agents.first { $0.id == id && $0.enabled } }
+        guard let first = enabled.first, enabled.count == agents.count(where: \.enabled) else { return }
+        agents = enabled + agents.filter { !$0.enabled }
+        preferredAssistant = nil
+        if assistant != nil { assistant = first.id }
+    }
+
+    /// Turns a provider on as the last one to answer, adding it when it's new.
+    package mutating func connect(_ spec: AgentSpec) {
+        guard agents.first(where: { $0.id == spec.id })?.enabled != true else { return }
+        let order = orderedEnabledAgents.map(\.id) + [spec.id]
+        if !agents.contains(where: { $0.id == spec.id }) { agents.append(spec) }
+        for index in agents.indices where agents[index].id == spec.id { agents[index].enabled = true }
+        setAnswerOrder(order)
+    }
+
+    package mutating func disconnect(_ id: String) {
+        for index in agents.indices where agents[index].id == id { agents[index].enabled = false }
+        if assistant == id { assistant = nil }
+        if preferredAssistant == id { preferredAssistant = nil }
     }
 
     /// The provider that carries out spoken requests: the chosen one while it's enabled, else the preferred or first enabled one.

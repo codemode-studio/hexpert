@@ -16,6 +16,9 @@ QStringList builtInIds();
 QList<QJsonObject> list(const Settings &settings, bool includeHidden = false);
 QString displayCommand(const QJsonObject &spec);
 QStringList presetIds();
+// Enabled providers in the order they answer, a pinned one first.
+QStringList order(const Settings &settings);
+bool reorder(Settings &settings, const QStringList &ids);
 bool update(Settings &settings, const QString &id, const QJsonObject &changes, bool select = false, const QString &expectedCommand = {});
 // The whole reply when a provider has nothing to say.
 inline constexpr auto abstain = "...";

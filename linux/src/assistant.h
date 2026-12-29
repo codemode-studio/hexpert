@@ -12,6 +12,7 @@ class ToolBroker;
 class Assistant : public QObject {
     Q_OBJECT
     Q_PROPERTY(QVariantList providers READ providers NOTIFY providersChanged)
+    Q_PROPERTY(QStringList order READ order NOTIFY providersChanged)
     Q_PROPERTY(bool available READ available NOTIFY providersChanged)
     Q_PROPERTY(bool busy READ busy NOTIFY changed)
     Q_PROPERTY(bool stopped READ stopped NOTIFY changed)
@@ -30,6 +31,7 @@ public:
     Assistant(Settings &settings, History &history, Mode mode = Personal, ToolBroker *broker = nullptr);
     ~Assistant() override;
     QVariantList providers() const;
+    QStringList order() const;
     bool available() const;
     bool busy() const { return m_busy; }
     bool stopped() const { return m_stopped; }
@@ -61,6 +63,7 @@ public:
     void present(const QString &question, const QString &answer, const QString &error, const QString &provider, double seconds);
     Q_INVOKABLE void refreshProviders();
     Q_INVOKABLE bool enable(const QString &id, bool enabled, bool select = false, const QString &expectedCommand = {});
+    Q_INVOKABLE bool reorder(const QStringList &ids);
     Q_INVOKABLE void check(const QString &id);
     Q_INVOKABLE void selectOption(const QString &id, const QString &key, const QString &choice);
     Q_INVOKABLE void showModel(const QString &id, const QString &model, bool show);
