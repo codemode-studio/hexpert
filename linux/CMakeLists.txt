@@ -51,9 +51,9 @@ endforeach()
 configure_file(src/instructions.generated.h.in instructions.generated.h @ONLY)
 
 add_custom_target(decide
-  COMMAND ${CARGO} build --locked --release --bin hexpert-decide --target-dir "${CMAKE_BINARY_DIR}/cargo"
+  COMMAND ${CARGO} build --locked --release --bin hexpert-decide --bin hexpert-chatgpt --target-dir "${CMAKE_BINARY_DIR}/cargo"
   COMMAND ${CMAKE_COMMAND} -E copy_if_different
-    "${CMAKE_BINARY_DIR}/cargo/release/hexpert-decide" "${CMAKE_BINARY_DIR}/hexpert-decide"
+    "${CMAKE_BINARY_DIR}/cargo/release/hexpert-decide" "${CMAKE_BINARY_DIR}/cargo/release/hexpert-chatgpt" "${CMAKE_BINARY_DIR}"
   WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}/.."
   VERBATIM)
 
@@ -67,7 +67,7 @@ add_library(hexpert_core STATIC
     src/integrations.cpp src/actionjob.cpp src/overlayposition.cpp src/windowdriver.cpp src/webfield.cpp src/clipboard.cpp
     src/settings.cpp src/tray.cpp src/backend.cpp src/apps.cpp src/theme.cpp src/translator.cpp src/vocabulary.cpp
     src/speech.cpp src/speechcatalog.cpp src/hexservice.cpp src/modelstore.cpp src/transcriber.cpp src/listener.cpp src/audiometer.cpp src/microphone.cpp src/ownvoice.cpp src/othersound.cpp src/media.cpp src/workspaces.cpp
-    src/history.cpp src/agentsession.cpp src/assistant.cpp src/providers.cpp src/providerregistry.cpp src/texttarget.cpp src/desktop.cpp
+    src/history.cpp src/agentsession.cpp src/assistant.cpp src/providers.cpp src/chatgpt.cpp src/providerregistry.cpp src/texttarget.cpp src/desktop.cpp
     src/meeting.cpp src/meetingarchive.cpp src/speechsegments.cpp src/voicesegmenter.cpp src/voicegate.cpp src/decisionstore.cpp src/router.cpp src/download.cpp
     src/control.cpp src/commands.cpp src/hexfollower.cpp src/routinglog.cpp src/filepicker.h src/portalfilepicker.cpp)
 target_include_directories(hexpert_core PUBLIC src PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
@@ -112,7 +112,7 @@ set_tests_properties(${qt_tests}
 include(GNUInstallDirs)
 install(TARGETS hexpert RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 install(TARGETS hexpert_sway LIBRARY DESTINATION lib/hexpert)
-install(PROGRAMS "${CMAKE_BINARY_DIR}/hexpert-decide" DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(PROGRAMS "${CMAKE_BINARY_DIR}/hexpert-decide" "${CMAKE_BINARY_DIR}/hexpert-chatgpt" DESTINATION ${CMAKE_INSTALL_BINDIR})
 install(FILES share/hexpert.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
 install(FILES ../assets/hexpert-1024.png DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/512x512@2/apps RENAME hexpert.png)
 install(FILES Omarchy-LICENSE DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/hexpert)

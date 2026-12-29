@@ -1,0 +1,18 @@
+[package]
+name = "hexpert-chatgpt"
+version = "0.1.0"
+edition = "2024"
+description = "Signs in with ChatGPT and runs Codex on the user's plan for Hexpert"
+
+[[bin]]
+name = "hexpert-chatgpt"
+path = "src/main.rs"
+
+[dependencies]
+aws-lc-rs = "1.20.0"
+base64 = "0.23.1"
+ruzstd = "0.9.1"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+ureq = { version = "3.6.1", features = ["json"] }
+url = "2.5.9"

@@ -16,17 +16,17 @@ cua_sha256=41ecbd3418a905c92624c11514ace06728181fbd5d5fde3b46d3e68d311a435a
 cua_team=YCK386LBJ7
 
 if [ "$config" = release ]; then
-  cargo build --release --bin hexpert-decide &
-  decide_bin=target/release/hexpert-decide
+  cargo build --release --bin hexpert-decide --bin hexpert-chatgpt &
+  rust=target/release
 else
-  cargo build --bin hexpert-decide &
-  decide_bin=target/debug/hexpert-decide
+  cargo build --bin hexpert-decide --bin hexpert-chatgpt &
+  rust=target/debug
 fi
-decide_build=$!
+rust_build=$!
 
 swift build -c "$config" --product Hexpert
 bin=$(swift build -c "$config" --show-bin-path)
-wait "$decide_build"
+wait "$rust_build"
 
 cache=build/cache
 zip=$cache/hex-$hex_version-macos-arm64.zip
@@ -55,7 +55,7 @@ app=build/Hexpert.app
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Helpers" "$app/Contents/Resources/Hex" "$app/Contents/Resources/Cua"
 cp "$bin/Hexpert" "$app/Contents/MacOS/Hexpert"
-cp "$decide_bin" "$app/Contents/Helpers/hexpert-decide"
+cp "$rust/hexpert-decide" "$rust/hexpert-chatgpt" "$app/Contents/Helpers/"
 cp "$hex/Hex.app/Contents/MacOS/hex" "$app/Contents/Helpers/hex"
 cp "$hex/Hex.app/Contents/Resources/LICENSE" "$hex/Hex.app/Contents/Resources/THIRD_PARTY_NOTICES.md" "$app/Contents/Resources/Hex/"
 lipo "$cache/$cua/cua-driver" -thin arm64 -output "$app/Contents/Helpers/cua-driver"
@@ -79,11 +79,13 @@ if [ "$sign_id" = - ]; then
   codesign --force --sign - --identifier dev.donnes.hexpert.engine "$app/Contents/Helpers/hex"
   codesign --force --sign - --identifier dev.donnes.hexpert.computer "$app/Contents/Helpers/cua-driver"
   codesign --force --sign - --identifier dev.donnes.hexpert.decide "$app/Contents/Helpers/hexpert-decide"
+  codesign --force --sign - --identifier dev.donnes.hexpert.chatgpt "$app/Contents/Helpers/hexpert-chatgpt"
   codesign --force --sign - --entitlements Support/Hexpert.entitlements "$app"
 else
   codesign --force --options runtime --timestamp=none --sign "$sign_id" --identifier dev.donnes.hexpert.engine "$app/Contents/Helpers/hex"
   codesign --force --options runtime --timestamp=none --sign "$sign_id" --identifier dev.donnes.hexpert.computer "$app/Contents/Helpers/cua-driver"
   codesign --force --options runtime --timestamp=none --sign "$sign_id" --identifier dev.donnes.hexpert.decide "$app/Contents/Helpers/hexpert-decide"
+  codesign --force --options runtime --timestamp=none --sign "$sign_id" --identifier dev.donnes.hexpert.chatgpt "$app/Contents/Helpers/hexpert-chatgpt"
   codesign --force --options runtime --timestamp=none --sign "$sign_id" --entitlements Support/Hexpert.entitlements "$app"
 fi
 echo "$PWD/$app"
