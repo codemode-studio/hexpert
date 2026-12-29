@@ -10,7 +10,7 @@ use account::Account;
 use runtime::Runtime;
 use serde_json::{Value, json};
 
-const USAGE: &str = "usage: hexpert-chatgpt [--home <folder>] status|sign-in|sign-out|remove|install|token|agent";
+const USAGE: &str = "usage: hexpert-chatgpt [--home <folder>] status|sign-in|sign-out|install|token|agent";
 
 fn main() -> ExitCode {
     let mut args: Vec<_> = std::env::args_os().skip(1).collect();
@@ -25,8 +25,7 @@ fn main() -> ExitCode {
             emit(json!({"event": "status", "signedIn": status.signed_in && runtime.available(), "email": status.email}));
         }),
         Some("sign-in") => sign_in(&account, &runtime),
-        Some("sign-out") => account.sign_out().and(runtime.forget()),
-        Some("remove") => account.sign_out().and(runtime.forget()).and(runtime.remove()),
+        Some("sign-out") => account.sign_out().and(runtime.remove()),
         Some("install") => runtime.install(|_| {}),
         Some("token") => account.access_token().map(|token| println!("{token}")),
         Some("agent") => {

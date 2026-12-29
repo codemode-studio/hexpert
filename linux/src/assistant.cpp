@@ -167,6 +167,13 @@ void Assistant::configure() {
     onlyAgents.insert("agents", enabled);
     const bool restart = onlyAgents != config;
     const bool privacyChanged = m_config.value("privateMode") != config.value("privateMode");
+    const auto ids = [](const QJsonArray &agents) {
+        QStringList result;
+        for (const QJsonValue agent : agents)
+            result.append(agent["id"].toString());
+        return result;
+    };
+    const bool reordered = ids(m_config.value("agents").toArray()) != ids(enabled);
     QHash<QString, QJsonObject> added, updated;
     for (const QJsonValue spec : std::as_const(enabled))
         added.insert(spec["id"].toString(), spec.toObject());
@@ -179,7 +186,7 @@ void Assistant::configure() {
             updated.insert(id, spec);
     }
     const bool providersChange = !added.isEmpty() || !dropped.isEmpty();
-    if (providersChange || m_config.value("assistant") != config.value("assistant")
+    if (providersChange || reordered || m_config.value("assistant") != config.value("assistant")
         || m_config.value("preferredAssistant") != config.value("preferredAssistant"))
         m_limited.clear();
     if (restart || !dropped.isEmpty())
@@ -441,6 +448,14 @@ void Assistant::probe(QJsonObject spec, const QString &model) {
 
 bool Assistant::enable(const QString &id, bool enabled, bool select, const QString &expectedCommand) {
     return !m_busy && Providers::update(m_settings, id, {{"enabled", enabled}}, select, expectedCommand);
+}
+
+QStringList Assistant::order() const {
+    return Providers::order(m_settings);
+}
+
+bool Assistant::reorder(const QStringList &ids) {
+    return !m_busy && Providers::reorder(m_settings, ids);
 }
 
 void Assistant::check(const QString &id) {

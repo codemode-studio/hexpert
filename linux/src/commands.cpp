@@ -190,7 +190,7 @@ Reply plan(const Settings &settings, const QJsonObject &args) {
         result.insert("enabledProviders", enabled);
         const auto provider = selectedProvider(providers, values);
         result.insert("providerCheck", provider.isEmpty()
-            ? QStringLiteral("No provider is enabled. Ask which service the user prefers, then guide them through Settings → Assistant and sign-in.")
+            ? QStringLiteral("No provider is enabled. Ask which service the user prefers, then guide them through Settings → Providers and sign-in.")
             : QStringLiteral("Settings currently select %1. Verify sign-in and each required connection separately. Ask before connecting another account.").arg(provider));
     }
     if (checks.contains("office")) {

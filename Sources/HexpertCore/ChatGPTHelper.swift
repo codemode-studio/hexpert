@@ -3,7 +3,7 @@ import Foundation
 /// The bundled `hexpert-chatgpt`, which signs in with ChatGPT and runs Codex on the user's plan.
 package struct ChatGPTHelper: Sendable {
     package enum Command: String, Sendable {
-        case status, signIn = "sign-in", signOut = "sign-out", remove
+        case status, signIn = "sign-in", signOut = "sign-out"
     }
 
     package enum Event: Equatable, Sendable {

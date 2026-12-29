@@ -55,11 +55,8 @@ ApplicationWindow {
     readonly property bool decisionReady: Boolean(prefs.values.localRouting)
         && !decisionStore.installing && router.status === "ready"
     readonly property bool providersEditable: !agent.busy && !backend.meeting.assistant.busy
-    readonly property var discoveredProviders: agent.providers.filter(item => item.enabled || item.installed)
-    property bool showAllProviders: false
-    readonly property var visibleProviders: (showAllProviders || !discoveredProviders.length)
-        ? discoveredProviders.concat(agent.providers.filter(item => !item.enabled && !item.installed))
-        : discoveredProviders
+    readonly property var visibleProviders: agent.order.map(id => agent.providers.find(item => item.id === id)).filter(Boolean)
+        .concat(agent.providers.filter(item => !item.enabled && (item.installed || item.source)))
     readonly property bool hasReadyProvider: {
         const selected = String(prefs.values.assistant || "")
         if (selected)
@@ -428,7 +425,7 @@ ApplicationWindow {
                     ActionButton {
                         subtle: true
                         text: qsTr("Settings")
-                        onClicked: win.openSettings("assistant")
+                        onClicked: win.openSettings("providers")
                     }
                 }
 
@@ -445,53 +442,43 @@ ApplicationWindow {
                             Layout.fillWidth: true
                             spacing: 0
                             SettingRule { visible: providerRow.index > 0 }
-                            SettingRow {
-                                label: providerRow.modelData.name
-                                logo: providerRow.modelData.id
-                                detail: providerHint.detail
+                            RowLayout {
+                                Layout.fillWidth: true
+                                Layout.minimumHeight: 60
+                                Layout.leftMargin: 14
+                                Layout.rightMargin: 14
+                                spacing: 8
+                                ProviderEntry { id: providerEntry; Layout.fillWidth: true; spec: providerRow.modelData; summaryLines: 4 }
                                 ActionButton {
-                                    visible: providerRow.modelData.enabled && !providerRow.modelData.connecting && !providerHint.signsInHere
+                                    visible: providerEntry.status.failed && !providerEntry.status.signsInHere
                                     enabled: win.providersEditable
                                     text: qsTr("Check Again")
                                     onClicked: win.agent.check(providerRow.modelData.id)
                                 }
-                                ChatGptSignIn {
-                                    visible: providerHint.signsInHere
+                                ChatGptSignIn { visible: providerEntry.status.signsInHere; enabled: win.providersEditable }
+                                ActionButton {
+                                    visible: providerRow.modelData.enabled || providerRow.modelData.runnable && !providerEntry.status.signsInHere
                                     enabled: win.providersEditable
-                                }
-                                SettingSwitch {
-                                    visible: !providerHint.signsInHere
-                                    Accessible.name: parent.label
-                                    checked: providerRow.modelData.enabled
-                                    enabled: win.providersEditable && (providerRow.modelData.enabled || providerRow.modelData.runnable)
-                                    onToggled: {
-                                        const item = providerRow.modelData
-                                        if (checked) {
-                                            checked = Qt.binding(() => providerRow.modelData.enabled)
-                                            providerConsent.item = item
-                                            providerConsent.open()
+                                    subtle: providerRow.modelData.enabled
+                                    text: providerRow.modelData.enabled ? qsTr("Disconnect") : qsTr("Connect")
+                                    onClicked: {
+                                        if (providerRow.modelData.enabled) {
+                                            backend.disconnectProvider(providerRow.modelData.id)
                                         } else {
-                                            win.agent.enable(item.id, false)
+                                            providerConsent.item = providerRow.modelData
+                                            providerConsent.open()
                                         }
                                     }
                                 }
                             }
-                            ProviderLoginHint {
-                                id: providerHint
-                                spec: providerRow.modelData
+                            InlineText {
+                                visible: !!text
+                                Layout.leftMargin: 60
+                                Layout.rightMargin: 14
+                                Layout.bottomMargin: 12
+                                text: providerEntry.status.signsInHere ? "" : providerEntry.status.signInCommand
+                                    ? qsTr("Run %1 in a terminal to sign in").arg(providerEntry.status.signInCommand) : providerEntry.status.message
                             }
-                        }
-                    }
-                    SettingRule {
-                        visible: win.discoveredProviders.length > 0 && win.discoveredProviders.length < win.agent.providers.length
-                    }
-                    SettingRow {
-                        visible: win.discoveredProviders.length > 0 && win.discoveredProviders.length < win.agent.providers.length
-                        label: ""
-                        ActionButton {
-                            subtle: true
-                            text: win.showAllProviders ? qsTr("Show Discovered") : qsTr("Show All")
-                            onClicked: win.showAllProviders = !win.showAllProviders
                         }
                     }
                 }

@@ -313,7 +313,7 @@ struct SetupView: View {
                         Text(agent.name)
                     }
                     ChatGPTSignIn(coordinator: coordinator)
-                    if let step = coordinator.chatGPT.step, !idle || coordinator.chatGPT.issue != nil {
+                    if let step = coordinator.chatGPT.step {
                         Text(step).foregroundStyle(coordinator.chatGPT.issue == nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(.orange))
                     }
                 } else {

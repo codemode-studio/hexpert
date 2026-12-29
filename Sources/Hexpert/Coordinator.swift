@@ -192,6 +192,7 @@ enum ProbeResult: Equatable {
     private(set) var probes: [String: ProbeResult] = [:]
     private(set) var loadingOptions: Set<String> = []
     private(set) var optionErrors: [String: String] = [:]
+    private(set) var installedProviders: [AgentSpec] = [.chatGPT]
     let chatGPT = ChatGPTConnection()
     private(set) var knowledgeDocuments: [UUID: [KnowledgeDocument]] = [:]
     @ObservationIgnored var configDidChange: (OverlayConfig) -> Void = { _ in }
@@ -342,23 +343,14 @@ enum ProbeResult: Equatable {
     func continueWithChatGPT() {
         chatGPT.signIn { [weak self] in
             guard let self else { return }
-            updateAgent(AgentSpec.chatGPT.id) { $0.enabled = true }
+            update { $0.connect(.chatGPT) }
             if config.setupComplete { refreshProvider(AgentSpec.chatGPT.id) } else { test(AgentSpec.chatGPT.id) }
         }
     }
 
-    func signOutOfChatGPT() {
-        updateAgent(AgentSpec.chatGPT.id) { $0.enabled = false }
-        chatGPT.signOut()
-    }
-
-    func removeProvider(_ agent: AgentSpec) {
-        update { config in
-            config.agents.removeAll { $0.id == agent.id }
-            if config.assistant == agent.id { config.assistant = nil }
-            if config.preferredAssistant == agent.id { config.preferredAssistant = nil }
-        }
-        if agent.isChatGPT { chatGPT.remove() }
+    func disconnectProvider(_ agent: AgentSpec) {
+        update { $0.disconnect(agent.id) }
+        if agent.isChatGPT { chatGPT.signOut() }
     }
 
     // MARK: - Provider options
@@ -373,6 +365,12 @@ enum ProbeResult: Equatable {
                 loadOptions(agent)
             }
         }
+    }
+
+    /// Built-in providers whose tools are on this Mac, for the list of ones ready to connect.
+    func findInstalledProviders() async {
+        let path = await agentEnvironment()["PATH"] ?? ""
+        installedProviders = AgentSpec.presets.filter { $0.isInstalled(in: path) }
     }
 
     func ensureOptionsLoaded() {

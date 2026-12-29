@@ -3,9 +3,9 @@ import HexpertCore
 import SwiftUI
 
 enum SettingsPage: Identifiable {
-    case general, voice, assistant, control, memory, meetings, monitors, labs
+    case general, voice, assistant, providers, control, memory, meetings, monitors, labs
 
-    static let groups: [[Self]] = [[.general], [.voice, .assistant, .control, .memory, .meetings, .monitors], [.labs]]
+    static let groups: [[Self]] = [[.general], [.voice, .assistant, .providers, .control, .memory, .meetings, .monitors], [.labs]]
 
     var id: Self { self }
 
@@ -14,6 +14,7 @@ enum SettingsPage: Identifiable {
         case .general: "General"
         case .voice: "Voice"
         case .assistant: "Assistant"
+        case .providers: "Providers"
         case .control: "Mac Control"
         case .memory: "Memory"
         case .meetings: "Meetings"
@@ -27,6 +28,7 @@ enum SettingsPage: Identifiable {
         case .general: "gearshape.fill"
         case .voice: "mic.fill"
         case .assistant: "sparkles"
+        case .providers: "point.3.filled.connected.trianglepath.dotted"
         case .control: "cursorarrow.motionlines"
         case .memory: "brain.fill"
         case .meetings: "person.2.fill"
@@ -40,6 +42,7 @@ enum SettingsPage: Identifiable {
         case .general: .gray
         case .voice: .teal
         case .assistant: .indigo
+        case .providers: .cyan
         case .control: .purple
         case .memory: .orange
         case .meetings: .green
@@ -52,7 +55,8 @@ enum SettingsPage: Identifiable {
         switch self {
         case .general: "name about profile open at login startup launch version updates bubble overlay position spaces private mode privacy screen sharing keyboard shortcuts hotkey"
         case .voice: "speech dictation dictate text talk microphone model parakeet whisper language auto keyboard shortcuts hotkey push to talk hold idle sleep silence continuous listening accessibility vocabulary words names spelling misheard style polished casual notes verbatim fillers"
-        case .assistant: "providers chatgpt openai claude codex grok gemini antigravity copilot cursor acp registry harness agent model effort speed test automatic fallback default local commands routing decision model d1 llama"
+        case .assistant: "local commands simple routing decision model d1 llama"
+        case .providers: "chatgpt openai claude codex grok gemini antigravity copilot cursor acp registry harness agent model effort speed connect disconnect answer first automatic fallback default sign in"
         case .control: "computer use cua accessibility screen recording screenshots cursor allowed apps click type scroll permissions supervised autonomous hands-free ask first integrations finder files spotlight search contacts mail messages imessage shortcuts automation"
         case .memory: "knowledge base remember forget erase delete quick facts files folders context resume notes habits earlier work history"
         case .meetings: (["recording microphone system audio calendar reminders video join search transcripts history suggest instructions presets keyboard shortcuts hotkey"] + InstructionPreset.all.map(\.name)).joined(separator: " ")
@@ -92,6 +96,7 @@ struct SettingsView: View {
                 case .general: GeneralPage(coordinator: coordinator, checkForUpdates: checkForUpdates)
                 case .voice: VoicePage(coordinator: coordinator)
                 case .assistant: AssistantPage(coordinator: coordinator)
+                case .providers: ProvidersPage(coordinator: coordinator)
                 case .control: MacControlPage(coordinator: coordinator)
                 case .memory: MemoryPage(coordinator: coordinator)
                 case .meetings: MeetingsPage(coordinator: coordinator)

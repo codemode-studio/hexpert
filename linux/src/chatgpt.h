@@ -20,13 +20,12 @@ public:
     bool signedIn() const { return m_state == SignedIn; }
     bool connecting() const { return m_state == InBrowser || m_state == SettingUp; }
     QString email() const { return m_email; }
-    // What stands between the user and a working sign-in. Empty when nothing does.
+    // How far signing in is, or why it stopped.
     QString step() const;
     Q_INVOKABLE void refresh();
     Q_INVOKABLE void signIn();
     Q_INVOKABLE void cancel();
-    Q_INVOKABLE void signOut();
-    Q_INVOKABLE void remove();
+    void signOut();
 
 signals:
     void changed();

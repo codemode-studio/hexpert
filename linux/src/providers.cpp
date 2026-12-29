@@ -239,6 +239,46 @@ QList<QJsonObject> Providers::list(const Settings &settings, bool includeHidden)
     return result;
 }
 
+namespace {
+// The order lives in the agents list itself, so versions without an ordered page still follow it.
+QJsonArray arranged(const QJsonArray &agents, const QStringList &ids) {
+    QJsonArray first, rest;
+    for (const auto &id : ids)
+        for (const QJsonValue agent : agents)
+            if (agent["id"] == id)
+                first.append(agent);
+    for (const QJsonValue agent : agents)
+        if (!ids.contains(agent["id"].toString()))
+            rest.append(agent);
+    for (const QJsonValue agent : std::as_const(rest))
+        first.append(agent);
+    return first;
+}
+}
+
+QStringList Providers::order(const Settings &settings) {
+    QStringList ids;
+    for (const auto &spec : list(settings))
+        if (spec["enabled"].toBool())
+            ids.append(spec["id"].toString());
+    for (const auto *key : {"preferredAssistant", "assistant"})
+        if (const auto id = settings.data()[QLatin1String(key)].toString(); ids.removeOne(id))
+            ids.prepend(id);
+    return ids;
+}
+
+bool Providers::reorder(Settings &settings, const QStringList &ids) {
+    auto known = order(settings), wanted = ids;
+    known.sort();
+    wanted.sort();
+    if (ids.isEmpty() || known != wanted)
+        return false;
+    QJsonObject patch{{"agents", arranged(settings.data()["agents"].toArray(), ids)}, {"preferredAssistant", QJsonValue::Null}};
+    if (!settings.data()["assistant"].toString().isEmpty())
+        patch.insert("assistant", ids.first());
+    return settings.save(patch);
+}
+
 bool Providers::update(Settings &settings, const QString &id, const QJsonObject &changes, bool select, const QString &expectedCommand) {
     const auto original = settings.data()["agents"];
     if (!original.isUndefined() && !original.isArray())
@@ -258,7 +298,11 @@ bool Providers::update(Settings &settings, const QString &id, const QJsonObject 
             agents.replace(i, spec);
         else
             agents.append(spec);
-        QJsonObject patch{{"agents", agents}};
+        const auto connected = order(settings);
+        const bool joins = spec.value("enabled").toBool() && !connected.contains(id);
+        QJsonObject patch{{"agents", joins ? arranged(agents, connected + QStringList{id}) : agents}};
+        if (joins)
+            patch.insert("preferredAssistant", QJsonValue::Null);
         if (select)
             patch.insert("assistant", id);
         if (!spec.value("enabled").toBool())

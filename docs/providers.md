@@ -4,19 +4,21 @@ Hexpert does the everyday things itself. For everything else, sign in with ChatG
 
 ## Continue with ChatGPT
 
-Choose **Continue with ChatGPT** in setup or **Settings → Assistant**, sign in on OpenAI's page and allow Hexpert to use your ChatGPT plan. You don't need Codex, Node.js or an API key. While you sign in, Hexpert downloads its own copy of OpenAI's Codex (about 160 MB, or 180 MB on Linux) and checks it against checksums built into the app. It takes about 600 MB of disk space.
+Choose **Continue with ChatGPT** in setup or **Settings → Providers**, sign in on OpenAI's page and allow Hexpert to use your ChatGPT plan. You don't need Codex, Node.js or an API key. While you sign in, Hexpert downloads its own copy of OpenAI's Codex (about 160 MB, or 180 MB on Linux) and checks it against checksums built into the app. It takes about 600 MB of disk space.
 
-Requests count toward your ChatGPT plan. **Manage Usage** opens ChatGPT's settings, where you can see how much each app used, limit it or disconnect it. OpenAI decides which plans and workspaces can be used this way. **Sign Out** deletes the sign-in and Codex's local conversations. **Remove Provider** also deletes the download. To switch accounts, sign out and continue with the other one.
+Requests count toward your ChatGPT plan. **Manage Usage** opens ChatGPT's settings, where you can see how much each app used, limit it or disconnect it. OpenAI decides which plans and workspaces can be used this way. **Sign Out** deletes the sign-in, Codex's local conversations and the download. To switch accounts, sign out and continue with the other one.
 
 This connection is separate from the **Codex** provider, which uses the Codex command-line sign-in, settings and MCP servers you already have.
 
 ## Add a provider
 
-Hexpert supports ChatGPT, Claude, Codex, Grok Build, Antigravity, Gemini CLI and GitHub Copilot. For more providers, search the [ACP Registry](https://agentclientprotocol.com/get-started/registry) from **Add Provider** in setup or **Settings → Assistant**.
+Hexpert supports ChatGPT, Claude, Codex, Grok Build, Antigravity, Gemini CLI and GitHub Copilot. For more providers, search the [ACP Registry](https://agentclientprotocol.com/get-started/registry) from **Add Provider** in setup or **Settings → Providers**.
+
+**Settings → Providers** lists connected providers in the order they answer. The first one answers. If it fails or reaches its limit, the next one does. Drag a provider by its handle to change the order. **Ready to Connect** shows the ones found on your computer. Click a connected provider to choose its model and effort, or to disconnect it.
 
 For a registry agent, choose **Add**, review its source and version, then choose **Connect**. Only connect agents you trust. They run under your Mac account. Hexpert uses the listed package version and checks native downloads against the registry's SHA-256 checksum. If the registry supplies no checksum for a binary, Hexpert looks for a copy you already have.
 
-For registry agents, **Connect** opens an ACP session without a prompt or tools. New providers start switched off. Turn a provider on to use it. Open its row in **Settings → Assistant** to choose its model and reasoning level, check its connection again or remove it.
+For registry agents, **Connect** opens an ACP session without a prompt or tools. A provider added from setup stays off until you turn it on. One added in **Settings → Providers** connects as the last one to answer.
 
 ## Set up Hexpert for your work
 

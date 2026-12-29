@@ -462,6 +462,11 @@ void Backend::toggleMeeting() {
         emit meetingRequested();
 }
 
+void Backend::disconnectProvider(const QString &id) {
+    if (m_assistant.enable(id, false) && id == QLatin1String(ChatGpt::id))
+        m_chatGpt.signOut();
+}
+
 void Backend::requestQuit() {
     m_quitting = true;
     m_wake.reset();

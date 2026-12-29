@@ -418,7 +418,7 @@ esac)"));
         QVERIFY(!window->transientParent());
         QVERIFY(!overlay->isVisible());
         QTRY_VERIFY(backend.setup()->missing().contains("hex"));
-        for (int page = Qt::Key_1; page <= Qt::Key_8; ++page)
+        for (int page = Qt::Key_1; page <= Qt::Key_9; ++page)
             QTest::keyClick(window, static_cast<Qt::Key>(page), Qt::ControlModifier);
         QCOMPARE(window->property("currentPage").toString(), QStringLiteral("labs"));
         QVERIFY(backend.preferences()->setValue("computerUse", QJsonObject{
@@ -1075,6 +1075,36 @@ while True:
         QVERIFY(QFile::remove(QDir::home().filePath("hexpert/config.json")));
         for (auto name : {"claude", "codex-acp", "opencode", "grok", "agy", "npx"})
             QVERIFY(QFile::remove(QDir::home().filePath("bin/" + QString(name))));
+    }
+
+    void providersAnswerInTheOrderShown() {
+        Backend backend;
+        auto *assistant = backend.assistant();
+        const auto named = [](const QString &id, bool enabled) {
+            auto spec = provider("demo");
+            spec["id"] = id;
+            spec["enabled"] = enabled;
+            return spec;
+        };
+        QVERIFY(backend.preferences()->save({{"agents", QJsonArray{named("one", true), named("two", true), named("three", false)}},
+                                             {"preferredAssistant", "two"}}));
+        QCOMPARE(assistant->order(), QStringList({"two", "one"}));
+        QVERIFY(assistant->enable("three", true));
+        QCOMPARE(assistant->order(), QStringList({"two", "one", "three"}));
+        QVERIFY(assistant->reorder({"three", "two", "one"}));
+        QCOMPARE(assistant->order(), QStringList({"three", "two", "one"}));
+        QVERIFY(assistant->providers().first().toMap()["active"].toBool());
+        QVERIFY(!assistant->reorder({"three", "two"}));
+
+        // A provider pinned from the bubble stays the only one, whichever is put first.
+        QVERIFY(backend.preferences()->setValue("assistant", "one"));
+        QCOMPARE(assistant->order(), QStringList({"one", "three", "two"}));
+        QVERIFY(assistant->reorder({"two", "one", "three"}));
+        QCOMPARE(backend.preferences()->values()["assistant"].toString(), QString("two"));
+        QVERIFY(assistant->enable("two", false));
+        QCOMPARE(assistant->order(), QStringList({"one", "three"}));
+        QVERIFY(backend.preferences()->values()["assistant"].toString().isEmpty());
+        QVERIFY(QFile::remove(QDir::home().filePath("hexpert/config.json")));
     }
 
     void providerLabelsNeverExposeCustomArguments() {

@@ -17,7 +17,7 @@ ChatGpt::~ChatGpt() {
 
 QString ChatGpt::step() const {
     switch (m_state) {
-    case SignedOut: return m_problem.isEmpty() ? tr("Not signed in") : m_problem;
+    case SignedOut: return m_problem;
     case InBrowser: return tr("Finish in your browser");
     case SettingUp: return tr("Setting up… %1%").arg(m_percent);
     case SignedIn: break;
@@ -44,10 +44,6 @@ void ChatGpt::cancel() {
 
 void ChatGpt::signOut() {
     run("sign-out", SignedOut);
-}
-
-void ChatGpt::remove() {
-    run("remove", SignedOut);
 }
 
 void ChatGpt::run(const QString &command, State state) {

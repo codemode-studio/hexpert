@@ -4,9 +4,9 @@ ConfirmDialog {
     id: consent
     property var item: ({})
     property bool select: false
-    title: qsTr("Enable %1?").arg(item.name || "")
-    body: qsTr("This runs %1 as your user. It may download software and access local files. Your questions, profile and enabled knowledge go to this provider.").arg(item.command || "")
-    acceptLabel: qsTr("Enable")
+    title: qsTr("Connect %1?").arg(item.name || "")
+    body: qsTr("%1 runs with your account. It may download software and access your files. Your requests, profile and memory go to it.").arg(item.name || "")
+    acceptLabel: qsTr("Connect")
     onAccepted: backend.assistant.enable(item.id, true, select, item.command)
     Connections {
         target: backend.preferences

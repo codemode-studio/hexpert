@@ -12,6 +12,7 @@ Rectangle {
     implicitHeight: 14
     radius: theme.radius > 0 ? width * 0.27 : 0
     color: brand[1]
+    border.color: width > 20 ? "#26ffffff" : "transparent"
     IconImage {
         anchors.centerIn: parent
         visible: !!tile.brand[0]
@@ -26,6 +27,6 @@ Rectangle {
         visible: !tile.brand[0]
         symbol: tile.provider === "local" ? "bolt" : "providers"
         ink: "white"
-        implicitWidth: 10
+        implicitWidth: Math.max(10, tile.width * 0.55)
     }
 }

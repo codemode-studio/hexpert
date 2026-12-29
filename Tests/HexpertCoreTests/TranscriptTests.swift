@@ -1016,6 +1016,33 @@ struct OverlayConfigTests {
         #expect(config.dictationStyle == .polished)
     }
 
+    @Test func `providers answer in the order they're listed`() {
+        var config = OverlayConfig.defaults(name: "Donald")
+        config.preferredAssistant = "codex"
+        config.connect(AgentSpec(id: "grok", name: "Grok Build", command: "grok", enabled: false))
+        #expect(config.orderedEnabledAgents.map(\.id) == ["codex", "claude", "grok"])
+        config.setAnswerOrder(["grok", "codex", "claude"])
+        #expect(config.orderedEnabledAgents.map(\.id) == ["grok", "codex", "claude"] && config.assistantAgent?.id == "grok")
+        #expect(config.assistantAgent(skipping: ["grok"])?.id == "codex")
+        config.setAnswerOrder(["codex"])
+        #expect(config.orderedEnabledAgents.map(\.id) == ["grok", "codex", "claude"], "an order that misses one is ignored")
+
+        config.assistant = "claude"
+        #expect(config.orderedEnabledAgents.map(\.id) == ["claude", "grok", "codex"])
+        config.setAnswerOrder(["codex", "claude", "grok"])
+        #expect(config.assistant == "codex", "a pinned provider stays the only one, whichever is put first")
+        config.disconnect("codex")
+        #expect(config.assistant == nil && config.orderedEnabledAgents.map(\.id) == ["claude", "grok"])
+    }
+
+    @Test(arguments: [
+        ("Authentication required: please log in", true), ("Your session has expired", true), ("HTTP 401", true),
+        ("The agent stopped. npm error code ENOENT", false), ("The provider didn’t respond to initialize.", false),
+    ])
+    func `tells a missing sign-in from other failures`(message: String, expected: Bool) {
+        #expect(ProviderSignIn.isNeeded(for: message) == expected)
+    }
+
     @Test func `spoken requests go to the chosen provider while it's on, else the preferred or first enabled one`() {
         var config = OverlayConfig.defaults(name: "Donald")
         #expect(config.assistantAgent?.id == "claude")

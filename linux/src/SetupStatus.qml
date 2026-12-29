@@ -10,7 +10,7 @@ QtObject {
 
     function pageOf(need) {
         switch (need) {
-        case "provider": return "assistant"
+        case "provider": return "providers"
         case "stopKey":
         case "accessibility": return "control"
         case "calendar": return "meetings"
@@ -35,7 +35,7 @@ QtObject {
         case "hex": return "Hex"
         case "speechModel": return qsTr("Speech Model")
         case "microphone": return qsTr("Microphone")
-        case "provider": return qsTr("No Provider On")
+        case "provider": return qsTr("No Provider Connected")
         case "stopKey": return qsTr("Stop Shortcut")
         case "accessibility": return qsTr("Accessibility")
         default: return qsTr("Calendar")
@@ -50,7 +50,7 @@ QtObject {
                 : prefs.modelStatus === "error" ? qsTr("Could not list speech models.")
                 : qsTr("Turns your voice into text on this computer.")
         case "microphone": return qsTr("Connect one so Hexpert can hear you.")
-        case "provider": return qsTr("Turn one on below, or download the local model for simple commands.")
+        case "provider": return qsTr("Connect one below, or download the local model in Assistant.")
         case "stopKey": return qsTr("Hexpert can’t use your apps until Hyprland accepts Esc twice as the way to stop it.")
         case "accessibility": return qsTr("Lets Hexpert read your apps. Install at-spi2-core, then log in again.")
         default: return backend.calendar.problem || qsTr("Lets Hexpert find your next video call in an .ics file or a folder of them.")
@@ -70,7 +70,7 @@ QtObject {
                 : prefs.models.length ? qsTr("Choose a speech model")
                 : qsTr("Download speech model")
         case "microphone": return qsTr("Connect a microphone")
-        case "provider": return qsTr("Turn on a provider")
+        case "provider": return qsTr("Connect a provider")
         case "stopKey": return qsTr("Fix the stop shortcut")
         case "accessibility": return qsTr("Install accessibility support")
         default: return qsTr("Choose a calendar")

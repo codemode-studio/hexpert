@@ -57,7 +57,7 @@ enum SetupGoal: String, CaseIterable {
             result["enabledProviders"] = .array(config.agents.filter(\.enabled).map { .string($0.name) })
             result["providerCheck"] = .string(config.assistantAgent.map {
                 "Settings currently select \($0.name). Verify sign-in and each required connection separately. Ask before connecting another account."
-            } ?? "No provider is enabled. Ask which service the user prefers, then guide them through Settings → Assistant and sign-in.")
+            } ?? "No provider is connected. Ask which service the user prefers, then guide them through Settings → Providers and sign-in.")
         }
         if checks[office.rawValue] != nil {
             result["enabledIntegrations"] = .array(MacIntegration.allCases.filter { config.macIntegrations[$0] == true }.map { .string($0.name) })

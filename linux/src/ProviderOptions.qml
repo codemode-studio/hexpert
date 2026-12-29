@@ -8,9 +8,10 @@ Repeater {
     ColumnLayout {
         id: option
         required property var modelData
+        required property int index
         Layout.fillWidth: true
         spacing: 0
-        SettingRule {}
+        SettingRule { visible: option.index > 0 }
         SettingRow {
             label: option.modelData.category === "model" ? qsTr("Model") : option.modelData.name
             SettingsPicker {

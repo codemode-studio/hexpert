@@ -60,7 +60,9 @@ SettingsSheet {
             clip: true
             enabled: !backend.assistant.busy && !backend.meeting.assistant.busy
             boundsBehavior: Flickable.StopAtBounds
-            model: sheet.store.items.filter(item => !sheet.query || [item.name, item.id, item.detail]
+            model: backend.assistant.providers.filter(item => !item.enabled && !item.installed && !item.source)
+                .map(item => ({id: item.id, name: item.name, version: "", detail: "", source: "", binary: false, builtIn: item}))
+                .concat(sheet.store.items).filter(item => !sheet.query || [item.name, item.id, item.detail]
                 .some(value => value.toLocaleLowerCase().includes(sheet.query)))
             ScrollBar.vertical: PanelScrollBar {}
             delegate: SettingsGroup {
@@ -69,12 +71,19 @@ SettingsSheet {
                 width: list.width - 10
                 SettingRow {
                     label: provider.modelData.name
-                    detail: [provider.modelData.version, provider.modelData.source].filter(Boolean).join(" · ")
+                    logo: provider.modelData.builtIn ? provider.modelData.id : ""
+                    detail: provider.modelData.builtIn?.runnable === false ? qsTr("Not installed")
+                        : [provider.modelData.version, provider.modelData.source].filter(Boolean).join(" · ")
                     ActionButton {
+                        visible: provider.modelData.builtIn?.runnable !== false
                         enabled: !sheet.store.busy || !provider.modelData.version
                         text: provider.modelData.binary ? qsTr("Download") : qsTr("Add")
                         onClicked: {
-                            if (provider.modelData.binary) {
+                            if (provider.modelData.builtIn) {
+                                sheet.close()
+                                sheet.consent.item = provider.modelData.builtIn
+                                sheet.consent.open()
+                            } else if (provider.modelData.binary) {
                                 confirm.item = provider.modelData
                                 confirm.open()
                             } else {

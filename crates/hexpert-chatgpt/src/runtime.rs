@@ -173,13 +173,9 @@ impl Runtime {
         }
     }
 
+    /// Deletes the downloads and what Codex kept for the account: conversations, logs and its model list.
     pub fn remove(&self) -> Result<(), String> {
-        remove_folder(&self.versions())
-    }
-
-    /// Deletes what Codex kept for the account, and what a cancelled download left behind.
-    pub fn forget(&self) -> Result<(), String> {
-        remove_folder(&self.versions().join("staging")).and(remove_folder(&self.home.join("codex")))
+        remove_folder(&self.versions()).and(remove_folder(&self.home.join("codex")))
     }
 
     /// Becomes the ACP agent. Returns only when it can't.

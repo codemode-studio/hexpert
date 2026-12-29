@@ -126,6 +126,7 @@ public:
     ChatGpt *chatGpt() { return &m_chatGpt; }
     Control *control() { return &m_control; }
     SetupNeeds *setup() { return &m_setup; }
+    Q_INVOKABLE void disconnectProvider(const QString &id);
     Q_INVOKABLE void requestQuit();
     void toggleMeeting();
 

@@ -23,10 +23,10 @@ import SwiftUI
 
     var isSignedIn: Bool { if case .signedIn = state { true } else { false } }
 
-    /// What stands between the user and a working sign-in, or nil when nothing does.
+    /// How far signing in is, or why it stopped.
     var step: String? {
         switch state {
-        case .signedOut: issue ?? "Not signed in"
+        case .signedOut: issue
         case .inBrowser: "Finish in your browser"
         case .settingUp(let percent): "Setting up… \(percent)%"
         case .signedIn: nil
@@ -58,11 +58,6 @@ import SwiftUI
         run(.signOut)
     }
 
-    func remove() {
-        state = .signedOut
-        run(.remove)
-    }
-
     private func run(_ command: ChatGPTHelper.Command, connected: @escaping () -> Void = {}) {
         let previous = task
         if command == .status, previous != nil { return }
@@ -73,7 +68,7 @@ import SwiftUI
         let turn = latest
         task = Task {
             await previous?.value
-            let mustFinish = command == .signOut || command == .remove
+            let mustFinish = command == .signOut
             guard mustFinish || turn == latest else { return }
             var percent = 0
             do {

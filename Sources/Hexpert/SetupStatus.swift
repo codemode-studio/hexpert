@@ -9,7 +9,7 @@ extension SetupNeed {
     var page: SettingsPage {
         switch self {
         case .microphone, .speechModel: .voice
-        case .provider: .assistant
+        case .provider: .providers
         case .accessibility, .screenRecording: .control
         case .calendar: .meetings
         }
@@ -32,7 +32,7 @@ extension SetupNeed {
         switch self {
         case .microphone: "Microphone"
         case .speechModel: "Speech Model"
-        case .provider: "No Provider On"
+        case .provider: "No Provider Connected"
         case .accessibility: "Accessibility"
         case .screenRecording: "Screen Recording"
         case .calendar: "Calendar"
@@ -43,7 +43,7 @@ extension SetupNeed {
         switch self {
         case .microphone: "Hexpert needs it to hear you."
         case .speechModel: "Turns your voice into text on this Mac."
-        case .provider: "Turn one on below, or download the local model for simple commands."
+        case .provider: "Connect one below, or download the local model in Assistant."
         case .accessibility: "Lets Hexpert click and type for you."
         case .screenRecording: "Lets Hexpert see the window it’s working in."
         case .calendar: "Lets Hexpert find your next video call. macOS calls this Full Access."
@@ -95,7 +95,7 @@ extension SetupNeed {
                 case .failed: "Speech model didn’t load"
                 default: "Download speech model"
                 }
-            case .provider: "Turn on a provider"
+            case .provider: "Connect a provider"
             default: "Allow \(need.title)"
             }
         }
