@@ -655,7 +655,7 @@ struct Halo: View {
     @State private var inside = false
 
     private var listening: Bool {
-        (coordinator.isListening(.assistant) && !coordinator.onStandby) || coordinator.isListening(.dictation)
+        coordinator.isListening(.assistant) || coordinator.isListening(.dictation)
     }
 
     private var activelySpeaking: Bool {
@@ -673,6 +673,10 @@ struct Halo: View {
 
     private var working: Bool {
         interaction.visible && coordinator.assistantRequest != nil && !coordinator.awaitingInput && !activelySpeaking && !transcribing
+    }
+
+    private var resting: Bool {
+        interaction.visible && coordinator.onStandby && !activelySpeaking && !transcribing
     }
 
     private var actionName: String {
@@ -710,21 +714,12 @@ struct Halo: View {
             speaking: activelySpeaking ? 1 : 0,
             transcribing: transcribing ? 1 : 0,
             swaying: working && !reduceMotion ? 1 : 0,
+            resting: resting ? 1 : 0,
             voice: activelySpeaking ? { coordinator.audioMeter().bands } : { .zero },
             reduceMotion: reduceMotion
         )
         .animation(.easeOut(duration: working ? 0.7 : 0.3), value: working)
-        .overlay(alignment: .bottomTrailing) {
-            if coordinator.onStandby {
-                Image(systemName: "moon.fill")
-                    .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 17, height: 17)
-                    .background(Color(red: 0.42, green: 0.33, blue: 0.94), in: .circle)
-                    .transition(.opacity)
-            }
-        }
-        .animation(.easeOut(duration: reduceMotion ? 0 : 0.2), value: coordinator.onStandby)
+        .animation(.easeOut(duration: reduceMotion ? 0 : resting ? 0.6 : 0.3), value: resting)
         .scaleEffect(inside && !reduceMotion ? 1.04 : 1)
         .animation(.easeOut(duration: 0.14), value: inside)
         .animation(.smooth(duration: reduceMotion ? 0 : 0.22), value: listening)

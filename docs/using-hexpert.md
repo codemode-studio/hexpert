@@ -46,7 +46,7 @@ While listening, you can keep talking as Hexpert works: a request Hexpert can do
 
 ### Have it ignore everything for a while
 
-When a video is about to play or people are talking, tell Hexpert in your own words, in English or Portuguese: “I’m putting on a video, ignore anything you hear until I’m back.” The bubble shows a small moon, and nothing said after that is answered, acted on, saved or kept for later. Work already under way goes on. Ask for something in the same breath, like “Open Code, then don’t respond until I ask”, and Hexpert does that first.
+When a video is about to play or people are talking, tell Hexpert in your own words, in English or Portuguese: “I’m putting on a video, ignore anything you hear until I’m back.” The bubble glows orange and its bars sink to dots that slowly rise and fall, and nothing said after that is answered, acted on, saved or kept for later. Work already under way goes on. Ask for something in the same breath, like “Open Code, then don’t respond until I ask”, and Hexpert does that first.
 
 To return, say “I’m back” or “Voltei”, with your request right after it if you like: “Okay, I’m back. Open Slack.” Calling it by name with a request works too. You can return over a video that’s still playing, because Hexpert listens for a voice clearly louder than what the room has been playing. If the video is as loud as you are, pause it first, or click the bubble or press **⌃⌥D**. Until the video stops, Hexpert keeps to the louder voice, so its narrator isn’t taken for you.
 

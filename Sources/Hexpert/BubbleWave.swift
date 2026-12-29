@@ -37,10 +37,12 @@ struct HexBubble: Shape {
 }
 
 /// The logo as a piece of glass. Its three bars turn red and follow the voice while someone speaks: the low, middle and
-/// high parts of the sound each move their own bar.
+/// high parts of the sound each move their own bar. While Hexpert ignores what it hears, they sink to dots
+/// and breathe, and the glow turns orange.
 struct BubbleWave: View, Animatable {
     static let size = CGSize(width: 38, height: 43)
     static let recording = Color(red: 1, green: 0.41, blue: 0.38)
+    private static let ignoring = Color(red: 1, green: 0.6, blue: 0.12)
     private static let bars = [180.0, 304, 180]
     /// The middle bar takes the low part of the voice, which carries most of it.
     private static let bands = [1, 0, 2]
@@ -51,27 +53,32 @@ struct BubbleWave: View, Animatable {
     var transcribing: Double
     /// Rocks the bubble from its tail while Hexpert works, from 0 to 1.
     var swaying: Double
+    /// Sinks the bars to dots that slowly rise and fall, from 0 to 1.
+    var resting: Double
     let voice: () -> SIMD3<Float>
     let reduceMotion: Bool
     @State private var swayStart = Date.now
+    @State private var restStart = Date.now
 
-    var animatableData: AnimatablePair<AnimatablePair<Double, Double>, AnimatablePair<Double, Double>> {
-        get { .init(.init(listening, speaking), .init(transcribing, swaying)) }
+    var animatableData: AnimatablePair<AnimatablePair<Double, Double>, AnimatablePair<Double, AnimatablePair<Double, Double>>> {
+        get { .init(.init(listening, speaking), .init(transcribing, .init(swaying, resting))) }
         set {
             (listening, speaking) = (newValue.first.first, newValue.first.second)
-            (transcribing, swaying) = (newValue.second.first, newValue.second.second)
+            transcribing = newValue.second.first
+            (swaying, resting) = (newValue.second.second.first, newValue.second.second.second)
         }
     }
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: reduceMotion || (speaking == 0 && transcribing == 0 && swaying == 0))) { context in
+        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: reduceMotion || (speaking == 0 && transcribing == 0 && swaying == 0 && resting == 0))) { context in
             let time = context.date.timeIntervalSinceReferenceDate
             let voice = speaking > 0 && !reduceMotion ? self.voice() : .zero
             let volume = Double(voice.max())
             let swing = context.date.timeIntervalSince(swayStart) / 2.4 * 2 * .pi
+            let breath = context.date.timeIntervalSince(restStart) / 4.2 * 2 * .pi
             let drift = reduceMotion ? 0 : max(speaking, transcribing)
             ZStack {
-                HexBubble().fill(Self.recording)
+                HexBubble().fill(Self.recording.mix(with: Self.ignoring, by: resting))
                     .blur(radius: 6 + volume * 6)
                     .scaleEffect(1.04 + volume * 0.16)
                     .opacity(max(0.7 * listening, speaking * (0.6 + volume * 0.4)))
@@ -79,13 +86,16 @@ struct BubbleWave: View, Animatable {
                     .shadow(color: .black.opacity(0.4), radius: 5, y: 5)
                 Glass(drift: drift, time: drift == 0 ? 0 : time).equatable()
                 Canvas { graphics, size in
-                    drawBars(in: &graphics, size: size, time: time, swing: swing, voice: voice)
+                    drawBars(in: &graphics, size: size, time: time, swing: swing, breath: breath, voice: voice)
                 }
             }
             .rotationEffect(.degrees(4 * lean(at: swing)), anchor: UnitPoint(x: 0.5, y: 0.95))
         }
         .onChange(of: swaying > 0) { _, swaying in
             if swaying { swayStart = .now }
+        }
+        .onChange(of: resting > 0) { _, resting in
+            if resting { restStart = .now }
         }
         .frame(width: Self.size.width, height: Self.size.height)
     }
@@ -94,7 +104,9 @@ struct BubbleWave: View, Animatable {
         swaying * sin(swing - lag * swaying)
     }
 
-    private func drawBars(in graphics: inout GraphicsContext, size: CGSize, time: Double, swing: Double, voice: SIMD3<Float>) {
+    private func drawBars(
+        in graphics: inout GraphicsContext, size: CGSize, time: Double, swing: Double, breath: Double, voice: SIMD3<Float>
+    ) {
         let scale = size.width / HexBubble.bounds.width
         let center = CGPoint(x: size.width / 2, y: (512 - HexBubble.bounds.minY) * scale)
         let gradient = Gradient(colors: [Color(red: 0.18, green: 0.71, blue: 0.92), Color(red: 0.42, green: 0.33, blue: 0.94)])
@@ -102,7 +114,10 @@ struct BubbleWave: View, Animatable {
         for (index, height) in Self.bars.enumerated() {
             let loudness = pow(Double(voice[Self.bands[index]]), 2)
             let reach = 0.5 + loudness * (index == 1 ? 0.75 : 1.1)
-            let tall = height * scale * (1 + (reduceMotion ? 0 : speaking * (reach - 1)))
+            let awake = height * (1 + (reduceMotion ? 0 : speaking * (reach - 1)))
+            let rise = reduceMotion ? 0.4 : 0.5 - 0.5 * cos(breath - Double(index) * 0.75)
+            let asleep = 62 + rise * (index == 1 ? 130 : 70)
+            let tall = (awake + resting * (asleep - awake)) * scale
             let width = 62 * scale
             let trail = lean(at: swing, lag: 0.9 + Double(index) * 0.25) * 24
             let x = center.x + ((Double(index) - 1) * 116 + trail) * scale

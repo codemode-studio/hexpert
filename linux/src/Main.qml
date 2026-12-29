@@ -151,25 +151,11 @@ ApplicationWindow {
 
         BubbleWave {
             anchors.centerIn: parent
-            listening: backend.listening && !backend.onStandby
+            listening: backend.listening
+            ignoring: backend.onStandby
             hearing: backend.hearingSpeech
             transcribing: win.busy
             working: reply.agent.busy && !win.asking.pending
-        }
-        Rectangle {
-            anchors { right: parent.right; bottom: parent.bottom }
-            width: 17
-            height: 17
-            radius: 8.5
-            color: "#6b54f0"
-            opacity: backend.onStandby ? 1 : 0
-            visible: opacity > 0
-            Behavior on opacity { NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
-            Image {
-                anchors.centerIn: parent
-                source: "qrc:/standby.svg"
-                sourceSize: Qt.size(10, 10)
-            }
         }
         OverlayDragArea {
             bubble: true

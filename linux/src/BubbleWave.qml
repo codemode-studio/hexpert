@@ -6,6 +6,7 @@ Item {
     property bool hearing: false
     property bool transcribing: false
     property bool working: false
+    property bool ignoring: false
     readonly property bool reducedMotion: Boolean(Application.styleHints.accessibility?.motionPreference)
     readonly property color red: Qt.rgba(1, 0.41, 0.38, 1)
     readonly property real unit: 90 / 88 * 38 / 604
@@ -14,6 +15,8 @@ Item {
     property real thinking: transcribing ? 1 : 0
     property real sway: working && !hearing && !transcribing && !reducedMotion ? 1 : 0
     property real swing: 0
+    property real rest: ignoring && !hearing && !transcribing ? 1 : 0
+    property real breath: 0
     property vector3d voice: Qt.vector3d(0, 0, 0)
     property real sweep: 0
     readonly property real volume: speaking * Math.max(voice.x, voice.y, voice.z)
@@ -23,6 +26,10 @@ Item {
     Behavior on sway {
         id: settling
         NumberAnimation { duration: settling.targetValue ? 700 : 300; easing.type: Easing.OutCubic }
+    }
+    Behavior on rest {
+        id: resting
+        NumberAnimation { duration: wave.reducedMotion ? 0 : resting.targetValue ? 600 : 300; easing.type: Easing.OutCubic }
     }
     function lean(lag) { return sway * Math.sin(swing - lag * sway) }
     transform: Rotation { origin.x: 45; origin.y: 63; angle: 4 * wave.lean(0) }
@@ -49,12 +56,26 @@ Item {
         onRunningChanged: if (running) wave.swing = 0
         onTriggered: wave.swing += interval / 2400 * 2 * Math.PI
     }
+    Timer {
+        interval: 33
+        repeat: true
+        running: wave.visible && wave.rest > 0 && !wave.reducedMotion
+        onRunningChanged: if (running) wave.breath = 0
+        onTriggered: wave.breath += interval / 4200 * 2 * Math.PI
+    }
     Image {
         anchors.fill: parent
         source: "qrc:/bubble-glow.png"
         mipmap: true
-        opacity: Math.max(0.7 * wave.glow, wave.speaking * (0.7 + wave.volume * 0.3))
+        opacity: Math.max(0.7 * wave.glow, wave.speaking * (0.7 + wave.volume * 0.3)) * (1 - wave.rest)
         scale: 1 + wave.volume * 0.05
+        visible: opacity > 0
+    }
+    Image {
+        anchors.fill: parent
+        source: "qrc:/bubble-glow-ignoring.png"
+        mipmap: true
+        opacity: 0.7 * wave.glow * wave.rest
         visible: opacity > 0
     }
     Image {
@@ -76,8 +97,11 @@ Item {
                 const blue = Qt.rgba(0.18 + 0.24 * at, 0.71 - 0.38 * at, 0.92 + 0.02 * at, 1)
                 return Qt.tint(blue, Qt.alpha(wave.red, wave.speaking))
             }
+            readonly property real awake: modelData.height * (1 + wave.speaking * (reach - 1))
+            readonly property real rise: wave.reducedMotion ? 0.4 : 0.5 - 0.5 * Math.cos(wave.breath - index * 0.75)
+            readonly property real asleep: 62 + rise * (index === 1 ? 130 : 70)
             width: 62 * wave.unit
-            height: modelData.height * wave.unit * (1 + wave.speaking * (reach - 1))
+            height: (awake + wave.rest * (asleep - awake)) * wave.unit
             x: wave.width / 2 + ((index - 1) * 116 + wave.lean(0.9 + index * 0.25) * 24) * wave.unit - width / 2
             y: wave.height / 2 - 0.9 - height / 2
             radius: width / 2
