@@ -54,6 +54,7 @@ add_custom_target(decide
   COMMAND ${CARGO} build --locked --release --bin hexpert-decide --bin hexpert-chatgpt --target-dir "${CMAKE_BINARY_DIR}/cargo"
   COMMAND ${CMAKE_COMMAND} -E copy_if_different
     "${CMAKE_BINARY_DIR}/cargo/release/hexpert-decide" "${CMAKE_BINARY_DIR}/cargo/release/hexpert-chatgpt" "${CMAKE_BINARY_DIR}"
+  COMMAND "${Python3_EXECUTABLE}" scripts/third-party-notices "${CMAKE_BINARY_DIR}/THIRD_PARTY_NOTICES.txt"
   WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}/.."
   VERBATIM)
 
@@ -115,4 +116,4 @@ install(TARGETS hexpert_sway LIBRARY DESTINATION lib/hexpert)
 install(PROGRAMS "${CMAKE_BINARY_DIR}/hexpert-decide" "${CMAKE_BINARY_DIR}/hexpert-chatgpt" DESTINATION ${CMAKE_INSTALL_BINDIR})
 install(FILES share/hexpert.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
 install(FILES ../assets/hexpert-1024.png DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/512x512@2/apps RENAME hexpert.png)
-install(FILES ../LICENSE Omarchy-LICENSE DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/hexpert)
+install(FILES ../LICENSE Omarchy-LICENSE "${CMAKE_BINARY_DIR}/THIRD_PARTY_NOTICES.txt" DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/hexpert)

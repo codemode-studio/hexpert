@@ -60,6 +60,8 @@ cp "$hex/Hex.app/Contents/MacOS/hex" "$app/Contents/Helpers/hex"
 cp "$hex/Hex.app/Contents/Resources/LICENSE" "$hex/Hex.app/Contents/Resources/THIRD_PARTY_NOTICES.md" "$app/Contents/Resources/Hex/"
 lipo "$cache/$cua/cua-driver" -thin arm64 -output "$app/Contents/Helpers/cua-driver"
 cp "$cache/$cua/LICENSE" "$cache/$cua/THIRD_PARTY_NOTICES.md" "$app/Contents/Resources/Cua/"
+cp LICENSE "$app/Contents/Resources/"
+scripts/third-party-notices "$app/Contents/Resources/THIRD_PARTY_NOTICES.txt"
 cp Support/Icons/*.svg Support/Sounds/*.wav Support/AppIcon.icns "$app/Contents/Resources/"
 cp Support/Info.plist "$app/Contents/Info.plist"
 if [ -n "${HEXPERT_VERSION:-}" ]; then
