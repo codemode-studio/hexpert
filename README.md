@@ -121,6 +121,10 @@ scripts/build-app.sh
 open build/Hexpert.app
 ```
 
+## License
+
+Hexpert is open source under the [MIT License](LICENSE). The apps, models and services it works with have their own licenses.
+
 <p align="center">
   <sub>Speech by <a href="https://anoma.ly/hex/">Hex</a> · App control by <a href="https://cua.ai/docs/cua-driver/guides/use-the-sdk">Cua Driver</a> · Agents over the <a href="https://agentclientprotocol.com">Agent Client Protocol</a></sub>
 </p>

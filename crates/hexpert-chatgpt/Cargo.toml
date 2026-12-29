@@ -2,6 +2,7 @@
 name = "hexpert-chatgpt"
 version = "0.1.0"
 edition = "2024"
+license = "MIT"
 description = "Signs in with ChatGPT and runs Codex on the user's plan for Hexpert"
 
 [[bin]]
