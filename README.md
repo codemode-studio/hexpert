@@ -73,7 +73,7 @@ It floats over whatever you’re doing. Drag it anywhere, or drop it in a corner
 - **So do everyday commands.** They’re recognized on your Mac, even offline.
 - **No Hexpert account and no telemetry.** Claude, Codex, Grok and other agents run with your own sign-in. [See what they receive](docs/privacy.md#what-your-agents-receive).
 - **You can always take over.** Move the mouse while Hexpert is controlling an app, or press **Esc** twice at any time, and it stops.
-- **Your passwords are off limits.** Hexpert can’t use password fields, Passwords or Keychain Access.
+- **Your passwords are off limits.** Hexpert can’t use password fields, Passwords, Keychain Access or password managers such as Proton Pass and 1Password.
 
 New setups start **Hands-Free**, where Hexpert uses your apps without asking about each step. It sends messages you ask it to send. It still asks before running a shortcut, and once per request before its assistant runs commands in a terminal or changes System Settings. Choose **Ask First** to pick which apps it can use and approve every action.
 

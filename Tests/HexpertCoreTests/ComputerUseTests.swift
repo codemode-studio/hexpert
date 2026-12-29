@@ -1444,6 +1444,8 @@ func testWindowJPEG(mark: CGRect = .zero, scale: Int = 1) throws -> Data {
         #expect(!ComputerUseSettings.canAdd("com.apple.passwords"))
         #expect(!ComputerUseSettings.canAdd("com.apple.keychainaccess"))
         #expect(!ComputerUseSettings.canAdd("com.apple.SecurityAgent"))
+        #expect(!ComputerUseSettings.canAdd("me.proton.pass.electron"))
+        #expect(!ComputerUseSettings.canAdd("com.1password.1password"))
 
         let oldDoc = ComputerWindow(id: 401, pid: 72, bundleID: "com.apple.TextEdit", app: "TextEdit", title: "Old Doc.rtf")
         let newDoc = ComputerWindow(id: 402, pid: 72, bundleID: "com.apple.TextEdit", app: "TextEdit", title: "Untitled")

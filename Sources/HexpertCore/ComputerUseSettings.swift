@@ -47,7 +47,9 @@ public struct ComputerUseSettings: Codable, Equatable, Sendable {
             "dev.donnes.hexpert", "com.apple.securityagent", "com.apple.passwords", "com.apple.keychainaccess",
             "com.apple.scripteditor2", "com.trycua.driver",
         ]
-        return !protected.contains(id.lowercased())
+        let passwordManagers = ["proton.pass", "1password", "onepassword", "bitwarden", "keepass", "dashlane", "enpass", "lastpass"]
+        let id = id.lowercased()
+        return !protected.contains(id) && !passwordManagers.contains(where: id.contains)
     }
 
     mutating func update(_ value: JSONValue) throws {
