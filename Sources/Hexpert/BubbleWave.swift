@@ -249,8 +249,8 @@ private final class LightsView: NSView {
         CATransaction.setDisableActions(true)
         for (light, color) in zip(lights, tint.lights) {
             let opacity = light.opacity + (1 - light.opacity) * volume
-            light.layer.colors = [opacity, opacity * 0.6, 0].map {
-                CGColor(srgbRed: color.x, green: color.y, blue: color.z, alpha: $0)
+            light.layer.colors = [opacity, opacity * 0.6, 0].map { (alpha: Double) in
+                CGColor(srgbRed: color.x, green: color.y, blue: color.z, alpha: alpha)
             }
             light.layer.transform = CATransform3DMakeScale(1 + volume * 0.4, 1 + volume * 0.4, 1)
         }
