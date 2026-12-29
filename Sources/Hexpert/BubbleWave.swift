@@ -1,3 +1,4 @@
+import QuartzCore
 import SwiftUI
 
 /// The logo's hexagon, drawn in the app icon's coordinates.
@@ -63,22 +64,9 @@ private extension Color {
     init(_ rgb: SIMD3<Double>, opacity: Double = 1) { self.init(red: rgb.x, green: rgb.y, blue: rgb.z, opacity: opacity) }
 }
 
-/// How far the lights have circled. It adds up as time passes, so they change speed without jumping.
-private final class Flow {
-    private var angle = 0.0
-    private var last: Date?
-
-    func angle(at date: Date, speed: Double) -> Double {
-        if let last { angle += min(0.1, max(0, date.timeIntervalSince(last))) * speed }
-        last = date
-        return angle
-    }
-}
-
 /// The logo as a piece of glass. Lights in the color of what Hexpert is doing flow inside it, faster the busier it is, and
-/// hold still when it's off. Its three bars follow the voice while someone
-/// speaks: the low, middle and high parts of the sound each move their own bar. While Hexpert ignores what it hears, they
-/// sink to dots and breathe.
+/// hold still when it's off. Its three bars follow the voice while someone speaks: the low, middle and high parts of the
+/// sound each move their own bar. While Hexpert ignores what it hears, they sink to dots and breathe.
 struct BubbleWave: View, Animatable {
     static let size = CGSize(width: 38, height: 41)
     static let recording = Color(red: 1, green: 0.41, blue: 0.38)
@@ -96,9 +84,7 @@ struct BubbleWave: View, Animatable {
     var resting: Double
     let voice: () -> SIMD3<Float>
     let reduceMotion: Bool
-    @State private var flow = Flow()
     @State private var swayStart = Date.now
-    @State private var restStart = Date.now
 
     var animatableData: AnimatablePair<AnimatablePair<Double, Double>, AnimatablePair<Double, AnimatablePair<Double, Double>>> {
         get { .init(.init(listening, speaking), .init(transcribing, .init(working, resting))) }
@@ -126,32 +112,28 @@ struct BubbleWave: View, Animatable {
     }
 
     var body: some View {
-        let still = reduceMotion || (listening == 0 && speaking == 0 && transcribing == 0 && working == 0 && resting == 0)
-        let calm = speaking == 0 && transcribing == 0 && working == 0
-        TimelineView(.animation(minimumInterval: calm ? 1.0 / 20 : 1.0 / 30, paused: still)) { context in
+        let paused = reduceMotion || (speaking == 0 && transcribing == 0 && working == 0)
+        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: paused)) { context in
             let time = context.date.timeIntervalSinceReferenceDate
             let voice = speaking > 0 && !reduceMotion ? self.voice() : .zero
             let swing = context.date.timeIntervalSince(swayStart) / 2.4 * 2 * .pi
-            let breath = context.date.timeIntervalSince(restStart) / 4.2 * 2 * .pi
             let volume = speaking * Double(voice.max())
-            let angle = flow.angle(at: context.date, speed: still ? 0 : speed(volume: volume))
             let tint = tint
             ZStack {
-                HexBubble().fill(.white)
+                HexBubble().fill(LinearGradient(
+                    colors: [.white, Color(SIMD3(repeating: 1) + (tint.lights[1] - 1) * 0.22)],
+                    startPoint: UnitPoint(x: 0.31, y: 0.02), endPoint: UnitPoint(x: 0.69, y: 0.99)))
                     .shadow(color: .black.opacity(0.16), radius: 1.5, y: 1)
                     .shadow(color: .black.opacity(0.28), radius: 6, y: 3)
-                Glass(tint: tint, volume: volume, angle: angle).equatable()
-                Canvas { graphics, size in
-                    drawBars(in: &graphics, size: size, tint: tint, time: time, swing: swing, breath: breath, voice: voice)
-                }
+                Lights(
+                    tint: tint, volume: volume, speed: reduceMotion ? 0 : speed(volume: volume),
+                    bars: bars(time: time, swing: swing, voice: voice), breathing: resting > 0 && !reduceMotion)
+                Glass(edge: tint.bars[1]).equatable()
             }
             .rotationEffect(.degrees(4 * lean(at: swing)), anchor: .bottom)
         }
         .onChange(of: working > 0) { _, working in
             if working { swayStart = .now }
-        }
-        .onChange(of: resting > 0) { _, resting in
-            if resting { restStart = .now }
         }
         .frame(width: Self.size.width, height: Self.size.height)
     }
@@ -160,74 +142,187 @@ struct BubbleWave: View, Animatable {
         reduceMotion ? 0 : working * sin(swing - lag * working)
     }
 
-    private func drawBars(
-        in graphics: inout GraphicsContext, size: CGSize, tint: Tint, time: Double, swing: Double, breath: Double, voice: SIMD3<Float>
-    ) {
-        let scale = size.width / HexBubble.bounds.width
-        let center = CGPoint(x: size.width / 2, y: (513 - HexBubble.bounds.minY) * scale)
-        let gradient = Gradient(colors: tint.bars.map { Color($0) })
+    private func bars(time: Double, swing: Double, voice: SIMD3<Float>) -> [Bar] {
         let sweep = time.truncatingRemainder(dividingBy: 0.86) / 0.86 * 1.8 - 0.32
-        for (index, height) in Self.bars.enumerated() {
+        return Self.bars.enumerated().map { index, height in
             let loudness = pow(Double(voice[Self.bands[index]]), 2)
             let reach = 0.5 + loudness * (index == 1 ? 0.75 : 1.1)
             let awake = height * (1 + (reduceMotion ? 0 : speaking * (reach - 1)))
-            let rise = reduceMotion ? 0.4 : 0.5 - 0.5 * cos(breath - Double(index) * 0.75)
-            let asleep = 62 + rise * (index == 1 ? 130 : 70)
-            let tall = (awake + resting * (asleep - awake)) * scale
-            let width = 62 * scale
-            let trail = lean(at: swing, lag: 0.9 + Double(index) * 0.25) * 24
-            let x = center.x + ((Double(index) - 1) * 116 + trail) * scale
-            let bar = Path(
-                roundedRect: CGRect(x: x - width / 2, y: center.y - tall / 2, width: width, height: tall), cornerRadius: width / 2)
+            let asleep = Bar.width + (reduceMotion ? 0.4 * Bar.breaths[index] : 0)
             let light = reduceMotion ? 0.4 : max(0, 1 - abs(sweep - Double(index) / 2) / 0.45)
-            graphics.opacity = 1 - transcribing * 0.65 * (1 - light)
-            graphics.fill(bar, with: .linearGradient(
-                gradient, startPoint: CGPoint(x: x, y: center.y - 9), endPoint: CGPoint(x: x, y: center.y + 9)))
+            return Bar(
+                x: (Double(index) - 1) * 116 + lean(at: swing, lag: 0.9 + Double(index) * 0.25) * 24,
+                height: awake + resting * (asleep - awake), opacity: 1 - transcribing * 0.65 * (1 - light))
         }
     }
 }
 
-/// White glass with two lights circling behind it, brighter along its edges. The lights grow with the voice.
-private struct Glass: View, Equatable {
+/// One of the three bars, in the app icon's coordinates.
+private struct Bar {
+    static let width = 62.0
+    /// How much taller each bar grows with a breath.
+    static let breaths = [70.0, 130, 70]
+
+    var x: Double
+    var height: Double
+    var opacity: Double
+}
+
+/// The bars, and two lights circling behind them that grow with the voice. Core Animation turns the lights and breathes the
+/// bars, so a bubble that listens or ignores all day doesn't redraw.
+private struct Lights: NSViewRepresentable {
     let tint: Tint
     let volume: Double
-    let angle: Double
+    /// Radians a second.
+    let speed: Double
+    let bars: [Bar]
+    let breathing: Bool
 
-    var body: some View {
-        Canvas { graphics, size in draw(in: graphics, size: size) }
+    func makeNSView(context: Context) -> LightsView { LightsView() }
+
+    func updateNSView(_ view: LightsView, context: Context) {
+        view.show(tint, volume: volume, bars: bars)
+        view.turn(at: speed)
+        view.breathe(breathing)
+    }
+}
+
+private final class LightsView: NSView {
+    private let wheel = CALayer()
+    private let lights = [(angle: 3.95, radius: 360.0, opacity: 0.85), (angle: 0.86, radius: 430.0, opacity: 0.92)]
+        .map { (layer: CAGradientLayer(), angle: $0.angle, radius: $0.radius, opacity: $0.opacity) }
+    private let bars = Bar.breaths.map { _ in CAGradientLayer() }
+    private let hexagon = CAShapeLayer()
+    private var breathing = false
+    private let scale = BubbleWave.size.width / HexBubble.bounds.width
+
+    init() {
+        let area = CGRect(origin: .zero, size: BubbleWave.size)
+        super.init(frame: area)
+        wantsLayer = true
+        let glass = CALayer()
+        glass.isGeometryFlipped = true
+        glass.frame = area
+        hexagon.path = HexBubble().path(in: area).cgPath
+        glass.mask = hexagon
+        wheel.position = CGPoint(x: area.midX, y: (513 - HexBubble.bounds.minY) * scale)
+        for light in lights {
+            light.layer.type = .radial
+            light.layer.startPoint = CGPoint(x: 0.5, y: 0.5)
+            light.layer.endPoint = CGPoint(x: 1, y: 1)
+            light.layer.locations = [0, 0.45, 1]
+            light.layer.bounds.size = CGSize(width: light.radius * 2 * scale, height: light.radius * 2 * scale)
+            light.layer.position = CGPoint(x: cos(light.angle) * 275 * scale, y: sin(light.angle) * 275 * scale)
+            wheel.addSublayer(light.layer)
+        }
+        glass.addSublayer(wheel)
+        for bar in bars {
+            bar.cornerRadius = Bar.width / 2 * scale
+            glass.addSublayer(bar)
+        }
+        layer?.addSublayer(glass)
     }
 
-    private func draw(in graphics: GraphicsContext, size: CGSize) {
-        var graphics = graphics
-        graphics.concatenate(HexBubble.transform(to: CGRect(origin: .zero, size: size)))
-        let hexagon = HexBubble().path(in: HexBubble.bounds)
-        var glass = graphics
-        glass.clip(to: hexagon)
-        glass.fill(hexagon, with: .linearGradient(
-            Gradient(colors: [.white, Color(SIMD3(repeating: 1) + (tint.lights[1] - 1) * 0.22)]),
-            startPoint: CGPoint(x: 400, y: 196), endPoint: CGPoint(x: 624, y: 831)))
-        for light in [
-            (color: tint.lights[1], start: 0.86, radius: 430 + volume * 160, opacity: 0.92 + volume * 0.08),
-            (color: tint.lights[0], start: 3.95 + 0.5 * sin(angle * 0.6), radius: 360 + volume * 150, opacity: 0.85 + volume * 0.15),
-        ] {
-            let center = CGPoint(x: 512 + cos(angle + light.start) * 275, y: 513 + sin(angle + light.start) * 275)
-            glass.fill(hexagon, with: .radialGradient(
-                Gradient(stops: [
-                    .init(color: Color(light.color, opacity: light.opacity), location: 0),
-                    .init(color: Color(light.color, opacity: light.opacity * 0.6), location: 0.45),
-                    .init(color: Color(light.color, opacity: 0), location: 1),
-                ]),
-                center: center, startRadius: 0, endRadius: light.radius))
+    required init?(coder: NSCoder) { nil }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard window != nil, wheel.animation(forKey: "turn") == nil else { return }
+        let turn = CABasicAnimation(keyPath: "transform.rotation.z")
+        turn.byValue = 2 * Double.pi
+        turn.duration = 2 * .pi
+        turn.repeatCount = .infinity
+        turn.isRemovedOnCompletion = false
+        turn.preferredFrameRateRange = CAFrameRateRange(minimum: 15, maximum: 30, preferred: 30)
+        wheel.add(turn, forKey: "turn")
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        hexagon.contentsScale = window?.backingScaleFactor ?? 2
+    }
+
+    func show(_ tint: Tint, volume: Double, bars shown: [Bar]) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for (light, color) in zip(lights, tint.lights) {
+            let opacity = light.opacity + (1 - light.opacity) * volume
+            light.layer.colors = [opacity, opacity * 0.6, 0].map {
+                CGColor(srgbRed: color.x, green: color.y, blue: color.z, alpha: $0)
+            }
+            light.layer.transform = CATransform3DMakeScale(1 + volume * 0.4, 1 + volume * 0.4, 1)
         }
-        for width in [70.0, 46, 26, 12] {
-            glass.stroke(hexagon, with: .color(.white.opacity(0.29)), lineWidth: width)
+        for (layer, bar) in zip(bars, shown) {
+            let height = bar.height * scale
+            layer.bounds.size = CGSize(width: Bar.width * scale, height: height)
+            layer.position = CGPoint(x: wheel.position.x + bar.x * scale, y: wheel.position.y)
+            layer.colors = tint.bars.map { CGColor(srgbRed: $0.x, green: $0.y, blue: $0.z, alpha: 1) }
+            layer.startPoint = CGPoint(x: 0.5, y: 0.5 - 9 / height)
+            layer.endPoint = CGPoint(x: 0.5, y: 0.5 + 9 / height)
+            layer.opacity = Float(bar.opacity)
         }
-        var shine = Path()
-        shine.move(to: CGPoint(x: 276, y: 436))
-        shine.addLine(to: CGPoint(x: 276, y: 404))
-        shine.addCurve(to: CGPoint(x: 304, y: 358), control1: CGPoint(x: 276, y: 382), control2: CGPoint(x: 286, y: 368))
-        shine.addLine(to: CGPoint(x: 470, y: 262))
-        glass.stroke(shine, with: .color(.white.opacity(0.95)), style: StrokeStyle(lineWidth: 22, lineCap: .round))
-        graphics.stroke(hexagon, with: .color(Color(tint.bars[1], opacity: 0.45)), lineWidth: 10)
+        CATransaction.commit()
+    }
+
+    func breathe(_ breathing: Bool) {
+        guard breathing != self.breathing else { return }
+        self.breathing = breathing
+        for (index, bar) in bars.enumerated() {
+            let breath = CABasicAnimation(keyPath: "bounds.size.height")
+            breath.isAdditive = true
+            if breathing {
+                breath.fromValue = 0
+                breath.toValue = Bar.breaths[index] * scale
+                breath.duration = 2.1
+                breath.beginTime = bar.convertTime(CACurrentMediaTime(), from: nil) + 0.5 * Double(index)
+                breath.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                breath.autoreverses = true
+                breath.repeatCount = .infinity
+                breath.isRemovedOnCompletion = false
+                breath.preferredFrameRateRange = CAFrameRateRange(minimum: 15, maximum: 30, preferred: 30)
+            } else {
+                breath.fromValue = (bar.presentation()?.bounds.height ?? bar.bounds.height) - bar.bounds.height
+                breath.toValue = 0
+                breath.duration = 0.3
+                breath.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            }
+            bar.add(breath, forKey: "breath")
+        }
+    }
+
+    /// Changes speed from wherever the lights are, so they never jump.
+    func turn(at speed: Double) {
+        let speed = Float((speed * 10).rounded() / 10)
+        guard speed != wheel.speed else { return }
+        let now = CACurrentMediaTime()
+        wheel.timeOffset = wheel.convertTime(now, from: nil) - now * Double(speed)
+        wheel.speed = speed
+    }
+}
+
+/// What lies over the lights: the bright rim, the shine and the outline.
+private struct Glass: View, Equatable {
+    let edge: SIMD3<Double>
+
+    var body: some View {
+        Canvas { graphics, size in
+            var graphics = graphics
+            graphics.concatenate(HexBubble.transform(to: CGRect(origin: .zero, size: size)))
+            let hexagon = HexBubble().path(in: HexBubble.bounds)
+            var glass = graphics
+            glass.clip(to: hexagon)
+            for width in [70.0, 46, 26, 12] {
+                glass.stroke(hexagon, with: .color(.white.opacity(0.29)), lineWidth: width)
+            }
+            var shine = Path()
+            shine.move(to: CGPoint(x: 276, y: 436))
+            shine.addLine(to: CGPoint(x: 276, y: 404))
+            shine.addCurve(to: CGPoint(x: 304, y: 358), control1: CGPoint(x: 276, y: 382), control2: CGPoint(x: 286, y: 368))
+            shine.addLine(to: CGPoint(x: 470, y: 262))
+            glass.stroke(shine, with: .color(.white.opacity(0.95)), style: StrokeStyle(lineWidth: 22, lineCap: .round))
+            graphics.stroke(hexagon, with: .color(Color(edge, opacity: 0.45)), lineWidth: 10)
+        }
     }
 }
