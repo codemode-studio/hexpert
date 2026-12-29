@@ -568,7 +568,7 @@ enum ProbeResult: Equatable {
             syncDecisionEngine()
         }
         if config.setupComplete,
-            !old.setupComplete || assistantAgent != oldAgent || changed.assistant != old.assistant || config.name != old.name || config.about != old.about
+            !old.setupComplete || assistantAgent?.launch != oldAgent?.launch || changed.assistant != old.assistant || config.name != old.name || config.about != old.about
                 || config.facts != old.facts || config.rememberWork != old.rememberWork || config.macIntegrations != old.macIntegrations || config.meetingsEnabled != old.meetingsEnabled
                 || config.computerUse != old.computerUse || config.knowledge != old.knowledge
         {
@@ -940,7 +940,7 @@ enum ProbeResult: Equatable {
     }
 
     private func selectBackup(after spec: AgentSpec) -> Bool {
-        guard config.assistant == nil, assistantAgent == spec else { return false }
+        guard config.assistant == nil, assistantAgent?.launch == spec.launch else { return false }
         let until = Date.now.addingTimeInterval(Self.limitCooldown)
         var next = limitedProviders.filter { $0.value > .now }
         next[spec.id] = until
@@ -1047,7 +1047,7 @@ enum ProbeResult: Equatable {
                 guard !Task.isCancelled else { return await session.stop() }
                 if opened.spec != spec {
                     logger.info("Assistant \(opened.spec.id, privacy: .public) opened before \(spec.id, privacy: .public)")
-                    guard selectBackup(after: spec), assistantAgent == opened.spec else {
+                    guard selectBackup(after: spec), assistantAgent?.launch == opened.spec.launch else {
                         await session.stop()
                         return connectAssistant()
                     }

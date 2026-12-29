@@ -71,6 +71,9 @@ public struct AgentSpec: Codable, Sendable, Hashable, Identifiable {
 
     public var commandLine: String { ([command] + args).joined(separator: " ") }
 
+    /// What a running session depends on. Options and hidden models can change while it stays connected.
+    public var launch: [String] { [id, command] + args }
+
     public static let claude = AgentSpec(
         id: "claude", name: "Claude", command: "npx", args: ["-y", "@agentclientprotocol/claude-agent-acp@0.113.0"], enabled: true)
     public static let codex = AgentSpec(

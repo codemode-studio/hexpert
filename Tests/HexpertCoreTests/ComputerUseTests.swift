@@ -156,6 +156,10 @@ func testWindowJPEG(mark: CGRect = .zero, scale: Int = 1) throws -> Data {
         ])
         await #expect(throws: ToolError.self) { try await server.call("computer_click", arguments: arguments) }
         let original = try store.load()
+        var tuned = original
+        for index in tuned.agents.indices { tuned.agents[index].options["effort"] = "low" }
+        try store.save(tuned)
+        _ = try await server.call("computer_windows", arguments: [:])
         var changed = original
         changed.assistant = AgentSpec.codex.id
         try store.save(changed)

@@ -325,7 +325,7 @@ package struct ComputerWindow: Codable, Equatable, Sendable {
     @discardableResult private func check(_ id: UUID) async throws -> OverlayConfig {
         let config = try await loadConfig()
         try Task.checkCancellation()
-        let active = localPlan == nil ? config.assistantAgent(skipping: limitedProviders) == provider : config.localRouting
+        let active = localPlan == nil ? config.assistantAgent(skipping: limitedProviders)?.launch == provider?.launch : config.localRouting
         guard turn == id, config.setupComplete, active, config.computerUse == settings else {
             throw ToolError("The request ended or assistant settings changed.")
         }
