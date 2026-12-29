@@ -150,6 +150,13 @@ struct WindowSnapshot {
         return value != before && value.ranges(of: text).count > before.ranges(of: text).count
     }
 
+    /// The text of the terminal session with the keyboard, or of every session when none says it has it.
+    var sessions: [String] {
+        let all = (elements + observations).filter { $0["role"] == "AXTextArea" }
+        let focused = all.filter { $0["focused"] == true }
+        return (focused.isEmpty ? all : focused).compactMap { $0["value"]?.stringValue }
+    }
+
     /// Whether the focused field holds exactly this draft. A terminal keeps the session before it, so there the text must be new.
     func holds(_ draft: JSONValue?, in field: JSONValue) -> Bool {
         guard let current = editor(matching: field), current["focused"] == true else { return false }

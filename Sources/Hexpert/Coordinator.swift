@@ -304,6 +304,7 @@ enum ProbeResult: Equatable {
     @ObservationIgnored private var stopWhenListening = false
     @ObservationIgnored private var approvalListener: ApprovalListener?
     @ObservationIgnored private var approvalReplies: [UUID: CheckedContinuation<Bool?, Never>] = [:]
+    @ObservationIgnored private var terminals = TerminalAccess()
     @ObservationIgnored private var preApproved: [(summary: String, at: ContinuousClock.Instant)] = []
     @ObservationIgnored private var turns: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var sentLines: [String: Set<TranscriptLine.Key>] = [:]
@@ -514,6 +515,7 @@ enum ProbeResult: Equatable {
 
     private func apply(_ changed: OverlayConfig) {
         let old = config
+        if changed.computerUse.isAutonomous != old.computerUse.isAutonomous { terminals = TerminalAccess() }
         if changed.computerUse != old.computerUse || changed.hideFromSharing != old.hideFromSharing
             || changed.localRouting != old.localRouting || changed.setupComplete != old.setupComplete
             || changed.privateMode != old.privateMode {
@@ -978,6 +980,7 @@ enum ProbeResult: Equatable {
                         return app.id
                     },
                     approve: { [weak self] request in try await self?.requestApproval(request, fromAssistant: true) ?? false })
+                computer?.terminals = terminals
                 computer?.prepareInput = { [weak self] window, requirement in
                     guard let self, let id = self.assistantRequest?.id else { throw CancellationError() }
                     return try await self.prepareInput(window, requirement: requirement, owner: id)
@@ -1789,7 +1792,7 @@ enum ProbeResult: Equatable {
                     },
                     approve: { [weak self] req in (try? await self?.requestApproval(req, fromAssistant: false)) ?? false },
                     dismissDialogs: { ComputerAccess.dismissBlockingDialogs(pid: $0) },
-                    prepareInput: prepare)
+                    prepareInput: prepare, terminals: terminals)
                 try Task.checkCancellation()
                 switch taskOutcome {
                 case .completed(let summary, _, _):

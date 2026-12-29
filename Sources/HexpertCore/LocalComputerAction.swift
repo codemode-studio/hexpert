@@ -261,12 +261,13 @@ package enum LocalTaskOutcome: Sendable, Equatable {
         windows: @MainActor (String) async throws -> [ComputerWindow],
         approve: @MainActor (ApprovalRequest) async -> Bool,
         dismissDialogs: (Int32) -> Bool = { _ in false },
-        prepareInput: InputDelivery.Prepare = InputDelivery.windowScoped
+        prepareInput: InputDelivery.Prepare = InputDelivery.windowScoped,
+        terminals: TerminalAccess? = nil
     ) async throws -> LocalTaskOutcome {
         try await runTask(
             engine: engine, steps: steps, handoff: handoff, initialWindow: initialWindow, settings: settings, hideFromSharing: hideFromSharing,
             driver: CuaDriver(executable: executable), observe: observe, quickPick: quickPick, focusedWindows: focusedWindows, openApp: openApp, pick: pick, windows: windows,
-            approve: approve, dismissDialogs: dismissDialogs, prepareInput: prepareInput)
+            approve: approve, dismissDialogs: dismissDialogs, prepareInput: prepareInput, terminals: terminals)
     }
 
     static func runTask(
@@ -283,7 +284,8 @@ package enum LocalTaskOutcome: Sendable, Equatable {
         windows: @MainActor (String) async throws -> [ComputerWindow],
         approve: @MainActor (ApprovalRequest) async -> Bool,
         dismissDialogs: (Int32) -> Bool = { _ in false },
-        prepareInput: InputDelivery.Prepare = InputDelivery.windowScoped
+        prepareInput: InputDelivery.Prepare = InputDelivery.windowScoped,
+        terminals: TerminalAccess? = nil
     ) async throws -> LocalTaskOutcome {
         guard !steps.isEmpty else { return .partial(window: initialWindow, completedSteps: []) }
         guard settings.hasAccess, settings.allowInteraction else { return .notAllowed }
@@ -334,7 +336,15 @@ package enum LocalTaskOutcome: Sendable, Equatable {
                 destination: submit, current: { try await current(window) },
                 review: {
                     driver.stop()
-                    guard await approve(approval) else { return false }
+                    if settings.autonomy == .autonomous, window.isTerminal, let terminals, let command = action.parameters["text"]?.stringValue {
+                        if !terminals.allows(command, in: window) {
+                            let question = terminals.question("Run “\(command)” in \(window.app)", running: command, in: window)
+                            guard await approve(ApprovalRequest(summary: question, verb: "Allow")) else { return false }
+                        }
+                        terminals.allow(command, in: window)
+                    } else {
+                        guard await approve(approval) else { return false }
+                    }
                     try await bind(window, tools: tools)
                     return true
                 })

@@ -132,6 +132,9 @@ package struct ComputerWindow: Codable, Equatable, Sendable {
     private var activity: Activity?
     private var destinationMismatch = false
     private var approvedApps: Set<String> = []
+    package var terminals = TerminalAccess()
+    /// Text typed into a terminal in this turn and not run yet.
+    private var typedCommand: (text: String, approved: Bool)?
     private var focused: Task<ComputerWindow?, Never>?
     private var activeTool: ComputerMCP.Tool?
     package private(set) var needsRecovery = false
@@ -281,6 +284,7 @@ package struct ComputerWindow: Codable, Equatable, Sendable {
         desktopRequest = nil
         destinationMismatch = false
         approvedApps = []
+        typedCommand = nil
         activity = nil
         focused?.cancel()
         focused = nil
@@ -463,34 +467,73 @@ package struct ComputerWindow: Codable, Equatable, Sendable {
         return try await approve(request)
     }
 
-    /// Autonomous mode still asks once per request before it runs commands in a terminal or changes System Settings.
+    /// Autonomous mode still asks once per request before it changes System Settings, and before it uses a terminal as `TerminalAccess` says.
     private func confirmSensitive(
         _ tool: String, _ input: [String: JSONValue], on role: JSONValue? = nil, in window: ComputerWindow, turn: UUID
     ) async throws {
-        guard isAutonomous, window.isSystemSettings || window.isTerminal, !approvedApps.contains(window.bundleID),
-            !["scroll", "hover", "set_window_frame"].contains(tool) else { return }
-        let summary: String
-        if window.isSystemSettings {
-            summary = "Let Hexpert change System Settings for this request?"
-        } else if tool == "type_text", let text = input["text"]?.stringValue {
-            summary = "Type “\(text)” in \(window.app)? Hexpert can then run commands there for the rest of this request."
-        } else {
-            let keys = ((input["modifiers"]?.arrayValue ?? []) + [input["key"] ?? .null]).compactMap(\.stringValue)
-            let selectsText = tool == "click" && input["modifier"] == nil && (input["button"] ?? "left") == "left"
-                && role == "AXTextArea"
-            if selectsText || keys == ["cmd", "n"] || keys == ["cmd", "t"] { return }
-            summary = switch tool {
-            case "press_key": "Press \(keys.joined(separator: "+")) in \(window.app)?"
-            case "invoke_menu":
-                "Choose \((input["path"]?.arrayValue ?? []).compactMap(\.stringValue).joined(separator: " › ")) in \(window.app)?"
-            default: "Let Hexpert click or drag in \(window.app)?"
-            }
-        }
+        guard isAutonomous, !["scroll", "hover", "set_window_frame"].contains(tool) else { return }
+        if window.isTerminal { return try await confirmTerminal(tool, input, on: role, in: window, turn: turn) }
+        guard window.isSystemSettings, !approvedApps.contains(window.bundleID) else { return }
+        try await requireApproval("Let Hexpert change System Settings for this request?", turn: turn)
+        approvedApps.insert(window.bundleID)
+    }
+
+    private func requireApproval(_ summary: String, turn: UUID) async throws {
         guard try await approve(ApprovalRequest(summary: summary, verb: "Allow", requestID: requestID)) else {
             throw ToolError("Action declined. Stop here.")
         }
         try await check(turn)
-        if window.isSystemSettings || tool == "type_text" { approvedApps.insert(window.bundleID) }
+    }
+
+    private func confirmTerminal(
+        _ tool: String, _ input: [String: JSONValue], on role: JSONValue?, in window: ComputerWindow, turn: UUID
+    ) async throws {
+        if tool == "type_text", let text = input["text"]?.stringValue {
+            // A program takes a short answer without Return, and a line break runs whatever is there.
+            let answers = text.count <= 3 || text.contains(where: \.isNewline)
+            let command = answers ? [try await pendingCommand(in: window, turn: turn), text].compactMap(\.self).joined(separator: "\n") : text
+            let asks = !terminals.allows(command, in: window)
+            if asks { try await requireApproval(terminals.question("Type “\(text)” in \(window.app)", running: command, in: window), turn: turn) }
+            terminals.allow(command, in: window)
+            typedCommand = ((typedCommand?.text ?? "") + text, asks)
+            return
+        }
+        let keys = ((input["modifiers"]?.arrayValue ?? []) + [input["key"] ?? .null]).compactMap(\.stringValue)
+        let selectsText = tool == "click" && input["modifier"] == nil && (input["button"] ?? "left") == "left" && role == "AXTextArea"
+        if selectsText || keys == ["cmd", "n"] || keys == ["cmd", "t"] { return }
+        let path = (input["path"]?.arrayValue ?? []).compactMap(\.stringValue)
+        let action = switch tool {
+        case "press_key": "Press \(keys.joined(separator: "+")) in \(window.app)"
+        case "invoke_menu": "Choose \(path.joined(separator: " › ")) in \(window.app)"
+        default: "Let Hexpert click or drag in \(window.app)"
+        }
+        if keys == ["cmd", "v"] || path.last?.localizedCaseInsensitiveContains("paste") == true {
+            return try await requireApproval("\(action)? What is on the clipboard can run right away.", turn: turn)
+        }
+        let runsNothing = tool == "press_key" && (keys.count > 1 || ["escape", "esc", "tab", "delete", "up", "down", "left", "right"].contains(keys.first ?? ""))
+        var command = ""
+        if !runsNothing {
+            defer { typedCommand = nil }
+            guard let pending = try await pendingCommand(in: window, turn: turn) ?? typedCommand?.text else {
+                return try await requireApproval("\(action)? Hexpert can’t read what this runs.", turn: turn)
+            }
+            command = pending
+            if let typedCommand, typedCommand.approved, pending.contains(typedCommand.text) {
+                command = pending.replacing(typedCommand.text, with: "")
+                if TerminalRisk.line(in: command) == nil { return }
+            }
+        }
+        if !terminals.allows(command, in: window) {
+            try await requireApproval(terminals.question(action, running: command, in: window), turn: turn)
+        }
+        terminals.allow(command, in: window)
+    }
+
+    private func pendingCommand(in window: ComputerWindow, turn: UUID) async throws -> String? {
+        let state = try await read(window, query: nil)
+        try await check(turn)
+        let sessions = state.sessions
+        return sessions.isEmpty ? nil : sessions.map(TerminalRisk.pending).joined(separator: "\n")
     }
 
     private func startReader(_ window: ComputerWindow, turn: UUID) async throws {
@@ -2031,6 +2074,7 @@ package struct ComputerWindow: Codable, Equatable, Sendable {
         var key = window.target
         key["key"] = "return"
         key["post_action_wait"] = "none"
+        try await confirmSensitive("press_key", key, in: window, turn: turn)
         _ = try await driver.send("press_key", arguments: key, to: window, prepare: prepareInput) {
             try await validateDraft(action, expected: text, in: window, turn: turn)
         }
