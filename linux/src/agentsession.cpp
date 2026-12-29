@@ -663,6 +663,24 @@ AgentSession::~AgentSession() {
     close();
 }
 
+bool AgentSession::sameProcess(QJsonObject a, QJsonObject b) {
+    for (const auto *key : {"options", "disabledModels"}) {
+        a.remove(key);
+        b.remove(key);
+    }
+    return a == b;
+}
+
+void AgentSession::updateSpec(const QJsonObject &spec) {
+    m_spec = spec;
+    m_configured.clear();
+    m_rejectedOptions.clear();
+    m_prepareAttempted.clear();
+    m_prepareTargets.clear();
+    m_prepareAfterCancel = m_state == Cancelling;
+    markModels(m_options, spec);
+}
+
 void AgentSession::start() {
     if (started())
         return;
@@ -819,6 +837,7 @@ void AgentSession::close() {
     m_optionsUnsupported = false;
     m_pendingOption = {};
     m_preparing = false;
+    m_prepareAfterCancel = false;
     m_prepareComputerUse = {};
     m_preparePreserveEffort = false;
     m_prepareAttempted.clear();
@@ -1301,6 +1320,8 @@ void AgentSession::receive(const QJsonObject &message, bool duplicateKeys) {
         if (id == m_prompt) {
             m_timeout.stop();
             m_state = Ready;
+            if (std::exchange(m_prepareAfterCancel, false) && !prepareOptions())
+                return;
             emit changed();
         }
         return;
@@ -1463,7 +1484,6 @@ void AgentSession::receive(const QJsonObject &message, bool duplicateKeys) {
 
 bool AgentSession::updateOptions(const QJsonArray &options, bool replaceIfEmpty) {
     QVariantList parsed;
-    const auto disabled = m_spec["disabledModels"].toVariant().toStringList();
     for (const QJsonValue option : options) {
         const auto key = option["id"].toString();
         const auto category = normalizeCategory(option["category"].toString(), key);
@@ -1499,25 +1519,39 @@ bool AgentSession::updateOptions(const QJsonArray &options, bool replaceIfEmpty)
             if (!concrete.isEmpty())
                 choices = concrete;
         }
-        QVariantList models, visible;
-        const auto saved = m_spec["options"][key].toString();
-        for (const auto &item : choices) {
-            auto choice = item.toMap();
-            const auto value = choice["value"].toString();
-            const bool enabled = !disabled.contains(value);
-            if (enabled || value == saved)
-                visible.append(item);
-            choice.insert("enabled", enabled);
-            models.append(choice);
-        }
-        entry.insert("models", models);
-        entry.insert("choices", visible.isEmpty() ? choices : visible);
+        entry.insert("models", choices);
         parsed.prepend(entry);
     }
     if (parsed.isEmpty() && !replaceIfEmpty)
         return false;
+    markModels(parsed, m_spec);
     m_options = parsed;
     return true;
+}
+
+void AgentSession::markModels(QVariantList &options, const QJsonObject &spec) {
+    const auto disabled = spec["disabledModels"].toVariant().toStringList();
+    for (auto &item : options) {
+        auto option = item.toMap();
+        if (option["category"] != "model")
+            continue;
+        const auto saved = spec["options"][option["id"].toString()].toString();
+        QVariantList models, all, visible;
+        for (const auto &entry : option["models"].toList()) {
+            auto choice = entry.toMap();
+            const auto value = choice["value"].toString();
+            const bool enabled = !disabled.contains(value);
+            choice.remove("enabled");
+            all.append(choice);
+            if (enabled || value == saved)
+                visible.append(choice);
+            choice.insert("enabled", enabled);
+            models.append(choice);
+        }
+        option.insert("models", models);
+        option.insert("choices", visible.isEmpty() ? all : visible);
+        item = option;
+    }
 }
 
 QJsonObject AgentSession::selectedOptions() const {

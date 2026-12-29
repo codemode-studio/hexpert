@@ -35,6 +35,12 @@ public:
     QVariantList options() const { return m_options; }
     QJsonObject selectedOptions() const;
     bool prepareOptions(const QJsonObject &computerUse = {}, bool preserveEffort = false);
+    // False while the options are the ones App Control picked for a desktop task.
+    bool usesSavedOptions() const { return m_prepareComputerUse.isEmpty(); }
+    // Takes new saved options without restarting. The provider hears about them from prepareOptions.
+    void updateSpec(const QJsonObject &spec);
+    static bool sameProcess(QJsonObject a, QJsonObject b);
+    static void markModels(QVariantList &options, const QJsonObject &spec);
     void start();
     void setTurnMode(bool repliesOnly, bool allowConnectors);
     void prompt(const QString &text, const QJsonObject &image = {});
@@ -144,6 +150,7 @@ private:
     bool m_optionsUnsupported = false;
     PendingOption m_pendingOption;
     bool m_preparing = false;
+    bool m_prepareAfterCancel = false;
     QJsonObject m_prepareComputerUse;
     bool m_preparePreserveEffort = false;
     QSet<QString> m_prepareAttempted;

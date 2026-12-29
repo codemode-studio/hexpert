@@ -1147,6 +1147,65 @@ while True:
         QVERIFY(QFile::remove(QDir::home().filePath("hexpert/config.json")));
     }
 
+    void changingProvidersKeepsTheConversationConnected() {
+        Backend backend;
+        auto *assistant = backend.assistant();
+        QVERIFY(backend.preferences()->save({{"agents", QJsonArray{provider("details"), provider("choices")}}}));
+        QSignalSpy replies(assistant, &Assistant::finished);
+        QVERIFY(assistant->ask("First"));
+        QVERIFY(replies.wait());
+        QVERIFY(assistant->answer().startsWith("fast 1 "));
+        assistant->refreshProviders();
+        const auto item = [assistant](int index) { return assistant->providers().at(index).toMap(); };
+        QTRY_COMPARE(item(1)["options"].toList().size(), 3);
+        const auto current = [&item](int index) {
+            const auto options = item(index)["options"].toList();
+            return options.isEmpty() ? QString{} : options.first().toMap()["current"].toString();
+        };
+        bool interrupted = false;
+        connect(assistant, &Assistant::providersChanged, this, [&] {
+            interrupted |= item(0)["connecting"].toBool() || item(0)["options"].toList().isEmpty()
+                || item(1)["connecting"].toBool() || item(1)["options"].toList().isEmpty();
+        });
+        assistant->selectOption("details", "model", "slow");
+        QCOMPARE(current(0), "slow");
+        assistant->selectOption("choices", "model", "slow");
+        QCOMPARE(current(1), "slow");
+        QTRY_COMPARE(item(1)["options"].toList().at(2).toMap()["choices"].toList().size(), 1);
+        assistant->showModel("choices", "fast", false);
+        QCOMPARE(item(1)["options"].toList().first().toMap()["choices"].toList().size(), 1);
+        QVERIFY(assistant->ask("Second"));
+        QVERIFY(replies.wait());
+        QVERIFY2(assistant->answer().startsWith("slow 2 "), qPrintable(assistant->answer().left(80)));
+        QVERIFY(!interrupted);
+        assistant->disconnect(this);
+        QVERIFY(assistant->enable("choices", false));
+        QVERIFY(assistant->ask("Third"));
+        QVERIFY(replies.wait());
+        QVERIFY(assistant->answer().startsWith("slow 3 "));
+        QVERIFY(backend.history()->erase(History::day()));
+        QVERIFY(QFile::remove(QDir::home().filePath("hexpert/config.json")));
+    }
+
+    void anOptionChosenWhileARequestStopsStillApplies() {
+        Backend backend;
+        auto *assistant = backend.assistant();
+        QVERIFY(backend.preferences()->save({{"agents", QJsonArray{provider("patient")}}}));
+        QVERIFY(assistant->ask("Stop this"));
+        QTRY_VERIFY(!assistant->answer().isEmpty());
+        const auto current = [assistant] {
+            return assistant->providers().first().toMap()["options"].toList().first().toMap()["current"].toString();
+        };
+        QCOMPARE(current(), "fast");
+        assistant->stop();
+        assistant->selectOption("patient", "model", "slow");
+        QSignalSpy settled(assistant, &Assistant::providersChanged);
+        QVERIFY(settled.wait());
+        QCOMPARE(current(), "slow");
+        QVERIFY(backend.history()->erase(History::day()));
+        QVERIFY(QFile::remove(QDir::home().filePath("hexpert/config.json")));
+    }
+
     void settingsLoadsModelsForEnabledBackupProviders() {
         Backend backend;
         auto *assistant = backend.assistant();

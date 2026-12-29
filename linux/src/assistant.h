@@ -100,6 +100,9 @@ private:
     void recordLocalAction(const QString &question, const QString &answer);
     QStringList takeLocalSince(bool include);
     void configure();
+    void connectSession(const QJsonObject &spec);
+    void updateOptions(const QJsonObject &spec);
+    void rememberOptions(const AgentSession *session);
     void beginTurn(const QString &question, const QString &kind, const QString &transcript,
                    const QStringList &providers, bool local);
     void prime();
@@ -110,8 +113,10 @@ private:
     void discoverOptions();
     void probe(QJsonObject spec, const QString &model = {});
     void clearProbes();
+    void dropProbes(const QString &id);
     QStringList active() const;
     QVariantMap card() const;
+    void endConversation();
     void disconnectAll();
 
     Settings &m_settings;
@@ -125,6 +130,7 @@ private:
         AgentSession *loading = nullptr;
         QVariantList options;
         QString error;
+        bool checking = false;
     };
     QHash<QPair<QString, QString>, Probe> m_probes;
     QHash<QString, QDeadlineTimer> m_limited;

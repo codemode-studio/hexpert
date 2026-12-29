@@ -110,9 +110,8 @@ Assistant::~Assistant() {
     disconnectAll();
 }
 
-void Assistant::disconnectAll() {
+void Assistant::endConversation() {
     m_conversation.clear();
-    m_sent.clear();
     m_lastDesktop.invalidate();
     m_turns = 0;
     m_idle.invalidate();
@@ -120,6 +119,11 @@ void Assistant::disconnectAll() {
     m_turnLocalSince.clear();
     m_withdrawn = false;
     m_turnWithdrawn = false;
+}
+
+void Assistant::disconnectAll() {
+    endConversation();
+    m_sent.clear();
     qDeleteAll(m_sessions);
     m_sessions.clear();
 }
@@ -159,17 +163,39 @@ void Assistant::configure() {
         }
         return;
     }
+    auto onlyAgents = m_config;
+    onlyAgents.insert("agents", enabled);
+    const bool restart = onlyAgents != config;
     const bool privacyChanged = m_config.value("privateMode") != config.value("privateMode");
-    const bool enabledChanged = m_config.value("agents") != enabled;
-    if (enabledChanged || m_config.value("assistant") != config.value("assistant")
+    QHash<QString, QJsonObject> added, updated;
+    for (const QJsonValue spec : std::as_const(enabled))
+        added.insert(spec["id"].toString(), spec.toObject());
+    QStringList dropped;
+    for (const QJsonValue old : m_config.value("agents").toArray()) {
+        const auto id = old["id"].toString();
+        if (!added.contains(id) || !AgentSession::sameProcess(old.toObject(), added[id]))
+            dropped.append(id);
+        else if (const auto spec = added.take(id); old != spec)
+            updated.insert(id, spec);
+    }
+    const bool providersChange = !added.isEmpty() || !dropped.isEmpty();
+    if (providersChange || m_config.value("assistant") != config.value("assistant")
         || m_config.value("preferredAssistant") != config.value("preferredAssistant"))
         m_limited.clear();
-    if (enabledChanged)
-        clearProbes();
-    stop();
-    disconnectAll();
+    if (restart || !dropped.isEmpty())
+        stop();
+    if (restart) {
+        disconnectAll();
+        m_knowledgeRevision = m_settings.knowledge()->revision();
+    }
+    for (const auto &id : std::as_const(dropped)) {
+        if (id == m_conversation)
+            endConversation();
+        m_sent.remove(id);
+        delete m_sessions.take(id);
+        dropProbes(id);
+    }
     m_config = config;
-    m_knowledgeRevision = m_settings.knowledge()->revision();
     m_specs = specs;
     if (privacyChanged) {
         m_request.clear();
@@ -180,70 +206,107 @@ void Assistant::configure() {
         m_order.clear();
         m_transcript.clear();
     }
-    for (const QJsonValue spec : std::as_const(enabled)) {
-        auto *session = new AgentSession(spec.toObject(), this, m_broker, searchTranscripts, meetingControls, external);
-        const auto id = session->id();
-        m_sessions.insert(id, session);
-        connect(session, &AgentSession::activity, this, [this, id](const QString &label) {
-            if (m_busy && m_attempts.contains(id) && !m_attempts[id].done) {
-                m_attempts[id].activity = label;
-                emit changed();
-            }
-        });
-        if (m_broker) {
-            connect(session, &AgentSession::connectorRequested, this, [this, id, session](const QString &summary) {
-                const auto request = m_request;
-                m_broker->reviewConnector(id, request, summary, [this, request, agent = QPointer(session)](bool allowed) {
-                    if (agent && m_request == request)
-                        agent->resolveConnector(allowed);
-                });
-            });
-            connect(session, &AgentSession::connectorCancelled, this, [this, id] { m_broker->cancelConnector(id); });
-        }
-        connect(session, &AgentSession::changed, this, [this, session, id] {
-            if (m_mode == Personal && session->ready() && !m_probes.contains({id, {}})) {
-                m_probes[{id, {}}].options = session->options();
-                discoverOptions();
-            }
-            emit providersChanged();
-            advance(id);
-        });
-        connect(session, &AgentSession::chunk, this, [this, id](const QString &chunk) {
-            if (!m_busy || !m_attempts.contains(id) || m_attempts[id].done || chunk.isEmpty()
-                || (m_broker && m_broker->deferred(id)))
-                return;
-            auto &attempt = m_attempts[id];
-            if (attempt.text.size() + chunk.size() > 262144) {
-                m_sessions[id]->close();
-                complete(id, "failed", tr("The provider sent too much data."));
-                return;
-            }
-            if (attempt.firstWords < 0)
-                attempt.firstWords = m_clock.elapsed() / 1000.0;
-            attempt.text += chunk;
-            emit changed();
-        });
-        connect(session, &AgentSession::completed, this, [this, id](const QString &reason) {
-            if (!m_busy || !m_attempts.contains(id))
-                return;
-            if (reason == "cancelled")
-                complete(id, "stopped");
-            else if (reason == "refusal")
-                complete(id, "failed", tr("The provider declined this request."));
-            else if (m_broker && m_broker->deferred(id))
-                m_broker->turnEnded();
-            else if (m_attempts[id].text.trimmed().isEmpty() && m_learned.isEmpty())
-                complete(id, "failed", tr("The provider returned no text."));
-            else
-                complete(id, "answered");
-        });
-    }
-    if (enabledChanged)
+    for (const QJsonValue spec : std::as_const(enabled))
+        if (!m_sessions.contains(spec["id"].toString()))
+            connectSession(spec.toObject());
+    for (const auto &spec : std::as_const(updated))
+        updateOptions(spec);
+    if (providersChange)
         emit enabledProvidersChanged();
     prime();
     discoverOptions();
     emit providersChanged();
     emit changed();
+}
+
+void Assistant::updateOptions(const QJsonObject &spec) {
+    const auto id = spec["id"].toString();
+    for (auto it = m_probes.begin(); it != m_probes.end(); ++it) {
+        if (it.key().first != id)
+            continue;
+        AgentSession::markModels(it->options, spec);
+        if (!it.key().second.isEmpty())
+            continue;
+        for (auto &item : it->options) {
+            auto option = item.toMap();
+            const auto saved = spec["options"][option["id"].toString()].toString();
+            for (const auto &choice : option["choices"].toList())
+                if (choice.toMap()["value"] == saved)
+                    option.insert("current", saved);
+            item = option;
+        }
+    }
+    auto *session = m_sessions[id];
+    session->updateSpec(spec);
+    if (!m_busy && session->ready() && session->prepareOptions())
+        rememberOptions(session);
+}
+
+void Assistant::rememberOptions(const AgentSession *session) {
+    if (m_mode != Personal || !session->ready() || !session->usesSavedOptions())
+        return;
+    auto &probe = m_probes[{session->id(), {}}];
+    probe.options = session->options();
+    probe.error.clear();
+    probe.checking = false;
+    discoverOptions();
+}
+
+void Assistant::connectSession(const QJsonObject &spec) {
+    auto *session = new AgentSession(spec, this, m_broker, m_config.value("searchMeetings").toBool(),
+        m_config.value("meetingControls").toBool(), m_source == MeetingSource::Hex);
+    const auto id = session->id();
+    m_sessions.insert(id, session);
+    connect(session, &AgentSession::activity, this, [this, id](const QString &label) {
+        if (m_busy && m_attempts.contains(id) && !m_attempts[id].done) {
+            m_attempts[id].activity = label;
+            emit changed();
+        }
+    });
+    if (m_broker) {
+        connect(session, &AgentSession::connectorRequested, this, [this, id, session](const QString &summary) {
+            const auto request = m_request;
+            m_broker->reviewConnector(id, request, summary, [this, request, agent = QPointer(session)](bool allowed) {
+                if (agent && m_request == request)
+                    agent->resolveConnector(allowed);
+            });
+        });
+        connect(session, &AgentSession::connectorCancelled, this, [this, id] { m_broker->cancelConnector(id); });
+    }
+    connect(session, &AgentSession::changed, this, [this, session, id] {
+        rememberOptions(session);
+        emit providersChanged();
+        advance(id);
+    });
+    connect(session, &AgentSession::chunk, this, [this, id](const QString &chunk) {
+        if (!m_busy || !m_attempts.contains(id) || m_attempts[id].done || chunk.isEmpty()
+            || (m_broker && m_broker->deferred(id)))
+            return;
+        auto &attempt = m_attempts[id];
+        if (attempt.text.size() + chunk.size() > 262144) {
+            m_sessions[id]->close();
+            complete(id, "failed", tr("The provider sent too much data."));
+            return;
+        }
+        if (attempt.firstWords < 0)
+            attempt.firstWords = m_clock.elapsed() / 1000.0;
+        attempt.text += chunk;
+        emit changed();
+    });
+    connect(session, &AgentSession::completed, this, [this, id](const QString &reason) {
+        if (!m_busy || !m_attempts.contains(id))
+            return;
+        if (reason == "cancelled")
+            complete(id, "stopped");
+        else if (reason == "refusal")
+            complete(id, "failed", tr("The provider declined this request."));
+        else if (m_broker && m_broker->deferred(id))
+            m_broker->turnEnded();
+        else if (m_attempts[id].text.trimmed().isEmpty() && m_learned.isEmpty())
+            complete(id, "failed", tr("The provider returned no text."));
+        else
+            complete(id, "answered");
+    });
 }
 
 QStringList Assistant::candidates() const {
@@ -297,7 +360,8 @@ QVariantList Assistant::providers() const {
             {"source", spec["registrySource"].toString()}, {"version", spec["registryVersion"].toString()},
             {"enabled", agent != nullptr}, {"active", active == id},
             {"ready", agent && agent->error().isEmpty() && (agent->ready() || !base.options.isEmpty())},
-            {"connecting", base.loading || (agent && agent->started() && !agent->ready())},
+            {"connecting", (base.options.isEmpty() || base.checking)
+                && (base.loading || (agent && agent->started() && !agent->ready()))},
             {"error", agent && !agent->error().isEmpty() ? agent->error() : base.error},
             {"options", base.options}, {"desktopOptions", custom.options}});
     }
@@ -315,6 +379,15 @@ void Assistant::clearProbes() {
     for (const auto &probe : std::as_const(m_probes))
         delete probe.loading;
     m_probes.clear();
+}
+
+void Assistant::dropProbes(const QString &id) {
+    m_probes.removeIf([&id](auto it) {
+        if (it.key().first != id)
+            return false;
+        delete it.value().loading;
+        return true;
+    });
 }
 
 void Assistant::discoverOptions() {
@@ -374,12 +447,10 @@ void Assistant::check(const QString &id) {
     if (m_busy || !m_sessions.contains(id))
         return;
     m_limited.remove(id);
-    m_probes.removeIf([&id](auto it) {
-        if (it.key().first != id)
-            return false;
-        delete it.value().loading;
-        return true;
-    });
+    const auto known = m_probes.value({id, {}}).options;
+    dropProbes(id);
+    if (!known.isEmpty())
+        m_probes.insert({id, {}}, {nullptr, known, {}, true});
     if (id == m_conversation) {
         m_conversation.clear();
         m_localSince.clear();
