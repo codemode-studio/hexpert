@@ -44,6 +44,7 @@ Tray::Tray(QWindow &window, Backend &backend, Theme &theme, Translator &translat
             backend.cancel();
         backend.toggle();
     });
+    auto *silence = m_menu.addAction(QString(), &backend, &Backend::cancel);
     auto *reply = m_menu.addAction(QString(), [&] {
         window.show();
         emit backend.replyRequested(backend.assistant());
@@ -85,8 +86,10 @@ Tray::Tray(QWindow &window, Backend &backend, Theme &theme, Translator &translat
         overlay->setText(window.isVisible() ? tr("Hide Overlay") : tr("Show Overlay"));
         ask->setText(backend.meeting()->active() && backend.meeting()->sharing() ? tr("Ask about this meeting") : tr("Ask Hexpert"));
         ask->setEnabled(!busy && !backend.listening() && !backend.control()->pending());
-        talk->setText(backend.continuous() ? tr("Stop Listening") : backend.listening() ? tr("Finish Speaking") : busy ? tr("Cancel") : tr("Talk to Hexpert"));
+        talk->setText(backend.onStandby() ? tr("Resume Listening") : backend.continuous() ? tr("Stop Listening") : backend.listening() ? tr("Finish Speaking") : busy ? tr("Cancel") : tr("Talk to Hexpert"));
         talk->setVisible(!backend.dictating());
+        silence->setText(tr("Stop Listening"));
+        silence->setVisible(backend.onStandby());
         dictate->setEnabled(backend.dictating() || (!busy && !backend.listening() && !backend.editing()));
         dictate->setText(backend.dictating() ? (backend.listening() ? tr("Finish Dictation") : tr("Cancel Dictation"))
                                             : tr("Dictate"));

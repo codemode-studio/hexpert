@@ -1865,6 +1865,52 @@ while True:
         QVERIFY(QFile::remove(QDir::home().filePath("hexpert/config.json")));
     }
 
+    void standbyDropsAVideoAndHearsTheUserReturnOverIt() {
+        const auto fixture = QFINDTESTDATA("standby.py").toUtf8();
+        QVERIFY(tool("pw-record", "exec /usr/bin/python3 \"" + fixture + "\" record"));
+        QVERIFY(tool("hex", "exec /usr/bin/python3 \"" + fixture + "\" \"$@\""));
+        const auto done = qScopeGuard([] {
+            for (const auto *name : {"heard", "away", "dropped", "hexpert/config.json"})
+                QFile::remove(QDir::home().filePath(name));
+        });
+        Backend backend;
+        QVERIFY(backend.preferences()->save({{"continuousListening", true}, {"routingLog", true}, {"agents", QJsonArray{provider("demo")}}}));
+        backend.toggle();
+        QTRY_VERIFY(backend.onStandby());
+        QVERIFY(backend.continuous());
+        QCOMPARE(backend.message(), "Ignoring everything until you say “I’m back”.");
+        backend.routingLog()->erase();
+        QVERIFY(writeFile(QDir::home().filePath("away"), {}));
+        QTRY_VERIFY(QFile::exists(QDir::home().filePath("dropped")));
+        QVERIFY(backend.onStandby() && !backend.hearingSpeech());
+        QVERIFY(backend.assistant()->question().isEmpty());
+        QVERIFY(!backend.routingLog()->saved());
+        QTRY_COMPARE(backend.assistant()->question(), "Write a poem about spring.");
+        QVERIFY(!backend.onStandby() && backend.continuous());
+        backend.assistant()->stop();
+        backend.cancel();
+        QVERIFY(backend.history()->erase(History::day()));
+        backend.routingLog()->erase();
+    }
+
+    void standbyDoesTheRequestFirstAndAClickEndsIt() {
+        QVERIFY(tool("pw-record", "exec /usr/bin/python3 -c 'import os, signal; os.write(1, b\"11\" * 8000 + bytes(64000)); signal.pause()'"));
+        QVERIFY(tool("hex", "test \"$1\" = transcribe || exit 2\necho '{\"status\":\"transcript\",\"text\":\"Write a poem, then stop responding until I ask.\"}'"));
+        const auto done = qScopeGuard([] { QFile::remove(QDir::home().filePath("hexpert/config.json")); });
+        Backend backend;
+        QVERIFY(backend.preferences()->save({{"continuousListening", true}, {"agents", QJsonArray{provider("demo")}}}));
+        backend.toggle();
+        QTRY_VERIFY(backend.onStandby());
+        QTRY_COMPARE(backend.assistant()->question(), "Write a poem");
+        QVERIFY(backend.onStandby());
+        backend.toggle();
+        QVERIFY(!backend.onStandby() && backend.continuous());
+        backend.assistant()->stop();
+        QVERIFY(backend.history()->erase(History::day()));
+        backend.toggle();
+        QTRY_VERIFY(!backend.continuous());
+    }
+
     void continuousDictationCorrectsDraftWithoutRoutingItsContents() {
         const auto fixture = QFINDTESTDATA("meeting.py").toUtf8();
         QVERIFY(tool("pw-record", "exec /usr/bin/python3 \"" + fixture + "\" listen"));

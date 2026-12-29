@@ -655,7 +655,7 @@ struct Halo: View {
     @State private var inside = false
 
     private var listening: Bool {
-        coordinator.isListening(.assistant) || coordinator.isListening(.dictation)
+        (coordinator.isListening(.assistant) && !coordinator.onStandby) || coordinator.isListening(.dictation)
     }
 
     private var activelySpeaking: Bool {
@@ -681,7 +681,7 @@ struct Halo: View {
         case .listening(.assistant): "Finish Speaking"
         case .transcribing: "Cancel Transcription"
         case .idle:
-            coordinator.assistantListening ? "Stop Listening" : coordinator.assistantRequest != nil ? "Stop Request" : "Talk to Hexpert"
+            coordinator.onStandby ? "Resume Listening" : coordinator.assistantListening ? "Stop Listening" : coordinator.assistantRequest != nil ? "Stop Request" : "Talk to Hexpert"
         }
     }
 
@@ -690,7 +690,9 @@ struct Halo: View {
     private func tap() {
         switch coordinator.speech {
         case .idle:
-            if coordinator.assistantListening {
+            if coordinator.onStandby {
+                coordinator.endStandby()
+            } else if coordinator.assistantListening {
                 coordinator.stopContinuousAssistant(keepingSpeech: true)
             } else if let request = coordinator.assistantRequest {
                 coordinator.stopAssistantRequest(request.id)
@@ -712,6 +714,17 @@ struct Halo: View {
             reduceMotion: reduceMotion
         )
         .animation(.easeOut(duration: working ? 0.7 : 0.3), value: working)
+        .overlay(alignment: .bottomTrailing) {
+            if coordinator.onStandby {
+                Image(systemName: "moon.fill")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 17, height: 17)
+                    .background(Color(red: 0.42, green: 0.33, blue: 0.94), in: .circle)
+                    .transition(.opacity)
+            }
+        }
+        .animation(.easeOut(duration: reduceMotion ? 0 : 0.2), value: coordinator.onStandby)
         .scaleEffect(inside && !reduceMotion ? 1.04 : 1)
         .animation(.easeOut(duration: 0.14), value: inside)
         .animation(.smooth(duration: reduceMotion ? 0 : 0.22), value: listening)

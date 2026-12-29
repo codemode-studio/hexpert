@@ -132,6 +132,10 @@ enum ProbeResult: Equatable {
     private(set) var recordingPhase = RecordingPhase.idle
     /// Continuous listening also hears a call, so only speech that names Hexpert counts.
     private(set) var onCall = false
+    /// Listening continues only for the user's return. Everything else said is dropped.
+    private(set) var onStandby = false
+    /// When standby last ended. Speech that began before then was never for Hexpert.
+    @ObservationIgnored private var returnedAt: ContinuousClock.Instant?
     private(set) var recordingIssue: String?
     private(set) var upcoming: UpcomingMeeting?
     private(set) var calendarIssue: String?
@@ -1343,6 +1347,7 @@ enum ProbeResult: Equatable {
             let recentReply = sinceReply.map { $0 < .seconds(20) } ?? false
             let inConversation = busy || sinceReply.map { $0 < .seconds(180) } ?? false
             let exchange = lastExchange()
+            let justReturned = continuousMode && returnedAt.map { ContinuousClock.now - $0 < .seconds(20) } ?? false
             if !continuousMode { localActivity = "Thinking…" }
             if continuousMode, !ContinuousUtteranceMerger.isUrgentStop(text) {
                 let now = ContinuousClock.now
@@ -1404,7 +1409,7 @@ enum ProbeResult: Equatable {
                         recordingActive: recordingActive, meetingsEnabled: meetingsEnabled,
                         continuousMode: continuousMode, assistantBusy: busy, recentAssistantReply: recentReply,
                         inConversation: inConversation, lastExchange: exchange,
-                        awaitingAnswer: question != nil, latest: settled ? nil : latest, settled: settled, macIntegrations: config.macIntegrations,
+                        awaitingAnswer: question != nil, addressed: justReturned, latest: settled ? nil : latest, settled: settled, macIntegrations: config.macIntegrations,
                         matchesWindow: matchesWindow)
                     let routingID = UUID()
                     logRouting { try $0.decision(outcome, id: routingID, mode: mode, config: self.config) }
@@ -1443,7 +1448,9 @@ enum ProbeResult: Equatable {
                 guard !Task.isCancelled else { return }
                 if outcome.repeats, let repeatable { outcome = repeatable }
                 if case .ignore = outcome.decision {} else if localActivity == nil { localActivity = "Thinking…" }
-                if question != nil, outcome.decision == .stopListening || outcome.decision == .confirmApp(.quitHexpert) {
+                if case .standby = outcome.decision {
+                    // A question stays up for a click or the user's return.
+                } else if question != nil, outcome.decision == .stopListening || outcome.decision == .confirmApp(.quitHexpert) {
                     dismissQuestion()
                 } else if let question, pendingQuestion == question {
                     switch outcome.decision {
@@ -1678,6 +1685,16 @@ enum ProbeResult: Equatable {
                 showLocal(.failed(error.localizedDescription), reply: "")
             } catch {
                 return stopLocal(error)
+            }
+            return true
+        case .standby(let first):
+            guard assistantListening else { return false }
+            beginStandby()
+            if let first {
+                askAssistant(first, focused: focused, voice: voice)
+            } else {
+                let reply = "Ignoring everything until you say “I’m back”."
+                showLocal(.done(reply), reply: reply)
             }
             return true
         case .stopListening:
@@ -2821,7 +2838,9 @@ enum ProbeResult: Equatable {
     func toggleSpeech(_ action: SpeechAction) {
         switch action {
         case .assistant:
-            if assistantListening {
+            if onStandby {
+                endStandby()
+            } else if assistantListening {
                 endListening(keepingSpeech: true)
             } else if speech == .idle {
                 startContinuousAssistant()
@@ -2880,6 +2899,7 @@ enum ProbeResult: Equatable {
                 let startedAt: ContinuousClock.Instant
                 let capturedAt: ContinuousClock.Instant
                 let micStart: Duration
+                let onStandby: Bool
             }
             struct PendingDispatch {
                 let text: String
@@ -2897,6 +2917,10 @@ enum ProbeResult: Equatable {
             }
             var segmenter = ContinuousVoiceSegmenter(configuration: .init(
                 silenceSeconds: SpeechEnding.longestPause + 0.4, usesSpeechClassifier: classifier != nil))
+            /// Set from standby until the room goes quiet after the user's return, so a video still playing isn't heard as them.
+            var gate: VoiceGate?
+            var softer: [Float]?
+            var isSpeaking: Bool { gate.map { !onStandby && $0.isSpeaking } ?? segmenter.isSpeaking }
             var pausePreview: PausePreview?
             var lastSpeculation = ContinuousClock.now - .milliseconds(500)
             var lastScreenSync = ContinuousClock.now - .seconds(1)
@@ -2935,6 +2959,7 @@ enum ProbeResult: Equatable {
                         if dispatchTaskID == id { dispatchTask = nil }
                     }
                     while !pendingDispatches.isEmpty, !Task.isCancelled, self.assistantListening {
+                        guard !self.onStandby else { return pendingDispatches.removeAll() }
                         let next = pendingDispatches.removeFirst()
                         var text = next.text
                         if self.dictation != nil {
@@ -2955,6 +2980,7 @@ enum ProbeResult: Equatable {
                 }
             }
             takeUnfinishedSpeech = {
+                guard !self.onStandby else { return ([], []) }
                 let text = [self.inFlightContinuousDecision?.text] + pendingDispatches.map(\.text) + [self.continuousMerger.text]
                 let audio = [transcribing].compactMap(\.self) + pendingAudio.map(\.samples) + [segmenter.flush()].compactMap(\.self)
                 return (text.compactMap(\.self), audio)
@@ -2980,7 +3006,7 @@ enum ProbeResult: Equatable {
 
                 // Keep a rolling ScreenCaptureKit + Vision OCR buffer on the focused allowed window in Autonomous mode
                 // whenever an assistant turn isn't actively targeting its own window.
-                if assistantRequest == nil, screenSyncTask == nil, ContinuousClock.now - lastScreenSync >= .milliseconds(650) {
+                if !onStandby, assistantRequest == nil, screenSyncTask == nil, ContinuousClock.now - lastScreenSync >= .milliseconds(650) {
                     lastScreenSync = .now
                     if config.computerUse.hasAccess, config.computerUse.autonomy == .autonomous,
                         config.computerUse.allowInteraction, !config.privateMode
@@ -3003,7 +3029,7 @@ enum ProbeResult: Equatable {
                 if ContinuousClock.now - lastSpeakerCheck >= .milliseconds(500) {
                     lastSpeakerCheck = .now
                     let isolate = isolationPolicy.shouldIsolate(playing: othersReachMicrophone(), inCall: inCall())
-                    if isolate || !segmenter.isSpeaking { microphone.setIsolated(isolate) }
+                    if isolate || !isSpeaking { microphone.setIsolated(isolate) }
                     segmenter.ignoresFaintSpeech = microphone.isIsolated
                 }
 
@@ -3017,10 +3043,26 @@ enum ProbeResult: Equatable {
                 }
                 let confidence: Float? = if let classifier, !chunk.isEmpty { await classifier.ingest(chunk) } else { nil }
                 guard assistantListening, !Task.isCancelled else { break }
-                let speaking = segmenter.isSpeaking
+                let speaking = isSpeaking
+                if onStandby, gate == nil {
+                    gate = VoiceGate()
+                    pausePreview = nil
+                }
                 var completed = segmenter.ingest(chunk, speechConfidence: confidence)
                 var previewed: String?
-                if segmenter.pausedSeconds >= 0.3 {
+                if gate != nil {
+                    if !onStandby { gate?.userReturned(byVoice: false) }
+                    completed = gate?.ingest(chunk) ?? []
+                    if segmenter.isSpeaking { softer = nil }
+                    if segmenter.pausedSeconds >= 1.5, let samples = segmenter.finish(), gate?.takeHeardVoice() == false { softer = samples }
+                    // A softer voice counts once nobody else talks after it. Only a return can end standby, so that needs less quiet.
+                    let settled = !onStandby && gate?.roomIsQuiet == true
+                    if onStandby || settled, let samples = softer {
+                        completed.append(samples)
+                        softer = nil
+                    }
+                    if settled { gate = nil }
+                } else if segmenter.pausedSeconds >= 0.3 {
                     if pausePreview?.pause != segmenter.pause, let engine, engineState == .ready {
                         speculationTask?.cancel()
                         speculationTask = nil
@@ -3044,15 +3086,15 @@ enum ProbeResult: Equatable {
                         }
                     }
                 }
-                continuousSpeaking = segmenter.isSpeaking
-                if segmenter.isSpeaking { lastSpoke = .now }
+                continuousSpeaking = isSpeaking
+                if isSpeaking { lastSpoke = .now }
                 // A beat longer than the speech, so music doesn't jump up between two sentences.
                 microphone.setOthersQuiet(config.lowerOtherSound && lastSpoke.map { ContinuousClock.now - $0 < .seconds(1) } ?? false)
                 // Only silence counts toward the end of an explanation, however long the next part takes to say.
-                if segmenter.isSpeaking, let explanation, .now < explanation.until {
+                if isSpeaking, let explanation, .now < explanation.until {
                     self.explanation?.until = .now + .seconds(20)
                 }
-                if !speaking, segmenter.isSpeaking {
+                if !speaking, isSpeaking {
                     currentSpeechStart = .now
                     resumedSpeech.speechStarted(
                         at: .now,
@@ -3082,7 +3124,7 @@ enum ProbeResult: Equatable {
                 for utteranceSamples in completed {
                     speculationTask?.cancel()
                     speculationTask = nil
-                    let focused = focusedWindow()
+                    let focused = onStandby ? nil : focusedWindow()
                     preSwitchedDesktop = false
                     let preparedApps = cachedApps
                     cachedApps = nil
@@ -3090,9 +3132,10 @@ enum ProbeResult: Equatable {
                     let startedAt = currentSpeechStart ?? (capturedAt - .seconds(Double(utteranceSamples.count) / Double(WAV.sampleRate)))
                     currentSpeechStart = nil
                     guard engine != nil, engineState == .ready else { continue }
+                    if onStandby, pendingAudio.count >= 3 { pendingAudio.removeFirst() }
                     pendingAudio.append(QueuedAudio(
                         samples: utteranceSamples, text: previewed, focused: focused, apps: preparedApps,
-                        startedAt: startedAt, capturedAt: capturedAt, micStart: microphoneStart))
+                        startedAt: startedAt, capturedAt: capturedAt, micStart: microphoneStart, onStandby: onStandby))
                     segmenter.resetIdle()
                     if drainTask == nil {
                         drainTask = Task {
@@ -3114,8 +3157,9 @@ enum ProbeResult: Equatable {
                                 activeTranscription = transcriptionID
                                 transcribing = item.samples
                                 defer { transcribing = nil }
-                                self.continuousVoice = .transcribing
+                                if !self.onStandby { self.continuousVoice = .transcribing }
                                 do {
+                                    var focused = item.focused
                                     var text = if let text = item.text { text } else {
                                         try await engine.transcribe(samples: item.samples, model: model, language: language, optional: false)
                                             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -3127,6 +3171,16 @@ enum ProbeResult: Equatable {
                                         }
                                     }
                                     guard !Task.isCancelled, !text.isEmpty, self.assistantListening else { continue }
+                                    if self.onStandby {
+                                        guard let request = await self.decider?.returned(text), self.onStandby, !Task.isCancelled else { continue }
+                                        gate?.userReturned(byVoice: true)
+                                        self.endStandby(at: item.capturedAt)
+                                        guard !request.isEmpty else { continue }
+                                        text = request
+                                        focused = self.focusedWindow()
+                                    } else if item.onStandby, let returnedAt = self.returnedAt, item.startedAt < returnedAt {
+                                        continue
+                                    }
                                     if self.onCall {
                                         let continues = calledAt.map { item.startedAt - $0 < .seconds(6) } ?? false
                                         calledAt = nil
@@ -3150,11 +3204,11 @@ enum ProbeResult: Equatable {
                                     if (self.continuousSpeaking || !pendingAudio.isEmpty), !ContinuousUtteranceMerger.isUrgentStop(text) {
                                         let priorFocus = self.bufferedContinuousFocus
                                         if let displaced = self.continuousMerger.hold(text, startedAt: item.startedAt, endedAt: item.capturedAt) {
-                                            self.bufferedContinuousFocus = CapturedFocus(window: item.focused)
+                                            self.bufferedContinuousFocus = CapturedFocus(window: focused)
                                             enqueueDispatches([PendingDispatch(
                                                 text: displaced, focused: priorFocus?.window, voice: nil, apps: item.apps, speechSpan: nil)])
                                         } else if self.bufferedContinuousFocus == nil {
-                                            self.bufferedContinuousFocus = CapturedFocus(window: item.focused)
+                                            self.bufferedContinuousFocus = CapturedFocus(window: focused)
                                         }
                                         continue
                                     }
@@ -3165,9 +3219,9 @@ enum ProbeResult: Equatable {
                                     let items = ready.enumerated().map { index, phrase in
                                         let isLast = index == ready.count - 1
                                         let clauseFocus: Task<ComputerWindow?, Never>? =
-                                            if isUrgent { item.focused }
-                                            else if ready.count == 1 { priorFocus != nil ? priorFocus?.window : item.focused }
-                                            else { isLast ? item.focused : priorFocus?.window }
+                                            if isUrgent { focused }
+                                            else if ready.count == 1 { priorFocus != nil ? priorFocus?.window : focused }
+                                            else { isLast ? focused : priorFocus?.window }
                                         return PendingDispatch(
                                             text: phrase, focused: clauseFocus, voice: isLast ? voiceInfo : nil,
                                             apps: item.apps, speechSpan: isLast ? (item.startedAt, item.capturedAt) : nil,
@@ -3181,7 +3235,7 @@ enum ProbeResult: Equatable {
                                             self.continuousVoice = self.continuousSpeaking ? .speaking : .idle
                                         }
                                     }
-                                    if !Task.isCancelled, self.assistantListening {
+                                    if !Task.isCancelled, self.assistantListening, !self.onStandby, !item.onStandby {
                                         self.continuousMerger.noteMissed(endedAt: item.capturedAt)
                                         self.bufferedContinuousFocus = nil
                                         self.speechIssue = SpeechIssue(message: "Missed part of what you said — please repeat. \(error.localizedDescription)")
@@ -3197,18 +3251,18 @@ enum ProbeResult: Equatable {
                     }
                 }
 
-                if segmenter.isSpeaking {
+                if isSpeaking {
                     if continuousVoice != .speaking {
                         onCall = dictation == nil && inCall()
                     }
                     continuousVoice = .speaking
-                } else if activeTranscription != nil || !pendingAudio.isEmpty {
+                } else if !onStandby, activeTranscription != nil || !pendingAudio.isEmpty {
                     continuousVoice = .transcribing
                 } else {
                     continuousVoice = .idle
                 }
 
-                updateVoicePhase(speaking: segmenter.isSpeaking, transcribing: continuousVoice == .transcribing)
+                updateVoicePhase(speaking: isSpeaking, transcribing: continuousVoice == .transcribing)
 
                 if !autoSleepWasEnabled, config.autoSleepListening {
                     segmenter.resetIdle()
@@ -3216,14 +3270,14 @@ enum ProbeResult: Equatable {
                 autoSleepWasEnabled = config.autoSleepListening
 
                 if activeTranscription != nil || !pendingAudio.isEmpty || !pendingDispatches.isEmpty || continuousMerger.hasBuffered
-                    || assistantRequest != nil || localTurn != nil || !approvals.isEmpty || pendingQuestion != nil
+                    || assistantRequest != nil || localTurn != nil || !approvals.isEmpty || pendingQuestion != nil || onStandby
                 {
                     segmenter.resetIdle()
                 }
 
                 let latest = continuousMerger.latest
                 if let flushed = continuousMerger.flushIfSettled(
-                    speaking: segmenter.isSpeaking,
+                    speaking: isSpeaking,
                     pendingTranscriptions: pendingAudio.count + (activeTranscription == nil ? 0 : 1))
                 {
                     let flushedFocus = bufferedContinuousFocus
@@ -3233,7 +3287,7 @@ enum ProbeResult: Equatable {
                 }
 
                 // Speculative pre-warming while speaking (optional low-priority transcription never queues behind final utterances).
-                if segmenter.isSpeaking, dictation == nil, config.localRouting, recordingPhase == .idle, meeting == nil,
+                if gate == nil, segmenter.isSpeaking, dictation == nil, config.localRouting, recordingPhase == .idle, meeting == nil,
                     let engine, let decider, speculationTask == nil, activeTranscription == nil, pendingAudio.isEmpty,
                     ContinuousClock.now - lastSpeculation >= .milliseconds(500)
                 {
@@ -3289,6 +3343,27 @@ enum ProbeResult: Equatable {
         if voicePhase != voiceIndicator.phase { voicePhase = voiceIndicator.phase }
     }
 
+    /// Takes no notice of speech until the user returns. Work under way goes on.
+    private func beginStandby() {
+        onStandby = true
+        returnedAt = nil
+        explanation = nil
+        resumedSpeech = ResumedSpeech()
+        continuousMerger.clear()
+        bufferedContinuousFocus = nil
+        preparation?.cancel()
+        preparation = nil
+        liveWindowBuffer.stop()
+        chimes.play(.stopped)
+    }
+
+    func endStandby(at instant: ContinuousClock.Instant = .now) {
+        guard onStandby else { return }
+        onStandby = false
+        returnedAt = instant
+        chimes.play(.listening)
+    }
+
     /// Stops listening along with the request under way and the ones waiting for it.
     func stopContinuousAssistant(keepingSpeech: Bool = false) {
         let listening = assistantListening || assistantListeningTask != nil
@@ -3320,6 +3395,7 @@ enum ProbeResult: Equatable {
         voiceIndicator = VoiceIndicator()
         voicePhase = .hidden
         onCall = false
+        onStandby = false
         if assistantRequest == nil { liveWindowBuffer.stop() }
         if speech == .idle { stopSpeechCapture() }
     }

@@ -36,7 +36,7 @@ pub fn review(req: &DecideRequest, decision: &Decision, route: impl FnOnce() -> 
                 1.0 - decision.confidence
             } else if !rules::trails_off(&rules::normalize(&req.text)) {
                 0.0
-            } else if rules::names_hexpert(&req.text) {
+            } else if req.is_for_hexpert() {
                 1.0
             } else {
                 match route() {

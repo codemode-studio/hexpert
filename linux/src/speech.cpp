@@ -8,6 +8,9 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QStandardPaths>
+#include <QtEndian>
+#include <algorithm>
+#include <cmath>
 #include <sys/mman.h>
 #include <unistd.h>
 
@@ -76,6 +79,15 @@ QByteArray wavHeader(quint32 bytes) {
     wav.writeRawData("data", 4);
     wav << bytes;
     return header;
+}
+
+float loudness(QByteArrayView pcm) {
+    double sum = 0;
+    for (qsizetype i = 0; i + 1 < pcm.size(); i += 2) {
+        const double sample = qFromLittleEndian<qint16>(pcm.data() + i) / 32768.0;
+        sum += sample * sample;
+    }
+    return std::sqrt(sum / std::max<qsizetype>(1, pcm.size() / 2));
 }
 
 bool transcribe(QProcess &process, const QByteArray &pcm, const QString &model, const QString &language) {

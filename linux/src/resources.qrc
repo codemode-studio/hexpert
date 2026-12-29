@@ -75,6 +75,7 @@
         <file alias="providers/cursor.svg">../../Support/Icons/cursor.svg</file>
         <file alias="status-idle.svg">../../Support/Icons/status-idle.svg</file>
         <file alias="status-listening.svg">../../Support/Icons/status-listening.svg</file>
+        <file>standby.svg</file>
         <file alias="status-bars.svg">../../Support/Icons/status-bars.svg</file>
         <file alias="idle.png">../../public/bubble-idle.png</file>
         <file>bubble-glass.png</file>

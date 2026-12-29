@@ -130,11 +130,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let key = coordinator.config[keyPath: action.shortcut]
             let listening = coordinator.isListening(action)
             let item = menu.addItem(
-                withTitle: listening ? action.stopTitle : action.title,
+                withTitle: action == .assistant && coordinator.onStandby ? "Resume Listening" : listening ? action.stopTitle : action.title,
                 action: (coordinator.speech == .idle && !coordinator.assistantListening) || listening ? #selector(toggleSpeech) : nil,
                 keyEquivalent: "")
             item.representedObject = action
             applyShortcut(key, to: item)
+        }
+        if coordinator.onStandby {
+            menu.addItem(withTitle: SpeechAction.assistant.stopTitle, action: #selector(stopListening), keyEquivalent: "")
         }
         if let requestID = coordinator.stoppableRequestID {
             let stop = menu.addItem(withTitle: "Stop Request", action: #selector(stopRequest(_:)), keyEquivalent: "")
@@ -256,7 +259,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 mode: { [coordinator] in coordinator.config.talkMode },
                 press: { [coordinator] in
                     if action == .assistant && coordinator.assistantListening {
-                        coordinator.endListening(keepingSpeech: true)
+                        coordinator.toggleSpeech(action)
                     } else if coordinator.config.talkMode == .toggle {
                         coordinator.toggleSpeech(action)
                     } else {
@@ -323,6 +326,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func toggleSpeech(_ item: NSMenuItem) {
         if let action = item.representedObject as? SpeechAction { coordinator.toggleSpeech(action) }
     }
+
+    @objc private func stopListening() { coordinator.endListening() }
 
     @objc private func showSettings() {
         let window = settingsWindow ?? makeSettingsWindow()

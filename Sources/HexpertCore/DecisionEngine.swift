@@ -165,6 +165,8 @@ public enum LocalDecision: Sendable, Equatable {
     case stopRecording
     case stopAction
     case stopListening
+    /// Keep running but take no notice of speech until the user returns, after carrying out `first`.
+    case standby(first: String?)
     /// Type what the speaker says next into the focused text box, after switching to the app when one is named.
     /// `rest` holds words said in the same breath.
     case dictate(appID: String?, appName: String?, rest: String?)
@@ -404,6 +406,7 @@ public struct DecisionResult: Sendable, Equatable {
             case "stop_recording": .stopRecording
             case "stop_action": .stopAction
             case "stop_listening": .stopListening
+            case "standby": .standby(first: result["first"]?.stringValue)
             case "dictate": .dictate(
                 appID: result["appId"]?.stringValue, appName: result["appName"]?.stringValue, rest: result["rest"]?.stringValue)
             case "scratch": .scratch(rest: result["rest"]?.stringValue)
@@ -470,6 +473,7 @@ public actor DecisionEngine {
         inConversation: Bool = false,
         lastExchange: (request: String, reply: String?)? = nil,
         awaitingAnswer: Bool = false,
+        addressed: Bool = false,
         latest: String? = nil,
         settled: Bool = false,
         macIntegrations: [MacIntegration: Bool] = [:],
@@ -490,6 +494,7 @@ public actor DecisionEngine {
             "recentAssistantReply": .bool(recentAssistantReply),
             "inConversation": .bool(inConversation),
             "awaitingAnswer": .bool(awaitingAnswer),
+            "addressed": .bool(addressed),
             "macIntegrations": .array(MacIntegration.allCases.filter { macIntegrations[$0] == true }.map { .string($0.rawValue) }),
         ]
         if inConversation, let lastExchange {
@@ -565,6 +570,12 @@ public actor DecisionEngine {
             let speech = result["text"]?.stringValue
         else { return nil }
         return (speech, result["open"] == true)
+    }
+
+    /// What the user asked as they came back from standby, empty when they only came back, or nil for any other speech.
+    public func returned(_ text: String) async -> String? {
+        guard !stopped else { return nil }
+        return try? await request("returned", ["text": .string(text)], timeout: .seconds(3))["text"]?.stringValue
     }
 
     /// Without the helper every phrase is plain text, and dictation ends only by the stop gesture or a pause.

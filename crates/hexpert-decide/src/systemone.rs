@@ -420,6 +420,9 @@ pub fn build_payload(req: &DecideRequest, selected: &[usize]) -> Value {
     if req.continuous_mode || req.awaiting_answer {
         questions.extend(audience_questions());
     }
+    if crate::standby::applies(req) {
+        questions.extend([crate::standby::question()]);
+    }
     obj([("state", Value::String(state)), ("questions", Value::Object(questions))])
 }
 
@@ -468,9 +471,14 @@ const MIN_ADDRESSED: f64 = 0.5;
 /// Validates a `/v1/systemone` response in deterministic Rust code before authorizing a local action.
 pub fn interpret_response(resp: &Value, req: &DecideRequest, selected: &[usize]) -> Option<(Action, f64)> {
     let answers = resp.get("answers")?;
+    if let Some((label, confidence)) = answers.get(crate::standby::QUESTION).and_then(top_choice) {
+        if let Some(request) = crate::standby::confirmed(&req.text, &label, confidence) {
+            return Some((Action::Standby(request), confidence));
+        }
+    }
     let route = answers.get("route")?;
     let (route_label, route_prob) = top_choice(route)?;
-    let handoff = if (req.continuous_mode || req.awaiting_answer) && !crate::rules::names_hexpert(&req.text) {
+    let handoff = if (req.continuous_mode || req.awaiting_answer) && !req.is_for_hexpert() {
         let addressed = addressed(answers);
         if addressed < MIN_ADDRESSED && route_label != "stop_action" {
             let talking = req.in_conversation || req.recent_assistant_reply || req.assistant_busy;

@@ -26,6 +26,8 @@ public:
     void dictate(const QString &text, const QString &previous, std::function<void(QJsonObject)> handle);
     // The part of a phrase heard on a call that is for Hexpert, or nothing.
     void addressed(const QString &text, bool continues, bool answering, std::function<void(QJsonObject)> handle);
+    // What the user asked as they came back from standby. No text for any other speech.
+    void returned(const QString &text, std::function<void(QJsonObject)> handle);
     void pickControl(const QString &query, const QJsonArray &controls, std::function<void(QJsonObject)> handle);
     void cancelPick();
     void workflow(const QJsonObject &params, std::function<void(QJsonObject)> handle);

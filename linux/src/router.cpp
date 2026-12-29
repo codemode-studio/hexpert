@@ -187,6 +187,10 @@ void Router::addressed(const QString &text, bool continues, bool answering, std:
     ask("on_call", {{"text", text}, {"continues", continues}, {"answering", answering}}, std::move(handle));
 }
 
+void Router::returned(const QString &text, std::function<void(QJsonObject)> handle) {
+    ask("returned", {{"text", text}}, std::move(handle));
+}
+
 void Router::pickControl(const QString &query, const QJsonArray &controls, std::function<void(QJsonObject)> handle) {
     cancelPick();
     m_pick = std::move(handle);

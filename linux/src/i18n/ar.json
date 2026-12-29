@@ -697,5 +697,7 @@
   "Hexpert can’t switch workspaces on this desktop.": "لا يستطيع Hexpert تبديل مساحات العمل على سطح المكتب هذا.",
   "Muted.": "تم كتم الصوت.",
   "Sound on.": "تم تشغيل الصوت.",
-  "Volume %1%.": "مستوى الصوت %1%."
+  "Volume %1%.": "مستوى الصوت %1%.",
+  "Resume Listening": "استئناف الاستماع",
+  "Ignoring everything until you say “I’m back”.": "يتجاهل كل شيء حتى تقول “I’m back”."
 }

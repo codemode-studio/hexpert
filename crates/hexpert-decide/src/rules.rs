@@ -20,6 +20,12 @@ pub fn decide(req: &DecideRequest) -> Option<Action> {
         return Some(action);
     }
 
+    if req.continuous_mode {
+        if let Some(request) = crate::standby::asked(&req.text) {
+            return Some(Action::Standby(request));
+        }
+    }
+
     if let Some(action) = control_hexpert(req, &norm) {
         return Some(action);
     }
@@ -1929,7 +1935,7 @@ pub fn context_window(req: &DecideRequest) -> Option<(String, bool)> {
     let full = normalize(&req.text);
     let switch = ["go to ", "switch to ", "vai pro ", "vai pra ", "vai para ", "muda para "]
         .iter().any(|prefix| head.starts_with(prefix))
-        && !req.assistant_busy && (!req.continuous_mode || names_hexpert(&req.text))
+        && !req.assistant_busy && (!req.continuous_mode || req.is_for_hexpert())
         && !is_explicit_cancel_or_prohibition(&full)
         && !["background", "segundo plano", "if", "unless", "se", "without", "sem", "don t switch",
              "dont switch", "do not switch", "don t focus", "do not focus", "nao mude"]

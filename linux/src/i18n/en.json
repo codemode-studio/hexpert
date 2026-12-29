@@ -697,5 +697,7 @@
   "Hexpert can’t switch workspaces on this desktop.": "Hexpert can’t switch workspaces on this desktop.",
   "Muted.": "Muted.",
   "Sound on.": "Sound on.",
-  "Volume %1%.": "Volume %1%."
+  "Volume %1%.": "Volume %1%.",
+  "Resume Listening": "Resume Listening",
+  "Ignoring everything until you say “I’m back”.": "Ignoring everything until you say “I’m back”."
 }

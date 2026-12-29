@@ -1010,6 +1010,19 @@ struct DecisionEngineTests {
         #expect(short.decision == .delegate && short.wait == nil)
     }
 
+    @Test func `standby keeps the first request, and only the user's return ends it`() async throws {
+        let engine = try makeDecisionEngine()
+        let asked = await engine.decide(
+            text: "Open Code, then don't respond until I ask.", apps: [], recordingActive: false, meetingsEnabled: false, continuousMode: true)
+        let back = await engine.returned("Okay, I'm back. Open Slack.")
+        let onlyBack = await engine.returned("I'm back.")
+        let narrator = await engine.returned("I'm back with another video.")
+        await engine.stop()
+        #expect(asked.decision == .standby(first: "Open Code"))
+        #expect(back == "Open Slack." && onlyBack == "" && narrator == nil)
+        #expect(await engine.returned("I'm back.") == nil)
+    }
+
     @Test func `a decision dropped for newer speech isn't logged as a helper that failed`() async throws {
         let engine = try makeDecisionEngine()
         let decision = Task {

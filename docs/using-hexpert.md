@@ -44,6 +44,14 @@ Click the bubble to start continuous listening and click again to stop, along wi
 
 While listening, you can keep talking as Hexpert works: a request Hexpert can do itself runs right away, or waits until the assistant stops using the screen, and when the assistant asks you something, your next reply answers it. When the question lists choices, say its number, like “Option 2” or “the second one”, or its label. Opening an app by name, like “Open T3 Code”, still happens right away instead of answering. If you only asked to open something and your choice is on screen, Hexpert clicks it without waiting for the provider.
 
+### Have it ignore everything for a while
+
+When a video is about to play or people are talking, tell Hexpert in your own words, in English or Portuguese: “I’m putting on a video, ignore anything you hear until I’m back.” The bubble shows a small moon, and nothing said after that is answered, acted on, saved or kept for later. Work already under way goes on. Ask for something in the same breath, like “Open Code, then don’t respond until I ask”, and Hexpert does that first.
+
+To return, say “I’m back” or “Voltei”, with your request right after it if you like: “Okay, I’m back. Open Slack.” Calling it by name with a request works too. You can return over a video that’s still playing, because Hexpert listens for a voice clearly louder than what the room has been playing. If the video is as loud as you are, pause it first, or click the bubble or press **⌃⌥D**. Until the video stops, Hexpert keeps to the louder voice, so its narrator isn’t taken for you.
+
+Asking for quiet work, like “Keep going and don’t distract me”, doesn’t turn this on. To turn the microphone off instead, say “Stop listening”.
+
 ### What counts as talking to Hexpert
 
 You never have to start with “Hexpert”. Direct commands like **Open Safari** work offline. For other speech during continuous listening, d1 estimates whether you’re addressing Hexpert, using your last request and its reply for three minutes, so you can follow up with just “And in Portuguese?”. It can also open, switch to or quit an app when you phrase it your own way, like “Can you put Calculator in front of me?”, and asks **Did you mean…?** when the app’s name is unclear. When it recognizes a request but can’t choose a local action, it can pass the request to the assistant. To check that it hears you, ask “Can you hear me?”. It answers right away.

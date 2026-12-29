@@ -9,6 +9,7 @@ mod on_call;
 mod rules;
 mod scratch;
 mod search;
+mod standby;
 mod planner;
 mod systemone;
 mod types;
@@ -118,7 +119,7 @@ fn handle_line(line: &str, engine: &mut SystemOneEngine, workflows: &mut workflo
                         map.insert("thenDelegate".into(), Value::Bool(true));
                     }
                 }
-                if !matches!(decision.action, Action::Ignore | Action::StopAction) && rules::after_current(&decide_req) {
+                if !matches!(decision.action, Action::Ignore | Action::StopAction | Action::Standby(_)) && rules::after_current(&decide_req) {
                     map.insert("afterCurrent".into(), Value::Bool(true));
                 }
                 if matches!(decision.action, Action::Delegate) && rules::asks_to_repeat(&rules::normalize(&decide_req.text)) {
@@ -153,7 +154,7 @@ fn handle_line(line: &str, engine: &mut SystemOneEngine, workflows: &mut workflo
                 }
                 if params.get("backgroundAllowed").and_then(Value::as_bool).unwrap_or(false)
                     && !decide_req.awaiting_answer
-                    && !matches!(decision.action, Action::Ignore | Action::StopAction | Action::StopListening | Action::QuitHexpert)
+                    && !matches!(decision.action, Action::Ignore | Action::StopAction | Action::StopListening | Action::Standby(_) | Action::QuitHexpert)
                 {
                     if let Some(task) = background::task(&decide_req.text) {
                         map.insert("backgroundTask".into(), Value::String(task));
@@ -173,6 +174,12 @@ fn handle_line(line: &str, engine: &mut SystemOneEngine, workflows: &mut workflo
             let rules_only = params.get("rulesOnly").and_then(Value::as_bool).unwrap_or(false);
             let decision = run_pick_control(&pick_req, engine, rules_only);
             ok_reply(id, decision.to_json())
+        }
+        "returned" => {
+            let Some(text) = params.and_then(|p| p.get("text")).and_then(Value::as_str) else {
+                return error_reply(id, -32602, "missing text");
+            };
+            ok_reply(id, standby::returned(text).map_or_else(|| obj([]), |text| obj([("text", Value::String(text))])))
         }
         "dictation" => {
             let Some(text) = params.and_then(|p| p.get("text")).and_then(Value::as_str) else {
@@ -261,7 +268,7 @@ fn latest_command(req: &DecideRequest, whole: Option<&Decision>) -> Option<(Deci
 
 fn run_decide(req: &DecideRequest, engine: &mut SystemOneEngine) -> Decision {
     let started = Instant::now();
-    let check_audience = req.continuous_mode && !rules::names_hexpert(&req.text);
+    let check_audience = req.continuous_mode && !req.is_for_hexpert();
     if !req.awaiting_answer && rules::requests_connector(&req.text) {
         let ignored = check_audience
             && (!engine.is_ready() || matches!(engine.route(req), Some((Action::Ignore, _)) | None));
@@ -340,9 +347,9 @@ fn run_decide(req: &DecideRequest, engine: &mut SystemOneEngine) -> Decision {
     }
     let blocked = rules::blocks_local_action(&req.text);
     let (composed, routed) = if rules::forbids_action(&req.text) {
-        (None, if check_audience { engine.route(req) } else { None })
+        (None, if check_audience || standby::applies(req) { engine.route(req) } else { None })
     } else {
-        engine.route_and_compose(req, !blocked || check_audience)
+        engine.route_and_compose(req, !blocked || check_audience || standby::applies(req))
     };
     if check_audience && routed.is_none() {
         return Decision {
@@ -359,6 +366,9 @@ fn run_decide(req: &DecideRequest, engine: &mut SystemOneEngine) -> Decision {
             confidence,
             latency_ms: started.elapsed().as_secs_f64() * 1000.0,
         };
+    }
+    if let Some((action @ Action::Standby(_), confidence)) = routed {
+        return Decision { action, source: "systemone", confidence, latency_ms: started.elapsed().as_secs_f64() * 1000.0 };
     }
     if check_audience && systemone::is_tentative_handoff(&routed) {
         return Decision {
@@ -983,6 +993,20 @@ mod tests {
         let mut answering = spoken("Quit Hexpert");
         answering.awaiting_answer = true;
         assert_eq!(rules::decide(&answering), Some(Action::QuitHexpert));
+    }
+
+    #[test]
+    fn someone_back_from_standby_is_heard_even_when_d1_doubts_it() {
+        let doubts = obj([("answers", obj([
+            ("route", obj([("choice", Value::String("delegate".into())), ("probabilities", obj([("delegate", Value::Number(0.9))]))])),
+            ("audience", obj([("probabilities", obj([("assistant", Value::Number(0.3))]))])),
+            ("wants", obj([("probabilities", obj([("computer", Value::Number(0.3))]))])),
+        ]))]);
+        let said = DecideRequest { continuous_mode: true, ..req("Can you open cloud desktop?") };
+        let back = DecideRequest { addressed: true, ..said.clone() };
+        let action = |request: &DecideRequest| systemone::interpret_response(&doubts, request, &[]).map(|(action, _)| action);
+        assert_eq!(action(&said), Some(Action::Ignore));
+        assert_eq!(action(&back), Some(Action::Delegate));
     }
 
     #[test]

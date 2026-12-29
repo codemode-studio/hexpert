@@ -56,6 +56,8 @@ pub struct DecideRequest {
     pub last_request: Option<String>,
     pub last_reply: Option<String>,
     pub awaiting_answer: bool,
+    /// The speaker just came back from standby, so what they say is for Hexpert.
+    pub addressed: bool,
     /// The shell can switch workspaces itself.
     pub workspaces: bool,
     /// The newest phrase, when `text` joins it to earlier ones.
@@ -65,6 +67,10 @@ pub struct DecideRequest {
 }
 
 impl DecideRequest {
+    pub fn is_for_hexpert(&self) -> bool {
+        self.addressed || crate::rules::names_hexpert(&self.text)
+    }
+
     pub fn from_json(v: &Value) -> Result<Self, String> {
         let text = v
             .get("text")
@@ -146,6 +152,7 @@ impl DecideRequest {
             last_request: said("lastRequest", 200),
             last_reply: said("lastReply", 200),
             awaiting_answer,
+            addressed: v.get("addressed").and_then(Value::as_bool).unwrap_or(false),
             workspaces: v.get("workspaces").and_then(Value::as_bool).unwrap_or(false),
             latest: v.get("latest").and_then(Value::as_str).map(|s| crate::rules::strip_leading_filler(s).to_string())
                 .filter(|s| !s.is_empty()),
@@ -285,6 +292,8 @@ pub enum Action {
     StopRecording,
     StopAction,
     StopListening,
+    /// Keep running but take no notice of speech until the speaker returns.
+    Standby(crate::standby::Request),
     QuitHexpert,
     /// Start voice dictation, in the named app (id, name) or wherever the speaker is typing.
     Dictate {
@@ -532,6 +541,12 @@ impl Decision {
             }
             Action::StopListening => {
                 map.insert("action".into(), Value::String("stop_listening".into()));
+            }
+            Action::Standby(request) => {
+                map.insert("action".into(), Value::String("standby".into()));
+                if let Some(first) = &request.first {
+                    map.insert("first".into(), Value::String(first.clone()));
+                }
             }
             Action::QuitHexpert => {
                 map.insert("action".into(), Value::String("quit_hexpert".into()));

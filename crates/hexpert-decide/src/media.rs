@@ -1,6 +1,6 @@
 //! Playback and volume commands ("skip this song", "abaixa o volume", "volume to 30"), which need no assistant.
 
-use crate::rules::{clause_breaks, names_hexpert, normalize, not_a_command, open_app, resolve_app, strip_courtesy, strip_leading_fillers};
+use crate::rules::{clause_breaks, normalize, not_a_command, open_app, resolve_app, strip_courtesy, strip_leading_fillers};
 use crate::types::{Action, AppInfo, DecideRequest};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -36,7 +36,7 @@ const SOUND: &[&str] = &["volume", "sound", "audio", "som", "speaker", "speakers
 /// The command to run now. In continuous listening a vague one stays out until d1 says who it's for.
 pub fn command(req: &DecideRequest) -> Option<Action> {
     let media = find(req)?;
-    let addressed = !req.continuous_mode || names_hexpert(&req.text);
+    let addressed = !req.continuous_mode || req.is_for_hexpert();
     (!media.vague || addressed).then_some(Action::Media(Media { vague: false, ..media }))
 }
 

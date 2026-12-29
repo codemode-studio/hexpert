@@ -491,6 +491,7 @@ void Backend::update(State state, const QString &message) {
         m_select = {};
     }
     m_router.cancel();
+    m_checkingReturn = false;
     if (state != Listening && !continuous())
         endListeningCue();
     if (state != Listening && m_microphone.active())
@@ -545,6 +546,8 @@ void Backend::stopListening() {
     m_screen.clear();
     m_settle.stop();
     m_unfinished.clear();
+    m_standbyAudio.clear();
+    m_checkingReturn = false;
     m_keepingSpeech = false;
     m_thenDelegate = false;
     m_dictationIdle.stop();
@@ -700,6 +703,8 @@ void Backend::selectAction(int index) {
 }
 
 void Backend::toggle() {
+    if (onStandby())
+        return endStandby(false);
     if (continuous()) {
         endListeningCue();
         if (!m_dictation && !m_keepingSpeech) {
@@ -829,7 +834,9 @@ void Backend::transcribe(const QByteArray &audio) {
 void Backend::transcribed(const QString &text, const QString &problem) {
     if (!transcribing() && !continuous())
         return;
-    if (!problem.isEmpty())
+    if (onStandby())
+        awaitReturn(text);
+    else if (!problem.isEmpty())
         report(problem);
     else if (continuous() && m_keepingSpeech) {
         if (!text.isEmpty())
@@ -850,6 +857,46 @@ void Backend::transcribed(const QString &text, const QString &problem) {
         hear(text);
     else
         understand(text);
+}
+
+void Backend::beginStandby(const QString &first) {
+    m_unfinished.clear();
+    m_calledAt.invalidate();
+    m_returnedAt.invalidate();
+    m_listener.beginStandby();
+    endListeningCue();
+    if (!first.isEmpty())
+        return decide(first, false, true);
+    update(Idle, tr("Ignoring everything until you say “I’m back”."));
+    m_timer.start(4000);
+}
+
+void Backend::endStandby(bool byVoice) {
+    m_listener.endStandby(byVoice);
+    m_returnedAt.start();
+    if (!byVoice && m_transcriber.busy())
+        m_transcriber.stop();
+    beginListeningCue();
+    emit changed();
+}
+
+// Drops what was said unless it's the user coming back. Nothing else gets to see, save or act on it.
+void Backend::awaitReturn(const QString &text) {
+    const auto audio = std::exchange(m_standbyAudio, {});
+    if (text.isEmpty())
+        return nextPhrase();
+    m_checkingReturn = true;
+    m_router.returned(text, [this, audio](const QJsonObject &result) {
+        m_checkingReturn = false;
+        if (!onStandby() || !result["text"].isString())
+            return nextPhrase();
+        endStandby(true);
+        const auto request = result["text"].toString();
+        if (request.isEmpty())
+            return nextPhrase();
+        m_routingLog.heard(audio);
+        hear(request);
+    });
 }
 
 // On a call the microphone also hears people talking to each other. Nothing they say may answer a prompt, start a
@@ -927,7 +974,7 @@ void Backend::understand(const QString &text) {
 
 void Backend::nextPhrase() {
     const bool answering = m_state == Choosing && m_appChoice != AppChoice::None;
-    if (!continuous() || (m_state != Idle && !answering) || m_transcriber.busy())
+    if (!continuous() || (m_state != Idle && !answering) || m_transcriber.busy() || m_checkingReturn)
         return;
     if (m_listener.drained()) {
         if (m_keepingSpeech)
@@ -942,7 +989,9 @@ void Backend::nextPhrase() {
     }
     const auto pcm = m_listener.takeAudio();
     if (!pcm.isEmpty()) {
-        if (!m_dictation)
+        if (onStandby())
+            m_standbyAudio = pcm;
+        else if (!m_dictation)
             m_routingLog.heard(pcm);
         m_transcriber.recognize(pcm, m_speechModel, m_language);
     }
@@ -1136,7 +1185,7 @@ void Backend::settlePhrase() {
         ask(text);
 }
 
-void Backend::decide(const QString &phrase, bool settled) {
+void Backend::decide(const QString &phrase, bool settled, bool addressed) {
     m_settle.stop();
     m_thenDelegate = false;
     const auto earlier = std::exchange(m_unfinished, {});
@@ -1150,7 +1199,9 @@ void Backend::decide(const QString &phrase, bool settled) {
     const Apps apps;
     QJsonObject params{{"text", text}, {"apps", apps.choices()}, {"continuousMode", continuous()},
                       {"settled", settled}, {"computerUseAllowed", m_actions.canDrive()}, {"meetingsEnabled", m_settings.meetingsEnabled()},
-                      {"awaitingAnswer", m_actions.needsAnswer()}, {"backgroundAllowed", Background::available()},
+                      {"awaitingAnswer", m_actions.needsAnswer()},
+                      {"addressed", addressed || (continuous() && m_returnedAt.isValid() && !m_returnedAt.hasExpired(20000))},
+                      {"backgroundAllowed", Background::available()},
                       {"recordingActive", m_meeting.recording()}, {"workspaces", true}};
     if (m_actions.canDrive() && ComputerUse::autonomous(m_actions.policy()) && !m_settings.privateMode())
         params.insert("batchApps", LocalTask::batchApps(params["apps"].toArray()));
@@ -1195,6 +1246,8 @@ void Backend::route(const Apps &apps, const QString &phrase, const QJsonObject &
             m_timer.start(3000);
             return;
         }
+        if (action == "standby" && continuous())
+            return beginStandby(result["first"].toString());
         if (params["awaitingAnswer"].toBool() && action != "stop_action" && action != "scratch" && action != "stop_listening") {
             update(Idle);
             if (m_actions.needsAnswer() && action != "ignore")

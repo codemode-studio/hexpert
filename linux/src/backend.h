@@ -59,6 +59,7 @@ class Backend : public QObject {
     Q_PROPERTY(bool hearingSpeech READ hearingSpeech NOTIFY changed)
     Q_PROPERTY(bool onCall READ onCall NOTIFY changed)
     Q_PROPERTY(bool continuous READ continuous NOTIFY changed)
+    Q_PROPERTY(bool onStandby READ onStandby NOTIFY changed)
     Q_PROPERTY(bool keepsListening READ keepsListening NOTIFY keepsListeningChanged)
     Q_PROPERTY(QStringList choices READ choices NOTIFY changed)
     Q_PROPERTY(bool transcribing READ transcribing NOTIFY changed)
@@ -80,10 +81,12 @@ public:
     bool listening() const { return m_state == Listening || continuous(); }
     bool hearingSpeech() const {
         return m_state == Listening
-            || (continuous() && (m_listener.heardSpeech() || m_transcriber.busy() || !m_unfinished.isEmpty()));
+            || (continuous() && !onStandby() && (m_listener.heardSpeech() || m_transcriber.busy() || !m_unfinished.isEmpty()));
     }
-    bool onCall() const { return continuous() && !m_dictation && (m_call.active() || m_meeting.recording()); }
+    bool onCall() const { return continuous() && !onStandby() && !m_dictation && (m_call.active() || m_meeting.recording()); }
     bool continuous() const { return m_listener.active(); }
+    // Listening goes on only for the user's return. Everything else said is dropped.
+    bool onStandby() const { return m_listener.onStandby(); }
     bool keepsListening() const { return m_settings.data()["continuousListening"].toBool(m_router.hasModel()); }
     QStringList choices() const { return m_state == Choosing ? m_choices : QStringList{}; }
     bool transcribing() const { return m_state == Transcribing; }
@@ -152,6 +155,9 @@ private:
     void sendWhenDone();
     void transcribed(const QString &text, const QString &problem);
     void hear(const QString &text);
+    void beginStandby(const QString &first);
+    void endStandby(bool byVoice);
+    void awaitReturn(const QString &text);
     void followSound();
     void understand(const QString &text);
     void beginCapture(bool dictation, bool held = false);
@@ -168,7 +174,7 @@ private:
     void beginListeningCue();
     void endListeningCue();
     void stopListening();
-    void decide(const QString &text, bool settled = false);
+    void decide(const QString &text, bool settled = false, bool addressed = false);
     void route(const Apps &apps, const QString &phrase, const QJsonObject &params);
     void settlePhrase();
     void resumeQueue();
@@ -237,6 +243,9 @@ private:
     QTimer m_quietAgain;
     QElapsedTimer m_played;
     QElapsedTimer m_calledAt;
+    QElapsedTimer m_returnedAt;
+    QByteArray m_standbyAudio;
+    bool m_checkingReturn = false;
     QElapsedTimer m_prompted;
     QElapsedTimer m_spoke;
     quint64 m_draftGeneration = 0;

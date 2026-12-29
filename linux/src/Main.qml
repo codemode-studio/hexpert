@@ -145,16 +145,31 @@ ApplicationWindow {
         width: 52
         height: 54
         Accessible.role: Accessible.Button
-        Accessible.name: backend.continuous ? qsTr("Stop Listening") : backend.listening ? qsTr("Finish Speaking")
+        Accessible.name: backend.onStandby ? qsTr("Resume Listening") : backend.continuous ? qsTr("Stop Listening") : backend.listening ? qsTr("Finish Speaking")
             : win.busy ? qsTr("Cancel") : backend.editing ? qsTr("Dismiss") : qsTr("Talk to Hexpert")
         Accessible.onPressAction: backend.toggle()
 
         BubbleWave {
             anchors.centerIn: parent
-            listening: backend.listening
+            listening: backend.listening && !backend.onStandby
             hearing: backend.hearingSpeech
             transcribing: win.busy
             working: reply.agent.busy && !win.asking.pending
+        }
+        Rectangle {
+            anchors { right: parent.right; bottom: parent.bottom }
+            width: 17
+            height: 17
+            radius: 8.5
+            color: "#6b54f0"
+            opacity: backend.onStandby ? 1 : 0
+            visible: opacity > 0
+            Behavior on opacity { NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
+            Image {
+                anchors.centerIn: parent
+                source: "qrc:/standby.svg"
+                sourceSize: Qt.size(10, 10)
+            }
         }
         OverlayDragArea {
             bubble: true
@@ -176,7 +191,7 @@ ApplicationWindow {
                 } else if (reply.agent.busy && !backend.listening && !win.asking.needsAnswer) {
                     reply.agent.stop()
                 } else {
-                    if (backend.continuous)
+                    if (backend.continuous && !backend.onStandby)
                         reply.agent.stop()
                     backend.toggle()
                 }

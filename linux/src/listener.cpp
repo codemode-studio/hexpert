@@ -83,11 +83,15 @@ void Listener::setOwnVoiceOnly(bool enabled) {
 
 void Listener::ingest(const QByteArray &audio, bool final) {
     m_meter.ingest(audio);
-    const bool wasSpeaking = m_voice.speaking();
-    const auto phrases = m_voice.feed(audio, final);
-    if (m_idle.isActive() && (!phrases.isEmpty() || m_voice.speaking()))
+    const bool wasSpeaking = speaking();
+    auto phrases = m_voice.feed(audio, final);
+    if (m_gate)
+        phrases = passGate(audio, phrases);
+    if (m_idle.isActive() && (!phrases.isEmpty() || speaking()))
         m_idle.start();
     for (const auto &phrase : phrases) {
+        if (m_standby && m_queue.size() >= 3)
+            m_queue.removeFirst();
         if (m_queue.size() >= 8) {
             emit failed(tr("Speech recognition fell behind. Listening stopped."));
             return;
@@ -96,8 +100,42 @@ void Listener::ingest(const QByteArray &audio, bool final) {
     }
     if (final || !phrases.isEmpty())
         emit ready();
-    if (wasSpeaking != m_voice.speaking())
+    if (wasSpeaking != speaking())
         emit speechChanged();
+}
+
+QList<QByteArray> Listener::passGate(const QByteArray &audio, const QList<QByteArray> &phrases) {
+    auto heard = m_gate->feed(audio);
+    for (const auto &phrase : phrases)
+        if (!m_gate->takeHeardVoice())
+            m_softer = phrase;
+    // A softer voice counts once nobody else talks after it. Only a return can end standby, so that needs less quiet.
+    m_quietBytes = m_softer.isEmpty() || m_voice.speaking() ? 0 : m_quietBytes + audio.size();
+    if (m_voice.speaking())
+        m_softer.clear();
+    const bool settled = !m_standby && m_gate->roomIsQuiet();
+    if (!m_softer.isEmpty() && (settled || (m_standby && m_quietBytes >= VoiceSegmenter::endingBytes)))
+        heard.append(std::exchange(m_softer, {}));
+    if (settled)
+        m_gate.reset();
+    return heard;
+}
+
+void Listener::beginStandby() {
+    m_idle.stop();
+    discardPending();
+    m_gate.emplace();
+    m_standby = true;
+}
+
+void Listener::endStandby(bool byVoice) {
+    if (!std::exchange(m_standby, false))
+        return;
+    m_gate->userReturned(byVoice);
+    if (!byVoice)
+        m_queue.clear();
+    if (sleeps())
+        m_idle.start();
 }
 
 QByteArray Listener::takeAudio() {
@@ -106,17 +144,18 @@ QByteArray Listener::takeAudio() {
 
 void Listener::discardPending() {
     m_voice = {};
+    m_softer.clear();
     m_queue.clear();
 }
 
 // Waiting for an answer is not being idle.
 void Listener::stayAwake(bool awake) {
-    if (std::exchange(m_awake, awake) == awake || !m_recorder || m_ending || m_idle.interval() <= 0)
+    if (std::exchange(m_awake, awake) == awake)
         return;
-    if (awake)
-        m_idle.stop();
-    else
+    if (sleeps())
         m_idle.start();
+    else
+        m_idle.stop();
 }
 
 void Listener::finish() {
@@ -132,6 +171,8 @@ void Listener::cancel() {
     m_watchdog.stop();
     m_idle.stop();
     m_ownVoice.stop();
+    m_standby = false;
+    m_gate.reset();
     discardPending();
     if (m_recorder) {
         m_recorder->disconnect(this);

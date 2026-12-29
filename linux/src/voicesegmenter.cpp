@@ -1,9 +1,7 @@
 #include "voicesegmenter.h"
 #include "speech.h"
 
-#include <QtEndian>
 #include <algorithm>
-#include <cmath>
 #include <utility>
 
 namespace {
@@ -16,15 +14,6 @@ constexpr int roomFrames = 60;
 constexpr int settlingFrames = 4;
 constexpr int onsetFrames = 3;
 constexpr int endingFrames = VoiceSegmenter::endingBytes / frameBytes;
-
-float loudness(const char *audio) {
-    double sum = 0;
-    for (qsizetype i = 0; i < frameBytes; i += 2) {
-        const double sample = qFromLittleEndian<qint16>(audio + i) / 32768.0;
-        sum += sample * sample;
-    }
-    return std::sqrt(sum / frameSamples);
-}
 }
 
 QList<QByteArray> VoiceSegmenter::feed(const QByteArray &audio, bool finish) {
@@ -36,7 +25,7 @@ QList<QByteArray> VoiceSegmenter::feed(const QByteArray &audio, bool finish) {
     m_partial += audio;
     qsizetype at = 0;
     for (; at + frameBytes <= m_partial.size(); at += frameBytes) {
-        const auto level = loudness(m_partial.constData() + at);
+        const auto level = Speech::loudness(QByteArrayView(m_partial).sliced(at, frameBytes));
         m_audio.append(m_partial.constData() + at, frameBytes);
         if (endsPhrase(level))
             end();

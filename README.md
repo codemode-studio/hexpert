@@ -38,6 +38,7 @@ Click the bubble and talk for as long as you like. For a single request, hold **
 | “Type this, my appointment is tomorrow at 3.” * | Types it where your cursor is |
 | “Write this in TextEdit, fix the failing tests.” * | Switches to TextEdit and types it |
 | “Scratch that, use a switch for push.” * | Erases what you just dictated and types the new words |
+| “Ignore anything you hear until I’m back.” * | Takes no notice of a video or people talking until you say “I’m back” |
 | “Stop listening.” | Stops listening until you click the bubble again |
 
 <sub>* While the bubble is listening</sub>

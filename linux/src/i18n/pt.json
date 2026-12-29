@@ -697,5 +697,7 @@
   "Hexpert can’t switch workspaces on this desktop.": "O Hexpert não consegue trocar de área de trabalho neste ambiente.",
   "Muted.": "Sem som.",
   "Sound on.": "Som ligado.",
-  "Volume %1%.": "Volume em %1%."
+  "Volume %1%.": "Volume em %1%.",
+  "Resume Listening": "Voltar a ouvir",
+  "Ignoring everything until you say “I’m back”.": "Ignorando tudo até você dizer “voltei”."
 }
