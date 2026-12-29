@@ -55,12 +55,7 @@ ColumnLayout {
                         expanded: provider.open
                         onClicked: page.toggle(provider.modelData.id)
                     }
-                    ChatGptSignIn {
-                        visible: hint.signsInHere
-                        enabled: page.editable
-                    }
                     SettingSwitch {
-                        visible: !hint.signsInHere
                         Accessible.name: provider.modelData.name
                         checked: provider.modelData.enabled
                         enabled: page.editable && (provider.modelData.enabled || provider.modelData.runnable)
@@ -102,25 +97,6 @@ ColumnLayout {
                         }
                     }
                 }
-                SettingRule { visible: planRow.visible }
-                SettingRow {
-                    id: planRow
-                    visible: provider.open && provider.modelData.id === "chatgpt" && backend.chatGpt.signedIn
-                    label: qsTr("Using ChatGPT Plan")
-                    detail: backend.chatGpt.email
-                    ActionButton {
-                        text: qsTr("Manage Usage")
-                        onClicked: Qt.openUrlExternally("https://chatgpt.com/settings/usage")
-                    }
-                    ActionButton {
-                        text: qsTr("Sign Out")
-                        enabled: page.editable
-                        onClicked: {
-                            page.agent.enable("chatgpt", false)
-                            backend.chatGpt.signOut()
-                        }
-                    }
-                }
                 SettingRule { visible: provider.open }
                 SettingRow {
                     visible: provider.open
@@ -154,11 +130,7 @@ ColumnLayout {
         title: qsTr("Remove %1?").arg(item.name || "")
         body: qsTr("This removes the provider and any executable downloaded by Hexpert. Your history stays.")
         acceptLabel: qsTr("Remove")
-        onAccepted: {
-            backend.registry.remove(item.id)
-            if (item.id === "chatgpt")
-                backend.chatGpt.remove()
-        }
+        onAccepted: backend.registry.remove(item.id)
     }
     ProviderConsent { id: confirm }
 }

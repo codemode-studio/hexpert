@@ -35,7 +35,7 @@ ApplicationWindow {
                 qsTr("Hold to Talk"), qsTr("Keep Listening Between Requests"), qsTr("Stop Listening When Idle"),
                 qsTr("Turn Off Microphone Between Uses")]},
         {key: "assistant", title: qsTr("Assistant"), symbol: "sparkle", group: 1, view: assistant,
-            words: [qsTr("Providers"), "ACP", "ChatGPT", "OpenAI", "Claude", "Codex", "Gemini", "GitHub Copilot", "Grok", "Antigravity", "OpenCode",
+            words: [qsTr("Providers"), "ACP", "Claude", "Codex", "Gemini", "GitHub Copilot", "Grok", "Antigravity", "OpenCode",
                 qsTr("Answer With"), qsTr("Try First"), qsTr("Automatic"), qsTr("Model"), qsTr("Models in Menus"), qsTr("Add Provider"),
                 qsTr("On This Computer"), qsTr("Handle Simple Commands on This Computer"), qsTr("Local Model"), "d1-2B"]},
         {key: "control", title: qsTr("App Control"), symbol: "pointer", group: 1, view: control,

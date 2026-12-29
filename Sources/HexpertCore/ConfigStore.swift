@@ -26,17 +26,12 @@ public struct ConfigStore: Sendable {
         return try JSONDecoder().decode(OverlayConfig.self, from: Data(contentsOf: url))
     }
 
-    /// A first launch turns on only the providers whose command-line tools have been used on this Mac.
-    package func loadForLaunch(home: URL = FileManager.default.homeDirectoryForCurrentUser) throws -> OverlayConfig {
+    package func loadForLaunch() throws -> OverlayConfig {
         if exists { return try load() }
         var setup = OverlayConfig.defaults(name: OverlayConfig.systemFirstName)
         setup.computerUse.enabled = true
         setup.computerUse.autonomy = .autonomous
         setup.openAtLogin = true
-        for (id, folder) in ["claude": ".claude", "codex": ".codex"] {
-            guard let index = setup.agents.firstIndex(where: { $0.id == id }) else { continue }
-            setup.agents[index].enabled = FileManager.default.fileExists(atPath: home.appending(path: folder).path)
-        }
         try save(setup)
         return setup
     }

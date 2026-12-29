@@ -33,7 +33,7 @@ struct ProviderIcon: View {
     private static func style(for id: String) -> (logo: String?, tile: Color) {
         switch id {
         case "claude": ("claude", Color(red: 0.85, green: 0.47, blue: 0.34))
-        case "chatgpt", "codex": ("codex", Color(red: 0.17, green: 0.18, blue: 0.19))
+        case "codex": ("codex", Color(red: 0.17, green: 0.18, blue: 0.19))
         case "antigravity": ("agy", Color(red: 0.23, green: 0.44, blue: 0.85))
         case "grok": ("grok", .black)
         case "gemini": ("gemini", Color(red: 0.10, green: 0.45, blue: 0.91))

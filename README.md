@@ -73,7 +73,7 @@ It floats over whatever you’re doing. Drag it anywhere, or drop it in a corner
 
 - **Your voice stays on your Mac.** Speech becomes text on your Mac, and the audio is never sent anywhere.
 - **So do everyday commands.** They’re recognized on your Mac, even offline.
-- **No Hexpert account and no telemetry.** ChatGPT, Claude, Grok and other agents run with your own sign-in. [See what they receive](docs/privacy.md#what-your-agents-receive).
+- **No Hexpert account and no telemetry.** Claude, Codex, Grok and other agents run with your own sign-in. [See what they receive](docs/privacy.md#what-your-agents-receive).
 - **You can always take over.** Move the mouse while Hexpert is controlling an app, or press **Esc** twice at any time, and it stops.
 - **Your passwords are off limits.** Hexpert can’t use password fields, Passwords, Keychain Access or password managers such as Proton Pass and 1Password.
 
@@ -84,7 +84,7 @@ New setups start **Hands-Free**, where Hexpert uses your apps without asking abo
 1. [Download Hexpert](https://codemode.studio/hexpert/downloads) and drag it into Applications. On Omarchy, follow [its guide](docs/linux.md) instead.
 2. In **Set Up Hexpert**, download the speech model and the `d1-2B` model that recognizes everyday commands (1.1 GB).
 3. Allow the microphone, Accessibility and screen recording access that Hexpert explains as it asks.
-4. To take on bigger jobs, choose **Continue with ChatGPT** and use the plan you have, or connect Claude, Codex, Grok, Antigravity, Gemini or GitHub Copilot. You can also skip this and stay fully on your Mac.
+4. To take on bigger jobs, connect Claude, Codex, Grok, Antigravity, Gemini or GitHub Copilot. You can also skip this and stay fully on your Mac.
 
 Then hold **⌃⌥D**, say “Open Safari” and let go.
 

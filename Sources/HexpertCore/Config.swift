@@ -71,14 +71,9 @@ public struct AgentSpec: Codable, Sendable, Hashable, Identifiable {
 
     public var commandLine: String { ([command] + args).joined(separator: " ") }
 
-    package var isChatGPT: Bool { command == Self.chatGPT.command }
-    var runsCodex: Bool { isChatGPT || args.contains { $0.contains("codex-acp") } }
-
     /// What a running session depends on. Options and hidden models can change while it stays connected.
     public var launch: [String] { [id, command] + args }
 
-    /// Codex on the user's ChatGPT plan, through the bundled helper. Nothing else has to be installed.
-    public static let chatGPT = AgentSpec(id: "chatgpt", name: "ChatGPT", command: "hexpert-chatgpt", args: ["agent"], enabled: false)
     public static let claude = AgentSpec(
         id: "claude", name: "Claude", command: "npx", args: ["-y", "@agentclientprotocol/claude-agent-acp@0.113.0"], enabled: true)
     public static let codex = AgentSpec(
@@ -86,7 +81,6 @@ public struct AgentSpec: Codable, Sendable, Hashable, Identifiable {
 
     /// Agents offered under Add Provider, with the launch commands from the ACP registry.
     public static let presets = [
-        chatGPT,
         claude,
         codex,
         AgentSpec(id: "grok", name: "Grok Build", command: "grok", args: ["agent", "stdio"], enabled: true),
@@ -219,7 +213,7 @@ public struct OverlayConfig: Codable, Sendable, Equatable {
             allSpaces: true,
             position: .topCenter,
             hexPath: "/Applications/Hex.app/Contents/MacOS/hex",
-            agents: [.chatGPT, .claude, .codex],
+            agents: [.claude, .codex],
             assistant: nil,
             preferredAssistant: nil,
             localRouting: true,

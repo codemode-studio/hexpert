@@ -1036,10 +1036,10 @@ struct OverlayConfigTests {
         config.assistant = "codex"
         #expect(config.assistantAgent(skipping: ["codex"])?.id == "codex")
         #expect(config.assistantAgent?.id == "codex")
-        config.agents[2].enabled = false
+        config.agents[1].enabled = false
         #expect(config.preferredAssistantAgent?.id == "claude")
         #expect(config.assistantAgent?.id == "claude")
-        config.agents[1].enabled = false
+        config.agents[0].enabled = false
         #expect(config.assistantAgent == nil)
     }
 }

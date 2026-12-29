@@ -17,18 +17,10 @@ final class ConfigStoreTests {
         #expect(!setup.setupComplete && setup.openAtLogin && setup.computerUse.enabled && setup.computerUse.autonomy == .autonomous)
         #expect(!setup.computerUse.allows("com.apple.passwords"))
         #expect(try store.load() == setup)
-        #expect(setup.agents.map(\.id) == ["chatgpt", "claude", "codex"])
         setup.computerUse.enabled = false
         setup.computerUse.autonomy = .supervised
         try store.save(setup)
         #expect(try store.loadForLaunch() == setup)
-    }
-
-    @Test func `a first launch turns on only the providers used on this Mac`() throws {
-        let home = root.appending(path: "home")
-        try FileManager.default.createDirectory(at: home.appending(path: ".claude"), withIntermediateDirectories: true)
-        let setup = try ConfigStore(url: root.appending(path: "config.json")).loadForLaunch(home: home)
-        #expect(setup.agents.filter(\.enabled).map(\.id) == ["claude"])
     }
 
     @Test func `legacy and hand-edited configs keep unspecified Mac integrations enabled`() throws {

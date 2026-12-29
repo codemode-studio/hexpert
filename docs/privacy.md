@@ -24,8 +24,6 @@ New private History entries omit the request text, prompt and session primer, an
 
 Hexpert removes `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `XAI_API_KEY`, `GEMINI_API_KEY` and `GOOGLE_API_KEY` from the environment it passes to providers. Each agent manages its own sign-in and billing.
 
-**Continue with ChatGPT** is the one sign-in Hexpert keeps itself. OpenAI's page asks for your permission, and Hexpert stores your ChatGPT email address and the access it was given in a file only your account can read. They're sent only to OpenAI. A random ID made on this computer tells OpenAI which installation is asking. Hexpert can't see your ChatGPT conversations. Signing out revokes the access and deletes the file's contents except that ID.
-
 ## Routing log
 
 To measure how well local routing handles your real requests, turn on **Log Routing Decisions** in **Settings → Labs** (available while **Handle Simple Commands on This Mac** is on). It is off by default and is never written in Private Mode. Each held, typed or continuous-listening request the local router sees, including overheard speech it decides to ignore (but not speech during a call that isn’t for Hexpert), is appended with the start of your last request and its reply when a conversation is going, the router's answer and the local action's result to `~/Library/Application Support/Hexpert/routing/<YYYY-MM-DD>.jsonl`. The log stays on this Mac. Dictation with the shortcut or by holding the bubble is never logged. Words you dictate by voice during continuous listening are speech like any other: they’re saved only when **Save Voice Recordings** is also on, or when you say them in the same breath as “Type this”. To check what the speech model misheard, also turn on **Save Voice Recordings**. It keeps the audio of the last 500 spoken requests, including overheard speech, in `routing/audio/` and logs each file beside the text it produced. It is off by default and stops when the log is off or Private Mode is on. **Delete All** removes every routing log and recording. `scripts/replay-routing` replays the logs through any build of `hexpert-decide` and lists the requests whose action changed.
@@ -46,7 +44,6 @@ While Hexpert ignores speech until you return, the microphone stays on and each 
 | `~/Library/Application Support/Hexpert/engine/` | Downloaded speech models (Parakeet v3 is 740 MB), synced speech vocabulary (`settings.json`), auto-learned app pronunciation aliases (`learned-aliases.json`), and the engine's own logs |
 | `~/Library/Application Support/Hexpert/decision/` | Optional local `llama-server` and `d1-2B` decision model (1.1 GB) downloaded from Settings for semantic local routing |
 | `~/Library/Application Support/Hexpert/providers/` | Native ACP executables downloaded after confirmation |
-| `~/Library/Application Support/Hexpert/chatgpt/` | Only after **Continue with ChatGPT**: the sign-in (`account.json`), the downloaded copy of Codex (`runtime/`) and its conversations and logs (`codex/`) |
 | `~/Library/Caches/Hexpert/icons/` | ACP Registry icons |
 | `~/Library/Caches/Hexpert/provider-options.json` | Cached model and reasoning options for each provider |
 | `~/Library/Logs/Hexpert/` | One log per provider, useful when Test fails, and `engine.log` for the speech engine |

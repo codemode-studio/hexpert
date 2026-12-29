@@ -5,7 +5,7 @@ Rectangle {
     id: tile
     required property string provider
     readonly property var brand: ({
-        chatgpt: ["codex", "#2b2e30"], claude: ["claude", "#d97857"], codex: ["codex", "#2b2e30"], antigravity: ["agy", "#3b70d9"], grok: ["grok", "#000000"],
+        claude: ["claude", "#d97857"], codex: ["codex", "#2b2e30"], antigravity: ["agy", "#3b70d9"], grok: ["grok", "#000000"],
         gemini: ["gemini", "#1a73e8"], copilot: ["copilot", "#24292e"], cursor: ["cursor", "#000000"], local: ["", "#ff9f0a"]
     })[provider] || ["", "#474747"]
     implicitWidth: 14

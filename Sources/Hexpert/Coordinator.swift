@@ -192,7 +192,6 @@ enum ProbeResult: Equatable {
     private(set) var probes: [String: ProbeResult] = [:]
     private(set) var loadingOptions: Set<String> = []
     private(set) var optionErrors: [String: String] = [:]
-    let chatGPT = ChatGPTConnection()
     private(set) var knowledgeDocuments: [UUID: [KnowledgeDocument]] = [:]
     @ObservationIgnored var configDidChange: (OverlayConfig) -> Void = { _ in }
     @ObservationIgnored var showOverlay: () -> Void = {}
@@ -335,30 +334,6 @@ enum ProbeResult: Equatable {
         if !config.setupComplete, ConfigFile.decisionModels.installed != nil {
             decisionModelState = .ready
         }
-    }
-
-    // MARK: - ChatGPT
-
-    func continueWithChatGPT() {
-        chatGPT.signIn { [weak self] in
-            guard let self else { return }
-            updateAgent(AgentSpec.chatGPT.id) { $0.enabled = true }
-            if config.setupComplete { refreshProvider(AgentSpec.chatGPT.id) } else { test(AgentSpec.chatGPT.id) }
-        }
-    }
-
-    func signOutOfChatGPT() {
-        updateAgent(AgentSpec.chatGPT.id) { $0.enabled = false }
-        chatGPT.signOut()
-    }
-
-    func removeProvider(_ agent: AgentSpec) {
-        update { config in
-            config.agents.removeAll { $0.id == agent.id }
-            if config.assistant == agent.id { config.assistant = nil }
-            if config.preferredAssistant == agent.id { config.preferredAssistant = nil }
-        }
-        if agent.isChatGPT { chatGPT.remove() }
     }
 
     // MARK: - Provider options
@@ -4013,7 +3988,6 @@ enum ProbeResult: Equatable {
 
     func shutdown() {
         monitor.shutdown()
-        chatGPT.cancel()
         cancelLocalTurn()
         stopContinuousAssistant()
         microphone.stopStandby()

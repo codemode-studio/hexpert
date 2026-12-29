@@ -1,5 +1,4 @@
 #include "providers.h"
-#include "chatgpt.h"
 #include "instructions.h"
 #include "presets.h"
 
@@ -24,7 +23,6 @@ const QList<QJsonObject> packages{
 };
 
 const QList<QJsonObject> local{
-    preset(ChatGpt::id, "ChatGPT", ChatGpt::command, {"agent"}),
     preset("claude", "Claude", "claude-agent-acp", {}),
     preset("codex", "Codex", "codex-acp", {}),
     preset("gemini", "Gemini CLI", "gemini", {"--acp"}),
@@ -162,8 +160,6 @@ QString Providers::findExecutable(const QString &command) {
     };
     if (QDir::isAbsolutePath(command))
         return usable(command);
-    if (command == QLatin1String(ChatGpt::command))
-        return usable(ChatGpt::helper());
     if (command.contains(QLatin1Char('/')))
         return {};
     for (const auto &dir : searchPaths()) {

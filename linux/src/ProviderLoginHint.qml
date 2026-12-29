@@ -4,7 +4,6 @@ import QtQuick.Layouts
 InlineText {
     id: hint
     required property var spec
-    readonly property bool signsInHere: spec?.id === "chatgpt" && spec.runnable && !backend.chatGpt.signedIn
 
     function programName(command) {
         const raw = String(command || "").trim()
@@ -72,8 +71,6 @@ InlineText {
 
     readonly property string detail: {
         const item = spec || ({})
-        if (signsInHere)
-            return backend.chatGpt.step
         if (!item.runnable) {
             const program = programName(item.command)
             return program ? qsTr("Missing %1").arg(program) : qsTr("Not installed")
@@ -106,7 +103,6 @@ InlineText {
         return ""
     }
     visible: !!text
-    Component.onCompleted: if (spec?.id === "chatgpt") backend.chatGpt.refresh()
     Layout.leftMargin: 14
     Layout.rightMargin: 14
     Layout.bottomMargin: 10

@@ -67,10 +67,7 @@ struct SetupView: View {
         .sheet(isPresented: $addingProvider) {
             AddProviderSheet(coordinator: coordinator)
         }
-        .onAppear {
-            refreshPermissions()
-            coordinator.chatGPT.refresh()
-        }
+        .onAppear(perform: refreshPermissions)
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             refreshPermissions()
         }
@@ -284,7 +281,7 @@ struct SetupView: View {
             else if results.contains(where: { if case .failed = $0 { true } else { false } }) { .failed }
             else { .todo }
         let detail = hasDecisionModel
-            ? "Optional for local-only use. Connect ChatGPT, Claude, or another provider for complex reasoning and coding."
+            ? "Optional for local-only use. Connect Claude, Codex, or another ACP provider for complex reasoning and coding."
             : "Uses your own local sign-ins (no API keys stored in Hexpert)."
         return StepRow(status: status, title: "Connect Cloud Providers", detail: detail) {
             if status == .todo || status == .failed {
@@ -306,29 +303,17 @@ struct SetupView: View {
     private func providerLine(_ agent: AgentSpec) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 6) {
-                if agent.isChatGPT, !coordinator.chatGPT.isSignedIn {
-                    let idle = coordinator.chatGPT.state == .signedOut
-                    if !idle {
+                Toggle(isOn: Binding(
+                    get: { agent.enabled },
+                    set: { on in coordinator.updateAgent(agent.id) { $0.enabled = on } }
+                )) {
+                    HStack(spacing: 6) {
                         ProviderIcon(id: agent.id, size: 16)
                         Text(agent.name)
                     }
-                    ChatGPTSignIn(coordinator: coordinator)
-                    if let step = coordinator.chatGPT.step, !idle || coordinator.chatGPT.issue != nil {
-                        Text(step).foregroundStyle(coordinator.chatGPT.issue == nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(.orange))
-                    }
-                } else {
-                    Toggle(isOn: Binding(
-                        get: { agent.enabled },
-                        set: { on in coordinator.updateAgent(agent.id) { $0.enabled = on } }
-                    )) {
-                        HStack(spacing: 6) {
-                            ProviderIcon(id: agent.id, size: 16)
-                            Text(agent.name)
-                        }
-                    }
-                    .toggleStyle(.checkbox)
-                    .disabled(coordinator.probes[agent.id] == .running)
                 }
+                .toggleStyle(.checkbox)
+                .disabled(coordinator.probes[agent.id] == .running)
                 switch agent.enabled ? coordinator.probes[agent.id] : nil {
                 case .running: Text("Checking…").foregroundStyle(.secondary)
                 case .answered: Text("Connected").foregroundStyle(.secondary)
