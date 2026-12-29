@@ -450,12 +450,17 @@ ApplicationWindow {
                                 logo: providerRow.modelData.id
                                 detail: providerHint.detail
                                 ActionButton {
-                                    visible: providerRow.modelData.enabled && !providerRow.modelData.connecting
+                                    visible: providerRow.modelData.enabled && !providerRow.modelData.connecting && !providerHint.signsInHere
                                     enabled: win.providersEditable
                                     text: qsTr("Check Again")
                                     onClicked: win.agent.check(providerRow.modelData.id)
                                 }
+                                ChatGptSignIn {
+                                    visible: providerHint.signsInHere
+                                    enabled: win.providersEditable
+                                }
                                 SettingSwitch {
+                                    visible: !providerHint.signsInHere
                                     Accessible.name: parent.label
                                     checked: providerRow.modelData.enabled
                                     enabled: win.providersEditable && (providerRow.modelData.enabled || providerRow.modelData.runnable)

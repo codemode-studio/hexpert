@@ -108,7 +108,10 @@ struct AssistantPage: View {
         .sheet(isPresented: $adding) {
             AddProviderSheet(coordinator: coordinator) { expanded.insert($0.id) }
         }
-        .onAppear { coordinator.ensureOptionsLoaded() }
+        .onAppear {
+            coordinator.ensureOptionsLoaded()
+            coordinator.chatGPT.refresh()
+        }
     }
 }
 
@@ -143,13 +146,18 @@ private struct ProviderRow: View {
                         .lineLimit(1)
                 }
             }
-            if status.isLoading { ProgressView().controlSize(.small) }
-            Toggle("Enable \(agent.name)", isOn: Binding(
-                get: { agent.enabled },
-                set: { on in coordinator.updateAgent(agent.id) { $0.enabled = on } }
-            ))
-            .labelsHidden()
+            if agent.isChatGPT, !coordinator.chatGPT.isSignedIn {
+                ChatGPTSignIn(coordinator: coordinator)
+            } else {
+                if status.isLoading { ProgressView().controlSize(.small) }
+                Toggle("Enable \(agent.name)", isOn: Binding(
+                    get: { agent.enabled },
+                    set: { on in coordinator.updateAgent(agent.id) { $0.enabled = on } }
+                ))
+                .labelsHidden()
+            }
         }
+        .onChange(of: status.isError) { if status.isError, agent.isChatGPT { coordinator.chatGPT.refresh() } }
         if expanded {
             if agent.enabled {
                 if status.isError {
@@ -183,18 +191,20 @@ private struct ProviderRow: View {
                     }
                 }
             }
+            if case .signedIn(let email) = coordinator.chatGPT.state, agent.isChatGPT {
+                LabeledContent {
+                    Link("Manage Usage", destination: ChatGPTConnection.usage)
+                    Button("Sign Out", action: coordinator.signOutOfChatGPT)
+                } label: {
+                    RowLabel("Using ChatGPT Plan", detail: email)
+                }
+            }
             HStack {
-                if agent.enabled {
+                if agent.enabled, !agent.isChatGPT || coordinator.chatGPT.isSignedIn {
                     Button("Check Again") { coordinator.refreshProvider(agent.id) }.disabled(status.isLoading)
                 }
                 Spacer()
-                Button("Remove Provider", role: .destructive) {
-                    coordinator.update { config in
-                        config.agents.removeAll { $0.id == agent.id }
-                        if config.assistant == agent.id { config.assistant = nil }
-                        if config.preferredAssistant == agent.id { config.preferredAssistant = nil }
-                    }
-                }
+                Button("Remove Provider", role: .destructive) { coordinator.removeProvider(agent) }
             }
         }
     }
@@ -288,6 +298,9 @@ private struct ProviderStatus {
     let isError: Bool
 
     static func resolve(for agent: AgentSpec, coordinator: Coordinator) -> Self {
+        if agent.isChatGPT, let step = coordinator.chatGPT.step {
+            return Self(shortLabel: step, detail: step, isReady: false, isLoading: false, isError: coordinator.chatGPT.issue != nil)
+        }
         guard agent.enabled else {
             return Self(shortLabel: "Off", detail: "Disabled", isReady: false, isLoading: false, isError: false)
         }

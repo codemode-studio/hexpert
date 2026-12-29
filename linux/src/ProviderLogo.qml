@@ -4,7 +4,7 @@ import QtQuick.Controls.impl
 Item {
     id: logo
     required property string provider
-    readonly property string file: ({claude: "claude", codex: "codex", antigravity: "agy", grok: "grok",
+    readonly property string file: ({chatgpt: "codex", claude: "claude", codex: "codex", antigravity: "agy", grok: "grok",
         gemini: "gemini", copilot: "copilot", cursor: "cursor"})[provider] || ""
     implicitWidth: 18
     implicitHeight: 18

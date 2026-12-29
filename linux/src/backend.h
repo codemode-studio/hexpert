@@ -18,6 +18,7 @@
 #include "routinglog.h"
 #include "portalfilepicker.h"
 #include "providerregistry.h"
+#include "chatgpt.h"
 #include "control.h"
 #include "listener.h"
 #include "othersound.h"
@@ -51,6 +52,7 @@ class Backend : public QObject {
     Q_PROPERTY(RoutingLog *routingLog READ routingLog CONSTANT)
     Q_PROPERTY(FilePicker *filePicker READ filePicker CONSTANT)
     Q_PROPERTY(ProviderRegistry *registry READ registry CONSTANT)
+    Q_PROPERTY(ChatGpt *chatGpt READ chatGpt CONSTANT)
     Q_PROPERTY(Control *control READ control CONSTANT)
     Q_PROPERTY(SetupNeeds *setup READ setup CONSTANT)
     Q_PROPERTY(bool editing READ editing NOTIFY changed)
@@ -121,6 +123,7 @@ public:
     RoutingLog *routingLog() { return &m_routingLog; }
     FilePicker *filePicker() { return &m_picker; }
     ProviderRegistry *registry() { return &m_registry; }
+    ChatGpt *chatGpt() { return &m_chatGpt; }
     Control *control() { return &m_control; }
     SetupNeeds *setup() { return &m_setup; }
     Q_INVOKABLE void requestQuit();
@@ -197,6 +200,7 @@ private:
     RoutingLog m_routingLog{m_settings};
     PortalFilePicker m_picker;
     ProviderRegistry m_registry{m_settings};
+    ChatGpt m_chatGpt;
     Desktop m_desktop{m_settings};
     OverlayPosition m_placement;
     History m_history{m_settings};

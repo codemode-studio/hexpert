@@ -1058,7 +1058,7 @@ while True:
             if (info["installed"].toBool())
                 detected.insert(info["id"].toString(), info);
         }
-        QCOMPARE(detected.keys(), QStringList({"antigravity", "claude", "codex", "grok", "opencode"}));
+        QCOMPARE(detected.keys(), QStringList({"antigravity", "chatgpt", "claude", "codex", "grok", "opencode"}));
         QVERIFY(detected["claude"]["command"].toString().contains("@agentclientprotocol/claude-agent-acp@"));
         QCOMPARE(detected["codex"]["command"].toString(), "codex-acp");
         QCOMPARE(detected["opencode"]["command"].toString(), "opencode acp");
@@ -1085,7 +1085,7 @@ while True:
         QVERIFY(backend.preferences()->save({{"agents", QJsonArray{custom}}}));
         const auto providers = backend.assistant()->providers();
         QCOMPARE(providers.first().toMap()["command"].toString(), "/usr/bin/python3");
-        QVERIFY(providers.at(1).toMap()["command"].toString().contains("@agentclientprotocol/"));
+        QVERIFY(providers.at(2).toMap()["command"].toString().contains("@agentclientprotocol/"));
         QVERIFY(QFile::remove(QDir::home().filePath("hexpert/config.json")));
     }
 
@@ -2264,6 +2264,43 @@ while True:
         QVERIFY(QFile::remove(config + "/shell.toml"));
         QVERIFY(changes.wait());
         QCOMPARE(theme.foreground(), QColor("#111111"));
+    }
+
+    void chatGptSignIn() {
+        QTemporaryDir folder;
+        const auto script = [&](const QByteArray &body) {
+            QFile file(folder.filePath("helper"));
+            QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            file.write("#!/bin/sh\n" + body);
+            file.close();
+            QVERIFY(file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        };
+        ChatGpt account(folder.filePath("helper"));
+        QSignalSpy opened(&account, &ChatGpt::open), connected(&account, &ChatGpt::connected);
+
+        script("[ $1 = sign-in ] || exit 2\n"
+               "echo '{\"event\":\"open\",\"url\":\"https://auth.openai.com/authorize\"}'\n"
+               "echo '{\"event\":\"open\",\"url\":\"file:///etc/passwd\"}'\n"
+               "echo '{\"event\":\"progress\",\"percent\":40}'\n"
+               "echo '{\"event\":\"authorized\"}'\n"
+               "echo '{\"event\":\"status\",\"signedIn\":true,\"email\":\"ana@example.com\"}'\n");
+        account.signIn();
+        QVERIFY(account.connecting());
+        QVERIFY(connected.wait());
+        QCOMPARE(opened.size(), 1);
+        QVERIFY(account.signedIn() && account.step().isEmpty());
+        QCOMPARE(account.email(), QString("ana@example.com"));
+
+        script("echo '{\"event\":\"failed\",\"message\":\"Declined\"}'\nexit 1\n");
+        account.signIn();
+        QTRY_VERIFY(!account.connecting());
+        QCOMPARE(account.step(), QString("Declined"));
+
+        script("exec cat >/dev/null\n");
+        account.signIn();
+        account.cancel();
+        QVERIFY(!account.connecting() && !account.signedIn());
+        QCOMPARE(connected.size(), 1);
     }
 
     void catalogCoverage() {

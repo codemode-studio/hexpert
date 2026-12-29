@@ -60,7 +60,7 @@ final class SettingsMCPTests {
         var original = OverlayConfig.defaults(name: "Donald")
         #expect(!original.privateMode)
         original.about = "iOS engineer"
-        original.agents[1].enabled = false
+        original.agents[2].enabled = false
         original.macIntegrations[.contacts] = false
         original.computerUse.showCursor = false
         try store.save(original)
@@ -103,7 +103,7 @@ final class SettingsMCPTests {
         expected.routingAudio = true
         let settings = try await call("get_settings")
         let saved = try JSONValue.decode(Data(#require(settings["content"]?.arrayValue?.first?["text"]?.stringValue).utf8))
-        #expect(saved["agents"]?.arrayValue?.map { $0["id"]?.stringValue } == ["claude", "codex"])
+        #expect(saved["agents"]?.arrayValue?.map { $0["id"]?.stringValue } == ["chatgpt", "claude", "codex"])
         #expect(saved["agents"]?.arrayValue?.last?["enabled"] == false)
         #expect(saved["agents"]?.arrayValue?.first?["command"] == nil)
         #expect(saved["privateMode"] == true)
