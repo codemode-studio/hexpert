@@ -6,40 +6,8 @@ ColumnLayout {
     readonly property var prefs: backend.preferences
     readonly property var router: backend.router
     readonly property var store: router.store
-    readonly property var providers: backend.assistant.providers.filter(item => item.enabled)
-    readonly property bool automatic: !prefs.values.assistant && providers.length > 1
-    readonly property var first: providers.find(item => item.id === prefs.values.preferredAssistant) || providers[0]
     spacing: 10
 
-    SetupSection { page: "assistant" }
-    SettingsGroup {
-        visible: answer.choices.length > 0
-        SettingRow {
-            label: qsTr("Answer With")
-            symbol: "chat"
-            ProviderPicker { id: answer }
-        }
-        SettingRule { visible: preferred.visible }
-        SettingRow {
-            id: preferred
-            visible: page.automatic
-            label: qsTr("Try First")
-            symbol: "list"
-            SettingsPicker {
-                Accessible.name: parent.label
-                selection: page.first?.id || ""
-                model: page.providers.map(item => ({value: item.id, label: item.name}))
-                onActivated: page.prefs.setValue("preferredAssistant", currentValue)
-            }
-        }
-    }
-    InlineText {
-        visible: page.automatic
-        text: qsTr("If %1 fails or reaches its usage limit, another provider answers and receives your request, profile, memory and earlier work.")
-            .arg(page.first?.name || "")
-    }
-    ProviderList {}
-    Heading { text: qsTr("On This Computer") }
     SettingsGroup {
         SettingRow {
             label: qsTr("Handle Simple Commands on This Computer")

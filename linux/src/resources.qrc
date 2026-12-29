@@ -42,7 +42,11 @@
         <file>ProviderConsent.qml</file>
         <file>ProviderOptions.qml</file>
         <file>ProviderPicker.qml</file>
-        <file>ProviderList.qml</file>
+        <file>ProvidersPage.qml</file>
+        <file>ProviderOrder.qml</file>
+        <file>ProviderDetails.qml</file>
+        <file>ProviderEntry.qml</file>
+        <file>AnswersFirst.qml</file>
         <file>ReadingPane.qml</file>
         <file>RegistrySheet.qml</file>
         <file>ReplyCard.qml</file>
@@ -63,7 +67,7 @@
         <file>SettingsWindow.qml</file>
         <file>SetupAccess.qml</file>
         <file>SetupWindow.qml</file>
-        <file>ProviderLoginHint.qml</file>
+        <file>ProviderStatus.qml</file>
         <file>ShortcutRow.qml</file>
         <file>VoicePage.qml</file>
         <file alias="providers/claude.svg">../../Support/Icons/claude.svg</file>

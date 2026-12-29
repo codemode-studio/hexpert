@@ -35,9 +35,10 @@ ApplicationWindow {
                 qsTr("Hold to Talk"), qsTr("Keep Listening Between Requests"), qsTr("Stop Listening When Idle"),
                 qsTr("Turn Off Microphone Between Uses")]},
         {key: "assistant", title: qsTr("Assistant"), symbol: "sparkle", group: 1, view: assistant,
-            words: [qsTr("Providers"), "ACP", "Claude", "Codex", "Gemini", "GitHub Copilot", "Grok", "Antigravity", "OpenCode",
-                qsTr("Answer With"), qsTr("Try First"), qsTr("Automatic"), qsTr("Model"), qsTr("Models in Menus"), qsTr("Add Provider"),
-                qsTr("On This Computer"), qsTr("Handle Simple Commands on This Computer"), qsTr("Local Model"), "d1-2B"]},
+            words: [qsTr("Handle Simple Commands on This Computer"), qsTr("Local Model"), "d1-2B"]},
+        {key: "providers", title: qsTr("Providers"), symbol: "providers", group: 1, view: providers,
+            words: ["ACP", "Claude", "Codex", "Gemini", "GitHub Copilot", "Grok", "Antigravity", "OpenCode", qsTr("Answer First"),
+                qsTr("Model"), qsTr("Models in Menus"), qsTr("Add Provider"), qsTr("Connect"), qsTr("Disconnect")]},
         {key: "control", title: qsTr("App Control"), symbol: "pointer", group: 1, view: control,
             words: [qsTr("Let Hexpert Use Your Apps"), qsTr("Ask First"), qsTr("Hands-Free"), qsTr("Allowed Apps"), qsTr("Click and Type"),
                 qsTr("Show Hexpert’s Cursor"), qsTr("Accessibility"), qsTr("Built-in Apps"), qsTr("Files"), qsTr("File Search"),
@@ -73,6 +74,7 @@ ApplicationWindow {
     Component { id: general; GeneralPage { overlay: win.overlay } }
     Component { id: voice; VoicePage {} }
     Component { id: assistant; AssistantPage {} }
+    Component { id: providers; ProvidersPage {} }
     Component { id: control; ControlPage {} }
     Component { id: memory; MemoryPage {} }
     Component { id: meetings; MeetingsPage {} }
@@ -86,11 +88,12 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+1"; onActivated: win.selectPage("general") }
     Shortcut { sequence: "Ctrl+2"; onActivated: win.selectPage("voice") }
     Shortcut { sequence: "Ctrl+3"; onActivated: win.selectPage("assistant") }
-    Shortcut { sequence: "Ctrl+4"; onActivated: win.selectPage("control") }
-    Shortcut { sequence: "Ctrl+5"; onActivated: win.selectPage("memory") }
-    Shortcut { sequence: "Ctrl+6"; onActivated: win.selectPage("meetings") }
-    Shortcut { sequence: "Ctrl+7"; onActivated: win.selectPage("monitors") }
-    Shortcut { sequence: "Ctrl+8"; onActivated: win.selectPage("labs") }
+    Shortcut { sequence: "Ctrl+4"; onActivated: win.selectPage("providers") }
+    Shortcut { sequence: "Ctrl+5"; onActivated: win.selectPage("control") }
+    Shortcut { sequence: "Ctrl+6"; onActivated: win.selectPage("memory") }
+    Shortcut { sequence: "Ctrl+7"; onActivated: win.selectPage("meetings") }
+    Shortcut { sequence: "Ctrl+8"; onActivated: win.selectPage("monitors") }
+    Shortcut { sequence: "Ctrl+9"; onActivated: win.selectPage("labs") }
     Shortcut { sequence: "Ctrl+H"; onActivated: win.selectPage("history") }
     onClosing: search.forceActiveFocus()
     onActiveChanged: if (active) {
@@ -207,18 +210,24 @@ ApplicationWindow {
                 x: 28
                 y: 20
                 spacing: 12
-                Label {
+                RowLayout {
+                    visible: !view.item?.covered
                     Layout.fillWidth: true
-                    text: win.current?.title || qsTr("No results")
-                    font.pixelSize: theme.textSize + 9
-                    font.weight: Font.DemiBold
-                    wrapMode: Text.Wrap
+                    Label {
+                        Layout.fillWidth: true
+                        text: win.current?.title || qsTr("No results")
+                        font.pixelSize: theme.textSize + 9
+                        font.weight: Font.DemiBold
+                        wrapMode: Text.Wrap
+                    }
+                    Loader { sourceComponent: view.item?.action || null }
                 }
                 InlineText {
                     visible: backend.preferences.saveFailed
                     text: qsTr("Could not read or save settings. Check config.json.")
                 }
                 Loader {
+                    id: view
                     Layout.fillWidth: true
                     sourceComponent: win.current?.view || null
                     onLoaded: if (scroll.contentItem instanceof Flickable) (scroll.contentItem as Flickable).contentY = 0

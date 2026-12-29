@@ -32,7 +32,7 @@ struct AddProviderSheet: View {
                 HStack {
                     Spacer()
                     cancel
-                    Button(choice.map { "Add \($0.name)" } ?? "Add Provider") {
+                    Button(choice.map { "Connect \($0.name)" } ?? "Connect") {
                         guard var choice, !hasProvider(choice.id) else { return }
                         choice.enabled = false
                         coordinator.update { $0.agents.append(choice) }
