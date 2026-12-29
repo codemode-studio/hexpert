@@ -25,8 +25,8 @@ fn main() -> ExitCode {
             emit(json!({"event": "status", "signedIn": status.signed_in && runtime.available(), "email": status.email}));
         }),
         Some("sign-in") => sign_in(&account, &runtime),
-        Some("sign-out") => runtime.forget().and(account.sign_out()),
-        Some("remove") => runtime.forget().and(runtime.remove()).and(account.sign_out()),
+        Some("sign-out") => account.sign_out().and(runtime.forget()),
+        Some("remove") => account.sign_out().and(runtime.forget()).and(runtime.remove()),
         Some("install") => runtime.install(|_| {}),
         Some("token") => account.access_token().map(|token| println!("{token}")),
         Some("agent") => {

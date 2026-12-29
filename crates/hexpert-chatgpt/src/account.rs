@@ -325,13 +325,8 @@ impl Account {
         if response.status() == 200 {
             return response.body_mut().read_json().map_err(|_| ExchangeError::Unavailable);
         }
-        let body: Value = response.body_mut().read_json().unwrap_or_default();
-        let rejected = [
-            "invalid_grant", "invalid_client", "invalid_refresh_token", "token_expired", "refresh_token_expired",
-            "refresh_token_invalidated", "refresh_token_reused",
-        ];
-        let code = body["error"].as_str().or(body["error"]["code"].as_str()).unwrap_or_default();
-        Err(if rejected.contains(&code) { ExchangeError::Rejected } else { ExchangeError::Unavailable })
+        // OAuth answers 400 or 401 when it refuses a code, a token or the app itself.
+        Err(if matches!(response.status().as_u16(), 400 | 401) { ExchangeError::Rejected } else { ExchangeError::Unavailable })
     }
 
     fn lock(&self) -> Result<File, String> {

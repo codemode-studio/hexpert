@@ -155,7 +155,7 @@ fn signs_in_renews_and_signs_out() {
     assert_eq!(account.access_token(), Err(UNREACHABLE.into()));
     assert!(account.status().unwrap().signed_in, "an outage doesn't sign out");
     expire(&account, 300);
-    openai.answer(400, json!({"error": "invalid_grant"}));
+    openai.answer(401, json!({}));
     assert_eq!(account.access_token(), Err(SIGN_IN.into()));
     assert_eq!(openai.last_form()["refresh_token"], "refresh-2");
     assert!(!account.status().unwrap().signed_in);

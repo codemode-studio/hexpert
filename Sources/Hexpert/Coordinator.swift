@@ -4013,7 +4013,6 @@ enum ProbeResult: Equatable {
 
     func shutdown() {
         monitor.shutdown()
-        chatGPT.cancel()
         cancelLocalTurn()
         stopContinuousAssistant()
         microphone.stopStandby()

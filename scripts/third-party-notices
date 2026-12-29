@@ -35,6 +35,6 @@ for package in sorted(libraries, key=lambda package: (package["name"], package["
 parts = ["Hexpert's helpers include these open-source libraries.\n"]
 if missing:
     parts.append("Published without a license file:\n" + "\n".join(f"  {name}" for name in missing) + "\n")
-for text, names in sorted(texts.items(), key=lambda entry: entry[1]):
+for text, names in sorted(texts.items(), key=lambda entry: (entry[1], entry[0])):
     parts.append("=" * 80 + "\n" + "\n".join(names) + "\n\n" + text + "\n")
 pathlib.Path(sys.argv[1]).write_text("\n".join(parts))

@@ -126,13 +126,13 @@ ColumnLayout {
                     visible: provider.open
                     label: provider.modelData.command
                     ActionButton {
-                        visible: provider.modelData.enabled
+                        visible: provider.modelData.enabled && !hint.signsInHere
                         text: qsTr("Check Again")
                         enabled: page.editable && !provider.modelData.connecting
                         onClicked: page.agent.check(provider.modelData.id)
                     }
                     ActionButton {
-                        visible: !provider.modelData.enabled
+                        visible: !provider.modelData.enabled || hint.signsInHere
                         text: qsTr("Remove Provider")
                         enabled: page.editable
                         onClicked: {
@@ -155,9 +155,11 @@ ColumnLayout {
         body: qsTr("This removes the provider and any executable downloaded by Hexpert. Your history stays.")
         acceptLabel: qsTr("Remove")
         onAccepted: {
-            backend.registry.remove(item.id)
-            if (item.id === "chatgpt")
+            if (item.id === "chatgpt") {
+                page.agent.enable(item.id, false)
                 backend.chatGpt.remove()
+            }
+            backend.registry.remove(item.id)
         }
     }
     ProviderConsent { id: confirm }
