@@ -713,7 +713,7 @@ struct Halo: View {
             listening: listening ? 1 : 0,
             speaking: activelySpeaking ? 1 : 0,
             transcribing: transcribing ? 1 : 0,
-            swaying: working && !reduceMotion ? 1 : 0,
+            working: working ? 1 : 0,
             resting: resting ? 1 : 0,
             voice: activelySpeaking ? { coordinator.audioMeter().bands } : { .zero },
             reduceMotion: reduceMotion
