@@ -393,7 +393,7 @@ void Backend::deliverNews() {
         if (!monitor.task.isEmpty() && (happened || news.kind == Monitoring::News::Kind::Due)) {
             if (m_assistant.wake(monitor.title, Monitors::planned(monitor, news), monitor.task))
                 return;
-        } else if (happened && !m_settings.privateMode() && m_assistant.wake(monitor.title, Monitors::report(monitor, news), {}))
+        } else if ((happened || news.kind == Monitoring::News::Kind::Finished) && !m_settings.privateMode() && m_assistant.wake(monitor.title, Monitors::report(monitor, news), {}))
             return;
     }
     m_wake.reset();

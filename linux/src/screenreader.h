@@ -24,6 +24,8 @@ bool owns(const QString &id);
 // The window as the assistant sees it: a picture with numbered icons, and everything on it that can be clicked.
 QJsonObject picture(const QJsonObject &window);
 QJsonObject perform(const QJsonObject &window, const QString &tool, const QJsonObject &args);
+// What a watch compares: the text in the picture, one row per line.
+QJsonObject content(const QJsonObject &window);
 // The line that shows a text the assistant expects, or -1 with the reason.
 int find(const QList<Line> &lines, const QString &wanted, QString *error);
 bool visible(const QList<Line> &lines, const QString &text);

@@ -386,6 +386,8 @@ QJsonObject toJson(const WatchPlan &plan) {
     };
     if (!plan.item.isEmpty())
         obj.insert(QStringLiteral("item"), plan.item);
+    if (!plan.during.isEmpty())
+        obj.insert(QStringLiteral("during"), plan.during);
     return obj;
 }
 
@@ -405,6 +407,7 @@ bool fromJson(const QJsonObject &obj, WatchPlan &out) {
         return false;
     out.windowId = windowId.toString();
     out.item = item.toString();
+    out.during = obj.value(QStringLiteral("during")).toString();
     out.sign = std::move(sign);
     out.minutes = minutes;
     return true;
@@ -701,22 +704,23 @@ bool Window::operator==(const Window &other) const {
 
 bool WatchPlan::operator==(const WatchPlan &other) const {
     return windowId == other.windowId && item == other.item && sign == other.sign
-        && minutes == other.minutes;
+        && minutes == other.minutes && during == other.during;
 }
 
 std::optional<WindowWatch> WindowWatch::create(const WatchPlan &plan, const Window &window,
                                                const WindowContent &content, QString *error) {
-    const auto found = content.places(plan.sign, plan.item);
+    const auto sign = plan.during.isEmpty() ? plan.sign : Sign::disappears(plan.during);
+    const auto found = content.places(sign, plan.item);
     if (!found.has_value()) {
         setError(error, QStringLiteral("\u201C%1\u201D isn't in that window. Read the window and copy the name exactly.")
                             .arg(plan.item));
         return std::nullopt;
     }
-    switch (plan.sign.kind) {
+    switch (sign.kind) {
     case Sign::Kind::Appears:
         if (!found->isEmpty()) {
             setError(error, QStringLiteral("\u201C%1\u201D is already shown. Check whether it has already happened, or pass different text.")
-                                .arg(plan.sign.text));
+                                .arg(sign.text));
             return std::nullopt;
         }
         break;
@@ -726,13 +730,13 @@ std::optional<WindowWatch> WindowWatch::create(const WatchPlan &plan, const Wind
                 ? QString{}
                 : QStringLiteral(" on the same row as \u201C%1\u201D").arg(plan.item);
             setError(error, QStringLiteral("\u201C%1\u201D isn't shown%2. Read the window and copy text that is there now and goes away when it's done.")
-                                .arg(plan.sign.text, onRow));
+                                .arg(sign.text, onRow));
             return std::nullopt;
         }
         if (plan.item.isEmpty() && found->size() != 1) {
             const QStringList listed = found->mid(0, kMaxListedPlaces);
             setError(error, QStringLiteral("\u201C%1\u201D is in %2 places. Pass item with the name of the one to watch:\n%3")
-                                .arg(plan.sign.text)
+                                .arg(sign.text)
                                 .arg(found->size())
                                 .arg(listed.join(QLatin1Char('\n'))));
             return std::nullopt;
@@ -750,6 +754,15 @@ Check WindowWatch::check(const WindowContent &content, const Window &current) co
     const auto found = content.places(plan.sign, plan.item);
     if (!found.has_value())
         return Check::OutOfView;
+    if (!plan.during.isEmpty()) {
+        if (plan.item.isEmpty() && !window.sameView(current))
+            return Check::OutOfView;
+        if (!found->isEmpty())
+            return Check::Happened;
+        if (!content.places(Sign::disappears(plan.during), plan.item).value_or(QStringList{}).isEmpty())
+            return Check::Waiting;
+        return !plan.item.isEmpty() || content.complete ? Check::Ended : Check::OutOfView;
+    }
     switch (plan.sign.kind) {
     case Sign::Kind::Appears:
         return found->isEmpty() ? Check::Waiting : Check::Happened;
@@ -761,6 +774,13 @@ Check WindowWatch::check(const WindowContent &content, const Window &current) co
             : Check::OutOfView;
     }
     return Check::OutOfView;
+}
+
+WindowWatch WindowWatch::ending() const {
+    auto watch = *this;
+    watch.plan.sign = Sign::disappears(watch.plan.during);
+    watch.plan.during.clear();
+    return watch;
 }
 
 bool WindowWatch::replaces(const WindowWatch &other) const {
@@ -902,6 +922,10 @@ News News::due() {
 
 News News::happened(QString showing) {
     return {Kind::Happened, std::move(showing)};
+}
+
+News News::finished(QString showing) {
+    return {Kind::Finished, std::move(showing)};
 }
 
 News News::lost() {
@@ -1099,6 +1123,8 @@ std::optional<News> Engine::observe(const QString &id, const Observation &observ
     case Observation::Kind::Window:
         switch (observation.check) {
         case Check::Waiting:
+            if (!watch.plan.during.isEmpty())
+                m.misses = 0;
             m.armed = true;
             m.confirming = false;
             m.minutesLost = 0;
@@ -1111,8 +1137,9 @@ std::optional<News> Engine::observe(const QString &id, const Observation &observ
             m.saidLost = true;
             return News::lost();
         case Check::Happened:
+        case Check::Ended:
             m.minutesLost = 0;
-            if (!m.armed)
+            if (!m.armed && observation.check != Check::Ended)
                 return std::nullopt;
             if (!m.confirming) {
                 m.confirming = true;
@@ -1120,7 +1147,10 @@ std::optional<News> Engine::observe(const QString &id, const Observation &observ
                 return std::nullopt;
             }
             m.confirming = false;
-            return News::happened(observation.showing);
+            // The next prompt can be up before this one was seen gone, so it looks again soon, and ever later while one stays.
+            if (!watch.plan.during.isEmpty())
+                m.nextCheck = now.addSecs(kConfirmationSeconds * (qint64(1) << std::min(m.misses, kEarlyLimit)));
+            return observation.check == Check::Ended ? News::finished(observation.showing) : News::happened(observation.showing);
         }
         break;
     }
@@ -1142,17 +1172,19 @@ std::optional<News> Engine::finish(const QString &id, const News &news, Outcome 
 
     Monitor &m = m_monitors[index];
     const bool isWindow = m.trigger.isWindow();
+    const bool answersPrompts = isWindow && !m.trigger.window.plan.during.isEmpty();
+    const bool workEnded = news.kind == News::Kind::Finished && outcome != Outcome::NothingYet;
     switch (outcome) {
     case Outcome::Done:
-        m.misses = 0;
+        m.misses = answersPrompts ? m.misses + 1 : 0;
         m.lastResult = Result::Succeeded;
         break;
     case Outcome::Told:
-        m.misses = 0;
+        m.misses = answersPrompts ? m.misses + 1 : 0;
         m.lastResult = Result::None;
         break;
     case Outcome::Stopped:
-        m.misses = 0;
+        m.misses = answersPrompts ? m.misses + 1 : 0;
         m.lastResult = Result::Stopped;
         break;
     case Outcome::NothingYet:
@@ -1167,7 +1199,7 @@ std::optional<News> Engine::finish(const QString &id, const News &news, Outcome 
     }
 
     const bool keepsWaiting = isWindow && outcome == Outcome::NothingYet;
-    if (news.ends() || (!m.repeats && !keepsWaiting)) {
+    if (news.ends() || workEnded || (!m.repeats && !keepsWaiting)) {
         m_monitors.removeAt(index);
         return std::nullopt;
     }
@@ -1175,7 +1207,7 @@ std::optional<News> Engine::finish(const QString &id, const News &news, Outcome 
         m_monitors.removeAt(index);
         return News::gaveUp();
     }
-    if (isWindow && !keepsWaiting)
+    if (isWindow && !keepsWaiting && (!answersPrompts || outcome == Outcome::Stopped))
         m.armed = false;
     return std::nullopt;
 }
@@ -1198,6 +1230,11 @@ QString Engine::message(const Monitor &monitor, const News &news) {
             }
             return Message::tr("%1: “%2” is now shown in %3.")
                 .arg(monitor.title, watch.plan.sign.text, watch.window.app);
+        case News::Kind::Finished: {
+            auto ended = monitor;
+            ended.trigger = Trigger::fromWindow(watch.ending());
+            return message(ended, News::happened());
+        }
         case News::Kind::Lost:
             return Message::tr("%1: it hasn't been in view in %2 for a while. Hexpert keeps checking in case it comes back.")
                 .arg(monitor.title, watch.window.app);
@@ -1270,15 +1307,17 @@ bool Engine::parseWatch(const QJsonObject &args, WatchRequest &out, QString *err
 
     const QString whileShown = argText(args, QLatin1StringView("while_shown"));
     const QString untilShown = argText(args, QLatin1StringView("until_shown"));
-    Sign sign;
-    if (!whileShown.isEmpty() && untilShown.isEmpty()) {
-        sign = Sign::disappears(whileShown);
-    } else if (whileShown.isEmpty() && !untilShown.isEmpty()) {
-        sign = Sign::appears(untilShown);
-    } else {
+    const QString task = argText(args, QLatin1StringView("task"));
+    const bool answersPrompts = !whileShown.isEmpty() && !untilShown.isEmpty();
+    if (whileShown.isEmpty() && untilShown.isEmpty()) {
         setError(error, QStringLiteral("Pass either while_shown or until_shown."));
         return false;
     }
+    if (answersPrompts && task.isEmpty()) {
+        setError(error, QStringLiteral("Pass task with while_shown and until_shown."));
+        return false;
+    }
+    Sign sign = untilShown.isEmpty() ? Sign::disappears(whileShown) : Sign::appears(untilShown);
 
     std::optional<int> everyMinutes;
     if (!parseMinutes(args, QLatin1StringView("every_minutes"), everyMinutes, error))
@@ -1293,11 +1332,12 @@ bool Engine::parseWatch(const QJsonObject &args, WatchRequest &out, QString *err
         argText(args, QLatin1StringView("item")),
         std::move(sign),
         everyMinutes.value_or(1),
+        answersPrompts ? whileShown : QString{},
     };
     out.title = std::move(title);
-    out.task = argText(args, QLatin1StringView("task"));
+    out.task = task;
     const QJsonValue keepWatching = args.value(QStringLiteral("keep_watching"));
-    out.repeats = keepWatching.isBool() && keepWatching.toBool();
+    out.repeats = answersPrompts || (keepWatching.isBool() && keepWatching.toBool());
     if (error)
         error->clear();
     return true;

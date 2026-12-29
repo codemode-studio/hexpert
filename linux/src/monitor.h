@@ -62,6 +62,8 @@ struct WatchPlan {
     QString item;
     Sign sign;
     int minutes = 1;
+    // Text shown for as long as the work goes on. With it, the sign is a prompt the task answers each time, until the work ends.
+    QString during = {};
 
     bool operator==(const WatchPlan &other) const;
     bool operator!=(const WatchPlan &other) const { return !(*this == other); }
@@ -70,6 +72,7 @@ struct WatchPlan {
 enum class Check {
     Waiting,
     Happened,
+    Ended,
     OutOfView,
 };
 
@@ -80,6 +83,8 @@ struct WindowWatch {
     static std::optional<WindowWatch> create(const WatchPlan &plan, const Window &window,
                                              const WindowContent &content, QString *error = nullptr);
     Check check(const WindowContent &content, const Window &current) const;
+    // The end of the work, as a watch of its own.
+    WindowWatch ending() const;
     bool replaces(const WindowWatch &other) const;
     bool operator==(const WindowWatch &other) const;
     bool operator!=(const WindowWatch &other) const { return !(*this == other); }
@@ -163,13 +168,14 @@ struct Observation {
 };
 
 struct News {
-    enum class Kind { Due, Happened, Lost, Missed, Closed, Blocked, GaveUp };
+    enum class Kind { Due, Happened, Finished, Lost, Missed, Closed, Blocked, GaveUp };
 
     Kind kind = Kind::Due;
     QString showing;
 
     static News due();
     static News happened(QString showing = {});
+    static News finished(QString showing = {});
     static News lost();
     static News missed();
     static News closed();

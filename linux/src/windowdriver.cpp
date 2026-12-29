@@ -2736,8 +2736,11 @@ QJsonObject content(const QJsonObject &window) {
     }
     AtspiWindowMatch match;
     TreeScan scan;
-    if (!resolveAtspiWindow(target, match, error) || !scanWindowTree(target, match, false, 10000, scan, error, Scope::Whole))
-        return fail(error);
+    if (!resolveAtspiWindow(target, match, error) || !scanWindowTree(target, match, false, 10000, scan, error, Scope::Whole)) {
+        auto reply = fail(error);
+        reply.insert("hidden", match.missing);
+        return reply;
+    }
     QJsonArray rows;
     bool page = false;
     for (const auto &node : scan.nodes) {
@@ -2750,7 +2753,7 @@ QJsonObject content(const QJsonObject &window) {
     // Hyprland suspends windows on hidden workspaces, and Chromium then stops updating what it reports.
     const bool web = match.toolkit == QStringLiteral("Chromium");
     const bool paused = web && !Desktop::onScreen(window);
-    return {{"rows", rows}, {"complete", !scan.truncated}, {"pauses", web},
+    return {{"rows", rows}, {"complete", !scan.truncated}, {"pauses", web}, {"hidden", web && !page},
             {"loading", rows.isEmpty() || paused || (web && !page)}};
 }
 

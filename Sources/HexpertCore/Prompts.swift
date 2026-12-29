@@ -138,6 +138,12 @@ public enum Prompts {
     /// The instruction for work the user planned, sent once its time has come.
     package static func planned(_ monitor: Monitor, task: String) -> String {
         let why = switch monitor.trigger {
+        case .window(let watch) where watch.plan.during != nil:
+            """
+            Hexpert just saw that \(watch.change), window \(watch.window.id)\(watch.plan.item.map { ", for “\($0)”" } ?? ""). \
+            Read what it asks first, and answer it only if it belongs to that work and the plan covers it. Otherwise leave it and \
+            tell them it's waiting, also when they refused it before, unless you already told them about this one. Hexpert wakes you for the next one and stops when the work ends. One that went as planned isn't worth telling them.
+            """
         case .window(let watch): "Hexpert just saw that \(watch.change), window \(watch.window.id)\(watch.plan.item.map { ", for “\($0)”" } ?? ""). Check that it's really done before you act."
         case .schedule: "It's time for this now."
         }

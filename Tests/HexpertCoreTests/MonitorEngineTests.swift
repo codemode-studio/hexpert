@@ -49,6 +49,60 @@ struct MonitorEngineTests {
         #expect(engine.monitors.count == 1)
     }
 
+    @Test func `prompts are answered one after another until the work ends`() throws {
+        func prompts() throws -> (MonitorEngine, Monitor.ID) {
+            let action = try MonitorRequest.Action.watch([
+                "window_id": 91, "title": "QA", "item": "Release flow", "while_shown": "Working", "until_shown": "Allow once", "task": "Allow Jira edits once",
+            ])
+            guard case .start(.window(let plan), let title, let task, let repeats) = action else { throw ToolError("Not a window watch") }
+            var engine = MonitorEngine()
+            let id = try engine.add(.window(WindowWatch(plan, in: window, showing: working)), title: title, task: task, repeats: repeats, at: start).id
+            return (engine, id)
+        }
+        let asks = MonitorEngine.Observation.window(.happened, showing: "")
+        func wake(_ engine: inout MonitorEngine, _ id: Monitor.ID, at minute: Double) -> MonitorEngine.News? {
+            _ = engine.observe(id, asks, at: at(minute))
+            return engine.observe(id, asks, at: at(minute + 0.2))
+        }
+
+        var (engine, id) = try prompts()
+        // The second prompt came up before Hexpert ever saw the first one gone.
+        for minute in [1.0, 2] {
+            #expect(wake(&engine, id, at: minute) == .happened(showing: ""))
+            #expect(engine.finish(id, .happened(showing: ""), .nothingYet) == nil)
+        }
+        for minute in 3...30 {
+            _ = engine.observe(id, .window(.waiting, showing: ""), at: at(Double(minute)))
+            #expect(wake(&engine, id, at: Double(minute) + 0.5) == .happened(showing: ""))
+            #expect(engine.finish(id, .happened(showing: ""), .done) == nil)
+        }
+        for (outcome, left) in [(MonitorEngine.Outcome.nothingYet, 1), (.done, 0)] {
+            #expect(engine.observe(id, .window(.ended, showing: "a"), at: at(40)) == nil)
+            #expect(engine.observe(id, .window(.ended, showing: "b"), at: at(40.2)) == .finished(showing: "b"))
+            #expect(engine.finish(id, .finished(showing: "b"), outcome) == nil)
+            #expect(engine.monitors.count == left)
+        }
+
+        (engine, id) = try prompts()
+        #expect(wake(&engine, id, at: 1) != nil)
+        _ = engine.finish(id, .happened(showing: ""), .stopped)
+        #expect(wake(&engine, id, at: 2) == nil)
+        _ = engine.observe(id, .window(.waiting, showing: ""), at: at(3))
+        #expect(wake(&engine, id, at: 4) != nil)
+
+        (engine, id) = try prompts()
+        var ignored: [MonitorEngine.News?] = []
+        var gaps: [Date] = []
+        for _ in 1...10 {
+            let looks = (0..<2).map { _ in engine.observe(id, asks, at: start) }
+            #expect(looks == [nil, .happened(showing: "")])
+            gaps.append(try #require(engine.monitors.first).nextCheck)
+            ignored.append(engine.finish(id, .happened(showing: ""), .told))
+        }
+        #expect(gaps == gaps.sorted() && gaps[9] > at(60))
+        #expect(ignored == Array(repeating: nil, count: 9) + [.gaveUp])
+    }
+
     @Test func `a watch says once that it lost sight, and stops when the window closes or the assistant keeps finding it unfinished`() throws {
         var engine = MonitorEngine()
         let id = try engine.add(watch(minutes: 10), title: "Done", task: nil, repeats: false, at: start).id

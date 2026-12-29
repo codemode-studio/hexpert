@@ -406,6 +406,84 @@ private slots:
         QCOMPARE(engine.monitors().size(), 1);
     }
 
+    void promptWatchStaysWithItsThreadAndEndsWithTheWork() {
+        const auto window = makeWindow();
+        const auto thread = [](const QStringList &buttons) {
+            WindowContent content{{{0, QStringLiteral("frame"), QStringLiteral("QA plan")}}, true, false};
+            for (const auto &button : buttons)
+                content.rows.append({2, QStringLiteral("push button"), button});
+            return content;
+        };
+        QJsonObject args{{"window_id", "win-91"}, {"title", "QA"}, {"while_shown", "Claude is responding"}, {"until_shown", "Allow once"}};
+        WatchRequest request;
+        QString err;
+        QVERIFY(!Engine::parseWatch(args, request, &err));
+        QCOMPARE(err, QStringLiteral("Pass task with while_shown and until_shown."));
+        args["task"] = "Allow Jira edits once";
+        QVERIFY2(Engine::parseWatch(args, request, &err), qPrintable(err));
+        QVERIFY(request.repeats);
+
+        const auto asking = thread({"Claude is responding", "Allow once"});
+        QVERIFY(!WindowWatch::create(request.plan, window, thread({"Allow once"}), &err));
+        const auto watch = WindowWatch::create(request.plan, window, asking, &err);
+        QVERIFY2(watch.has_value(), qPrintable(err));
+        const auto other = window.retitled("Another thread");
+        QCOMPARE(watch->check(asking, window), Check::Happened);
+        QCOMPARE(watch->check(thread({"Claude is responding"}), window), Check::Waiting);
+        QCOMPARE(watch->check(thread({"Allow once"}), window), Check::Happened);
+        QCOMPARE(watch->check(thread({"Send"}), window), Check::Ended);
+        QCOMPARE(watch->check(asking, other), Check::OutOfView);
+        QCOMPARE(watch->check(thread({"Send"}), other), Check::OutOfView);
+
+        const auto prompts = [&](Engine &engine) {
+            return engine.add(Trigger::fromWindow(*watch), request.title, request.task, request.repeats, start)->id;
+        };
+        const auto wake = [&](Engine &engine, const QString &id, double minute) {
+            engine.observe(id, Observation::window(Check::Happened), atMinutes(minute));
+            return engine.observe(id, Observation::window(Check::Happened), atMinutes(minute + 0.2));
+        };
+        Engine engine;
+        auto id = prompts(engine);
+        // The second prompt came up before Hexpert ever saw the first one gone.
+        for (const double minute : {1.0, 2.0}) {
+            QCOMPARE(wake(engine, id, minute), std::optional(News::happened()));
+            QVERIFY(!engine.finish(id, News::happened(), Outcome::NothingYet));
+        }
+        for (int minute = 3; minute <= 30; ++minute) {
+            engine.observe(id, Observation::window(Check::Waiting), atMinutes(minute));
+            QCOMPARE(wake(engine, id, minute + 0.5), std::optional(News::happened()));
+            QVERIFY(!engine.finish(id, News::happened(), Outcome::Done));
+        }
+        for (const auto &[outcome, left] : {std::pair{Outcome::NothingYet, 1}, std::pair{Outcome::Done, 0}}) {
+            QVERIFY(!engine.observe(id, Observation::window(Check::Ended, "a"), atMinutes(40)));
+            QCOMPARE(engine.observe(id, Observation::window(Check::Ended, "b"), atMinutes(40.2)), std::optional(News::finished("b")));
+            QCOMPARE(Engine::message(engine.monitors().first(), News::finished()),
+                     QStringLiteral("QA: “Claude is responding” is no longer shown in Agents."));
+            QVERIFY(!engine.finish(id, News::finished(), outcome));
+            QCOMPARE(engine.monitors().size(), left);
+        }
+
+        id = prompts(engine);
+        QVERIFY(wake(engine, id, 1));
+        engine.finish(id, News::happened(), Outcome::Stopped);
+        QVERIFY(!wake(engine, id, 2));
+        engine.observe(id, Observation::window(Check::Waiting), atMinutes(3));
+        QVERIFY(wake(engine, id, 4));
+        engine.remove(id);
+
+        id = prompts(engine);
+        for (int i = 1; i <= 10; ++i) {
+            QVERIFY(wake(engine, id, 1));
+            QCOMPARE(engine.finish(id, News::happened(), Outcome::Told), i < 10 ? std::nullopt : std::optional(News::gaveUp()));
+        }
+        QVERIFY(engine.monitors().isEmpty());
+
+        QTemporaryDir dir;
+        id = prompts(engine);
+        QVERIFY(save(dir.filePath("monitors.json"), engine.monitors()));
+        QCOMPARE(load(dir.filePath("monitors.json")), engine.monitors());
+    }
+
     void watchReportsLostOnceAndStopsOnClosedBlockedOrEarlyLimit() {
         Engine engine;
         QString err;
@@ -598,7 +676,7 @@ private slots:
                                                 {QStringLiteral("while_shown"), QStringLiteral("a")},
                                                 {QStringLiteral("until_shown"), QStringLiteral("b")}},
                                     watchReq, &err));
-        QCOMPARE(err, QStringLiteral("Pass either while_shown or until_shown."));
+        QCOMPARE(err, QStringLiteral("Pass task with while_shown and until_shown."));
 
         QVERIFY(!Engine::parseWatch(QJsonObject{{QStringLiteral("window_id"), QStringLiteral("w1")},
                                                 {QStringLiteral("title"), QStringLiteral("Fast")},

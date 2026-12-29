@@ -46,7 +46,7 @@ private:
     void release();
     bool isTelling(const QString &id) const { return m_telling && m_current && m_current->id == id; }
     void observed(const Monitoring::Observation &observation);
-    void started(const Monitoring::Trigger &trigger, const QString &title, const QString &task, bool repeats, bool pauses = false);
+    void started(const Monitoring::Trigger &trigger, const QString &title, const QString &task, bool repeats, const QString &limit = {});
     void save();
     Settings &m_settings;
     Monitoring::Engine m_engine;

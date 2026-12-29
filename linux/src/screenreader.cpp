@@ -547,6 +547,17 @@ QJsonObject ScreenReader::picture(const QJsonObject &window) {
     return look(window, view, error) ? ::picture(view) : fail(error);
 }
 
+QJsonObject ScreenReader::content(const QJsonObject &window) {
+    View view;
+    QString error;
+    if (!look(window, view, error))
+        return fail(error);
+    QJsonArray rows;
+    for (const auto &line : view.lines)
+        rows.append(QJsonObject{{"depth", 0}, {"role", "screen text"}, {"text", line.text}});
+    return {{"rows", rows}, {"complete", true}, {"loading", rows.isEmpty()}, {"from_picture", true}};
+}
+
 int ScreenReader::find(const QList<Line> &lines, const QString &wanted, QString *error) {
     const auto plain = [](const QString &text) {
         static const QRegularExpression other("[^\\p{L}\\p{N}]+");

@@ -91,4 +91,21 @@ struct WindowWatchTests {
         #expect(build.check(checks("Running"), in: window) == .waiting)
         #expect(build.check(checks("Passed"), in: window) == .happened)
     }
+
+    @Test func `a watch for prompts stays with its thread and ends with the work`() throws {
+        func thread(_ rows: String...) -> WindowContent {
+            WindowContent(tree: "- [0] AXWindow \"QA plan\"\n  - [1] AXWebArea \"QA plan\"\n" + rows.map { "    - [2] AXButton \"\($0)\"" }.joined(separator: "\n"))
+        }
+        let asking = thread("Claude is responding", "Allow once")
+        let prompts = try plan(["while_shown": "Claude is responding", "until_shown": "Allow once", "task": "Allow Jira edits once"])
+        let watch = try WindowWatch(prompts, in: window, showing: asking)
+        #expect(watch.check(asking, in: window) == .happened)
+        #expect(watch.check(thread("Claude is responding"), in: window) == .waiting)
+        #expect(watch.check(thread("Allow once"), in: window) == .happened)
+        #expect(watch.check(thread("Send"), in: window) == .ended)
+        #expect(watch.check(asking, in: window.retitled("Another thread")) == .outOfView)
+        #expect(watch.check(thread("Send"), in: window.retitled("Another thread")) == .outOfView)
+        #expect(throws: ToolError.self) { try WindowWatch(prompts, in: window, showing: thread("Allow once")) }
+        #expect(throws: ToolError.self) { try plan(["while_shown": "Claude is responding", "until_shown": "Allow once"]) }
+    }
 }

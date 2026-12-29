@@ -80,6 +80,8 @@ package struct MonitorEngine: Sendable {
     package enum News: Equatable {
         case due
         case happened(showing: String)
+        /// The work a prompt watch belongs to is over.
+        case finished(showing: String)
         case lost, missed, closed, blocked, gaveUp
 
         fileprivate var ends: Bool { [.missed, .closed, .blocked, .gaveUp].contains(self) }
@@ -194,6 +196,7 @@ package struct MonitorEngine: Sendable {
             case .closed: return .closed
             case .blocked: return .blocked
             case .window(.waiting, _):
+                if watch.plan.during != nil { monitors[index].misses = 0 }
                 monitors[index].armed = true
                 monitors[index].confirming = false
                 monitors[index].minutesLost = 0
@@ -204,16 +207,20 @@ package struct MonitorEngine: Sendable {
                 guard monitors[index].minutesLost >= Self.patience, !monitors[index].saidLost else { return nil }
                 monitors[index].saidLost = true
                 return .lost
-            case .window(.happened, let content):
+            case .window(let check, let content):
                 monitors[index].minutesLost = 0
-                guard monitors[index].armed else { return nil }
+                guard monitors[index].armed || check == .ended else { return nil }
                 guard monitors[index].confirming else {
                     monitors[index].confirming = true
                     monitors[index].nextCheck = now.addingTimeInterval(Self.confirmation)
                     return nil
                 }
                 monitors[index].confirming = false
-                return .happened(showing: content)
+                if watch.plan.during != nil {
+                    // The next prompt can be up before this one was seen gone, so it looks again soon, and ever later while one stays.
+                    monitors[index].nextCheck = now.addingTimeInterval(Self.confirmation * Double(1 << min(monitors[index].misses, Self.earlyLimit)))
+                }
+                return check == .ended ? .finished(showing: content) : .happened(showing: content)
             }
         }
     }
@@ -222,8 +229,10 @@ package struct MonitorEngine: Sendable {
     package mutating func finish(_ id: Monitor.ID, _ news: News, _ outcome: Outcome) -> News? {
         guard news != .lost, let index = monitors.firstIndex(where: { $0.id == id }) else { return nil }
         var isWindow: Bool { if case .window = monitors[index].trigger { true } else { false } }
+        let answersPrompts = if case .window(let watch) = monitors[index].trigger { watch.plan.during != nil } else { false }
+        let workEnded = if case .finished = news { outcome != .nothingYet } else { false }
         switch outcome {
-        case .done, .told, .stopped: monitors[index].misses = 0
+        case .done, .told, .stopped: monitors[index].misses = answersPrompts ? monitors[index].misses + 1 : 0
         case .nothingYet: monitors[index].misses = isWindow ? monitors[index].misses + 1 : 0
         case .failed: monitors[index].misses += 1
         }
@@ -235,7 +244,7 @@ package struct MonitorEngine: Sendable {
         case .stopped: monitors[index].lastResult = .stopped
         }
         let keepsWaiting = isWindow && outcome == .nothingYet
-        if news.ends || !monitors[index].repeats && !keepsWaiting {
+        if news.ends || workEnded || !monitors[index].repeats && !keepsWaiting {
             monitors.remove(at: index)
             return nil
         }
@@ -243,7 +252,7 @@ package struct MonitorEngine: Sendable {
             monitors.remove(at: index)
             return .gaveUp
         }
-        if isWindow, !keepsWaiting { monitors[index].armed = false }
+        if isWindow, !keepsWaiting, !answersPrompts || outcome == .stopped { monitors[index].armed = false }
         return nil
     }
 }
@@ -253,6 +262,7 @@ extension Monitor {
     package func message(for news: MonitorEngine.News) -> String {
         switch (news, trigger) {
         case (.happened, .window(let watch)): "\(title): \(watch.change)."
+        case (.finished, .window(let watch)): "\(title): \((watch.ending ?? watch).change)."
         case (.lost, .window(let watch)): "\(title): it hasn't been in view in \(watch.window.app) for a while. Hexpert keeps checking in case it comes back."
         case (.closed, .window(let watch)): "\(title): its \(watch.window.app) window was closed, so Hexpert stopped watching."
         case (.blocked, .window(let watch)): "\(title): Hexpert may no longer use \(watch.window.app), so it stopped watching."
@@ -299,15 +309,21 @@ extension MonitorRequest.Action {
 
     static func watch(_ arguments: JSONValue) throws -> Self {
         guard let id = number(arguments, "window_id"), let windowID = UInt32(exactly: id) else { throw ToolError("Pass window_id.") }
+        let (working, task) = (text(arguments, "while_shown"), text(arguments, "task"))
         let sign: WindowWatch.Sign
-        switch (text(arguments, "while_shown"), text(arguments, "until_shown")) {
+        var during: String?
+        switch (working, text(arguments, "until_shown")) {
         case (let text?, nil): sign = .disappears(text)
         case (nil, let text?): sign = .appears(text)
-        default: throw ToolError("Pass either while_shown or until_shown.")
+        case (let text?, let prompt?):
+            guard task != nil else { throw ToolError("Pass task with while_shown and until_shown.") }
+            sign = .appears(prompt)
+            during = text
+        case (nil, nil): throw ToolError("Pass either while_shown or until_shown.")
         }
         let plan = WindowWatch.Plan(
-            windowID: windowID, item: text(arguments, "item"), sign: sign, minutes: try minutes(arguments, "every_minutes") ?? 1)
-        return .start(.window(plan), title: try title(arguments), task: text(arguments, "task"), repeats: arguments["keep_watching"]?.boolValue == true)
+            windowID: windowID, item: text(arguments, "item"), sign: sign, minutes: try minutes(arguments, "every_minutes") ?? 1, during: during)
+        return .start(.window(plan), title: try title(arguments), task: task, repeats: during != nil || arguments["keep_watching"]?.boolValue == true)
     }
 
     static func schedule(_ arguments: JSONValue, at now: Date = .now, calendar: Calendar = .current) throws -> Self {

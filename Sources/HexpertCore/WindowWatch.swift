@@ -13,9 +13,11 @@ package struct WindowWatch: Codable, Sendable, Equatable {
         package let item: String?
         package let sign: Sign
         package let minutes: Int
+        /// Text shown for as long as the work goes on. With it, the sign is a prompt the task answers each time, until the work ends.
+        package var during: String? = nil
     }
 
-    package enum Check: Equatable { case waiting, happened, outOfView }
+    package enum Check: Equatable { case waiting, happened, ended, outOfView }
 
     package let plan: Plan
     package let window: ComputerWindow
@@ -24,10 +26,11 @@ package struct WindowWatch: Codable, Sendable, Equatable {
     package init(_ plan: Plan, in window: ComputerWindow, showing content: WindowContent) throws {
         self.plan = plan
         self.window = window
-        guard let places = content.places(of: plan.sign, item: plan.item) else {
+        let sign = plan.during.map(Sign.disappears) ?? plan.sign
+        guard let places = content.places(of: sign, item: plan.item) else {
             throw ToolError("“\(plan.item ?? "")” isn't in that window. Read the window and copy the name exactly.")
         }
-        switch plan.sign {
+        switch sign {
         case .appears(let text):
             guard places.isEmpty else { throw ToolError("“\(text)” is already shown. Check whether it has already happened, or pass different text.") }
         case .disappears(let text):
@@ -42,6 +45,12 @@ package struct WindowWatch: Codable, Sendable, Equatable {
 
     package func check(_ content: WindowContent, in current: ComputerWindow) -> Check {
         guard !content.isLoading(in: current), let places = content.places(of: plan.sign, item: plan.item) else { return .outOfView }
+        if let during = plan.during {
+            guard plan.item != nil || current == window else { return .outOfView }
+            guard places.isEmpty else { return .happened }
+            guard content.places(of: .disappears(during), item: plan.item)?.isEmpty == true else { return .waiting }
+            return plan.item != nil || content.isComplete ? .ended : .outOfView
+        }
         switch plan.sign {
         case .appears: return places.isEmpty ? .waiting : .happened
         case .disappears:
@@ -56,6 +65,16 @@ package struct WindowWatch: Codable, Sendable, Equatable {
         case .disappears(let text): "“\(text)” is no longer shown in \(window.app)"
         case .appears(let text): "“\(text)” is now shown in \(window.app)"
         }
+    }
+
+    /// The end of the work, as a watch of its own.
+    package var ending: WindowWatch? {
+        plan.during.map { WindowWatch(plan: Plan(windowID: plan.windowID, item: plan.item, sign: .disappears($0), minutes: plan.minutes), window: window) }
+    }
+
+    private init(plan: Plan, window: ComputerWindow) {
+        self.plan = plan
+        self.window = window
     }
 
     func replaces(_ other: WindowWatch) -> Bool { window.isSameWindow(as: other.window) && plan.item == other.plan.item }

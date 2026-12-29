@@ -132,6 +132,9 @@ QJsonObject content(const QJsonObject &policy, const QJsonObject &window) {
     const auto current = target(policy, window["window_id"].toString());
     if (!current.isEmpty()) {
         auto content = WindowDriver::content(current);
+        if (content["hidden"].toBool())
+            content = current["active"].toBool() ? ScreenReader::content(current)
+                : QJsonObject{{"error", "This app hides its controls, so Hexpert can only watch it while it's the window in front. Bring it forward with computer_focus, then watch it."}};
         content.insert("title", current["title"]);
         return content;
     }

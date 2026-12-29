@@ -232,7 +232,8 @@ public struct ActionsMCP: MCPStdioServer {
                     ["window_id": ["type": "integer", "description": "The window that shows it."], "title": title,
                      "item": text("The name of the one to watch, exactly as shown, when the window lists several, such as a thread in a sidebar. Keeps working when the user opens another one."),
                      "while_shown": text("The state shown now that goes away when it's done, such as “Working” or “esc to interrupt”. With item, it must be on the same row."),
-                     "until_shown": text("Text that isn't shown now and appears when it's done, such as “Build succeeded”. Pass this or while_shown."),
+                     "until_shown": text("Text that isn't shown now and appears when it's done, such as “Build succeeded”. Pass this or while_shown. "
+                         + "To answer prompts until the work is done, pass both and task: this is the prompt, such as “Allow once”, and while_shown is what stays until the end. Hexpert wakes you for every prompt, then stops by itself."),
                      "every_minutes": minutes("How often to check. Leave out unless the user said how often."),
                      "task": text("What the user asked you to do once it happens, in full. Leave out when they only want to hear about it."),
                      "keep_watching": ["type": "boolean", "description": "Tell them every time it happens instead of once."]],

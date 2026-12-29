@@ -86,6 +86,8 @@ Say “Skip this song”, “Pause the music”, “Turn the volume down a bit�
 
 Ask “Monitor this thread and tell me when it’s ready” or “Let me know when that build finishes”. Hexpert keeps checking the window after it replies, every minute unless you say how often, without bringing the window forward. When it’s done, Hexpert plays a sound and shows the outcome, which stays until you dismiss it. Add what should happen next, like “and then ask it to open the PR”, and Hexpert does that too. Say “every time” to keep watching.
 
+To let a coding agent work through its permission prompts, say “Keep choosing Allow once in this Claude thread until it’s done”. Hexpert reads each prompt, chooses the one-time answer when it fits what you allowed, and stops when that thread finishes. It checks every minute, never chooses “Always allow”, never answers password prompts, and asks you about anything that goes further. Say “Stop approving” to end it sooner. This needs **Hands-Free** mode.
+
 The window has to stay open. Hexpert recognizes the thread, tab or row you meant, so you can open another one in a list that still shows it. If it’s out of view for half an hour, Hexpert tells you once and keeps checking. Watching needs **Let Hexpert Use Your Apps** in **Settings → Mac Control**.
 
 For something later or regular, say “Remind me in 20 minutes to call Ana” or “Every weekday at 9, summarize my open pull requests”. Hexpert has to be running, so keep **Open at Login** on in **Settings → General**. A one-time task that is up to an hour late still runs, and Hexpert tells you about one it missed. A daily time missed by more than ten minutes waits for the next one.

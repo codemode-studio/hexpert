@@ -2255,6 +2255,9 @@ enum ProbeResult: Equatable {
         case (.happened(let content), .window(let watch)) where ready && monitor.task == nil && !config.privateMode:
             let report = Prompts.watched(watch, title: monitor.title, showing: content, at: .now)
             dispatchToAssistant(monitor.title, focused: nil, wake: Wake(title: monitor.title, report: report))
+        case (.finished(let content), .window(let watch)) where ready && !config.privateMode:
+            let report = Prompts.watched(watch.ending ?? watch, title: monitor.title, showing: content, at: .now)
+            dispatchToAssistant(monitor.title, focused: nil, wake: Wake(title: monitor.title, report: report))
         case (.happened, _), (.due, _):
             guard ready, let task = monitor.task else { fallthrough }
             dispatchToAssistant(Prompts.planned(monitor, task: task), focused: focusedWindow(), wake: Wake(title: monitor.title))
