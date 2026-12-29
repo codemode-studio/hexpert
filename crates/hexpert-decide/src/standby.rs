@@ -22,7 +22,7 @@ const EVERYTHING: &[&str] = &[
     "anything", "everything", "whatever", "all", "any", "what", "me", "the video", "the sound", "the audio", "the music", "the noise",
     "tudo", "qualquer coisa", "o que", "o video", "o som", "a musica", "me",
 ];
-const IDLE: &[&str] = &["go idle", "go on standby", "go into standby", "go to standby", "fica em espera", "fique em espera", "entra em espera"];
+const IDLE: &[&str] = &["go idle", "stay idle", "be idle", "go on standby", "go into standby", "go to standby", "fica em espera", "fique em espera", "entra em espera"];
 /// Also how someone asks for quiet work, so these need the speaker's own return.
 const QUIET: &[&str] = &[
     "be quiet", "stay quiet", "keep quiet", "go quiet", "take a break", "stand by", "go to sleep", "tune everything out", "fica quieto",
@@ -64,7 +64,7 @@ pub fn may_ask(text: &str) -> bool {
 
 fn may_ask_in(sentence: &str) -> bool {
     const ABOUT_HEARING: &[&str] = &[
-        "ignore", "listen", "listening", "hear", "respond", "responding", "react", "attention", "quiet", "standby", "idle", "silent", "silence",
+        "ignore", "listen", "listening", "hear", "respond", "responding", "react", "attention", "quiet", "standby", "silent", "silence",
         "talking", "mute", "ignora", "ignorar", "ouvir", "ouve", "escutar", "escuta", "responde", "responder", "quieto", "atencao", "silencio",
     ];
     normalize(sentence).split(' ').any(|word| ABOUT_HEARING.contains(&word))
@@ -285,9 +285,9 @@ fn unstutter<'a>(words: &[&'a str]) -> Vec<&'a str> {
     kept
 }
 
-/// Whether the speaker talks to Hexpert, or asks to be ignored, so d1 has to read it even with a "don't" in it.
+/// Whether d1 should say if this asks to be ignored. Someone who just came back wants something else.
 pub fn applies(req: &crate::types::DecideRequest) -> bool {
-    req.continuous_mode && !req.awaiting_answer && may_ask(&req.text) && !rules::trails_off(&normalize(&req.text))
+    req.continuous_mode && !req.awaiting_answer && !req.addressed && may_ask(&req.text) && !rules::trails_off(&normalize(&req.text))
 }
 
 #[cfg(test)]
@@ -360,5 +360,8 @@ mod tests {
         assert_eq!(confirmed("Stay quiet.", "ignore_speech", 0.5), None);
         assert_eq!(confirmed("Stay quiet.", "quiet_work", 0.9), None);
         assert!(may_ask("Pay no attention to the room.") && !may_ask("Open Slack."));
+        assert!(!may_ask("Um I actually need you to go to the idle thread we started in T3 Code."));
+        let quiet = crate::types::DecideRequest { text: "Make the quiet mode louder.".into(), continuous_mode: true, ..Default::default() };
+        assert!(applies(&quiet) && !applies(&crate::types::DecideRequest { addressed: true, ..quiet }));
     }
 }
