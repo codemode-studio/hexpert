@@ -217,7 +217,7 @@ int main(int argc, char *argv[]) {
     if (!offscreen)
         backend.setup()->refresh();
     const auto &config = backend.preferences()->data();
-    if (first == "--setup" || (first.isEmpty() && !config.value("setupComplete").toBool(!config.isEmpty())))
+    if (first == "--setup" || (first.isEmpty() && !config["setupComplete"].toBool()))
         QTimer::singleShot(0, &backend, &Backend::setupRequested);
     else if (first != "--hidden" && first != "--hide")
         window->show();

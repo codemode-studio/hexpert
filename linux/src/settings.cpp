@@ -44,6 +44,8 @@ bool readConfig(QJsonObject &result) {
     if (!doc.isObject())
         return false;
     result = doc.object();
+    if (!result.isEmpty() && !result.contains("setupComplete"))
+        result.insert("setupComplete", true);
     return true;
 }
 
@@ -175,6 +177,8 @@ bool Settings::save(const QJsonObject &changes) {
             m_saveFailed = true;
     }
     if (!m_saveFailed) {
+        if (next.isEmpty())
+            next.insert("setupComplete", false);
         if (changes.contains("position")) {
             for (const auto *placed : {"launcherCenter", "detachedAt"})
                 if (!changes.contains(placed))

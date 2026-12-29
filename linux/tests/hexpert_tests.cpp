@@ -1410,6 +1410,22 @@ while True:
         }
         QVERIFY(QFile::remove(entry));
         QVERIFY(QFile::remove(config));
+        {
+            QVERIFY(writeFile(config, R"({"name":"Ana","openAtLogin":true})"));
+            Settings settings;
+            Autostart autostart(settings);
+            QVERIFY(QFile::remove(entry));
+            QVERIFY(QFile::remove(config));
+        }
+        {
+            Settings started;
+            QVERIFY(started.setValue("openAtLogin", true));
+            Settings reopened;
+            Autostart autostart(reopened);
+            QVERIFY(!reopened.data()["setupComplete"].toBool(true));
+            QVERIFY(!QFile::exists(entry));
+            QVERIFY(QFile::remove(config));
+        }
     }
 
     void providerAsksThroughItsOwnRequestAndGetsTheAnswer() {
