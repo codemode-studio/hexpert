@@ -41,11 +41,18 @@ const IF_HEARD: &[&str] = &[
 const BETWEEN: &[&str] = &[
     "to", "me", "anything", "everything", "whatever", "all", "any", "at", "again", "anymore", "more", "now", "on", "that", "what", "sound",
     "or", "and", "from", "the", "video", "a", "mim", "nada", "mais", "tudo", "qualquer", "coisa", "o", "que", "do", "e", "act", "respond", "ai",
+    "okay", "ok", "please", "thanks", "right", "ta", "certo", "obrigado", "obrigada",
 ];
 /// Words a command may follow in the middle of a sentence.
 const LEADS_IN: &[&str] = &[
     "and", "then", "but", "so", "please", "now", "just", "hexpert", "expert", "okay", "ok", "can", "you", "could", "should", "to", "also",
     "e", "depois", "mas", "entao", "agora", "favor", "pode",
+];
+
+/// Before the words, these make them someone else's or a quote: "I'm sure they ignore everything".
+const SOMEONE_ELSE: &[&str] = &[
+    "i", "he", "she", "it", "they", "we", "who", "that", "which", "people", "said", "say", "says", "saying", "told", "called", "never", "always",
+    "eu", "ele", "ela", "eles", "elas", "que", "quem", "disse", "diz", "nunca", "sempre",
 ];
 
 /// Recognizes the clear ways to ask. `Request::confirmed` handles the ones only d1 understands.
@@ -112,11 +119,21 @@ fn task(sentences: &[&str], index: usize, before: &str) -> Option<String> {
     (!wanted.is_empty()).then(|| wanted.join(" "))
 }
 
+const ABOUT_THE_SPEAKER: &[&str] = &[
+    "i m", "i am", "i ll", "i will", "i ve", "im", "i have to", "i have a", "let me", "we re", "we are", "we have", "my", "there s", "there is",
+    "vou", "estou", "to", "eu vou", "eu estou", "eu to", "tenho que", "minha", "meu",
+];
+
+/// Whether the words only say why, as in "I'm putting on a video". The speech model may leave out the comma after them.
+fn explains(before: &str) -> bool {
+    starts(strip_leading_fillers(before), ABOUT_THE_SPEAKER).is_some() || contains(before, IF_HEARD)
+}
+
+fn quotes(before: &str) -> bool {
+    before.split(' ').rfind(|word| !matches!(*word, "uh" | "um" | "like" | "tipo")).is_some_and(|word| SOMEONE_ELSE.contains(&word))
+}
+
 fn is_task(part: &str) -> bool {
-    const ABOUT_THE_SPEAKER: &[&str] = &[
-        "i m", "i am", "i ll", "i will", "i ve", "im", "i have to", "i have a", "let me", "we re", "we are", "we have", "my", "there s", "there is",
-        "vou", "estou", "to", "eu vou", "eu estou", "eu to", "tenho que", "minha", "meu",
-    ];
     const COURTESY: &[&str] = &["right", "okay", "ok", "thanks", "thank you", "please", "hexpert", "expert", "hey hexpert", "obrigado", "obrigada", "ta", "certo"];
     let norm = normalize(part);
     let said = strip_leading_fillers(&norm);
@@ -128,10 +145,11 @@ fn is_task(part: &str) -> bool {
 fn request_start(sentence: &str) -> Option<usize> {
     let words = words(sentence);
     (0..words.len()).find(|&at| {
-        let opens = at == 0 || words[at].after_break || LEADS_IN.contains(&words[at - 1].text.as_str());
         let said: Vec<&str> = words[at..].iter().map(|word| word.text.as_str()).collect();
-        let before: Vec<&str> = words[..at].iter().map(|word| word.text.as_str()).collect();
-        opens && asks(&unstutter(&said).join(" "), &before.join(" "))
+        let before = words[..at].iter().map(|word| word.text.as_str()).collect::<Vec<_>>().join(" ");
+        let opens = at == 0 || words[at].after_break || LEADS_IN.contains(&words[at - 1].text.as_str())
+            || (explains(&before) && !quotes(&before));
+        opens && asks(&unstutter(&said).join(" "), &before)
     }).map(|at| words[at].start)
 }
 
@@ -349,6 +367,27 @@ mod tests {
             "Listen to me when I say this is absurd.", "",
         ] {
             assert_eq!(returned(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn the_speech_model_may_leave_out_punctuation() {
+        for (text, first) in [
+            ("So I'll I'll stop talking now, right? I'll be I'll start playing the YouTube video. So if you hear anything don't don't act Okay.", None),
+            ("I'm putting on a video ignore anything you hear until I'm back", None),
+            ("I have to take a call don't listen until I tell you okay", None),
+            ("Vou colocar um vídeo ignora tudo que você ouvir até eu voltar", None),
+            ("Se você ouvir alguma coisa não responde tá", None),
+            ("Open Code then don't respond until I ask", Some("Open Code")),
+        ] {
+            assert_eq!(asked(text), Some(Request { first: first.map(str::to_string) }), "{text}");
+        }
+        for text in [
+            "I'm sure they ignore everything you hear", "I'm telling you he said don't respond until I ask", "I'll write a rule that says ignore everything until it ends",
+            "I'm not sure why it doesn't respond until I ask", "I want Hexpert to go idle with me saying uh stop listening for now until I wake you up",
+            "To go idle like for like me saying uh stop listening for now until I woke you up", "If you hear anything from Ana tell me",
+        ] {
+            assert_eq!(asked(text), None, "{text}");
         }
     }
 
