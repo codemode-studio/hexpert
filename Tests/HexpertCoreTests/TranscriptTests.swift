@@ -1005,14 +1005,15 @@ struct OverlayConfigTests {
         #expect(config.assistant == nil)
         #expect(config.preferredAssistant == nil)
         #expect(config.assistantAgent?.id == "agy")
-        #expect(config.speechModel == "parakeet_v3" && config.speechLanguage == "auto" && config.talkKey == .standard && config.talkMode == .hold)
+        #expect(config.speechModel == "parakeet_v3" && config.speechLanguage == "auto" && config.talkKey == .standard && config.talkMode == .hold && config.dictationStyle == .polished)
     }
 
     @Test func `a talk key someone typed into the file that can't work falls back to the standard one`() throws {
-        let edited = #"{"name":"Donald","talkKey":{"key":"Unknown","modifiers":["shift"]},"talkMode":"toggle"}"#
+        let edited = #"{"name":"Donald","talkKey":{"key":"Unknown","modifiers":["shift"]},"talkMode":"toggle","dictationStyle":"song"}"#
         let config = try JSONDecoder().decode(OverlayConfig.self, from: Data(edited.utf8))
         #expect(config.talkKey == .standard)
         #expect(config.talkMode == .toggle)
+        #expect(config.dictationStyle == .polished)
     }
 
     @Test func `spoken requests go to the chosen provider while it's on, else the preferred or first enabled one`() {

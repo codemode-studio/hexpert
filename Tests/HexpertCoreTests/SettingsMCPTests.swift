@@ -74,7 +74,7 @@ final class SettingsMCPTests {
                 "computerUse": ["enabled": true, "allowedApps": ["com.apple.Terminal", "com.apple.systempreferences"], "allowInteraction": false],
                 "meetingsEnabled": false, "meetingReminders": true, "followHexMeetings": true,
                 "talkKey": ["key": "f5", "modifiers": []], "dictationKey": ["key": "D", "modifiers": ["option", "control"]],
-                "talkMode": "toggle", "speechModel": "parakeet_v3", "routingLog": true, "routingAudio": true,
+                "talkMode": "toggle", "dictationStyle": "notes", "speechModel": "parakeet_v3", "routingLog": true, "routingAudio": true,
             ])
 
         #expect(result["isError"] == nil)
@@ -90,6 +90,7 @@ final class SettingsMCPTests {
         expected.talkKey = try #require(TalkKey(key: "F5", modifiers: []))
         expected.dictationKey = .standard
         expected.talkMode = .toggle
+        expected.dictationStyle = .notes
         expected.speechModel = "parakeet_v3"
         expected.macIntegrations[.mail] = false
         expected.computerUse.enabled = true
@@ -183,6 +184,7 @@ final class SettingsMCPTests {
             ["facts": "Rate: $120/h", "dictationKey": ["key": "O", "modifiers": ["control", "option"]]],
             ["facts": "Rate: $120/h", "dictationKey": ["key": "F6", "modifiers": ["unknown"]]],
             ["facts": "Rate: $120/h", "talkMode": "whisper"],
+            ["facts": "Rate: $120/h", "dictationStyle": "song"],
             ["facts": "Rate: $120/h", "macIntegrations": ["mail": false, "unknown": false]],
             ["facts": "Rate: $120/h", "macIntegrations": ["contacts": "off"]],
             ["computerUse": ["enabled": true, "allowedApps": ["com.apple.keychainaccess"]]],

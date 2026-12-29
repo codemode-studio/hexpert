@@ -156,6 +156,10 @@ with tempfile.TemporaryDirectory(dir=os.environ["TMPDIR"]) as root:
         call("update_settings", error=True, talkKey={"key": "Right Ctrl", "modifiers": ["shift"]})
         shortcuts = json.loads(call("get_settings"))
         assert shortcuts["talkKey"] == solo and shortcuts["dictationKey"] == chord
+        call("update_settings", dictationStyle="casual")
+        for bad in ("song", None):
+            call("update_settings", error=True, dictationStyle=bad)
+        assert defaults["dictationStyle"] == "polished" and json.loads(call("get_settings"))["dictationStyle"] == "casual"
         call("update_settings", talkKey=defaults["talkKey"], dictationKey=defaults["dictationKey"])
         call("update_settings", assistant="work", meetingsEnabled=True)
         assert json.loads(config.read_text())["untouched"] == 42

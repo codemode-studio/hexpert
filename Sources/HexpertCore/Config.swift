@@ -172,6 +172,7 @@ public struct OverlayConfig: Codable, Sendable, Equatable {
     public var suggestKey: TalkKey
     public var recordKey: TalkKey
     public var talkMode: TalkMode
+    public var dictationStyle: DictationStyle
     /// The microphone's Core Audio unique id, or nil for the system's default input.
     public var microphone: String?
     /// When true, close the microphone completely whenever not dictating or listening (may clip the opening moment).
@@ -231,6 +232,7 @@ public struct OverlayConfig: Codable, Sendable, Equatable {
             suggestKey: .suggest,
             recordKey: .record,
             talkMode: .hold,
+            dictationStyle: .polished,
             microphone: nil,
             turnOffMicWhenIdle: false,
             lowerOtherSound: true,
@@ -368,6 +370,7 @@ extension OverlayConfig {
             recordKey = firstFree([.record, .suggest, .overlay, .standard, .dictation], excluding: used)
         }
         talkMode = (try? container.decodeIfPresent(TalkMode.self, forKey: .talkMode)) ?? defaults.talkMode
+        dictationStyle = (try? container.decodeIfPresent(DictationStyle.self, forKey: .dictationStyle)) ?? defaults.dictationStyle
         microphone = try container.decodeIfPresent(String.self, forKey: .microphone)
         turnOffMicWhenIdle = try value(.turnOffMicWhenIdle, defaults.turnOffMicWhenIdle)
         lowerOtherSound = try value(.lowerOtherSound, defaults.lowerOtherSound)

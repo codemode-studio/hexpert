@@ -96,7 +96,7 @@ Reply update(Settings &settings, const QJsonObject &args) {
     for (auto it = args.begin(); it != args.end(); ++it) {
         const auto &key = it.key();
         const auto &value = it.value();
-        if (value.isNull() && defaults.value(key).isString() && key != "position" && key != "talkMode")
+        if (value.isNull() && defaults.value(key).isString() && Settings::choices(key).isEmpty())
             continue;
         if (!Settings::valid(key, value))
             return failed("Invalid setting: " + key);
@@ -307,8 +307,14 @@ QJsonObject tools(const Settings &settings, Mode mode) {
                     {"description", "Replace the user's own words to spell a certain way in speech and dictation. Read settings first and pass back the words to keep. soundsLike lists what the speech model writes instead, such as TL draw for tldraw. Leave out ordinary phrases, because each one is replaced."}});
                 continue;
             }
-            const bool nullable = it.value().isString() && it.key() != "position" && it.key() != "talkMode";
-            editable.insert(it.key(), QJsonObject{{"type", nullable ? QJsonValue(QJsonArray{"string", "null"})
+            if (const auto choices = Settings::choices(it.key()); !choices.isEmpty()) {
+                QJsonObject choice{{"type", "string"}, {"enum", QJsonArray::fromStringList(choices)}};
+                if (it.key() == "dictationStyle")
+                    choice.insert("description", "How dictated text is written. polished: full sentences, fillers trimmed. casual: lowercase start, no final period. notes: short lines, a list for several items. verbatim: exact words from the speech model.");
+                editable.insert(it.key(), choice);
+                continue;
+            }
+            editable.insert(it.key(), QJsonObject{{"type", it.value().isString() ? QJsonValue(QJsonArray{"string", "null"})
                 : QJsonValue(it.value().isBool() ? "boolean" : "string")}});
         }
         const QJsonObject modifiers{{"type", "array"}, {"items", QJsonObject{{"type", "string"},

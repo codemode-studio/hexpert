@@ -11,6 +11,7 @@ mod scratch;
 mod search;
 mod standby;
 mod planner;
+mod style;
 mod systemone;
 mod types;
 mod workflow;
@@ -186,9 +187,15 @@ fn handle_line(line: &str, engine: &mut SystemOneEngine, workflows: &mut workflo
                 return error_reply(id, -32602, "missing text");
             };
             let previous = params.and_then(|p| p.get("previous")).and_then(Value::as_str);
-            let command = dictation::command(text, previous);
+            let (style, language) = dictation_style(params);
+            let command = dictation::command(text, previous, style.is_some());
+            let typed = match style.filter(|_| command.scratch.is_none()) {
+                Some(style) => style::phrase(&command.text, previous, style, language, command.finish),
+                None => command.text.clone(),
+            };
             ok_reply(id, obj([
-                ("text", Value::String(command.text)),
+                ("text", Value::String(typed)),
+                ("spoken", Value::String(command.text)),
                 ("finish", Value::Bool(command.finish)),
                 ("route", Value::Bool(command.route.is_some())),
                 ("command", command.route.map_or(Value::Null, Value::String)),
@@ -196,6 +203,14 @@ fn handle_line(line: &str, engine: &mut SystemOneEngine, workflows: &mut workflo
                     Value::String(if scope == scratch::Scope::All { "all" } else { "last" }.into())
                 })),
             ]))
+        }
+        "style" => {
+            let Some(text) = params.and_then(|p| p.get("text")).and_then(Value::as_str) else {
+                return error_reply(id, -32602, "missing text");
+            };
+            let (style, language) = dictation_style(params);
+            let styled = style.map_or_else(|| text.into(), |style| style::format(text, style, language));
+            ok_reply(id, obj([("text", Value::String(styled))]))
         }
         "resolve_app" => {
             let Some(params) = params else {
@@ -248,6 +263,12 @@ fn handle_line(line: &str, engine: &mut SystemOneEngine, workflows: &mut workflo
         }
         other => error_reply(id, -32601, &format!("unknown method {other}")),
     }
+}
+
+/// The style and spoken language a dictation asks for. Without a style the words stay as they were heard.
+fn dictation_style(params: Option<&Value>) -> (Option<style::Style>, &str) {
+    let field = |name| params.and_then(|p| p.get(name)).and_then(Value::as_str);
+    (field("style").and_then(style::Style::parse), field("language").unwrap_or_default())
 }
 
 /// A command is never lost to the unfinished speech it was joined to: "so I was going to the. Stop listening."

@@ -57,6 +57,24 @@ ColumnLayout {
         }
         SettingRule {}
         SettingRow {
+            label: qsTr("Dictation Style")
+            symbol: "presets"
+            detail: stylePicker.model[stylePicker.currentIndex].detail
+            SettingsPicker {
+                id: stylePicker
+                Accessible.name: parent.label
+                selection: page.prefs.values.dictationStyle
+                model: [
+                    {value: "polished", label: qsTr("Polished"), detail: qsTr("Full sentences, fillers trimmed")},
+                    {value: "casual", label: qsTr("Casual"), detail: qsTr("Texting: lowercase start, no final period")},
+                    {value: "notes", label: qsTr("Notes"), detail: qsTr("Short lines, a list for several items")},
+                    {value: "verbatim", label: qsTr("Verbatim"), detail: qsTr("Exact words from the model")}
+                ]
+                onActivated: page.prefs.setValue("dictationStyle", currentValue)
+            }
+        }
+        SettingRule {}
+        SettingRow {
             id: handsFree
             readonly property bool available: page.prefs.values.localRouting && !page.prefs.values.privateMode
             label: qsTr("Keep Listening Between Requests")

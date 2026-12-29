@@ -1018,9 +1018,11 @@ void Backend::offerHeld(const QString &text) {
 }
 
 void Backend::insert(const QString &text) {
-    m_lastDictation = text;
     update(Inserting, tr("Inserting…"));
-    m_target.insert(text);
+    m_router.style(text, dictationStyle(), m_language, [this, text](const QJsonObject &result) {
+        m_lastDictation = result["text"].toString(text);
+        m_target.insert(m_lastDictation);
+    });
 }
 
 void Backend::clearDraftTarget(bool notify) {
@@ -1090,8 +1092,7 @@ void Backend::beginDraft(const QString &rest, const QJsonObject &window, const Q
 void Backend::finishDraft() {
     m_dictationIdle.stop();
     const auto command = std::exchange(m_afterDictation, {});
-    m_lastDictation = m_draft.join(QString{}).trimmed();
-    m_draft.clear();
+    m_lastDictation = takeDraft(true).trimmed();
     m_target.cancel();
     m_dictation = false;
     clearDraftTarget();
@@ -1125,28 +1126,34 @@ void Backend::editedPhrase(bool applied) {
     update(Idle);
 }
 
-void Backend::dictatePhrase(const QString &text) {
+QString Backend::takeDraft(bool all) {
+    QString typed;
+    const auto kept = all ? 0 : std::max<qsizetype>(m_draft.size() - 1, 0);
+    while (m_draft.size() > kept)
+        typed.prepend(m_draft.takeLast().typed);
+    return typed;
+}
+
+void Backend::dictatePhrase(const QString &text, const QString &takenBack) {
     update(Routing);
     m_timer.start(5000);
-    m_router.dictate(text, m_draft.isEmpty() ? QString{} : m_draft.last(), [this](const QJsonObject &result) {
+    const auto previous = m_draft.isEmpty() ? QString{} : m_draft.last().spoken;
+    m_router.dictate(text, previous, dictationStyle(), m_language, [this, takenBack](const QJsonObject &result) {
         if (result.isEmpty()) {
             report(tr("The local router failed."));
             return;
         }
         m_endAfterEdit = result["finish"].toBool();
         m_afterDictation = result["command"].toString();
-        QString remove;
-        if (result["scratch"] == "all") {
-            remove = m_draft.join(QString{});
-            m_draft.clear();
-        } else if (result["scratch"] == "last" && !m_draft.isEmpty())
-            remove = m_draft.takeLast();
-        auto next = result["text"].toString();
-        if (!next.isEmpty()) {
-            if (!m_draft.isEmpty() && result["scratch"].isString())
-                next.prepend(' ');
-            m_draft.append(next);
+        const auto next = result["text"].toString();
+        auto remove = takenBack;
+        if (result["scratch"].isString()) {
+            remove.prepend(takeDraft(result["scratch"] == "all"));
+            if (!next.isEmpty())
+                return dictatePhrase(next, remove);
         }
+        if (!next.isEmpty())
+            m_draft.append({next, result["spoken"].toString()});
         if (!m_buffered && (!next.isEmpty() || !remove.isEmpty())) {
             update(Inserting);
             m_target.edit(remove, next);

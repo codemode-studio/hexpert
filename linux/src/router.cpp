@@ -174,13 +174,22 @@ void Router::request(QProcess *process) {
     process->write(message(m_id, m_method, m_params));
 }
 
-void Router::dictate(const QString &text, const QString &previous, std::function<void(QJsonObject)> handle) {
+void Router::askRules(const QString &method, const QJsonObject &params, std::function<void(QJsonObject)> handle) {
     m_handler = std::move(handle);
+    m_method = method;
+    m_params = params;
     if (!m_rules)
         m_rules = start(false);
-    m_pending = m_rules;
-    m_id = ++m_sequence;
-    m_rules->write(message(m_id, "dictation", {{"text", text}, {"previous", previous}}));
+    request(m_rules);
+}
+
+void Router::dictate(const QString &text, const QString &previous, const QString &style, const QString &language,
+                     std::function<void(QJsonObject)> handle) {
+    askRules("dictation", {{"text", text}, {"previous", previous}, {"style", style}, {"language", language}}, std::move(handle));
+}
+
+void Router::style(const QString &text, const QString &style, const QString &language, std::function<void(QJsonObject)> handle) {
+    askRules("style", {{"text", text}, {"style", style}, {"language", language}}, std::move(handle));
 }
 
 void Router::addressed(const QString &text, bool continues, bool answering, std::function<void(QJsonObject)> handle) {

@@ -180,8 +180,10 @@ public enum LocalDecision: Sendable, Equatable {
 
 /// What to do with one phrase heard while dictating.
 public struct DictationCommand: Sendable, Equatable {
-    /// The phrase joined to what came before, ready to insert.
+    /// The phrase joined to what came before and written in the user's style, ready to insert.
     public let text: String
+    /// The same words as they were spoken, which the next phrase needs as its `previous`.
+    public let spoken: String
     public let finish: Bool
     /// A command for Hexpert, to run once dictation ends.
     public let route: String?
@@ -191,7 +193,8 @@ public struct DictationCommand: Sendable, Equatable {
 
     /// The phrase as words to type, for when the helper can't read it.
     public static func plain(_ text: String, after previous: String?) -> Self {
-        Self(text: previous?.isEmpty == false ? " " + text : text, finish: false, route: nil)
+        let joined = previous?.isEmpty == false ? " " + text : text
+        return Self(text: joined, spoken: joined, finish: false, route: nil)
     }
 }
 
@@ -579,15 +582,22 @@ public actor DecisionEngine {
     }
 
     /// Without the helper every phrase is plain text, and dictation ends only by the stop gesture or a pause.
-    public func dictation(_ text: String, previous: String?) async -> DictationCommand {
-        var params: [String: JSONValue] = ["text": .string(text)]
+    public func dictation(_ text: String, previous: String?, style: DictationStyle, language: String) async -> DictationCommand {
+        var params: [String: JSONValue] = ["text": .string(text), "style": .string(style.rawValue), "language": .string(language)]
         if let previous { params["previous"] = .string(previous) }
         guard !stopped, let result = try? await request("dictation", .object(params), timeout: .milliseconds(500)),
             let joined = result["text"]?.stringValue
         else { return .plain(text, after: previous) }
         return DictationCommand(
-            text: joined, finish: result["finish"] == true, route: result["command"]?.stringValue,
+            text: joined, spoken: result["spoken"]?.stringValue ?? joined, finish: result["finish"] == true, route: result["command"]?.stringValue,
             scratch: result["scratch"]?.stringValue.flatMap(DictationCommand.Scratch.init))
+    }
+
+    /// A whole dictation in the user's style, or as it was heard when the helper can't write it.
+    public func styled(_ text: String, as style: DictationStyle, language: String) async -> String {
+        let params: JSONValue = ["text": .string(text), "style": .string(style.rawValue), "language": .string(language)]
+        guard !stopped, let result = try? await request("style", params, timeout: .milliseconds(500)) else { return text }
+        return result["text"]?.stringValue ?? text
     }
 
     public func speculate(

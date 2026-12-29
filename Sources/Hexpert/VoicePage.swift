@@ -87,6 +87,11 @@ struct VoicePage: View {
                 } label: {
                     RowLabel("Vocabulary", symbol: "character.book.closed")
                 }
+                Picker(selection: coordinator.binding(\.dictationStyle)) {
+                    ForEach(DictationStyle.allCases, id: \.self) { Text($0.title) }
+                } label: {
+                    RowLabel("Dictation Style", symbol: "textformat", detail: coordinator.config.dictationStyle.detail)
+                }
             }
             Section("Shortcuts") {
                 ShortcutRecorderRow(coordinator: coordinator, slot: .talk)
@@ -256,6 +261,26 @@ struct VoicePage: View {
 
     private func size(_ model: HexEngine.Model) -> String {
         model.downloadBytes.map { Int64($0).formatted(.byteCount(style: .file)) } ?? "Download"
+    }
+}
+
+private extension DictationStyle {
+    var title: String {
+        switch self {
+        case .polished: "Polished"
+        case .casual: "Casual"
+        case .notes: "Notes"
+        case .verbatim: "Verbatim"
+        }
+    }
+
+    var detail: String {
+        switch self {
+        case .polished: "Full sentences, fillers trimmed"
+        case .casual: "Texting: lowercase start, no final period"
+        case .notes: "Short lines, a list for several items"
+        case .verbatim: "Exact words from the model"
+        }
     }
 }
 

@@ -118,6 +118,15 @@ Hold **⌃⌥V** anywhere and speak. Allow microphone access when macOS asks. If
 
 With Accessibility access, Hexpert pastes your words at the cursor in the active app (restoring your clipboard afterward for text inputs). Otherwise, or in password fields and non-editable views, it copies the transcript to the clipboard. Hexpert never pastes into password fields or presses Send.
 
-While continuous listening is on, say “Type this”, “Type what I’m going to say” or “Write this in T3 Code” and keep talking. Hexpert switches to the named app first, then types each phrase into the selected text box until you say “Done”, stay quiet for 30 seconds, press **Esc** twice or click the bubble. “Stop” or “Cancel” ends it without typing those words, and “Stop listening” or “Quit Hexpert” still work. If you switch apps or no text box is selected, Hexpert stops dictating and leaves the last words on the clipboard. It never presses Send. Say “Scratch that” to erase the last phrase, or “Scratch everything I just said” to erase all you dictated since you started, and keep talking. Hexpert erases only words it typed itself, and only while they’re still right before the cursor.
+**Voice → Dictation Style** sets how the text is written:
+
+| Style | What you get |
+| --- | --- |
+| **Polished** (default) | Full sentences without “um” and “uh”. In English, “gonna” becomes “going to” |
+| **Casual** | Like a text message: lowercase start, no final period |
+| **Notes** | Short lines, and a bulleted list for several items. Say “new line”, “new paragraph” or “bullet” to break lines yourself |
+| **Verbatim** | The exact words from the speech model |
+
+While continuous listening is on, say “Type this”, “Type what I’m going to say” or “Write this in T3 Code” and keep talking. Hexpert switches to the named app first, then types each phrase into the selected text box until you say “Done”, stay quiet for 30 seconds, press **Esc** twice or click the bubble. “Stop” or “Cancel” ends it without typing those words, and “Stop listening” or “Quit Hexpert” still work. If you switch apps or no text box is selected, Hexpert stops dictating and leaves the last words on the clipboard. It never presses Send. Say “Scratch that” to erase the last phrase, or “Scratch everything I just said” to erase all you dictated since you started, and keep talking. Hexpert erases only words it typed itself, and only while they’re still right before the cursor. Because each phrase is typed before the next one is heard, Notes puts these on separate lines without bullets unless you say “bullet”.
 
 Dictation runs locally, works with Computer Use off, and leaves ongoing assistant replies alone. Dictated text stays out of History and is never sent to an ACP provider.

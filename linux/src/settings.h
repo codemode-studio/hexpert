@@ -53,6 +53,8 @@ public:
     Q_INVOKABLE QStringList automaticVocabulary() const;
     static QJsonObject defaults();
     static bool valid(const QString &key, const QJsonValue &value);
+    // The values a setting picks from. Empty for any other setting.
+    static QStringList choices(const QString &key);
     QString position() const;
     QString microphone() const { return m_config.value("microphone").toString(); }
     QString speechModel() const { return m_config.value("speechModel").toString(); }

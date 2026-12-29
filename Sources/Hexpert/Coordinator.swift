@@ -229,8 +229,8 @@ enum ProbeResult: Equatable {
         let id = UUID()
         let pid: pid_t
         let app: String
-        /// What went into the text box, in order, so it can be taken back.
-        var inserted: [String] = []
+        /// What went into the text box, in order, so it can be taken back, and the words behind it.
+        var inserted: [(text: String, spoken: String)] = []
     }
     private var dictation: VoiceDictation?
     var dictatingInto: String? { dictation?.app }
@@ -2535,13 +2535,14 @@ enum ProbeResult: Equatable {
     /// Types one heard phrase. Returns a command for Hexpert the phrase ended with.
     private func dictate(_ spoken: String) async -> String? {
         guard let session = dictation else { return nil }
-        let previous = session.inserted.last
-        let command = await decider?.dictation(spoken, previous: previous) ?? .plain(spoken, after: previous)
+        let previous = session.inserted.last?.spoken
+        let command = await decider?.dictation(
+            spoken, previous: previous, style: config.dictationStyle, language: config.speechLanguage) ?? .plain(spoken, after: previous)
         guard dictation?.id == session.id else { return nil }
         if let scratch = command.scratch {
             guard await scratchDictation(scratch, in: session) else { return nil }
             guard let first = command.text.first else { return nil }
-            let startsSentence = dictation?.inserted.last?.last.map { ".!?".contains($0) } ?? true
+            let startsSentence = dictation?.inserted.last?.spoken.last.map { ".!?".contains($0) } ?? true
             return await dictate(startsSentence ? first.uppercased() + command.text.dropFirst() : command.text)
         }
         if !command.text.isEmpty {
@@ -2553,7 +2554,7 @@ enum ProbeResult: Equatable {
                     speechIssue = SpeechIssue(message: "Stopped dictating because \(reason). The last words are on the clipboard.")
                     return command.route
                 }
-                if dictation?.id == session.id { dictation?.inserted.append(inserted) }
+                if dictation?.id == session.id { dictation?.inserted.append((inserted, command.spoken)) }
             } catch is CancellationError {
                 return nil
             } catch {
@@ -2574,7 +2575,7 @@ enum ProbeResult: Equatable {
     private func scratchDictation(_ scope: DictationCommand.Scratch, in session: VoiceDictation) async -> Bool {
         endDictationWhenQuiet()
         let kept = scope == .all ? [] : Array(session.inserted.dropLast())
-        let text = session.inserted.dropFirst(kept.count).joined()
+        let text = session.inserted.dropFirst(kept.count).map(\.text).joined()
         guard !text.isEmpty else { return true }
         let erased = (try? await DictationTarget.erase(text, in: session.pid)) == true
         guard dictation?.id == session.id else { return false }
@@ -3639,6 +3640,8 @@ enum ProbeResult: Equatable {
                         model: model, language: language, microphoneStart: microphoneStart, releaseToText: elapsed, reusedPreview: draft != nil), preparedApps: preparedApps,
                         speechSpan: (speechPressedAt, released))
                 case .dictation:
+                    let text = await decider?.styled(text, as: config.dictationStyle, language: language) ?? text
+                    guard !Task.isCancelled else { return }
                     do {
                         let inserted = try await DictationTarget.deliver(text, clipboard: .general)
                         if inserted == nil {

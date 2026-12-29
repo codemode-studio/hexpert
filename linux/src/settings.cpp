@@ -229,14 +229,24 @@ QJsonObject Settings::defaults() {
             {"hiddenProviders", QJsonArray{}}, {"vocabulary", QJsonArray{}},
             {"assistant", ""}, {"preferredAssistant", ""}, {"speechModel", ""}, {"speechLanguage", ""},
             {"microphone", ""}, {"position", "topCenter"}, {"allSpaces", true},
-            {"talkMode", "toggle"}, {"shortcutsEnabled", false}, {"localRouting", true}};
+            {"talkMode", "toggle"}, {"dictationStyle", "polished"}, {"shortcutsEnabled", false}, {"localRouting", true}};
+}
+
+QStringList Settings::choices(const QString &key) {
+    if (key == "position")
+        return positions;
+    if (key == "talkMode")
+        return {"hold", "toggle"};
+    if (key == "dictationStyle")
+        return {"polished", "casual", "notes", "verbatim"};
+    return {};
 }
 
 bool Settings::valid(const QString &key, const QJsonValue &value) {
     if (Desktop::shortcuts().contains(key))
         return Desktop::validShortcut(value);
-    if (key == "position")
-        return positions.contains(value.toString());
+    if (const auto options = choices(key); !options.isEmpty())
+        return options.contains(value.toString());
     if (key == "decisionModelPath" || key == "llamaServerPath") {
         const auto path = value.toString();
         return value.isString() && !path.contains(QChar::Null) && (path.isEmpty() || QDir::isAbsolutePath(path));
@@ -249,8 +259,6 @@ bool Settings::valid(const QString &key, const QJsonValue &value) {
         };
         return value.toObject().size() == 2 && validAxis(value["x"]) && validAxis(value["y"]);
     }
-    if (key == "talkMode")
-        return value == "hold" || value == "toggle";
     if (key == "autoSleepSeconds")
         return value.toInt() >= 10 && value.toInt() <= 3600;
     if (key == "vocabulary")

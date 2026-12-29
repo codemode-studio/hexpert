@@ -160,6 +160,10 @@ public struct SettingsMCP: MCPStdioServer {
                             "type": "string", "enum": .array(TalkMode.allCases.map { .string($0.rawValue) }),
                             "description": "Both speech shortcuts use hold while the key is down, or toggle to press once to start and again to stop.",
                         ],
+                        "dictationStyle": [
+                            "type": "string", "enum": .array(DictationStyle.allCases.map { .string($0.rawValue) }),
+                            "description": "How dictated text is written. polished: full sentences, fillers trimmed. casual: lowercase start, no final period. notes: short lines, a list for several items. verbatim: exact words from the speech model.",
+                        ],
                         "microphone": [
                             "type": ["string", "null"],
                             "description": "The Core Audio unique id of the microphone to listen with, or null for the system's default input.",
@@ -363,6 +367,11 @@ public struct SettingsMCP: MCPStdioServer {
                 throw ToolError("talkMode takes one of \(TalkMode.allCases.map(\.rawValue).joined(separator: ", ")).")
             }
             config.talkMode = mode
+        case "dictationStyle":
+            guard let style = value.stringValue.flatMap(DictationStyle.init(rawValue:)) else {
+                throw ToolError("dictationStyle takes one of \(DictationStyle.allCases.map(\.rawValue).joined(separator: ", ")).")
+            }
+            config.dictationStyle = style
         case "microphone":
             config.microphone = value == .null || value == "" ? nil : try text()
         case "turnOffMicWhenIdle": config.turnOffMicWhenIdle = try flag()
@@ -466,6 +475,7 @@ public struct SettingsMCP: MCPStdioServer {
             "suggestKey": config.suggestKey.json,
             "recordKey": config.recordKey.json,
             "talkMode": .string(config.talkMode.rawValue),
+            "dictationStyle": .string(config.dictationStyle.rawValue),
             "microphone": config.microphone.map(JSONValue.string) ?? .null,
             "turnOffMicWhenIdle": .bool(config.turnOffMicWhenIdle),
             "lowerOtherSound": .bool(config.lowerOtherSound),

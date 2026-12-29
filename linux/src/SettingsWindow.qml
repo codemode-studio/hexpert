@@ -30,7 +30,7 @@ ApplicationWindow {
                 qsTr("Show or Hide"), qsTr("Show on All Workspaces"), qsTr("Shortcuts"), qsTr("Privacy"), qsTr("Private Mode"),
                 qsTr("Hide from screen sharing")]},
         {key: "voice", title: qsTr("Voice"), symbol: "speech", group: 1, view: voice,
-            words: [qsTr("Microphone"), qsTr("Language"), qsTr("Vocabulary"), qsTr("Speech Model"), "Hex", "Whisper", "Parakeet",
+            words: [qsTr("Microphone"), qsTr("Language"), qsTr("Vocabulary"), qsTr("Dictation Style"), qsTr("Speech Model"), "Hex", "Whisper", "Parakeet",
                 qsTr("Shortcuts"), qsTr("Global Shortcuts"), qsTr("Talk to Hexpert"), qsTr("Dictate Text"), qsTr("Shortcut Behavior"),
                 qsTr("Hold to Talk"), qsTr("Keep Listening Between Requests"), qsTr("Stop Listening When Idle"),
                 qsTr("Turn Off Microphone Between Uses")]},

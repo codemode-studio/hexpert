@@ -167,7 +167,8 @@ private:
                     const Apps *catalog = nullptr);
     void clearDraftTarget(bool notify = false);
     void resolveDraftTarget(const Apps &apps);
-    void dictatePhrase(const QString &text);
+    void dictatePhrase(const QString &text, const QString &takenBack = {});
+    QString dictationStyle() const { return m_settings.values()["dictationStyle"].toString(); }
     void editedPhrase(bool applied);
     void finishDraft();
     void insert(const QString &text);
@@ -219,7 +220,12 @@ private:
     Transcriber m_transcriber;
     Microphone m_microphone;
     Listener m_listener;
-    QStringList m_draft;
+    struct Phrase {
+        QString typed;
+        QString spoken;
+    };
+    QList<Phrase> m_draft;
+    QString takeDraft(bool all);
     QString m_dictatingInto;
     struct Wake {
         Monitoring::Monitor monitor;

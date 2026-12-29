@@ -975,16 +975,17 @@ struct DecisionEngineTests {
         let start = await engine.decide(
             text: "Now type this.", apps: [], computerUseAllowed: true, recordingActive: false, meetingsEnabled: false, continuousMode: true)
         #expect(start.decision == .dictate(appID: nil, appName: nil, rest: nil))
-        #expect(await engine.dictation("The next part", previous: "It was").text == " the next part")
-        let last = await engine.dictation("Faster as well. Done.", previous: "It is")
-        let scratched = await engine.dictation("Scratch that, use a switch.", previous: "Use a toggle.")
+        #expect(await engine.dictation("The next part", previous: "It was", style: .verbatim, language: "auto").text == " the next part")
+        let last = await engine.dictation("Faster as well. Done.", previous: "It is.", style: .casual, language: "en")
+        let scratched = await engine.dictation("Scratch that, use a switch.", previous: "Use a toggle.", style: .polished, language: "en")
+        #expect(await engine.styled("Um, buy milk. Call Ana.", as: .notes, language: "en") == "- Buy milk\n- Call Ana")
         #expect(scratched.scratch == .last && scratched.text == "use a switch." && !scratched.finish)
         let withdrawn = await engine.decide(
             text: "Scratch everything I just said and start over.", apps: [], recordingActive: false, meetingsEnabled: false,
             continuousMode: true, assistantBusy: true)
         #expect(withdrawn.decision == .scratch(rest: nil))
         await engine.stop()
-        #expect(last.text == " Faster as well." && last.finish && last.route == nil)
+        #expect(last.text == ". faster as well" && last.spoken == " Faster as well." && last.finish && last.route == nil)
     }
 
     @Test func `a long explanation that trails off waits for the rest, then goes through once the speaker is done`() async throws {

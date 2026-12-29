@@ -36,6 +36,11 @@ public struct DictationEdit: Sendable {
     }
 }
 
+/// How dictated text is written: Hex's four styles, applied by `hexpert-decide`.
+public enum DictationStyle: String, Codable, Sendable, CaseIterable {
+    case polished, casual, notes, verbatim
+}
+
 /// Decides whether local dictation should paste into the active app or only copy to the clipboard.
 public enum DictationDelivery: Equatable, Sendable {
     case paste(restoreClipboard: Bool)

@@ -78,8 +78,12 @@ pub struct Command {
     pub scratch: Option<Scope>,
 }
 
-pub fn command(spoken: &str, previous: Option<&str>) -> Command {
-    let spoken = rules::strip_leading_filler(spoken.trim()).trim_start_matches([',', ' ']);
+/// With `keep_fillers`, an opening "um" stays in the text, for a style to keep or trim.
+pub fn command(spoken: &str, previous: Option<&str>, keep_fillers: bool) -> Command {
+    let heard = spoken.trim();
+    let spoken = rules::strip_leading_filler(heard).trim_start_matches([',', ' ']);
+    let filler = if keep_fillers { &heard[..heard.len() - spoken.len()] } else { "" };
+    let join = |words: &str| join(&format!("{filler}{words}"), previous);
     let whole = normalize(spoken);
     if whole.is_empty() {
         return Command { text: String::new(), finish: false, route: None, scratch: None };
@@ -89,7 +93,7 @@ pub fn command(spoken: &str, previous: Option<&str>) -> Command {
     }
     if let Some(found) = scratch::find(spoken, true) {
         if found.scope == Scope::Last && !found.before.is_empty() {
-            return command(found.rest, previous);
+            return command(found.rest, previous, keep_fillers);
         }
         return Command { text: found.rest.into(), finish: false, route: None, scratch: Some(found.scope) };
     }
@@ -97,16 +101,16 @@ pub fn command(spoken: &str, previous: Option<&str>) -> Command {
         return Command { text: String::new(), finish: true, route: None, scratch: None };
     }
     if let Some((head, order)) = rules::last_clause(spoken).filter(|(_, tail)| rules::hexpert_command(&normalize(tail)).is_some()) {
-        return Command { text: join(head, previous), finish: true, route: Some(order.into()), scratch: None };
+        return Command { text: join(head), finish: true, route: Some(order.into()), scratch: None };
     }
     let body = spoken.trim_end_matches(['.', '!', '?', ',', ' ']);
     if let Some(cut) = body.rfind(['.', '!', '?', ',', ';']) {
         if ends(strip_leading_fillers(&normalize(&body[cut + 1..]))) {
             let head = spoken[..=cut].trim_end_matches([',', ';']);
-            return Command { text: join(head, previous), finish: true, route: None, scratch: None };
+            return Command { text: join(head), finish: true, route: None, scratch: None };
         }
     }
-    Command { text: join(spoken, previous), finish: false, route: None, scratch: None }
+    Command { text: join(spoken), finish: false, route: None, scratch: None }
 }
 
 fn ends(norm: &str) -> bool {
@@ -205,12 +209,14 @@ mod tests {
 
     #[test]
     fn dictation_joins_phrases_and_ends_only_when_asked() {
-        let insert = |text: &str, previous: Option<&str>| command(text, previous);
+        let insert = |text: &str, previous: Option<&str>| command(text, previous, false);
         assert_eq!(insert("Looks like that when the", None).text, "Looks like that when the");
         assert_eq!(insert("The ha when Hexpert enters", Some("Looks like that when the")).text, " the ha when Hexpert enters");
         assert_eq!(insert("Donald said so.", Some("I talked to")).text, " Donald said so.");
         assert_eq!(insert("The next one.", Some("First sentence.")).text, " The next one.");
         assert_eq!(insert("Uh, anything at all", None).text, "anything at all");
+        assert_eq!(command("Um café, por favor. Done.", None, true).text, "Um café, por favor.");
+        assert!(command("Um, done.", Some("Some text"), true).finish);
         assert_eq!(insert("We're done here.", None), Command { text: "We're done here.".into(), finish: false, route: None, scratch: None });
 
         assert_eq!(
