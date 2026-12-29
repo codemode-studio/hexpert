@@ -107,6 +107,8 @@ InlineText {
     }
     visible: !!text
     Component.onCompleted: if (spec?.id === "chatgpt") backend.chatGpt.refresh()
+    readonly property bool failed: spec?.id === "chatgpt" && !!spec.error
+    onFailedChanged: if (failed) backend.chatGpt.refresh()
     Layout.leftMargin: 14
     Layout.rightMargin: 14
     Layout.bottomMargin: 10
