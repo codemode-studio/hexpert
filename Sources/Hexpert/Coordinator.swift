@@ -1550,10 +1550,10 @@ enum ProbeResult: Equatable {
         voice: HistoryEvent.Attempt.Speech?, started: ContinuousClock.Instant, decider: DecisionEngine, prepared: ClickPreparation?,
         routingID: UUID
     ) async -> Bool {
-        func showLocal(_ answer: Answer, reply: String, source: String = outcome.source) {
+        func showLocal(_ answer: Answer, reply: String, source: String = outcome.source, tellsAssistant: Bool = true) {
             guard !Task.isCancelled else { return }
             logRouting(answer, id: routingID)
-            if case .done(let summary) = answer, !config.privateMode {
+            if case .done(let summary) = answer, tellsAssistant, !config.privateMode {
                 localSince = Array((localSince + [(.now, "“\(text)” → \(summary)")]).suffix(5))
             }
             repeatable = answer.completed && outcome.isRepeatable ? outcome : nil
@@ -1694,7 +1694,7 @@ enum ProbeResult: Equatable {
                 askAssistant(first, focused: focused, voice: voice)
             } else {
                 let reply = "Ignoring everything until you say “I’m back”."
-                showLocal(.done(reply), reply: reply)
+                showLocal(.done(reply), reply: reply, tellsAssistant: false)
             }
             return true
         case .stopListening:
