@@ -1010,6 +1010,17 @@ struct DecisionEngineTests {
         #expect(short.decision == .delegate && short.wait == nil)
     }
 
+    @Test func `a decision dropped for newer speech isn't logged as a helper that failed`() async throws {
+        let engine = try makeDecisionEngine()
+        let decision = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return await engine.decide(text: "Open Slack", apps: [], recordingActive: false, meetingsEnabled: false)
+        }
+        let error = await decision.value.raw["error"]?.stringValue
+        await engine.stop()
+        #expect(error?.hasPrefix("Dropped") == true)
+    }
+
     @Test func `quitting Hexpert always asks and only a clear yes confirms it`() {
         guard case .confirmApp(let quit) = DecisionResult.parse(["action": "quit_hexpert", "source": "systemone"]).decision else {
             Issue.record("Quitting must ask first")

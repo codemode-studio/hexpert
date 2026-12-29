@@ -515,7 +515,7 @@ public actor DecisionEngine {
             params = .object(paramsDict)
             return DecisionResult.parse(try await request("decide", params, timeout: timeout), request: params)
         } catch {
-            let reason = error is CancellationError ? "The helper didn’t answer." : error.localizedDescription
+            let reason = Task.isCancelled ? "Dropped because more speech or another request came first." : error.localizedDescription
             return DecisionResult(
                 decision: .delegate, source: "fallback", confidence: 0, latencyMs: 0, request: params,
                 raw: ["action": "delegate", "source": "fallback", "confidence": 0, "latencyMs": 0, "error": .string(reason)])
@@ -627,7 +627,7 @@ public actor DecisionEngine {
         let timer = Task {
             try? await Task.sleep(for: timeout)
             guard !Task.isCancelled else { return }
-            self.failRequest(id)
+            self.failRequest(id, HexEngineError(message: "The helper didn’t answer."))
         }
         defer { timer.cancel() }
         return try await withTaskCancellationHandler {
@@ -651,8 +651,8 @@ public actor DecisionEngine {
         }
     }
 
-    private func failRequest(_ id: Int) {
-        pending.removeValue(forKey: id)?.resume(throwing: CancellationError())
+    private func failRequest(_ id: Int, _ error: any Error = CancellationError()) {
+        pending.removeValue(forKey: id)?.resume(throwing: error)
     }
 
     private func readLoop() async {
