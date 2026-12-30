@@ -1,5 +1,6 @@
 #include <atspi/atspi.h>
 #include "windowdriver.h"
+#include "accessibility.h"
 #include "actionjob.h"
 #include "desktop.h"
 #include "webfield.h"
@@ -389,7 +390,7 @@ bool recheckTarget(const PinnedTarget &pinned, QString &error) {
 }
 
 bool ensureAtspi(QString &error) {
-    if (!atspi_is_initialized() && atspi_init() != 0) {
+    if (!Accessibility::connect()) {
         error = QStringLiteral("Accessibility service is unavailable.");
         return false;
     }

@@ -1,5 +1,6 @@
 #include <atspi/atspi.h>
 #include "texttarget.h"
+#include "accessibility.h"
 #include "desktop.h"
 #include "webfield.h"
 #include "windowdriver.h"
@@ -240,7 +241,7 @@ FieldHandle locateField(const std::atomic<bool> &cancelled, const TargetIdentity
         return {};
     if (expected && (!expected->valid() || window.id != expected->windowId || window.pid != expected->pid))
         return {};
-    if (!atspi_is_initialized() && atspi_init() != 0)
+    if (!Accessibility::connect())
         return {};
     atspi_set_timeout(100, 200);
     const auto desktop = ref(atspi_get_desktop(0));
