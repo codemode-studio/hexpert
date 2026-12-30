@@ -23,6 +23,19 @@ package struct ComputerWindow: Codable, Equatable, Sendable {
         self.isTerminal = isTerminal
     }
 
+    /// Return may send what is written here, as in Slack, WhatsApp or a chat on a website, and Shift+Return starts a new line.
+    /// Documents and sheets on the web have no message to send, and there Return means something else.
+    package var sendsOnReturn: Bool {
+        guard !isTerminal, isElectron || Self.browsersAndChats.contains(bundleID) else { return false }
+        return !["Google Docs", "Google Sheets", "Google Slides", "Notion", "Excel", "Word"].contains(where: title.contains) && app != "Notion"
+    }
+
+    /// The ones that aren't built on Chromium.
+    private static let browsersAndChats: Set<String> = [
+        "com.apple.Safari", "org.mozilla.firefox", "app.zen-browser.zen", "com.apple.MobileSMS", "net.whatsapp.WhatsApp", "ru.keepcoder.Telegram",
+        "org.telegram.desktop", "com.facebook.archon",
+    ]
+
     /// A terminal renames its window after the running command and folder, so its title says nothing about which window it is.
     package static func == (left: ComputerWindow, right: ComputerWindow) -> Bool {
         left.isSameWindow(as: right)
@@ -456,7 +469,7 @@ package struct ComputerWindow: Codable, Equatable, Sendable {
         input["text"] = .string(text)
         input["literal"] = true
         input["post_action_wait"] = "none"
-        _ = try await send("type_text", input, to: window, turn: turn)
+        _ = try await typeLines(input, in: window, turn: turn) { try await send("type_text", $0, to: window, turn: turn) }
         try await check(turn)
         activity = .textEntry
         return true
@@ -556,7 +569,7 @@ package struct ComputerWindow: Codable, Equatable, Sendable {
         driverAutonomous = false
     }
 
-    private func startInputDriver(_ window: ComputerWindow, tool: String, config: OverlayConfig, turn: UUID) async throws {
+    private func startInputDriver(_ window: ComputerWindow, tool: String, breaksLines: Bool = false, config: OverlayConfig, turn: UUID) async throws {
         if isAutonomous {
             try await startReader(window, turn: turn)
             return
@@ -564,7 +577,7 @@ package struct ComputerWindow: Codable, Equatable, Sendable {
         stopDriver()
         // Cua's cursor window uses NSWindowSharingReadOnly, even when its host hides from sharing.
         let showCursor = settings.showCursor && !config.hideFromSharing
-        try await driver.start(window: window, input: tool, showCursor: showCursor)
+        try await driver.start(window: window, inputs: breaksLines ? [tool, "press_key"] : [tool], showCursor: showCursor)
         try await validate(window, turn: turn)
     }
 
@@ -849,7 +862,9 @@ package struct ComputerWindow: Codable, Equatable, Sendable {
         try await check(turn)
         let config = try await validate(activeSnapshot.window, turn: turn)
         let reuseSnapshot = tool != .click && isAutonomous && reader == activeSnapshot.window && driver.isRunning && driverAutonomous
-        try await startInputDriver(activeSnapshot.window, tool: action.tool, config: config, turn: turn)
+        let breaksLines = action.tool == "type_text" && activeSnapshot.window.sendsOnReturn
+            && action.parameters["text"]?.stringValue?.contains(where: \.isNewline) == true
+        try await startInputDriver(activeSnapshot.window, tool: action.tool, breaksLines: breaksLines, config: config, turn: turn)
         let fresh = reuseSnapshot ? activeSnapshot : try await read(activeSnapshot.window, query: activeSnapshot.query)
         let input = try await checkedInput(for: action, in: fresh, turn: turn)
         try await validate(activeSnapshot.window, turn: turn)
@@ -2080,8 +2095,40 @@ package struct ComputerWindow: Codable, Equatable, Sendable {
         }
     }
 
+    /// Types text whose line breaks must not send it. `type` puts in the first line, and the rest follows where that left the cursor.
+    private func typeLines(
+        _ input: [String: JSONValue], in window: ComputerWindow, turn: UUID, type: ([String: JSONValue]) async throws -> JSONValue
+    ) async throws -> JSONValue {
+        guard window.sendsOnReturn, let text = input["text"]?.stringValue, text.contains(where: \.isNewline) else { return try await type(input) }
+        let lines = text.drop(while: \.isNewline).split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).map(String.init)
+        guard let start = lines.first, !start.isEmpty else { throw ToolError("type step requires non-empty text.") }
+        var first = input
+        first["text"] = .string(start)
+        let result = try await type(first)
+        for line in lines.dropFirst() {
+            var lineBreak = window.target
+            lineBreak["key"] = "return"
+            lineBreak["modifiers"] = ["shift"]
+            lineBreak["post_action_wait"] = "none"
+            _ = try await send("press_key", lineBreak, to: window, turn: turn)
+            guard !line.isEmpty else { continue }
+            var next = window.target
+            next["text"] = .string(line)
+            next["literal"] = true
+            next["post_action_wait"] = "none"
+            _ = try await send("type_text", next, to: window, turn: turn)
+        }
+        return result
+    }
+
     private func deliverTypeText(
         _ action: WindowSnapshot.Action, window: ComputerWindow, input: [String: JSONValue], turn: UUID
+    ) async throws -> JSONValue {
+        try await typeLines(input, in: window, turn: turn) { try await deliverTypeText(action, window: window, line: $0, turn: turn) }
+    }
+
+    private func deliverTypeText(
+        _ action: WindowSnapshot.Action, window: ComputerWindow, line input: [String: JSONValue], turn: UUID
     ) async throws -> JSONValue {
         do {
             return try await send("type_text", input, matching: action, to: window, turn: turn)

@@ -811,6 +811,39 @@ func testWindowJPEG(mark: CGRect = .zero, scale: Int = 1) throws -> Data {
         try await refuses { try await click(); host.canDrive = { _ in false } }
     }
 
+    @Test func `line breaks in a draft never press Return on their own, wherever the text goes`() async throws {
+        let (host, server) = try session(autonomy: .autonomous) { _ in false }
+        defer { host.stop() }
+        host.typingSecret = { false }
+        host.beginTurn()
+        let draft = "Hey team, two goals:\n\n• Testing\n• Release candidates"
+        let kept: [JSONValue] = ["Hey team, two goals:", "shift+return", "shift+return", "• Testing", "shift+return", "• Release candidates"]
+        func sent() -> [JSONValue] {
+            driver.inputs.compactMap { input in
+                input["text"] ?? input["key"].map { key in
+                    .string(((input["modifiers"]?.arrayValue ?? []) + [key]).compactMap(\.stringValue).joined(separator: "+"))
+                }
+            }
+        }
+        _ = try await server.call("computer_batch", arguments: ["window_id": 16, "steps": [["action": "type", "text": .string(draft)]]])
+        #expect(sent() == kept)
+
+        driver.inputs.removeAll()
+        driver.hidesTextFields = true
+        _ = try await server.call("computer_batch", arguments: [
+            "window_id": 16, "steps": [["action": "click_point", "x": 300, "y": 560], ["action": "type", "text": .string(draft)]],
+        ])
+        #expect(sent() == kept)
+    }
+
+    @Test func `only windows where Return may send get their line breaks changed`() {
+        func sends(_ title: String, electron: Bool = false, bundle: String = "example.App", terminal: Bool = false) -> Bool {
+            ComputerWindow(id: 1, pid: 1, bundleID: bundle, app: "App", title: title, isElectron: electron, isTerminal: terminal).sendsOnReturn
+        }
+        #expect(sends("Hasnain, Mohit (DM) - Levers - Slack", electron: true) && sends("Slack", bundle: "app.zen-browser.zen"))
+        #expect(!sends("Untitled") && !sends("Budget - Google Sheets", electron: true) && !sends("zsh", electron: true, terminal: true))
+    }
+
     @Test func `a terminal is asked about once, then only before high-risk commands, and System Settings once per request`() async throws {
         let terminal = ComputerWindow(id: 16, pid: 72, bundleID: "com.apple.Terminal", app: "Terminal", title: "zsh", isTerminal: true)
         let preferences = ComputerWindow(id: 16, pid: 72, bundleID: "com.apple.systempreferences", app: "System Settings", title: "Appearance")

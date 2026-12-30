@@ -163,7 +163,7 @@ public struct ComputerMCP: MCPStdioServer {
                 ]
                 requiredOverride = ["window_id", "x", "y"]
             case .type:
-                description = "Insert literal text into a text field (or the focused editor in autonomous mode). Only in Autonomous mode, submit:true presses Return after verifying the exact text in the same focused field. Never enter passwords."
+                description = "Insert literal text into a text field (or the focused editor in autonomous mode). Line breaks stay in the text and never send it. Only in Autonomous mode, submit:true presses Return after verifying the exact text in the same focused field. Never enter passwords."
                 fields["text"] = ["type": "string", "minLength": 1, "maxLength": 1000]
                 fields["submit"] = ["type": "boolean", "description": "Autonomous only. Verify the draft before pressing Return."]
                 fields["window_id"] = window
@@ -235,7 +235,7 @@ public struct ComputerMCP: MCPStdioServer {
                                 "url": ["type": "string", "description": "After verify, focus an HTTP or HTTPS address in the default browser. Omit window_id."],
                                 "element": ["type": "integer", "minimum": 0],
                                 "query": ["type": "string", "description": "For clicks, use the full control label or a complete, uniquely identifying segment separated by a bullet, dash or newline. Use a read and element index for partial names."],
-                                "text": ["type": "string", "minLength": 1, "maxLength": 1000, "description": "Literal text for type, or exact expected output for verify (query optionally names the field). Verify compares text the window shows, never the name of a button or tool."],
+                                "text": ["type": "string", "minLength": 1, "maxLength": 1000, "description": "Literal text for type, line breaks included, which never send it. Or exact expected output for verify (query optionally names the field). Verify compares text the window shows, never the name of a button or tool."],
                                 "submit": ["type": "boolean", "description": "Press Return only after the same focused field contains exactly this text."],
                                 "keys": ["type": "array", "items": ["type": "string"], "minItems": 1, "maxItems": 20,
                                     "description": "Unmodified keys in order. Each counts as one step toward the step limit."],
