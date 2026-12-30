@@ -260,7 +260,8 @@ package enum SpeechEnding: Sendable {
         let words = transcript.lowercased().split { !$0.isLetter && !$0.isNumber && $0 != "'" && $0 != "’" }
         let last = words.last.map(String.init) ?? ""
         let closes = transcript.last { !$0.isWhitespace }.map { ".?!".contains($0) } ?? false
-        self = Self.fillers.contains(last) || !closes && Self.connectors.contains(last) ? .unfinished : closes ? .finished : .unclear
+        let onlyCalls = !words.isEmpty && words.allSatisfy { Self.calls.contains(String($0)) }
+        self = onlyCalls || Self.fillers.contains(last) || !closes && Self.connectors.contains(last) ? .unfinished : closes ? .finished : .unclear
     }
 
     package var pause: Double {
@@ -271,6 +272,8 @@ package enum SpeechEnding: Sendable {
         }
     }
 
+    /// What people call Hexpert with, before they say what they want. Speech recognition often writes the name as "expert".
+    private static let calls: Set<String> = ["hexpert", "expert", "hey", "hi", "hello", "ok", "okay", "oi", "ei", "ola", "olá"]
     /// Never the last word, even when the speech model puts a full stop after it.
     private static let fillers: Set<String> = [
         "and", "or", "the", "a", "an", "to", "of", "um", "uh", "but", "so", "because", "my", "your", "e", "ou", "de", "que", "um", "uma",

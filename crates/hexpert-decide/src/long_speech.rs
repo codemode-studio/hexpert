@@ -1,6 +1,7 @@
 //! Lets someone think out loud while the microphone stays on: an unfinished or long request waits for the rest of it,
 //! and a long one that may not be for Hexpert still reaches the agent instead of being dropped.
 
+use crate::on_call;
 use crate::rules;
 use crate::types::{Action, DecideRequest, Decision};
 
@@ -31,7 +32,7 @@ pub fn pause(req: &DecideRequest) -> f64 {
     let last = norm.split_whitespace().last().unwrap_or_default();
     if rules::is_stop_action_command(&norm) {
         0.6
-    } else if rules::trails_off(&norm) || matches!(last, "my" | "your" | "e" | "ou" | "de" | "que" | "uma") || !closes && needs_more(last) {
+    } else if on_call::only_calls_hexpert(latest) || rules::trails_off(&norm) || matches!(last, "my" | "your" | "e" | "ou" | "de" | "que" | "uma") || !closes && needs_more(last) {
         1.6
     } else if closes {
         0.6
@@ -119,7 +120,7 @@ mod tests {
             assert_eq!(pause(text), 0.6, "{text}");
         }
         assert_eq!(pause("Okay, open the settled threads"), 1.2);
-        for text in ["go to the thread in the", "Um type the composer to", "make it more concise and.", "So my message on", "Uh.", "Especially my"] {
+        for text in ["go to the thread in the", "Um type the composer to", "make it more concise and.", "So my message on", "Uh.", "Especially my", "Hey Hexpert.", "Expert."] {
             assert_eq!(pause(text), 1.6, "{text}");
         }
     }

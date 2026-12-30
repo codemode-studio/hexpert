@@ -32,7 +32,7 @@ fn calls_hexpert(sentence: &str) -> bool {
         || sentence.trim_end_matches(['.', '?', '!']).to_lowercase().ends_with(", expert")
 }
 
-fn only_calls_hexpert(speech: &str) -> bool {
+pub fn only_calls_hexpert(speech: &str) -> bool {
     rules::normalize(speech).split(' ').all(|word| is_greeting(word) || matches!(word, "hexpert" | "expert"))
 }
 

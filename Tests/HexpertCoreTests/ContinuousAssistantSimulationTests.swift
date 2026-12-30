@@ -60,7 +60,7 @@ import Testing
         #expect(SpeechEnding("Open Zen browser.") == .finished)
         #expect(SpeechEnding("stop") == .finished)
         #expect(SpeechEnding("Okay, open the settled threads") == .unclear)
-        for held in ["go to the thread in the", "Um type the composer to", "make it more concise and.", "So my message on", "Uh."] {
+        for held in ["go to the thread in the", "Um type the composer to", "make it more concise and.", "So my message on", "Uh.", "Hey Hexpert.", "Expert."] {
             #expect(SpeechEnding(held) == .unfinished, "\(held)")
         }
         #expect(SpeechEnding("Turn it on.") == .finished)
