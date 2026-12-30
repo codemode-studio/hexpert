@@ -12,6 +12,15 @@ package protocol MonitorKeeper: Sendable {
     func monitor(_ request: MonitorRequest) async throws -> String
 }
 
+package protocol Idler: Sendable {
+    /// Takes no notice of speech until the user is back.
+    func goIdle(_ request: IdleRequest) async throws
+}
+
+package struct IdleRequest: Codable, Sendable, Equatable {
+    package let idleRequest: String
+}
+
 /// Asks the user whether an action may run, such as sending a message. Returns false when they decline.
 public protocol Approver: Sendable {
     func approve(_ request: ApprovalRequest) async throws -> Bool
@@ -116,10 +125,11 @@ public struct ActionsMCP: MCPStdioServer {
         case scheduleTask = "schedule_task"
         case listMonitors = "list_monitors"
         case stopMonitor = "stop_monitor"
+        case goIdle = "go_idle"
 
         var integration: MacIntegration? {
             switch self {
-            case .askUser, .planSetup, .learnHabit, .forgetHabit, .watchWindow, .scheduleTask, .listMonitors, .stopMonitor: nil
+            case .askUser, .planSetup, .learnHabit, .forgetHabit, .watchWindow, .scheduleTask, .listMonitors, .stopMonitor, .goIdle: nil
             case .findFiles: .spotlight
             case .listFolder, .open, .createFolder, .moveFiles, .copyFiles, .zipFiles, .trashFiles: .finder
             case .findContact: .contacts
@@ -172,6 +182,9 @@ public struct ActionsMCP: MCPStdioServer {
                     + "To change one, schedule it again with the full task from list_monitors, then stop the old one."
             case .listMonitors: "List what Hexpert is watching and what is scheduled, with their IDs and tasks. The user pauses and resumes them in Settings, under Monitors."
             case .stopMonitor: "Stop one watch or scheduled task, or all of them when id is left out."
+            case .goIdle:
+                "Leave the user alone: ignore everything the microphone hears until they are back. Work under way goes on. "
+                    + "Call it last, whenever they want you idle, quiet or out of the way, however they say it."
             case .askUser:
                 "Ask the user a question when you need them to choose or clarify, such as which of several items they mean. "
                     + "Hexpert shows it with a sound and waits however long they take; their answer arrives as your next prompt. "
@@ -247,7 +260,7 @@ public struct ActionsMCP: MCPStdioServer {
                      "days": ["type": "array", "items": ["type": "string", "enum": .array(MonitorRequest.Action.days.map(JSONValue.string))], "description": "Only on these days, with time."],
                      "repeats": ["type": "boolean", "description": "Do it at that time every day or on those days."]],
                     required: ["title", "task"])
-            case .listMonitors: object([:], required: [])
+            case .listMonitors, .goIdle: object([:], required: [])
             case .stopMonitor: object(["id": text("The ID from list_monitors, such as m3.")], required: [])
             case .askUser:
                 object(
@@ -307,6 +320,10 @@ public struct ActionsMCP: MCPStdioServer {
             default: .list
             }
             return .string(try await keeper.monitor(MonitorRequest(action: action, monitorRequest: requestID ?? "")))
+        case .goIdle:
+            guard let idler = approver as? any Idler else { throw ToolError("Only Hexpert's own assistant can do this.") }
+            try await idler.goIdle(IdleRequest(idleRequest: requestID ?? ""))
+            return "Idle until they are back. Confirm in a few words, without telling them what to say to return."
         case .createFolder:
             let path = Self.expand(try Self.text(arguments, "path"))
             try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)

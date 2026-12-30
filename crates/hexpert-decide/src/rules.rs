@@ -1,5 +1,6 @@
 use crate::types::{Action, AppInfo, ControlInfo, DecideRequest, LocalStep, PickControlRequest};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Fast deterministic local router for unambiguous OS/app/recording commands in English and Portuguese.
 /// Returns `Some(Action)` only when the intent and target are clear and safe; otherwise returns `None`
@@ -44,8 +45,8 @@ pub fn decide(req: &DecideRequest) -> Option<Action> {
 
     // People also ask each other this on a call, so while recording it only counts when it names Hexpert.
     if !(req.continuous_mode && req.recording_active) || names_hexpert(&req.text) {
-        if let Some(text) = answer_hearing_check(&norm) {
-            return Some(Action::Reply { text });
+        if let Some(check) = hearing_check(&norm) {
+            return Some(Action::Reply { text: check.answer(req.assistant_busy) });
         }
     }
 
@@ -131,8 +132,42 @@ pub fn decide(req: &DecideRequest) -> Option<Action> {
     None
 }
 
+/// What someone asks to find out whether Hexpert is listening, in English or Portuguese.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum HearingCheck {
+    There,
+    Hear,
+    Ai,
+    Ouve,
+}
+
+impl HearingCheck {
+    /// Never the same words twice in a row.
+    fn answer(self, busy: bool) -> &'static str {
+        static ASKED: AtomicUsize = AtomicUsize::new(0);
+        let answers = self.answers(busy);
+        // One question can be decided several times, so the count of answers is a prime above that.
+        answers[(std::process::id() as usize).wrapping_add(ASKED.fetch_add(1, Ordering::Relaxed)) % answers.len()]
+    }
+
+    pub(crate) fn answers(self, busy: bool) -> &'static [&'static str; 5] {
+        match (self, busy) {
+            (Self::There, false) => &["I'm here.", "Right here.", "Still here. What's up?", "Yep, go ahead.", "Here. What do you need?"],
+            (Self::Hear, false) => &["Loud and clear.", "I hear you.", "Yep. What do you need?", "I'm listening.", "Hearing you fine."],
+            (Self::There | Self::Hear, true) => {
+                &["I'm here, still working on it.", "Yep, still on it.", "Still at it, and listening.", "I hear you. Not done yet.", "Here. Give me a moment to finish."]
+            }
+            (Self::Ai, false) => &["Tô aqui.", "Aqui. Pode falar.", "Tô sim, diga.", "Sempre aqui.", "Oi, pode falar."],
+            (Self::Ouve, false) => &["Tô te ouvindo.", "Alto e claro.", "Ouço sim, pode falar.", "Tô ouvindo bem.", "Sim, diga."],
+            (Self::Ai | Self::Ouve, true) => {
+                &["Tô aqui, ainda trabalhando nisso.", "Sim, ainda tô nisso.", "Te ouço. Ainda não terminei.", "Aqui. Só mais um pouco.", "Continuo no seu pedido."]
+            }
+        }
+    }
+}
+
 /// "Can you hear me?" sounds like talk in the room to d1, and staying silent looks like a dead microphone.
-fn answer_hearing_check(norm: &str) -> Option<&'static str> {
+pub(crate) fn hearing_check(norm: &str) -> Option<HearingCheck> {
     let mut check = norm;
     loop {
         let opened = strip_leading_fillers(check);
@@ -147,15 +182,14 @@ fn answer_hearing_check(norm: &str) -> Option<&'static str> {
     }
     match check {
         "hear me" | "still hear me" | "you hear me" | "do you hear me" | "do you still hear me" | "are you hearing me"
-        | "are you listening" | "are you still listening" | "are you listening to me" | "you listening"
-        | "are you there" | "are you still there" | "you there" => Some("Yes, I can hear you."),
+        | "are you listening" | "are you still listening" | "are you listening to me" | "you listening" => Some(HearingCheck::Hear),
+        "are you there" | "are you still there" | "you there" | "you still there" | "are you with me" | "are you awake" => Some(HearingCheck::There),
         "me ouve" | "voce me ouve" | "me ouvir" | "consegue me ouvir" | "voce consegue me ouvir" | "me ouvindo"
         | "ta me ouvindo" | "esta me ouvindo" | "voce ta me ouvindo" | "voce esta me ouvindo" | "ta ouvindo"
         | "esta ouvindo" | "voce ta ouvindo" | "voce esta ouvindo" | "me escuta" | "voce me escuta"
         | "consegue me escutar" | "voce consegue me escutar" | "ta me escutando" | "esta me escutando"
-        | "voce ta me escutando" | "voce esta me escutando" | "ta ai" | "voce ta ai" | "voce esta ai" => {
-            Some("Sim, estou te ouvindo.")
-        }
+        | "voce ta me escutando" | "voce esta me escutando" => Some(HearingCheck::Ouve),
+        "ta ai" | "voce ta ai" | "voce esta ai" | "voce ainda ta ai" | "ainda ta ai" => Some(HearingCheck::Ai),
         _ => None,
     }
 }

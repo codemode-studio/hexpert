@@ -122,6 +122,9 @@ QJsonObject Actions::tools() const {
     const auto monitors = Monitors::definitions(!computer.isEmpty());
     for (auto it = monitors.begin(); it != monitors.end(); ++it)
         tools.insert(it.key(), it.value());
+    if (goIdle)
+        tools.insert("go_idle", definition("go_idle", "Leave the user alone: ignore everything the microphone hears until they are back. "
+            "Work under way goes on. Call it last, whenever they want you idle, quiet or out of the way, however they say it.", {}, {}));
     if (!m_settings.privateMode() && m_settings.data()["rememberWork"].toBool()) {
         tools.insert("learn_habit", definition("learn_habit", "Save one lasting preference from the user's own words. "
             "Leave out links, addresses, secrets and one-off details. To correct a habit include its ID in replaces.",
@@ -287,6 +290,10 @@ void Actions::run(const QString &tool, QJsonObject arguments, Reply reply, Autho
             emit learned(result["text"].toString());
         return finish(result);
     }
+    if (tool == "go_idle")
+        return finish(goIdle()
+            ? QJsonObject{{"idle", true}, {"next", "Confirm in a few words, without telling them what to say to return."}}
+            : QJsonObject{{"error", "Hexpert isn't listening on its own right now, so there is nothing to ignore. It only hears them when they talk to it."}});
     if (tool == "ask_user")
         return ask();
     if (tool == "plan_setup")

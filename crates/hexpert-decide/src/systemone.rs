@@ -562,6 +562,9 @@ fn interpret_action(
     match route_label {
         "ignore" => Some((Action::Ignore, route_prob)),
         "stop_action" if req.assistant_busy => Some((Action::StopAction, route_prob)),
+        "stop_listening" | "quit_hexpert" if req.continuous_mode && crate::standby::is_for_a_while(&req.text) => {
+            Some((Action::Standby(crate::standby::Request { first: None }), route_prob))
+        }
         "stop_listening" if req.continuous_mode => Some((Action::StopListening, route_prob)),
         "quit_hexpert" => Some((Action::QuitHexpert, route_prob)),
         "start_recording" if req.meetings_enabled => Some((Action::StartRecording, route_prob)),

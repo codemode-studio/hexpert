@@ -11,7 +11,7 @@ pub struct Request {
     pub first: Option<String>,
 }
 
-const NOT: &[&str] = &["don t", "dont", "do not", "nao", "stop", "para de", "pare de"];
+const NOT: &[&str] = &["don t", "dont", "do not", "nao", "stop", "para de", "pare de", "pause"];
 const TAKE_NOTICE: &[&str] = &[
     "respond", "reply", "answer", "react", "act", "listen", "talk", "speak", "responding", "replying", "answering", "reacting", "acting",
     "listening", "talking", "responde", "responda", "responder", "escuta", "escute", "escutar", "ouve", "ouca", "ouvir", "reage", "reagir",
@@ -22,16 +22,33 @@ const EVERYTHING: &[&str] = &[
     "anything", "everything", "whatever", "all", "any", "what", "me", "the video", "the sound", "the audio", "the music", "the noise",
     "tudo", "qualquer coisa", "o que", "o video", "o som", "a musica", "me",
 ];
-const IDLE: &[&str] = &["go idle", "stay idle", "be idle", "go on standby", "go into standby", "go to standby", "fica em espera", "fique em espera", "entra em espera"];
-/// Also how someone asks for quiet work, so these need the speaker's own return.
+const GO: &[&str] = &[
+    "go", "enter", "get", "switch", "change", "put yourself", "set yourself", "be", "stay", "activate", "turn on",
+    "entra", "entre", "entrar", "fica", "fique", "ficar", "vai", "ativa", "ative", "ativar",
+];
+const INTO: &[&str] = &["in", "into", "on", "to", "the", "a", "an", "your", "em", "no", "o", "para", "pra", "modo", "de"];
+const IDLE: &[&str] = &["idle", "idol mode", "standby", "stand by", "em espera", "de espera"];
+/// The speech model often writes "idle" as "idol".
+const GO_IDOL: &[&str] = &["go idol", "stay idol"];
+const IDLE_MODE: &[&str] = &["idle mode", "idol mode", "standby mode", "modo idle", "modo de espera"];
+/// What may come right before "go idle". Anything else talks about it: "did you go idle", "a button to go idle".
+const TOLD_TO: &[&str] = &[
+    "can you", "could you", "will you", "would you", "you can", "you could", "you should", "need you to", "want you to", "like you to",
+    "and", "then", "but", "so", "please", "now", "just", "hexpert", "expert", "okay", "ok", "also", "um", "uh", "hey",
+    "voce pode", "pode", "e", "depois", "mas", "entao", "agora", "favor",
+];
+const ASKS_ABOUT: &[&str] = &["when", "if", "how", "why", "whether", "what", "quando", "como", "por que", "se"];
+/// Why someone wants it, said right after: "go idle while I watch this".
+const REASON: &[&str] = &["while i", "while we", "because", "cause", "since i", "enquanto eu", "porque", "que eu vou"];
+/// Also how someone asks for quiet work, so these need the speaker's own return or a length of time.
 const QUIET: &[&str] = &[
-    "be quiet", "stay quiet", "keep quiet", "go quiet", "take a break", "stand by", "go to sleep", "tune everything out", "fica quieto",
-    "fique quieto", "fica quieta",
+    "be quiet", "stay quiet", "keep quiet", "go quiet", "take a break", "stand by", "go to sleep", "tune everything out", "take a nap",
+    "chill", "leave me alone", "fica quieto", "fique quieto", "fica quieta", "vai dormir", "me deixa quieto", "me deixa em paz",
 ];
 const UNTIL: &[&str] = &["until", "till", "ate"];
 const FOR_NOW: &[&str] = &[
     "for now", "for a while", "for a bit", "for a minute", "for a few", "for a moment", "from now on", "por enquanto", "por um tempo",
-    "por um momento",
+    "por um momento", "um pouco",
 ];
 const HEARD: &[&str] = &["you hear", "you might hear", "you may hear", "i say", "voce ouvir", "que ouvir", "eu falar", "eu disser"];
 const IF_HEARD: &[&str] = &[
@@ -72,7 +89,7 @@ pub fn may_ask(text: &str) -> bool {
 fn may_ask_in(sentence: &str) -> bool {
     const ABOUT_HEARING: &[&str] = &[
         "ignore", "listen", "listening", "hear", "respond", "responding", "react", "attention", "quiet", "standby", "silent", "silence",
-        "talking", "mute", "ignora", "ignorar", "ouvir", "ouve", "escutar", "escuta", "responde", "responder", "quieto", "atencao", "silencio",
+        "talking", "mute", "sleep", "alone", "ignora", "ignorar", "ouvir", "ouve", "escutar", "escuta", "responde", "responder", "quieto", "atencao", "silencio",
     ];
     normalize(sentence).split(' ').any(|word| ABOUT_HEARING.contains(&word))
 }
@@ -107,16 +124,36 @@ pub fn confirmed(text: &str, choice: &str, confidence: f64) -> Option<Request> {
     Some(Request { first: task(&sentences, index, &sentence[..clause]) })
 }
 
+/// "Get out of my way for a bit" means they'll be back, so the microphone stays on to hear it unless they want it off.
+pub fn is_for_a_while(text: &str) -> bool {
+    let said = normalize(text);
+    contains(&said, FOR_NOW) && !contains(&said, &["off", "mic", "microphone", "desliga", "desligar", "microfone"])
+}
+
 /// Everything the speaker asked besides being ignored, without what only explains it ("I'm putting on a video").
 fn task(sentences: &[&str], index: usize, before: &str) -> Option<String> {
-    let before = before.trim_end_matches(|c: char| !c.is_alphanumeric());
-    let before = [" and then", " then", " and", " but", " so", " please", " e depois", " depois", " e", " mas"].iter()
-        .find_map(|end| before.strip_suffix(end)).unwrap_or(before);
+    let before = without_lead_in(before);
     let mut parts: Vec<&str> = sentences[..index].to_vec();
     parts.push(before);
     parts.extend(&sentences[index + 1..]);
     let wanted: Vec<&str> = parts.into_iter().map(|part| part.trim().trim_end_matches(',')).filter(|part| is_task(part)).collect();
     (!wanted.is_empty()).then(|| wanted.join(" "))
+}
+
+/// "Open Slack and then can you" without its last four words.
+fn without_lead_in(mut before: &str) -> &str {
+    const ENDS: &[&str] = &[
+        "and", "then", "but", "so", "please", "can you", "could you", "will you", "would you", "you can", "you could", "you should",
+        "i need you to", "i want you to", "i d like you to", "e", "depois", "mas", "pode", "voce pode",
+    ];
+    loop {
+        before = before.trim_end_matches(|c: char| !c.is_alphanumeric());
+        let said = words(before);
+        let Some(at) = (0..said.len()).find(|&at| {
+            ENDS.contains(&said[at..].iter().map(|word| word.text.as_str()).collect::<Vec<_>>().join(" ").as_str())
+        }) else { return before };
+        before = &before[..said[at].start];
+    }
 }
 
 const ABOUT_THE_SPEAKER: &[&str] = &[
@@ -154,18 +191,39 @@ fn request_start(sentence: &str) -> Option<usize> {
 }
 
 fn asks(said: &str, before: &str) -> bool {
-    if let Some(rest) = starts(said, IDLE) {
-        return rest.is_empty() || lasts(rest);
+    if goes_idle(said, before) {
+        return true;
     }
     if let Some(rest) = starts(said, QUIET) {
+        if before.ends_with(" to") && !before.ends_with("you to") {
+            return false;
+        }
         let rest = starts(rest, &["ai", "now", "there"]).unwrap_or(rest);
-        return starts(rest, UNTIL).is_some_and(|until| starts(until, &["i", "eu"]).is_some());
+        return starts(rest, FOR_NOW).is_some() || starts(rest, UNTIL).is_some_and(|until| starts(until, &["i", "eu"]).is_some());
     }
     if let Some(rest) = starts(said, IGNORE).and_then(|rest| starts(rest, EVERYTHING)) {
         return lasts(rest) || (rest.is_empty() && contains(before, IF_HEARD));
     }
     let Some(rest) = starts(said, NOT).and_then(|rest| starts(rest, TAKE_NOTICE)) else { return false };
     lasts(rest) || contains(rest, IF_HEARD) || (contains(before, IF_HEARD) && rest.split(' ').all(|word| BETWEEN.contains(&word) || word.is_empty()))
+}
+
+/// "Go idle", "enter the idle mode", "put yourself on standby", or only "idle mode".
+fn goes_idle(said: &str, before: &str) -> bool {
+    let before = before.trim();
+    let mut idle = starts(said, IDLE_MODE).filter(|_| strip_leading_fillers(&format!("{before} ")).trim().is_empty());
+    if let Some(mut rest) = starts(said, GO).filter(|_| idle.is_none()) {
+        while let (None, Some(next)) = (starts(rest, IDLE), starts(rest, INTO)) {
+            rest = next;
+        }
+        let told = before.is_empty() || explains(before) || TOLD_TO.iter().any(|end| before == *end || before.ends_with(&format!(" {end}")));
+        idle = starts(rest, IDLE).or_else(|| starts(said, GO_IDOL)).map(|rest| starts(rest, &["mode", "state"]).unwrap_or(rest))
+            .filter(|_| told && !contains(before, ASKS_ABOUT));
+    }
+    idle.is_some_and(|rest| {
+        lasts(rest) || starts(rest, REASON).is_some() || starts(rest, ABOUT_THE_SPEAKER).is_some()
+            || rest.split(' ').all(|word| word.is_empty() || BETWEEN.contains(&word) || matches!(word, "hexpert" | "expert" | "for"))
+    })
 }
 
 /// The words say how long or what for, with nothing before that which makes it about something else.
@@ -186,13 +244,17 @@ fn lasts(mut rest: &str) -> bool {
 }
 
 /// The words after the speaker's return ("Okay, I'm back. Open Slack."), empty when that is all they said.
-/// `None` for anything else, which is not for Hexpert.
-pub fn returned(text: &str) -> Option<String> {
+/// `None` for anything else, which is not for Hexpert. On a call, "can you hear me?" is for the people there.
+pub fn returned(text: &str, on_call: bool) -> Option<String> {
     const RETURNS: &[&str] = &[
         "i m back", "i am back", "im back", "you can listen", "you can start listening", "you can listen to me",
         "start listening", "listen to me", "you can respond", "voltei", "eu voltei", "ja voltei", "to de volta", "estou de volta",
         "eu to de volta", "eu estou de volta", "pode ouvir", "pode escutar", "pode me ouvir", "pode me escutar", "pode voltar a ouvir",
         "pode voltar a escutar", "volta a ouvir", "volta a escutar",
+    ];
+    /// Only a return when nothing follows: "Wake up to the smell of coffee".
+    const RETURNS_ALONE: &[&str] = &[
+        "wake up", "you can wake up", "come back", "you can come back", "resume", "you can resume", "resume listening", "unpause", "acorda", "pode voltar",
     ];
     /// "I'm back in Lisbon", "I'm back with another video".
     const NOT_A_RETURN: &[&str] = &[
@@ -201,13 +263,17 @@ pub fn returned(text: &str) -> Option<String> {
     ];
     let sentences: Vec<&str> = sentences(text).collect();
     for (index, sentence) in sentences.iter().enumerate() {
-        let joined = || sentences[index..].join(" ");
-        if calls_by_name(sentence) {
-            return Some(joined());
+        if calls_by_name(sentence) || (!on_call && rules::hearing_check(&normalize(sentence)).is_some()) {
+            return Some(sentences[index..].join(" "));
         }
         let words = words(sentence);
         let opening = words.iter().take_while(|word| is_opening(&word.text)).count();
         let said = words[opening..].iter().map(|word| word.text.as_str()).collect::<Vec<_>>().join(" ");
+        let alone = rules::strip_courtesy(&said);
+        if RETURNS_ALONE.contains(&alone) || leaves_idle(alone) {
+            let request = sentences[index + 1..].join(" ");
+            return Some(if is_empty_talk(&request) { String::new() } else { request });
+        }
         let Some(rest) = RETURNS.iter().filter_map(|phrase| starts(&said, &[phrase])).min_by_key(|rest| rest.len()) else { continue };
         let rest = starts(rest, &["again", "now", "de novo", "novamente", "agora"]).unwrap_or(rest);
         let left = if rest.is_empty() { 0 } else { rest.split(' ').count() };
@@ -220,6 +286,15 @@ pub fn returned(text: &str) -> Option<String> {
         return Some(if is_empty_talk(&request) { String::new() } else { request.trim().to_string() });
     }
     None
+}
+
+/// "Exit idle mode", "you can stop idling", "get out of standby".
+fn leaves_idle(said: &str) -> bool {
+    let said = starts(said, &["you can", "can you", "please", "pode"]).unwrap_or(said);
+    starts(said, &["exit", "leave", "stop", "end", "get out of", "come out of", "turn off", "sai do", "sair do", "desativa o"]).is_some_and(|rest| {
+        let rest = starts(rest, &["the", "being"]).unwrap_or(rest);
+        matches!(rest, "idling" | "idle" | "idol" | "standby") || IDLE_MODE.contains(&rest)
+    })
 }
 
 fn is_opening(word: &str) -> bool {
@@ -322,6 +397,19 @@ mod tests {
             ("Keep going with the tests and ignore everything you hear until I'm back.", Some("Keep going with the tests")),
             ("So I'll I will stop talking now, right? I'll be I'll start playing the YouTube video. So if you hear anything, don't don't act. Okay.", None),
             ("Go idle.", None),
+            ("Um can you enter in the idol mode?", None),
+            ("Put yourself on standby, please.", None),
+            ("I need you to go into idle mode for a bit.", None),
+            ("Go to idle mode, I'm getting on a call.", None),
+            ("Can you go idle while I watch this?", None),
+            ("Idle mode.", None),
+            ("Can you stay idle for a while?", None),
+            ("Can you go idle for me?", None),
+            ("Go idol.", None),
+            ("Take a break for a while.", None),
+            ("Pause listening until I call you.", None),
+            ("Pode entrar no modo de espera?", None),
+            ("Open Slack and then can you go into the idle mode?", Some("Open Slack")),
             ("Take a break until I call you.", None),
             ("Só fica quieto aí até eu falar com você.", None),
             ("I have to take a call, don't listen until I tell you.", None),
@@ -337,6 +425,8 @@ mod tests {
             "Keep doing this in the background and don't distract me.", "Stop listening.", "Ignore that warning.", "Ignore what I just said.",
             "Don't reply to Ana until I'm back.", "Don't merge it until I approve.", "Ignore everything in the tests folder.",
             "Don't respond to that email until tomorrow.", "He said don't respond until I ask.", "Wait until I'm back.", "Don't answer the phone.",
+            "Did you go idle?", "Are you in idle mode?", "How do I get you to go idle?", "Add a button to go idle.", "Go to the idle mode thread.",
+            "Put the server in idle mode.", "When you go into idle mode, I need a chime.", "Don't go idle.", "Exit idle mode.", "Get the idol.", "Vai, espera!", "I just want to be quiet for a bit.",
             "What does ignore anything you hear mean?", "Stop talking.", "Stay quiet until the build finishes.", "Não responde a Ana até eu voltar.",
         ] {
             assert_eq!(asked(text), None, "{text}");
@@ -358,16 +448,22 @@ mod tests {
             ("And that is the end of it. Okay, I'm back. Open Slack.", "Open Slack."),
             ("Hexpert, open Slack.", "Hexpert, open Slack."),
             ("Hey expert, are you there?", "Hey expert, are you there?"),
+            ("Uh are you there?", "Uh are you there?"),
+            ("Can you hear me? Open Slack.", "Can you hear me? Open Slack."),
+            ("Okay, wake up. Open Slack.", "Open Slack."),
+            ("You can come back now.", ""),
+            ("Exit idle mode.", ""),
         ] {
-            assert_eq!(returned(text).as_deref(), Some(request), "{text}");
+            assert_eq!(returned(text, false).as_deref(), Some(request), "{text}");
         }
         for text in [
-            "I'm back with another video.", "I'm back in Lisbon.", "When I'm back, open Slack.", "Open Slack.", "Wake up.", "He's back.", "We're back!",
+            "I'm back with another video.", "I'm back in Lisbon.", "When I'm back, open Slack.", "Open Slack.", "Wake up at six every day.", "Come back next week.", "He's back.", "We're back!",
             "And then she said, I'm back.", "Expert advice is cheap.", "Wake up, experts told the committee.", "Voltei para casa.",
             "Listen to me when I say this is absurd.", "",
         ] {
-            assert_eq!(returned(text), None, "{text}");
+            assert_eq!(returned(text, false), None, "{text}");
         }
+        assert_eq!(returned("Can you hear me?", true), None);
     }
 
     #[test]

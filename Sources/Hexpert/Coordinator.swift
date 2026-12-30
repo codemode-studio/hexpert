@@ -1113,6 +1113,14 @@ enum ProbeResult: Equatable {
         return EarlierWork.section(requests: await finishedRequests())
     }
 
+    private func goIdle(_ request: IdleRequest) throws {
+        guard conversation.authorizeTool(request.idleRequest) else { throw CancellationError() }
+        guard assistantListening else {
+            throw HexEngineError(message: "Hexpert isn't listening on its own right now, so there is nothing to ignore. It only hears them when they talk to it.")
+        }
+        if !onStandby { beginStandby() }
+    }
+
     /// Saves a habit with the user's own words from the running request, or drops one.
     private func learn(_ change: HabitChange) throws -> Habit? {
         guard let request = assistantRequest, conversation.authorizeTool(change.habitRequest) else { throw CancellationError() }
@@ -1741,7 +1749,7 @@ enum ProbeResult: Equatable {
             if let first {
                 askAssistant(first, focused: focused, voice: voice)
             } else {
-                let reply = "Ignoring everything until you say “I’m back”."
+                let reply = "Okay, I’ll be quiet until you’re back."
                 showLocal(.done(reply), reply: reply, tellsAssistant: false)
             }
             return true
@@ -2572,6 +2580,8 @@ enum ProbeResult: Equatable {
             }, monitor: { [weak self] request in
                 guard let self else { throw CancellationError() }
                 return try await self.changeMonitors(request)
+            }, goIdle: { [weak self] request in
+                try await MainActor.run { try self?.goIdle(request) }
             }) { [weak self] request in
                 try await self?.requestApproval(request, fromAssistant: true) ?? false
             }
@@ -3227,7 +3237,7 @@ enum ProbeResult: Equatable {
                                     }
                                     guard !Task.isCancelled, !text.isEmpty, self.assistantListening else { continue }
                                     if self.onStandby {
-                                        guard let request = await self.decider?.returned(text), self.onStandby, !Task.isCancelled else { continue }
+                                        guard let request = await self.decider?.returned(text, onCall: self.inCall()), self.onStandby, !Task.isCancelled else { continue }
                                         gate?.userReturned(byVoice: true)
                                         self.endStandby(at: item.capturedAt)
                                         guard !request.isEmpty else { continue }

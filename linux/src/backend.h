@@ -155,6 +155,7 @@ private:
     void sendWhenDone();
     void transcribed(const QString &text, const QString &problem);
     void hear(const QString &text);
+    void ignoreSpeech();
     void beginStandby(const QString &first);
     void endStandby(bool byVoice);
     void awaitReturn(const QString &text);

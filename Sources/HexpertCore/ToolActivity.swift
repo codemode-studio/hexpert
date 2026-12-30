@@ -110,6 +110,7 @@ public struct ToolActivity {
             case .scheduleTask: "Scheduling…"
             case .listMonitors: "Checking what’s running…"
             case .stopMonitor: "Stopping it…"
+            case .goIdle: "Going idle…"
             }
         }
         if let action = ComputerMCP.Tool(rawValue: name) {

@@ -576,9 +576,9 @@ public actor DecisionEngine {
     }
 
     /// What the user asked as they came back from standby, empty when they only came back, or nil for any other speech.
-    public func returned(_ text: String) async -> String? {
+    public func returned(_ text: String, onCall: Bool = false) async -> String? {
         guard !stopped else { return nil }
-        return try? await request("returned", ["text": .string(text)], timeout: .seconds(3))["text"]?.stringValue
+        return try? await request("returned", ["text": .string(text), "onCall": .bool(onCall)], timeout: .seconds(3))["text"]?.stringValue
     }
 
     /// Without the helper every phrase is plain text, and dictation ends only by the stop gesture or a pause.

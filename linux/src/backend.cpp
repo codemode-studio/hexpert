@@ -182,6 +182,15 @@ Backend::Backend() : m_placement(m_settings, QGuiApplication::platformName() == 
     });
     connect(&m_habits, &Habits::erased, &m_assistant, &Assistant::reset);
     connect(&m_actions, &Actions::learned, &m_assistant, &Assistant::learned);
+    m_actions.goIdle = [this] {
+        if (!continuous())
+            return false;
+        if (!onStandby()) {
+            ignoreSpeech();
+            emit changed();
+        }
+        return true;
+    };
     connect(&m_assistant, &Assistant::cancelLocal, &m_localTask, &LocalTask::cancel);
     connect(&m_assistant, &Assistant::cancelLocal, this, [this] { m_routingLog.outcome("stopped", {}); });
     connect(&m_assistant, &Assistant::retryLocal, this, [this](const QString &question) {
@@ -866,16 +875,20 @@ void Backend::transcribed(const QString &text, const QString &problem) {
         understand(text);
 }
 
-void Backend::beginStandby(const QString &first) {
+void Backend::ignoreSpeech() {
     m_unfinished.clear();
     m_calledAt.invalidate();
     m_returnedAt.invalidate();
     stopPreparing();
     m_listener.beginStandby();
     endListeningCue();
+}
+
+void Backend::beginStandby(const QString &first) {
+    ignoreSpeech();
     if (!first.isEmpty())
         return decide(first, false, true);
-    update(Idle, tr("Ignoring everything until you say “I’m back”."));
+    update(Idle, tr("Okay, I’ll be quiet until you’re back."));
     m_timer.start(4000);
 }
 
@@ -894,7 +907,7 @@ void Backend::awaitReturn(const QString &text) {
     if (text.isEmpty())
         return nextPhrase();
     m_checkingReturn = true;
-    m_router.returned(text, [this, audio](const QJsonObject &result) {
+    m_router.returned(text, m_call.active() || m_meeting.recording(), [this, audio](const QJsonObject &result) {
         m_checkingReturn = false;
         if (!onStandby() || !result["text"].isString())
             return nextPhrase();

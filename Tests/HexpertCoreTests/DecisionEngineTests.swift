@@ -1003,7 +1003,8 @@ struct DecisionEngineTests {
             continuousMode: true, latest: "Stop listening.")
         let heard = await decide("Can you hear me?")
         await engine.stop()
-        #expect(heard.decision == .reply("Yes, I can hear you.") && heard.wait == nil)
+        if case .reply = heard.decision {} else { Issue.record("\(heard.decision)") }
+        #expect(heard.wait == nil)
         #expect(stop.decision == .stopListening && stop.latestOnly)
         #expect(paused.decision == .ignore && paused.wait == .seconds(3.5))
         #expect(whole.decision == .delegate && whole.wait == .seconds(1.5))
@@ -1017,10 +1018,13 @@ struct DecisionEngineTests {
             text: "Open Code, then don't respond until I ask.", apps: [], recordingActive: false, meetingsEnabled: false, continuousMode: true)
         let back = await engine.returned("Okay, I'm back. Open Slack.")
         let onlyBack = await engine.returned("I'm back.")
+        let checks = await engine.returned("Are you there?")
+        let callee = await engine.returned("Are you there?", onCall: true)
         let narrator = await engine.returned("I'm back with another video.")
         await engine.stop()
         #expect(asked.decision == .standby(first: "Open Code"))
         #expect(back == "Open Slack." && onlyBack == "" && narrator == nil)
+        #expect(checks == "Are you there?" && callee == nil)
         #expect(await engine.returned("I'm back.") == nil)
     }
 

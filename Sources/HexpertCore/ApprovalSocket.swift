@@ -14,6 +14,7 @@ public final class ApprovalListener: Sendable {
         ask: @escaping @Sendable (UserQuestion) async -> Bool = { _ in false },
         learn: @escaping @Sendable (HabitChange) async throws -> Habit? = { _ in throw ToolError("Hexpert can't save habits here.") },
         monitor: @escaping @Sendable (MonitorRequest) async throws -> String = { _ in throw ToolError("Hexpert can't monitor anything here.") },
+        goIdle: @escaping @Sendable (IdleRequest) async throws -> Void = { _ in throw ToolError("Hexpert isn't listening here.") },
         decide: @escaping @Sendable (ApprovalRequest) async throws -> Bool
     ) throws {
         listener = try LocalListener(path: path) { data in
@@ -28,6 +29,10 @@ public final class ApprovalListener: Sendable {
             }
             if let request = try? JSONDecoder().decode(MonitorRequest.self, from: data) {
                 return ["monitor": .string(try await monitor(request))]
+            }
+            if let request = try? JSONDecoder().decode(IdleRequest.self, from: data) {
+                try await goIdle(request)
+                return ["idle": true]
             }
             let request = try JSONDecoder().decode(ApprovalRequest.self, from: data)
             return ["approved": .bool(try await decide(request))]
@@ -178,7 +183,7 @@ final class LocalListener: Sendable {
 }
 
 /// Asks the Hexpert app listening at `path`, and waits for the user's answer.
-public struct SocketApprover: Approver, HabitLearner, MonitorKeeper {
+public struct SocketApprover: Approver, HabitLearner, MonitorKeeper, Idler {
     let path: String
 
     public init(path: String) {
@@ -195,6 +200,10 @@ public struct SocketApprover: Approver, HabitLearner, MonitorKeeper {
 
     @concurrent package func learn(_ change: HabitChange) async throws -> String? {
         try await LocalListener.request(change, at: path)["learned"]?.stringValue
+    }
+
+    @concurrent package func goIdle(_ request: IdleRequest) async throws {
+        _ = try await LocalListener.request(request, at: path)
     }
 
     @concurrent package func monitor(_ request: MonitorRequest) async throws -> String {

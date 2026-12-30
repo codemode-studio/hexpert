@@ -191,7 +191,8 @@ fn handle_line(line: &str, engine: &mut SystemOneEngine, workflows: &mut workflo
             let Some(text) = params.and_then(|p| p.get("text")).and_then(Value::as_str) else {
                 return error_reply(id, -32602, "missing text");
             };
-            ok_reply(id, standby::returned(text).map_or_else(|| obj([]), |text| obj([("text", Value::String(text))])))
+            let on_call = params.and_then(|p| p.get("onCall")).and_then(Value::as_bool).unwrap_or(false);
+            ok_reply(id, standby::returned(text, on_call).map_or_else(|| obj([]), |text| obj([("text", Value::String(text))])))
         }
         "dictation" => {
             let Some(text) = params.and_then(|p| p.get("text")).and_then(Value::as_str) else {
@@ -983,6 +984,10 @@ mod tests {
         for text in ["Vai dormir", "Go to sleep", "Pode parar de ouvir"] {
             assert_eq!(routed(text, &torn(0.46, 0.42, 0.04, "none")), Action::StopListening, "{text}");
         }
+        let away = Action::Standby(standby::Request { first: None });
+        assert_eq!(routed("Get out of my way for a bit", &torn(0.84, 0.02, 0.04, "none")), away.clone());
+        assert_eq!(routed("Go away for a while", &torn(0.02, 0.84, 0.04, "none")), away);
+        assert_eq!(routed("Turn the mic off for a while", &torn(0.84, 0.02, 0.04, "none")), Action::StopListening);
         assert_eq!(routed("Desliga você mesmo", &torn(0.08, 0.70, 0.17, "none")), Action::QuitHexpert);
         assert_eq!(routed("Turn off the lights before you leave", &torn(0.09, 0.50, 0.19, "none")), Action::Delegate);
         assert!(matches!(
@@ -1665,11 +1670,15 @@ mod tests {
             "Can you hear me?", "Uh, can you hear me?", "Hello? Hear me?", "Can you hear me right now?", "Do you still hear me?",
             "Hexpert, are you listening?", "Are you listening to me?", "Hey, are you there?",
         ] {
-            assert_eq!(reply(spoken(text)), Some("Yes, I can hear you."), "{text}");
-            assert_eq!(reply(DecideRequest { settled: true, ..spoken(text) }), Some("Yes, I can hear you."), "settled: {text}");
+            let check = rules::hearing_check(&rules::normalize(text)).expect(text);
+            let first = reply(spoken(text)).expect(text);
+            let next = reply(DecideRequest { settled: true, ..spoken(text) }).expect(text);
+            assert!(check.answers(false).contains(&first) && check.answers(false).contains(&next) && first != next, "{text}");
+            assert!(check.answers(true).contains(&reply(DecideRequest { assistant_busy: true, ..spoken(text) }).expect(text)), "{text}");
         }
         for text in ["Você está me ouvindo?", "Oi, tá me ouvindo?", "Consegue me ouvir?", "Você tá aí?"] {
-            assert_eq!(reply(spoken(text)), Some("Sim, estou te ouvindo."), "{text}");
+            assert!(matches!(rules::hearing_check(&rules::normalize(text)), Some(rules::HearingCheck::Ai | rules::HearingCheck::Ouve)), "{text}");
+            assert!(reply(spoken(text)).is_some(), "{text}");
         }
         assert!(reply(DecideRequest { awaiting_answer: true, ..spoken("Can you hear me?") }).is_some());
         assert!(reply(req("Can you hear me?")).is_some());

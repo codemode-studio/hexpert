@@ -58,6 +58,8 @@ public:
     bool readsPicture(const QString &windowId) const { return m_readWindow == windowId && m_lastRead["source"] == "screen"; }
     QJsonObject policy() const;
     bool canDrive() const;
+    // Takes no notice of speech until the user is back. Returns false when Hexpert isn't listening on its own.
+    std::function<bool()> goIdle;
     Monitors *monitors() { return &m_monitors; }
     const Habits &habits() const { return m_habits; }
     bool deferred() const { return m_deferred; }

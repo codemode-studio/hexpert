@@ -1884,7 +1884,7 @@ while True:
         backend.toggle();
         while (backend.message().isEmpty() || backend.state() == Backend::Routing)
             QVERIFY(changes.wait());
-        QCOMPARE(backend.message(), "Yes, I can hear you.");
+        QVERIFY(!backend.message().isEmpty());
         QVERIFY(backend.continuous());
         while (!backend.message().isEmpty())
             QVERIFY(changes.wait());
@@ -1908,7 +1908,7 @@ while True:
         backend.toggle();
         QTRY_VERIFY(backend.onStandby());
         QVERIFY(backend.continuous());
-        QCOMPARE(backend.message(), "Ignoring everything until you say “I’m back”.");
+        QCOMPARE(backend.message(), "Okay, I’ll be quiet until you’re back.");
         backend.routingLog()->erase();
         QVERIFY(writeFile(QDir::home().filePath("away"), {}));
         QTRY_VERIFY(QFile::exists(QDir::home().filePath("dropped")));
@@ -1937,6 +1937,27 @@ while True:
         QVERIFY(!backend.onStandby() && backend.continuous());
         backend.assistant()->stop();
         QVERIFY(backend.history()->erase(History::day()));
+        backend.toggle();
+        QTRY_VERIFY(!backend.continuous());
+    }
+
+    void theAssistantGoesIdleOnlyWhileHexpertListens() {
+        QVERIFY(tool("pw-record", "exec /usr/bin/cat"));
+        QVERIFY(tool("hex", "test \"$1\" = transcribe || exit 2\necho '{\"status\":\"transcript\",\"text\":\"\"}'"));
+        const auto done = qScopeGuard([] { QFile::remove(QDir::home().filePath("hexpert/config.json")); });
+        Backend backend;
+        QVERIFY(backend.preferences()->save({{"continuousListening", true}, {"agents", QJsonArray{provider("demo")}}}));
+        QJsonObject result;
+        const auto goIdle = [&] { backend.actions()->run("go_idle", {}, [&](const QJsonObject &reply) { result = reply; }); };
+        backend.actions()->begin("Please leave me be");
+        goIdle();
+        QVERIFY(result.contains("error") && !backend.onStandby());
+        backend.toggle();
+        QTRY_VERIFY(backend.continuous());
+        goIdle();
+        QVERIFY(!result.contains("error") && backend.onStandby());
+        backend.toggle();
+        QVERIFY(!backend.onStandby() && backend.continuous());
         backend.toggle();
         QTRY_VERIFY(!backend.continuous());
     }

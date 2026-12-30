@@ -109,7 +109,7 @@ final class ActionsMCPTests {
         config.macIntegrations[.messages] = false
         try store.save(config)
 
-        #expect(server.tools.compactMap { $0["name"]?.stringValue } == ["find_files", "find_contact", "draft_email", "list_shortcuts", "run_shortcut", "ask_user", "plan_setup", "learn_habit", "forget_habit", "schedule_task", "list_monitors", "stop_monitor"])
+        #expect(server.tools.compactMap { $0["name"]?.stringValue } == ["find_files", "find_contact", "draft_email", "list_shortcuts", "run_shortcut", "ask_user", "plan_setup", "learn_habit", "forget_habit", "schedule_task", "list_monitors", "stop_monitor", "go_idle"])
         let create = try await call(server, "create_folder", ["path": .string(path)])
         let draft = try await call(server, "draft_message", ["to": "+15550100", "text": "Hello"])
         let send = try await call(server, "send_message", ["to": "+15550100", "text": "Hello"])
@@ -252,6 +252,21 @@ final class ActionsMCPTests {
         config.rememberWork = false
         try store.save(config)
         #expect(!server.tools.contains { $0["name"] == "learn_habit" })
+    }
+
+    @Test func `the assistant goes idle only through Hexpert and for the running request`() async throws {
+        let path = FileManager.default.temporaryDirectory.appending(path: "hx-\(UUID().uuidString.prefix(8)).sock").path
+        let idled = Mutex(0)
+        let listener = try ApprovalListener(path: path, goIdle: { request in
+            guard request.idleRequest == "r1" else { throw ToolError("Not the running request.") }
+            idled.withLock { $0 += 1 }
+        }) { _ in false }
+        defer { listener.stop() }
+        let server = ActionsMCP(version: "1", approver: SocketApprover(path: path), store: store)
+        #expect(try await call(server, "go_idle", ["request": "r1"])["isError"] == nil)
+        #expect(try await call(server, "go_idle", ["request": "old"])["isError"] == true)
+        #expect(try await call(ActionsMCP(version: "1", approver: nil, store: store), "go_idle", ["request": "r1"])["isError"] == true)
+        #expect(idled.withLock { $0 } == 1)
     }
 
     @Test func `a warm assistant server refuses old requests before an action or approval`() async throws {
