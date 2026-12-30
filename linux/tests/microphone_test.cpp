@@ -576,6 +576,36 @@ signal.pause()
         QVERIFY2(!starts({0.03, 0.001, 0.03, 0.001, 0.001, 0.03}), "single clicks");
     }
 
+    void aPauseEndsThePhraseWhenItsWordsSaySo() {
+        const auto quiet = [](double seconds) { return QByteArray(qsizetype(Speech::rate * seconds) * 2, '\0'); };
+        const auto words = loudAudio(Speech::rate);
+        VoiceSegmenter voice;
+        voice.feed(quiet(0.5));
+        QVERIFY(voice.feed(words + quiet(0.2)).isEmpty());
+        QVERIFY(voice.takePause().isEmpty());
+        QVERIFY(voice.feed(quiet(0.2)).isEmpty());
+        const auto first = voice.takePause();
+        QVERIFY(first.contains(words));
+        QVERIFY2(voice.takePause().isEmpty(), "one pause is offered twice");
+
+        voice.endAfter(1.6);
+        QVERIFY2(voice.feed(quiet(0.8)).isEmpty(), "an unfinished sentence was cut off");
+        QVERIFY(voice.feed(words).isEmpty());
+        QVERIFY(!voice.pausing());
+        voice.endAfter(0.1);
+        QVERIFY2(voice.feed(quiet(0.4)).isEmpty(), "an answer about the last pause ended this one");
+
+        const auto whole = voice.takePause();
+        QVERIFY(whole.size() > first.size() + words.size());
+        voice.endAfter(0.6);
+        const auto phrases = voice.feed(quiet(0.25));
+        QCOMPARE(phrases.size(), 1);
+        QCOMPARE(phrases.first(), whole);
+
+        voice.feed(words);
+        QCOMPARE(voice.feed(quiet(0.8)).size(), 1);
+    }
+
     void listenerAdoptsWarmedMicrophoneWithoutSecondRecorder() {
         const auto log = QDir::home().filePath("invocations.log");
         const auto warmReady = QDir::home().filePath("listen.ready");

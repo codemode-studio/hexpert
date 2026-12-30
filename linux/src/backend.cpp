@@ -23,6 +23,7 @@ constexpr int kMaxDraftAppChars = 48;
 // How long a click waits after the words stop. Hands-free listening can hear the rest later, but this ends the recording.
 constexpr double finishedSeconds = 1.5;
 constexpr double unfinishedSeconds = 3.5;
+constexpr double longestPauseSeconds = 2;
 
 QString cleanDisplayName(const QString &raw) {
     QString cleaned;
@@ -203,7 +204,9 @@ Backend::Backend() : m_placement(m_settings, QGuiApplication::platformName() == 
     connect(&m_microphone, &Microphone::paused, this, &Backend::preview);
     connect(&m_microphone, &Microphone::quiet, this, &Backend::sendWhenDone);
     connect(&m_transcriber, &Transcriber::previewReady, this, [this](const QString &text) {
-        if (m_state != Listening || m_dictation || m_meeting.active())
+        if (continuous())
+            return prepareDecision(text);
+        if (text.isEmpty() || m_state != Listening || m_dictation || m_meeting.active())
             return;
         if (!m_settings.privateMode() && !m_actions.pending() && m_appChoice == AppChoice::None
             && m_router.status() == "ready" && m_settings.data()["localRouting"].toBool(true))
@@ -218,6 +221,8 @@ Backend::Backend() : m_placement(m_settings, QGuiApplication::platformName() == 
     connect(&m_microphone, &Microphone::captured, this, &Backend::transcribe);
     connect(&m_microphone, &Microphone::failed, this, &Backend::report);
     connect(&m_listener, &Listener::ready, this, &Backend::nextPhrase);
+    connect(&m_listener, &Listener::paused, this, &Backend::preparePhrase);
+    connect(&m_listener, &Listener::pauseEnded, this, &Backend::stopPreparing);
     connect(&m_assistant, &Assistant::changed, &m_listener, [this] { m_listener.stayAwake(m_assistant.busy()); });
     connect(&m_listener, &Listener::speechChanged, this, [this] {
         if (m_listener.heardSpeech())
@@ -543,6 +548,7 @@ void Backend::endListeningCue() {
 }
 
 void Backend::stopListening() {
+    stopPreparing();
     m_screen.clear();
     m_settle.stop();
     m_unfinished.clear();
@@ -695,6 +701,7 @@ void Backend::selectAction(int index) {
     if (continuous() && m_appChoice != AppChoice::None) {
         if (m_transcriber.busy())
             m_transcriber.stop();
+        stopPreparing();
         m_listener.discardPending();
     }
     auto select = std::move(m_select);
@@ -863,6 +870,7 @@ void Backend::beginStandby(const QString &first) {
     m_unfinished.clear();
     m_calledAt.invalidate();
     m_returnedAt.invalidate();
+    stopPreparing();
     m_listener.beginStandby();
     endListeningCue();
     if (!first.isEmpty())
@@ -970,6 +978,33 @@ void Backend::understand(const QString &text) {
     }
     else
         decide(text);
+}
+
+// Reads and decides on what was said while the speaker pauses, so it's ready if they are done.
+void Backend::preparePhrase(const QByteArray &audio) {
+    if (m_dictation || onStandby() || m_keepingSpeech || (m_state != Idle && m_state != Choosing) || m_transcriber.busy()
+        || m_checkingReturn)
+        return;
+    m_preparing = true;
+    m_listener.endAfter(longestPauseSeconds);
+    m_transcriber.preview(audio, m_speechModel, m_language);
+}
+
+void Backend::stopPreparing() {
+    m_preparing = false;
+    m_router.cancelPrepare();
+}
+
+void Backend::prepareDecision(const QString &phrase) {
+    if (!m_preparing)
+        return nextPhrase();
+    if (phrase.isEmpty())
+        return m_listener.endAfter(VoiceSegmenter::endingSeconds);
+    auto params = decisionParams(phrase, false, false, Apps());
+    params.insert("onCall", onCall());
+    m_router.prepare(params, [this](const QJsonObject &result) {
+        m_listener.endAfter(result["pauseSeconds"].toDouble(VoiceSegmenter::endingSeconds));
+    });
 }
 
 void Backend::nextPhrase() {
@@ -1195,15 +1230,22 @@ void Backend::settlePhrase() {
 void Backend::decide(const QString &phrase, bool settled, bool addressed) {
     m_settle.stop();
     m_thenDelegate = false;
-    const auto earlier = std::exchange(m_unfinished, {});
-    const auto text = earlier.isEmpty() ? phrase : earlier + ' ' + phrase;
     if (!m_settings.data().value("localRouting").toBool(true)) {
-        ask(text);
+        const auto earlier = std::exchange(m_unfinished, {});
+        ask(earlier.isEmpty() ? phrase : earlier + ' ' + phrase);
         return;
     }
-    update(Routing);
-    m_timer.start(text.size() > 2000 ? 9000 : 6000);
     const Apps apps;
+    const auto params = decisionParams(phrase, settled, addressed, apps);
+    m_unfinished.clear();
+    m_screen.clear();
+    update(Routing);
+    m_timer.start(params["text"].toString().size() > 2000 ? 9000 : 6000);
+    route(apps, phrase, params);
+}
+
+QJsonObject Backend::decisionParams(const QString &phrase, bool settled, bool addressed, const Apps &apps) {
+    const auto text = m_unfinished.isEmpty() ? phrase : m_unfinished + ' ' + phrase;
     QJsonObject params{{"text", text}, {"apps", apps.choices()}, {"continuousMode", continuous()},
                       {"settled", settled}, {"computerUseAllowed", m_actions.canDrive()}, {"meetingsEnabled", m_settings.meetingsEnabled()},
                       {"awaitingAnswer", m_actions.needsAnswer()},
@@ -1218,13 +1260,12 @@ void Backend::decide(const QString &phrase, bool settled, bool addressed) {
         if (it.value().toBool())
             integrations.append(it.key());
     params.insert("macIntegrations", integrations);
-    if (!earlier.isEmpty())
+    if (!m_unfinished.isEmpty())
         params.insert("latest", phrase);
     m_assistant.addConversation(params);
     if (!m_actions.pending())
         m_screen.addTo(params, apps);
-    m_screen.clear();
-    route(apps, phrase, params);
+    return params;
 }
 
 void Backend::route(const Apps &apps, const QString &phrase, const QJsonObject &params) {

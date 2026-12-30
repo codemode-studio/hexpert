@@ -98,16 +98,7 @@ fn handle_line(line: &str, engine: &mut SystemOneEngine, workflows: &mut workflo
                 Ok(r) => r,
                 Err(err) => return error_reply(id, -32602, &err),
             };
-            let (decide_req, decision, latest_only) = match latest_command(&decide_req, None) {
-                Some((latest, decision)) => (latest, decision, true),
-                None => {
-                    let whole = run_decide(&decide_req, engine);
-                    match latest_command(&decide_req, Some(&whole)) {
-                        Some((latest, decision)) => (latest, decision, true),
-                        None => (decide_req, whole, false),
-                    }
-                }
-            };
+            let (decide_req, decision, latest_only) = decide_joined(decide_req, engine);
             let mut reply = decision.to_json();
             if let Value::Object(map) = &mut reply {
                 if latest_only {
@@ -163,6 +154,26 @@ fn handle_line(line: &str, engine: &mut SystemOneEngine, workflows: &mut workflo
                 }
             }
             ok_reply(id, reply)
+        }
+        "prepare" => {
+            let Some(params) = params else {
+                return error_reply(id, -32602, "missing params");
+            };
+            let decide_req = match DecideRequest::from_json(params) {
+                Ok(r) => r,
+                Err(err) => return error_reply(id, -32602, &err),
+            };
+            // A window the shell finds by name needs no model, but only the shell knows whether it's there.
+            let decide_req = DecideRequest { check_window: false, ..decide_req };
+            let pause = long_speech::pause(&decide_req);
+            // The answers are kept for the same questions once the pause turns out to be the end.
+            if !params.get("onCall").and_then(Value::as_bool).unwrap_or(false) {
+                let (decide_req, decision, _) = decide_joined(decide_req, engine);
+                long_speech::review(&decide_req, &decision, || engine.route(&decide_req));
+            } else if on_call::addressed(&decide_req.text, false).is_none() {
+                engine.calls_on(&decide_req.text);
+            }
+            ok_reply(id, obj([("pauseSeconds", Value::Number(pause))]))
         }
         "pick_control" => {
             let Some(params) = params else {
@@ -247,7 +258,7 @@ fn handle_line(line: &str, engine: &mut SystemOneEngine, workflows: &mut workflo
                 Err(err) => return error_reply(id, -32602, &err),
             };
             if let Some(plan) = planner::Plan::candidate(&decide_req) {
-                engine.confirm_plan(&plan, &decide_req.text, true);
+                engine.confirm_plan(&plan, &decide_req.text);
                 return ok_reply(id, obj([("needsDesktop", Value::Bool(false))]));
             }
             let (app, needs_desktop) = rules::speculate(&decide_req);
@@ -285,6 +296,18 @@ fn latest_command(req: &DecideRequest, whole: Option<&Decision>) -> Option<(Deci
     })?;
     let latency_ms = whole.map_or(0.0, |whole| whole.latency_ms);
     Some((latest, Decision { action, source: "rules", confidence: 1.0, latency_ms }))
+}
+
+/// Decides on the whole speech, or on its newest phrase alone when that is a command. The flag says which.
+fn decide_joined(req: DecideRequest, engine: &mut SystemOneEngine) -> (DecideRequest, Decision, bool) {
+    if let Some((latest, decision)) = latest_command(&req, None) {
+        return (latest, decision, true);
+    }
+    let whole = run_decide(&req, engine);
+    match latest_command(&req, Some(&whole)) {
+        Some((latest, decision)) => (latest, decision, true),
+        None => (req, whole, false),
+    }
 }
 
 fn run_decide(req: &DecideRequest, engine: &mut SystemOneEngine) -> Decision {
@@ -358,7 +381,7 @@ fn run_decide(req: &DecideRequest, engine: &mut SystemOneEngine) -> Decision {
         };
     }
     if let Some(plan) = planner::Plan::candidate(req) {
-        let score = engine.confirm_plan(&plan, &req.text, false);
+        let score = engine.confirm_plan(&plan, &req.text);
         return Decision {
             action: if score.is_some() { Action::Batch(plan) } else { Action::Delegate },
             source: if score.is_some() { "systemone" } else { "fallback" },

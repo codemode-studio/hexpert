@@ -83,8 +83,10 @@ void Listener::setOwnVoiceOnly(bool enabled) {
 
 void Listener::ingest(const QByteArray &audio, bool final) {
     m_meter.ingest(audio);
-    const bool wasSpeaking = speaking();
+    const bool wasSpeaking = speaking(), wasPausing = m_voice.pausing();
     auto phrases = m_voice.feed(audio, final);
+    if (wasPausing && !m_voice.pausing())
+        emit pauseEnded();
     if (m_gate)
         phrases = passGate(audio, phrases);
     if (m_idle.isActive() && (!phrases.isEmpty() || speaking()))
@@ -100,6 +102,9 @@ void Listener::ingest(const QByteArray &audio, bool final) {
     }
     if (final || !phrases.isEmpty())
         emit ready();
+    if (!m_gate)
+        if (const auto phrase = m_voice.takePause(); !phrase.isEmpty())
+            emit paused(phrase);
     if (wasSpeaking != speaking())
         emit speechChanged();
 }

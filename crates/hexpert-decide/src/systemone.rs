@@ -4,11 +4,12 @@ use crate::rules::{
     unclear_app,
 };
 use crate::types::{Action, ControlInfo, DecideRequest, PickControlRequest};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 /// A loopback `llama-server` child that only accepts requests carrying its random token.
@@ -18,6 +19,29 @@ pub(crate) struct Server {
     token: String,
     binary: String,
     model: String,
+    answers: Answers,
+}
+
+/// The last few answers by request. The models answer the same request the same way, so a question asked while the
+/// speaker paused is already answered once they turn out to be done.
+#[derive(Default)]
+struct Answers(Mutex<VecDeque<(String, String)>>);
+
+impl Answers {
+    const KEPT: usize = 8;
+
+    fn get(&self, request: &str, ask: impl FnOnce() -> Result<String, String>) -> Result<String, String> {
+        let known = self.0.lock().ok().and_then(|kept| kept.iter().find(|(asked, _)| asked == request).map(|(_, answer)| answer.clone()));
+        if let Some(answer) = known {
+            return Ok(answer);
+        }
+        let answer = ask()?;
+        if let Ok(mut kept) = self.0.lock() {
+            kept.truncate(Self::KEPT - 1);
+            kept.push_front((request.into(), answer.clone()));
+        }
+        Ok(answer)
+    }
 }
 
 impl Server {
@@ -42,7 +66,7 @@ impl Server {
             .stderr(Stdio::null())
             .spawn()
             .map_err(|e| format!("spawn llama-server: {e}"))?;
-        let mut server = Self { child, port, token, binary: binary.into(), model: model.into() };
+        let mut server = Self { child, port, token, binary: binary.into(), model: model.into(), answers: Answers::default() };
         let deadline = Instant::now() + Duration::from_secs(30);
         while Instant::now() < deadline {
             if let Ok(Some(status)) = server.child.try_wait() {
@@ -65,7 +89,7 @@ impl Server {
     }
 
     pub(crate) fn post(&self, path: &str, body: &str) -> Result<String, String> {
-        http_post_json(self.port, path, &self.token, body)
+        self.answers.get(body, || http_post_json(self.port, path, &self.token, body))
     }
 }
 
@@ -78,14 +102,13 @@ impl Drop for Server {
 
 /// Manages the optional local `llama-server` processes: d1 on `/v1/systemone`, and an optional message extractor.
 pub struct SystemOneEngine {
-    prepared: Option<(Instant, u64, String, f64)>,
     server: Option<Server>,
     extractor: Option<Server>,
 }
 
 impl SystemOneEngine {
     pub fn new() -> Self {
-        Self { prepared: None, server: None, extractor: None }
+        Self { server: None, extractor: None }
     }
 
     pub fn is_ready(&mut self) -> bool {
@@ -118,7 +141,6 @@ impl SystemOneEngine {
             return Ok(true);
         }
         self.server = None;
-        self.prepared = None;
         self.server = Some(Server::spawn(&binary, &model, &["-c", "4096", "-b", "4096", "-ub", "4096"])?);
         Ok(true)
     }
@@ -126,7 +148,6 @@ impl SystemOneEngine {
     pub fn stop(&mut self) {
         self.server = None;
         self.extractor = None;
-        self.prepared = None;
     }
 
     pub(crate) fn extractor(&mut self) -> Option<&Server> {
@@ -136,25 +157,12 @@ impl SystemOneEngine {
         self.extractor.as_ref()
     }
 
-    pub fn confirm_plan(&mut self, plan: &crate::planner::Plan, text: &str, partial: bool) -> Option<f64> {
-        use std::hash::{DefaultHasher, Hash, Hasher};
+    pub fn confirm_plan(&mut self, plan: &crate::planner::Plan, text: &str) -> Option<f64> {
         if !self.is_ready() { return None; }
-        let mut hash = DefaultHasher::new();
-        (text, plan.intent).hash(&mut hash);
-        let key = hash.finish();
-        let cached = self.prepared.take().filter(|(at, id, ..)| *id == key && at.elapsed() < Duration::from_secs(2));
-        let (at, _, choice, score) = if let Some(hit) = cached {
-            hit
-        } else {
-            let body = plan.payload(text).encode();
-            let response = self.server.as_ref()?.post("/v1/systemone", &body).ok()?;
-            let parsed = parse(&response).ok()?;
-            let (choice, score) = top_choice(parsed.get("answers")?.get("plan")?)?;
-            (Instant::now(), key, choice, score)
-        };
-        let accepted = choice == plan.intent && (0.8..=1.0).contains(&score);
-        if partial { self.prepared = Some((at, key, choice, score)); }
-        accepted.then_some(score)
+        let response = self.server.as_ref()?.post("/v1/systemone", &plan.payload(text).encode()).ok()?;
+        let parsed = parse(&response).ok()?;
+        let (choice, score) = top_choice(parsed.get("answers")?.get("plan")?)?;
+        (choice == plan.intent && (0.8..=1.0).contains(&score)).then_some(score)
     }
 
     /// Routes with d1 (when `route`) while the extractor, if installed and relevant, reads a message to send or draft.
@@ -845,5 +853,30 @@ pub fn decode_chunked(mut input: &str) -> Result<String, String> {
         }
         out.push_str(&rest[..size]);
         input = &rest[size + 2..];
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_question_asked_twice_is_answered_once_and_a_failure_is_asked_again() {
+        let answers = Answers::default();
+        let asked = std::cell::Cell::new(0);
+        let get = |request: &str, answer: Result<&str, &str>| {
+            answers.get(request, || {
+                asked.set(asked.get() + 1);
+                answer.map(String::from).map_err(String::from)
+            })
+        };
+        assert_eq!(get("open slack", Err("timed out")), Err("timed out".into()));
+        assert_eq!(get("open slack", Ok("open_app")), Ok("open_app".into()));
+        assert_eq!(get("open slack", Ok("asked again")), Ok("open_app".into()));
+        assert_eq!(asked.get(), 2);
+        for other in 0..Answers::KEPT {
+            let _ = get(&other.to_string(), Ok("other"));
+        }
+        assert_eq!(get("open slack", Ok("asked again")), Ok("asked again".into()));
     }
 }

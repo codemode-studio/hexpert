@@ -117,11 +117,11 @@ void Transcriber::complete(const QString &text, const QString &problem) {
     const auto finalAudio = std::exchange(m_finalAudio, {});
     const auto words = text.trimmed();
     if (!m_previewAudio.isEmpty()) {
-        if (!words.isEmpty() && problem.isEmpty()) {
+        if (!words.isEmpty() && problem.isEmpty())
             m_previewText = words;
-            emit previewReady(words);
-        } else
+        else
             m_previewAudio.clear();
+        emit previewReady(m_previewText);
     } else if (!finalAudio.isEmpty() && (words.isEmpty() || !problem.isEmpty()))
         start(finalAudio, m_model, m_language);
     else

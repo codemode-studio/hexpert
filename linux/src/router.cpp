@@ -5,6 +5,7 @@
 #include <QJsonDocument>
 #include <QPointer>
 #include <csignal>
+#include <utility>
 #include <unistd.h>
 
 namespace {
@@ -139,6 +140,8 @@ void Router::read(QProcess *process) {
             emit changed();
         } else if (process == m_rules && m_workflow && id == m_workflowId)
             completeWorkflow(result["result"].toObject());
+        else if (m_prepared && id == m_prepareId)
+            std::exchange(m_prepared, {})(result["result"].toObject());
         else if (m_picker == process && id == m_pickId)
             completePick(result["result"].toObject());
         else if (m_pending == process && id == m_id)
@@ -151,6 +154,16 @@ void Router::speculate(const QJsonObject &params) {
         m_model->write(message(++m_sequence, "speculate", params));
 }
 
+void Router::prepare(const QJsonObject &params, std::function<void(QJsonObject)> handle) {
+    m_prepared = std::move(handle);
+    m_prepareId = ++m_sequence;
+    decider()->write(message(m_prepareId, "prepare", params));
+}
+
+void Router::cancelPrepare() {
+    m_prepared = {};
+}
+
 void Router::decide(const QJsonObject &params, std::function<void(QJsonObject)> handle) {
     ask("decide", params, std::move(handle));
 }
@@ -159,13 +172,15 @@ void Router::ask(const QString &method, const QJsonObject &params, std::function
     m_handler = std::move(handle);
     m_method = method;
     m_params = params;
+    request(decider());
+}
+
+QProcess *Router::decider() {
     if (m_model && m_status == "ready")
-        request(m_model);
-    else {
-        if (!m_rules)
-            m_rules = start(false);
-        request(m_rules);
-    }
+        return m_model;
+    if (!m_rules)
+        m_rules = start(false);
+    return m_rules;
 }
 
 void Router::request(QProcess *process) {
@@ -203,13 +218,7 @@ void Router::returned(const QString &text, std::function<void(QJsonObject)> hand
 void Router::pickControl(const QString &query, const QJsonArray &controls, std::function<void(QJsonObject)> handle) {
     cancelPick();
     m_pick = std::move(handle);
-    if (m_model && m_status == "ready")
-        m_picker = m_model;
-    else {
-        if (!m_rules)
-            m_rules = start(false);
-        m_picker = m_rules;
-    }
+    m_picker = decider();
     m_pickId = ++m_sequence;
     m_pickTimeout.start(6000);
     m_picker->write(message(m_pickId, "pick_control", {{"query", query}, {"controls", controls}}));

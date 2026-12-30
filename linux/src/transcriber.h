@@ -14,6 +14,7 @@ public:
     bool busy() const { return m_cli || m_service.busy(); }
 
 signals:
+    // Empty when the recording has no words so far, or they couldn't be read.
     void previewReady(const QString &text);
     void finished(const QString &text, const QString &problem);
 

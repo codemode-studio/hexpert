@@ -175,7 +175,11 @@ private:
     void beginListeningCue();
     void endListeningCue();
     void stopListening();
+    void preparePhrase(const QByteArray &audio);
+    void prepareDecision(const QString &phrase);
+    void stopPreparing();
     void decide(const QString &text, bool settled = false, bool addressed = false);
+    QJsonObject decisionParams(const QString &text, bool settled, bool addressed, const Apps &apps);
     void route(const Apps &apps, const QString &phrase, const QJsonObject &params);
     void settlePhrase();
     void resumeQueue();
@@ -220,6 +224,7 @@ private:
     Transcriber m_transcriber;
     Microphone m_microphone;
     Listener m_listener;
+    bool m_preparing = false;
     struct Phrase {
         QString typed;
         QString spoken;

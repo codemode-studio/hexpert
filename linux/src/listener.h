@@ -34,8 +34,12 @@ public:
     bool heardSpeech() const { return speaking() || (!m_standby && !m_queue.isEmpty()); }
     bool drained() const { return m_ending && m_closed && m_queue.isEmpty(); }
     QByteArray takeAudio();
+    // How long the pause just announced must last to end the phrase.
+    void endAfter(double seconds) { m_voice.endAfter(seconds); }
 
 signals:
+    void paused(const QByteArray &phrase);
+    void pauseEnded();
     void speechChanged();
     void ready();
     void failed(const QString &message);

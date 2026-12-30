@@ -1346,15 +1346,8 @@ enum ProbeResult: Equatable {
         if routesLocally, let decider {
             let started = ContinuousClock.now
             let apps = decisionApps(reusing: preparedApps)
-            let focusedApp = NSWorkspace.shared.frontmostApplication?.localizedName
-            let computerUseAllowed = config.computerUse.hasAccess && config.computerUse.allowInteraction
-            let recordingActive = recordingPhase == .recording
-            let meetingsEnabled = config.meetingsEnabled
-            let sinceReply = lastAssistantReplyAt.map { ContinuousClock.now - $0 }
-            let recentReply = sinceReply.map { $0 < .seconds(20) } ?? false
-            let inConversation = busy || sinceReply.map { $0 < .seconds(180) } ?? false
-            let exchange = lastExchange()
-            let justReturned = continuousMode && returnedAt.map { ContinuousClock.now - $0 < .seconds(20) } ?? false
+            let moment = decisionMoment(apps: apps, continuousMode: continuousMode, busy: busy)
+            let computerUseAllowed = moment.computerUseAllowed
             if !continuousMode { localActivity = "Thinking…" }
             if continuousMode, !ContinuousUtteranceMerger.isUrgentStop(text) {
                 let now = ContinuousClock.now
@@ -1379,45 +1372,11 @@ enum ProbeResult: Equatable {
                     }
                 }
                 guard !Task.isCancelled else { return }
-                let focusedWin = await focused?.value
+                let window = await decisionWindow(focused, in: moment)
                 guard !Task.isCancelled else { return }
-                let screenCtx: LiveWindowBuffer.ScreenContext?
-                if !self.config.privateMode, computerUseAllowed, let focusedWin,
-                    self.config.computerUse.allows(focusedWin.bundleID)
-                {
-                    if self.assistantRequest == nil {
-                        _ = self.liveWindowBuffer.track(
-                            focusedWin, settings: self.config.computerUse,
-                            continuous: self.assistantListening)
-                    }
-                    // Non-blocking read of cached OCR so Vision cold-start never stalls local routing.
-                    screenCtx = await self.liveWindowBuffer.screenContext(for: focusedWin, onDemand: false)
-                } else {
-                    screenCtx = nil
-                }
-                guard !Task.isCancelled else { return }
-                let settings = config.computerUse
-                let matchesWindow: (@Sendable (String) async -> Bool)?
-                if !config.privateMode, computerUseAllowed, settings.autonomy == .autonomous {
-                    matchesWindow = { name in
-                        guard let windows = try? await ComputerAccess.windows(for: settings, screenshot: false) else { return false }
-                        return await LocalComputerAction.matchingWindow(name, in: windows, settings: settings) != nil
-                    }
-                } else {
-                    matchesWindow = nil
-                }
                 let mode: RoutingLog.Mode = continuousMode ? .continuous : voice == nil ? .typed : .held
                 @MainActor func decide(settled: Bool) async -> (DecisionResult, UUID) {
-                    let outcome = await decider.decide(
-                        text: text, apps: apps, focusedApp: focusedApp,
-                        windowTitle: focusedWin?.title, screenText: screenCtx?.visibleText,
-                        computerUseAllowed: computerUseAllowed,
-                        allowLocalBatch: config.computerUse.autonomy == .autonomous,
-                        recordingActive: recordingActive, meetingsEnabled: meetingsEnabled,
-                        continuousMode: continuousMode, assistantBusy: busy, recentAssistantReply: recentReply,
-                        inConversation: inConversation, lastExchange: exchange,
-                        awaitingAnswer: question != nil, addressed: justReturned, latest: settled ? nil : latest, settled: settled, macIntegrations: config.macIntegrations,
-                        matchesWindow: matchesWindow)
+                    let outcome = await self.decide(text, latest: settled ? nil : latest, settled: settled, at: moment, in: window, with: decider)
                     let routingID = UUID()
                     logRouting { try $0.decision(outcome, id: routingID, mode: mode, config: self.config) }
                     return (outcome, routingID)
@@ -1499,7 +1458,7 @@ enum ProbeResult: Equatable {
                         desktopHint = hint.needsDesktop
                         if let request = outcome.desktopRequest, let name = request.contextWindow {
                             if !desktopHint, !request.needsDesktop {
-                                desktopHint = await matchesWindow?(name) == true
+                                desktopHint = await window.matches?(name) == true
                                 guard !Task.isCancelled else { return }
                             }
                         } else if let appID = hint.appID, self.config.computerUse.allows(appID) {
@@ -1520,6 +1479,88 @@ enum ProbeResult: Equatable {
         }
         prepared?.cancel()
         dispatchToAssistant(text, focused: focused, voice: voice, retrying: retrying)
+    }
+
+    /// What the local router is told about the moment besides the words.
+    private struct DecisionMoment {
+        let apps: [DecisionApp]
+        let focusedApp: String?
+        let computerUseAllowed: Bool
+        let recordingActive: Bool
+        let continuousMode: Bool
+        let busy: Bool
+        let recentReply: Bool
+        let inConversation: Bool
+        let exchange: (request: String, reply: String?)?
+        let awaitingAnswer: Bool
+        let justReturned: Bool
+    }
+
+    private struct DecisionWindow {
+        let title: String?
+        let text: String?
+        let matches: (@Sendable (String) async -> Bool)?
+    }
+
+    private func decisionMoment(apps: [DecisionApp], continuousMode: Bool, busy: Bool) -> DecisionMoment {
+        let sinceReply = lastAssistantReplyAt.map { ContinuousClock.now - $0 }
+        return DecisionMoment(
+            apps: apps, focusedApp: NSWorkspace.shared.frontmostApplication?.localizedName,
+            computerUseAllowed: config.computerUse.hasAccess && config.computerUse.allowInteraction,
+            recordingActive: recordingPhase == .recording, continuousMode: continuousMode, busy: busy,
+            recentReply: sinceReply.map { $0 < .seconds(20) } ?? false,
+            inConversation: busy || sinceReply.map { $0 < .seconds(180) } ?? false,
+            exchange: lastExchange(), awaitingAnswer: continuousMode && pendingQuestion != nil,
+            justReturned: continuousMode && returnedAt.map { ContinuousClock.now - $0 < .seconds(20) } ?? false)
+    }
+
+    private func decisionWindow(_ focused: Task<ComputerWindow?, Never>?, in moment: DecisionMoment) async -> DecisionWindow {
+        let window = await focused?.value
+        var text: String?
+        if !Task.isCancelled, !config.privateMode, moment.computerUseAllowed, let window, config.computerUse.allows(window.bundleID) {
+            if assistantRequest == nil {
+                _ = liveWindowBuffer.track(window, settings: config.computerUse, continuous: assistantListening)
+            }
+            // Non-blocking read of cached OCR so Vision cold-start never stalls local routing.
+            text = await liveWindowBuffer.screenContext(for: window, onDemand: false)?.visibleText
+        }
+        let settings = config.computerUse
+        guard !config.privateMode, moment.computerUseAllowed, settings.autonomy == .autonomous else {
+            return DecisionWindow(title: window?.title, text: text, matches: nil)
+        }
+        return DecisionWindow(title: window?.title, text: text) { name in
+            guard let windows = try? await ComputerAccess.windows(for: settings, screenshot: false) else { return false }
+            return await LocalComputerAction.matchingWindow(name, in: windows, settings: settings) != nil
+        }
+    }
+
+    private func decide(
+        _ text: String, latest: String?, settled: Bool = false, at moment: DecisionMoment, in window: DecisionWindow, with decider: DecisionEngine
+    ) async -> DecisionResult {
+        await decider.decide(
+            text: text, apps: moment.apps, focusedApp: moment.focusedApp, windowTitle: window.title, screenText: window.text,
+            computerUseAllowed: moment.computerUseAllowed, allowLocalBatch: config.computerUse.autonomy == .autonomous,
+            recordingActive: moment.recordingActive, meetingsEnabled: config.meetingsEnabled,
+            continuousMode: moment.continuousMode, assistantBusy: moment.busy, recentAssistantReply: moment.recentReply,
+            inConversation: moment.inConversation, lastExchange: moment.exchange,
+            awaitingAnswer: moment.awaitingAnswer, addressed: moment.justReturned, latest: latest, settled: settled,
+            macIntegrations: config.macIntegrations, matchesWindow: window.matches)
+    }
+
+    /// Asks the router about a phrase while the speaker pauses. It remembers the answer, so if they are done, the same
+    /// question costs no time. Nothing is acted on or logged here, because they may go on.
+    private func prepareDecision(on phrase: String, startedAt: ContinuousClock.Instant, apps: [DecisionApp]?) async {
+        guard let decider, config.localRouting, !onStandby, !phrase.isEmpty else { return }
+        if onCall {
+            _ = await decider.addressed(phrase, continues: false, answering: promptIsShowing || pendingQuestion != nil)
+            return
+        }
+        var merger = continuousMerger
+        guard let text = merger.take(next: phrase, startedAt: startedAt).last else { return }
+        let moment = decisionMoment(
+            apps: decisionApps(reusing: apps), continuousMode: true, busy: assistantRequest != nil || localTurn != nil)
+        let window = await decisionWindow(focusedWindow(), in: moment)
+        _ = await decide(text, latest: phrase, at: moment, in: window, with: decider)
     }
 
     private var promptIsShowing: Bool { !approvals.isEmpty || control.status?.phase == .asking }
@@ -3077,11 +3118,17 @@ enum ProbeResult: Equatable {
                         let pause = segmenter.pause
                         let samples = segmenter.currentUtterance
                         pausePreview = PausePreview(pause: pause)
+                        let startedAt = currentSpeechStart ?? .now
+                        let apps = cachedApps
                         Task {
                             let text = try? await engine.transcribe(samples: samples, model: config.speechModel, language: config.speechLanguage)
                             guard pausePreview?.pause == pause else { return }
-                            pausePreview?.text = text?.trimmingCharacters(in: .whitespacesAndNewlines)
+                            let words = text?.trimmingCharacters(in: .whitespacesAndNewlines)
+                            pausePreview?.text = words
                             pausePreview?.failed = text == nil
+                            if let words, dictation == nil {
+                                await self.prepareDecision(on: words, startedAt: startedAt, apps: apps)
+                            }
                         }
                     }
                     if let preview = pausePreview, preview.pause == segmenter.pause {

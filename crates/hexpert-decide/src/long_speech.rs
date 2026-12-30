@@ -22,6 +22,35 @@ pub fn is_long(text: &str) -> bool {
     text.split_whitespace().count() >= LONG_WORDS
 }
 
+/// How long a silence to sit through before taking speech as done: people stop briefly after a finished sentence, and
+/// longer mid-thought. The Mac app has the same rule in `SpeechEnding`, for when this helper is off.
+pub fn pause(req: &DecideRequest) -> f64 {
+    let latest = req.latest.as_deref().unwrap_or(&req.text);
+    let norm = rules::normalize(latest);
+    let closes = latest.trim_end().ends_with(['.', '?', '!']);
+    let last = norm.split_whitespace().last().unwrap_or_default();
+    if rules::is_stop_action_command(&norm) {
+        0.6
+    } else if rules::trails_off(&norm) || matches!(last, "my" | "your" | "e" | "ou" | "de" | "que" | "uma") || !closes && needs_more(last) {
+        1.6
+    } else if closes {
+        0.6
+    } else {
+        1.2
+    }
+}
+
+/// Words a sentence can end on ("Turn it on."), but rarely does without a full stop.
+fn needs_more(word: &str) -> bool {
+    matches!(
+        word,
+        "with" | "for" | "from" | "in" | "on" | "at" | "by" | "as" | "if" | "is" | "are" | "was" | "were" | "his" | "her" | "our" | "their"
+            | "i" | "you" | "we" | "they" | "he" | "she" | "then" | "like" | "about" | "into" | "than" | "which" | "who" | "when" | "where"
+            | "how" | "can" | "could" | "would" | "should" | "will" | "also" | "com" | "para" | "em" | "no" | "na" | "do" | "da" | "por"
+            | "se" | "eu"
+    )
+}
+
 /// What to do before acting on a decision, or `None` to act on it now. `route` runs d1 on speech the rules set aside.
 pub fn review(req: &DecideRequest, decision: &Decision, route: impl FnOnce() -> Option<(Action, f64)>) -> Option<Next> {
     if !req.continuous_mode || req.settled {
@@ -81,5 +110,17 @@ mod tests {
         assert_eq!(reviewed(&format!("{long}."), false, Action::Ignore, "systemone", 0.6, None), next(1.0, true));
         assert_eq!(reviewed(long, false, Action::Ignore, "systemone", 0.85, None), None);
         assert_eq!(reviewed("figure out if that makes sense", true, Action::Ignore, "systemone", 0.7, None), None);
+    }
+
+    #[test]
+    fn finished_sentences_end_sooner_than_thoughts() {
+        let pause = |text: &str| pause(&DecideRequest { text: text.into(), ..Default::default() });
+        for text in ["Open Zen browser.", "stop", "Turn it on."] {
+            assert_eq!(pause(text), 0.6, "{text}");
+        }
+        assert_eq!(pause("Okay, open the settled threads"), 1.2);
+        for text in ["go to the thread in the", "Um type the composer to", "make it more concise and.", "So my message on", "Uh.", "Especially my"] {
+            assert_eq!(pause(text), 1.6, "{text}");
+        }
     }
 }

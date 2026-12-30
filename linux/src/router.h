@@ -21,6 +21,10 @@ public:
     bool custom() const { return m_custom; }
     void decide(const QJsonObject &params, std::function<void(QJsonObject)> handle);
     void speculate(const QJsonObject &params);
+    // Works on a decision while the speaker pauses, so `decide` has it at once. Replies with how long the pause must last
+    // for the words to count as done.
+    void prepare(const QJsonObject &params, std::function<void(QJsonObject)> handle);
+    void cancelPrepare();
     // Not what was said on a call, which stays out until it turns out to be for Hexpert.
     QString pendingText() const { return m_method == "decide" ? m_params.value("text").toString() : QString{}; }
     // The words to type for one phrase, and those that were spoken, to pass as `previous` with the next one.
@@ -44,6 +48,7 @@ signals:
 private:
     void update();
     QProcess *start(bool model);
+    QProcess *decider();
     void stop(QProcess *&process);
     void read(QProcess *process);
     void exited(QProcess *process);
@@ -65,6 +70,7 @@ private:
     std::function<void(QJsonObject)> m_pick;
     std::function<void(QJsonObject)> m_workflow;
     std::function<void(QJsonObject)> m_handler;
+    std::function<void(QJsonObject)> m_prepared;
     QString m_method;
     QJsonObject m_params;
     QString m_server;
@@ -73,6 +79,7 @@ private:
     bool m_custom = false;
     int m_id = 0;
     int m_pickId = 0;
+    int m_prepareId = 0;
     int m_workflowId = 0;
     int m_sequence = 0;
 };

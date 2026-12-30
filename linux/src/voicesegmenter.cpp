@@ -14,6 +14,7 @@ constexpr int roomFrames = 60;
 constexpr int settlingFrames = 4;
 constexpr int onsetFrames = 3;
 constexpr int endingFrames = VoiceSegmenter::endingBytes / frameBytes;
+constexpr int pauseFrames = 6;
 }
 
 QList<QByteArray> VoiceSegmenter::feed(const QByteArray &audio, bool finish) {
@@ -58,11 +59,12 @@ bool VoiceSegmenter::endsPhrase(float level) {
     const float fading = m_room + std::max(0.f, m_peak - m_room) * 0.22f;
     const float quiet = std::max({m_room * 1.45f, m_room + 0.004f, std::min(speech * 0.85f, fading)});
     m_resumed = level < quiet ? 0 : m_resumed + 1;
-    if (level >= speech * 1.3f || m_resumed >= 2)
+    if (level >= speech * 1.3f || m_resumed >= 2) {
         m_quiet = m_resumed = 0;
-    else
-        ++m_quiet;
-    return m_quiet >= endingFrames || m_audio.size() >= longestBytes;
+        endPause();
+    } else if (++m_quiet == pauseFrames)
+        m_pausedAt = m_audio.size();
+    return m_quiet >= m_ending || m_audio.size() >= longestBytes;
 }
 
 void VoiceSegmenter::followRoom(float level) {
@@ -75,7 +77,29 @@ void VoiceSegmenter::followRoom(float level) {
         m_room = std::max(0.0015f, quietest);
 }
 
+QByteArray VoiceSegmenter::takePause() {
+    if (!m_pausedAt || std::exchange(m_pauseTaken, true))
+        return {};
+    return m_audio.left(m_pausedAt);
+}
+
+void VoiceSegmenter::endAfter(double seconds) {
+    if (!m_pauseTaken)
+        return;
+    m_held = true;
+    m_ending = qRound(seconds * Speech::rate / frameSamples);
+}
+
+void VoiceSegmenter::endPause() {
+    m_ending = endingFrames;
+    m_pausedAt = 0;
+    m_pauseTaken = m_held = false;
+}
+
 QByteArray VoiceSegmenter::takePhrase() {
+    if (m_held)
+        m_audio.truncate(m_pausedAt);
+    endPause();
     m_speaking = false;
     m_peak = 0;
     m_loud = m_quiet = m_resumed = 0;
