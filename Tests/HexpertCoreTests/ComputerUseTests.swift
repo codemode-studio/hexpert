@@ -841,6 +841,10 @@ func testWindowJPEG(mark: CGRect = .zero, scale: Int = 1) throws -> Data {
             ComputerWindow(id: 1, pid: 1, bundleID: bundle, app: "App", title: title, isElectron: electron, isTerminal: terminal).sendsOnReturn
         }
         #expect(sends("Hasnain, Mohit (DM) - Levers - Slack", electron: true) && sends("Slack", bundle: "app.zen-browser.zen"))
+        for chat in ["WordPress Support (Channel) - Levers - Slack", "Notion Team (DM) - Levers - Slack", "general (Channel) - Notion - Slack", "Excel tips - WhatsApp"] {
+            #expect(sends(chat, electron: true), "\(chat)")
+        }
+        #expect(!sends("Plan - Google Docs - App", electron: true) && !sends("Budget.xlsx - Excel", electron: true))
         #expect(!sends("Untitled") && !sends("Budget - Google Sheets", electron: true) && !sends("zsh", electron: true, terminal: true))
     }
 

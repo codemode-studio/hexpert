@@ -27,8 +27,13 @@ package struct ComputerWindow: Codable, Equatable, Sendable {
     /// Documents and sheets on the web have no message to send, and there Return means something else.
     package var sendsOnReturn: Bool {
         guard !isTerminal, isElectron || Self.browsersAndChats.contains(bundleID) else { return false }
-        return !["Google Docs", "Google Sheets", "Google Slides", "Notion", "Excel", "Word"].contains(where: title.contains) && app != "Notion"
+        // Only the end of a title names the site. Before it, "Notion" can be a channel, a person's group or a workspace.
+        var parts = title.split(separator: /\s+[-–—|]\s+/).map(String.init)
+        if parts.count > 1, parts.last?.contains(app) == true { parts.removeLast() }
+        return app != "Notion" && !(parts.count > 1 && Self.documentSites.contains(parts[parts.count - 1]))
     }
+
+    private static let documentSites: Set<String> = ["Google Docs", "Google Sheets", "Google Slides", "Notion", "Excel", "Word"]
 
     /// The ones that aren't built on Chromium.
     private static let browsersAndChats: Set<String> = [

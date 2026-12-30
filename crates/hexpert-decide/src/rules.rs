@@ -2331,9 +2331,12 @@ pub fn requests_control(text: &str) -> bool {
 /// Nothing but a scroll: "um, scroll up a bit in Slack". Going somewhere, looking for something or trying again needs the assistant.
 pub fn only_scrolls(text: &str) -> bool {
     const SCROLLS: &[&str] = &["scroll", "scrolls", "page", "up", "down", "rola", "role", "rolar", "sobe", "desce", "suba", "desca", "baixo", "cima"];
-    let norm = normalize(text);
-    let said = strip_leading_fillers(&norm);
-    said.split(' ').count() <= 10 && said.split(' ').any(|word| SCROLLS.contains(&word)) && !looks_compound(said) && !has_phrase(said, "go to")
+    const COURTESY: &[&str] = &["", "please", "thanks", "thank you", "hexpert", "expert", "hey hexpert", "por favor", "obrigado", "obrigada"];
+    let parts = text.split([',', '.', '?', '!', ';']).map(|part| format!("{} ", normalize(part)));
+    let said: Vec<String> = parts.map(|part| strip_leading_fillers(&part).trim().to_string()).filter(|part| !COURTESY.contains(&part.as_str())).collect();
+    let [said] = said.as_slice() else { return false };
+    said.split(' ').count() <= 10 && said.split(' ').any(|word| SCROLLS.contains(&word))
+        && !["and", "then", "e", "depois", "go to"].iter().any(|more| has_phrase(said, more))
 }
 
 fn extract_click_control(norm: &str) -> Option<String> {

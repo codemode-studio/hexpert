@@ -1290,12 +1290,13 @@ mod tests {
 
     #[test]
     fn only_a_plain_scroll_is_done_locally() {
-        for text in ["Um scroll up.", "Scroll down in Slack", "Go down a bit", "Rola pra baixo", "scroll up a little more please"] {
+        for text in ["Um scroll up.", "Scroll down in Slack", "Go down a bit", "Rola pra baixo", "scroll up a little more please", "Uh, scroll up, please.", "Hexpert, scroll down."] {
             assert!(rules::only_scrolls(text), "{text}");
         }
         for text in [
             "Um yeah, try again.", "Um bro, go to the channel not in the search, go to the fucking channel and scroll up and figure out",
-            "go to the channel and scroll up and check", "Scroll up and find the QA report", "Again",
+            "go to the channel and scroll up and check", "Scroll up and find the QA report", "Again", "Scroll down and summarize this", "Scroll down, summarize this.", "Scroll up. What does it say?",
+            "Rola pra baixo e resume isso",
         ] {
             assert!(!rules::only_scrolls(text), "{text}");
         }
