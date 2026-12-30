@@ -99,7 +99,7 @@ void Transcriber::fallback() {
     });
     connect(process, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
         if (error == QProcess::FailedToStart)
-            complete({}, tr("Install Hex to use voice commands."));
+            complete({}, tr("Hex could not transcribe the recording."));
     });
     QTimer::singleShot(60000, process, &QProcess::kill);
     if (!Speech::transcribe(*process, m_audio, m_model, m_language))

@@ -57,6 +57,29 @@ add_custom_target(decide
   WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}/.."
   VERBATIM)
 
+# Keep the version in step with scripts/build-app.sh.
+set(hex_version 3.9.1)
+if(CMAKE_SYSTEM_PROCESSOR STREQUAL "x86_64")
+    set(hex_arch x64)
+    set(hex_sha256 5efbdb767a7fab0c07316f09d6379ee8f064ff2b62a8f57d1e6fdda9e1f73b09)
+elseif(CMAKE_SYSTEM_PROCESSOR STREQUAL "aarch64")
+    set(hex_arch arm64)
+    set(hex_sha256 45e67e84c66a3ac6edbd8a421025f16b08745d559b974fcf6925d5fea8de7bd2)
+else()
+    message(FATAL_ERROR "Hex, the speech engine, has no build for ${CMAKE_SYSTEM_PROCESSOR}.")
+endif()
+set(hex_dir "${CMAKE_BINARY_DIR}/hex-${hex_version}")
+if(NOT EXISTS "${hex_dir}")
+    message(STATUS "Downloading Hex ${hex_version}")
+    file(DOWNLOAD "https://github.com/anomalyco/hex/releases/download/v${hex_version}/hex-${hex_version}-linux-${hex_arch}.deb"
+        "${hex_dir}.deb" EXPECTED_HASH SHA256=${hex_sha256})
+    file(ARCHIVE_EXTRACT INPUT "${hex_dir}.deb" DESTINATION "${hex_dir}.unpacked")
+    file(ARCHIVE_EXTRACT INPUT "${hex_dir}.unpacked/data.tar.gz" DESTINATION "${hex_dir}.unpacked")
+    file(RENAME "${hex_dir}.unpacked/usr" "${hex_dir}")
+    file(REMOVE_RECURSE "${hex_dir}.deb" "${hex_dir}.unpacked")
+endif()
+file(CREATE_LINK "${hex_dir}/bin/hex" "${CMAKE_BINARY_DIR}/hex" SYMBOLIC)
+
 add_library(hexpert_core STATIC
     src/presets.cpp meeting-presets.generated.h src/instructions.cpp src/questiondetector.cpp src/replytext.cpp
     src/actions.cpp src/toolbroker.cpp src/localtask.cpp src/localworkflow.cpp src/desktopplan.cpp
@@ -84,6 +107,12 @@ target_link_libraries(hexpert_sway PRIVATE ${CMAKE_DL_LIBS})
 add_dependencies(hexpert hexpert_sway)
 
 enable_testing()
+# In their own folder, tests use their stand-in hex instead of the bundled one.
+set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests")
+file(MAKE_DIRECTORY "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}")
+foreach(program hexpert hexpert-decide)
+    file(CREATE_LINK "${CMAKE_BINARY_DIR}/${program}" "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/${program}" SYMBOLIC)
+endforeach()
 add_executable(hexpert_tests tests/hexpert_tests.cpp src/resources.qrc)
 add_dependencies(hexpert_tests hexpert)
 target_link_libraries(hexpert_tests PRIVATE hexpert_core Qt6::Test)
@@ -113,6 +142,8 @@ include(GNUInstallDirs)
 install(TARGETS hexpert RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 install(TARGETS hexpert_sway LIBRARY DESTINATION lib/hexpert)
 install(PROGRAMS "${CMAKE_BINARY_DIR}/hexpert-decide" DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(PROGRAMS "${hex_dir}/bin/hex" DESTINATION lib/hexpert)
+install(DIRECTORY "${hex_dir}/share/licenses/hex" DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/hexpert)
 install(FILES share/hexpert.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
 install(FILES ../assets/hexpert-1024.png DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/512x512@2/apps RENAME hexpert.png)
 install(FILES ../LICENSE Omarchy-LICENSE DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/hexpert)

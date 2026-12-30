@@ -191,8 +191,12 @@ bool Meeting::start(const QString &title) {
     if (active() || !m_settings.meetingsEnabled() || m_settings.privateMode())
         return false;
     close();
-    if (QStandardPaths::findExecutable("pw-record").isEmpty() || Speech::executable().isEmpty()) {
-        warn(tr("Install Hex and pw-record to record a meeting."));
+    if (QStandardPaths::findExecutable("pw-record").isEmpty()) {
+        warn(tr("Install pw-record to use the microphone."));
+        return false;
+    }
+    if (const auto problem = Speech::problem(); !problem.isEmpty()) {
+        warn(problem);
         return false;
     }
     const auto name = title.trimmed().left(200);

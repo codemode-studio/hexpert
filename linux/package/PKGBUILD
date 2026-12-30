@@ -8,15 +8,17 @@ url=https://codemode.studio/hexpert
 license=(MIT)
 options=(!debug)
 depends=(
+  alsa-lib
   at-spi2-core
   glib2
   grim
-  hex-bin
   hicolor-icon-theme
   hyprland
   layer-shell-qt
   libarchive
   libxcb
+  libxkbcommon
+  openssl
   pipewire
   pipewire-audio
   qt6-base
@@ -26,6 +28,7 @@ depends=(
   tesseract
   tesseract-data-eng
   tomlplusplus
+  vulkan-icd-loader
   wayland
   xdg-utils
 )

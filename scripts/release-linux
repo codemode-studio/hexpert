@@ -87,6 +87,7 @@ rm -f "$dist/$package" "$dist/$package.sha256"
   su builder -c "HEXPERT_VERSION=$HEXPERT_VERSION HEXPERT_DOWNLOADS=$HEXPERT_DOWNLOADS sh /install.sh"
   su builder -c "sh /install.sh" | grep -q "already installed"
   su builder -c "hexpert --help" | head -3
+  su builder -c "/usr/lib/hexpert/hex --version"
   mkdir -m 700 /tmp/run && chown builder /tmp/run
   # The app stays open, so timeout ending it means it started.
   status=0

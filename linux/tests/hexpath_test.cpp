@@ -61,14 +61,13 @@ private slots:
     void init() {
         removeConfig();
         qputenv("PATH", "");
-        for (const auto &rel : {"bin", ".local/bin", ".cargo/bin", ".local/share/mise/shims", ".nix-profile/bin", "custom", "pathbin"})
+        for (const auto &rel : {"bin", "custom", "pathbin", "prefix"})
             clearDir(QDir::home().filePath(rel));
     }
 
     void explicitHexPathPrecedenceAndValidation() {
         const auto pathBin = QDir::home().filePath("pathbin");
         const auto pathHex = pathBin + "/hex";
-        const auto localHex = QDir::home().filePath(".local/bin/hex");
         const auto customDir = QDir::home().filePath("custom");
         const auto customHex = customDir + "/my-hex";
         const auto nonExec = customDir + "/not-exec";
@@ -76,7 +75,6 @@ private slots:
         const auto brokenLink = customDir + "/broken-link";
 
         QVERIFY(writeScript(pathHex, "exit 0"));
-        QVERIFY(writeScript(localHex, "exit 0"));
         QVERIFY(writeScript(customHex, "exit 0"));
         QVERIFY(writeFile(nonExec, "#!/bin/sh\nexit 0\n"));
         QVERIFY(QFile::setPermissions(nonExec, QFileDevice::ReadOwner | QFileDevice::WriteOwner));
@@ -84,10 +82,9 @@ private slots:
         QVERIFY(QFile::link(customDir + "/missing-target", brokenLink));
         qputenv("PATH", pathBin.toUtf8());
 
-        // Unset hexPath prefers PATH over user-local fallback.
         QCOMPARE(Speech::executable(), pathHex);
 
-        // Explicit absolute path takes precedence over PATH and user-local bins.
+        // Explicit absolute path takes precedence over PATH.
         QVERIFY(writeConfig({{"hexPath", customHex}}));
         QCOMPARE(Speech::executable(), customHex);
 
@@ -99,7 +96,7 @@ private slots:
         QVERIFY(writeConfig({{"hexPath", linkHex}}));
         QCOMPARE(Speech::executable(), linkHex);
 
-        // Invalid explicit values must NOT fall back to PATH or user-local bins.
+        // Invalid explicit values must NOT fall back to PATH.
         const QStringList invalidPaths{
             customDir + "/does-not-exist",
             QStringLiteral("~/custom/does-not-exist"),
@@ -116,6 +113,7 @@ private slots:
         for (const auto &bad : invalidPaths) {
             QVERIFY(writeConfig({{"hexPath", bad}}));
             QVERIFY2(Speech::executable().isEmpty(), qPrintable(QStringLiteral("Expected empty for hexPath: %1").arg(bad)));
+            QVERIFY(Speech::problem().contains("hexPath"));
         }
 
         // Empty hexPath restores PATH discovery.
@@ -123,47 +121,30 @@ private slots:
         QCOMPARE(Speech::executable(), pathHex);
     }
 
-    void guiLaunchPathDiscoveryWithoutPath() {
-        qputenv("PATH", "");
+    void usesTheBundledHexBeforeOneOnPath() {
         QVERIFY(Speech::executable().isEmpty());
+        QVERIFY(Speech::problem().contains("Reinstall Hexpert"));
 
-        const auto localHex = QDir::home().filePath(".local/bin/hex");
-        const auto cargoHex = QDir::home().filePath(".cargo/bin/hex");
-        const auto homeBinHex = QDir::home().filePath("bin/hex");
-        const auto miseHex = QDir::home().filePath(".local/share/mise/shims/hex");
-        const auto nixHex = QDir::home().filePath(".nix-profile/bin/hex");
-        const auto pathBin = QDir::home().filePath("pathbin");
-        const auto pathHex = pathBin + "/hex";
-
-        // Non-executable entry in an earlier dir is skipped in favor of a valid later dir.
-        QVERIFY(writeFile(localHex, "#!/bin/sh\nexit 0\n"));
-        QVERIFY(QFile::setPermissions(localHex, QFileDevice::ReadOwner | QFileDevice::WriteOwner));
-        QVERIFY(writeScript(cargoHex, "exit 0"));
-        QCOMPARE(Speech::executable(), cargoHex);
-
-        // Making ~/.local/bin/hex executable gives it priority over ~/.cargo/bin/hex.
-        QVERIFY(QFile::setPermissions(localHex, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
-        QCOMPARE(Speech::executable(), localHex);
-
-        // PATH still beats ~/.local/bin when present.
-        QVERIFY(writeScript(pathHex, "exit 0"));
-        qputenv("PATH", pathBin.toUtf8());
-        QCOMPARE(Speech::executable(), pathHex);
-
-        // Fall back through remaining user-local conventions with empty PATH.
-        qputenv("PATH", "");
-        QVERIFY(QFile::remove(localHex));
-        QVERIFY(QFile::remove(cargoHex));
-        QVERIFY(writeScript(homeBinHex, "exit 0"));
-        QCOMPARE(Speech::executable(), homeBinHex);
-
-        QVERIFY(QFile::remove(homeBinHex));
-        QVERIFY(writeScript(miseHex, "exit 0"));
-        QCOMPARE(Speech::executable(), miseHex);
-
-        QVERIFY(QFile::remove(miseHex));
-        QVERIFY(writeScript(nixHex, "exit 0"));
-        QCOMPARE(Speech::executable(), nixHex);
+        const QDir prefix(QDir::home().filePath("prefix"));
+        const auto app = prefix.filePath("bin/hexpert");
+        const auto bundled = prefix.filePath("lib/hexpert/hex");
+        const auto beside = prefix.filePath("bin/hex");
+        const auto pathHex = QDir::home().filePath("pathbin/hex");
+        QVERIFY(prefix.mkpath("bin"));
+        QVERIFY(QFile::copy(QCoreApplication::applicationFilePath(), app));
+        for (const auto &path : {bundled, beside, pathHex})
+            QVERIFY(writeScript(path, "exit 0"));
+        qputenv("PATH", QFileInfo(pathHex).path().toUtf8());
+        const auto found = [&app] {
+            QProcess process;
+            process.start(app, {"--print-hex"});
+            return process.waitForFinished(5000) ? QString::fromUtf8(process.readAllStandardOutput()) : QString{};
+        };
+        for (const auto &path : {bundled, beside, pathHex}) {
+            QCOMPARE(found(), path);
+            QVERIFY(QFile::remove(path));
+        }
+        QCOMPARE(found(), QString{});
     }
 
     void consumersUseConfiguredHexAndHandleMissingCleanly() {
@@ -391,6 +372,11 @@ private slots:
 };
 
 int main(int argc, char **argv) {
+    if (argc == 2 && QByteArray(argv[1]) == "--print-hex") {
+        QCoreApplication app(argc, argv);
+        fputs(qPrintable(Speech::executable()), stdout);
+        return 0;
+    }
     QTemporaryDir home;
     if (!home.isValid())
         return 1;

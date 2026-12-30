@@ -20,7 +20,8 @@ class Settings : public QObject {
     Q_PROPERTY(bool saveFailed READ saveFailed NOTIFY changed)
     Q_PROPERTY(QVariantMap values READ values NOTIFY changed)
     Q_PROPERTY(Knowledge *knowledge READ knowledge CONSTANT)
-    Q_PROPERTY(bool hexAvailable READ hexAvailable NOTIFY modelsChanged)
+    Q_PROPERTY(QString speechProblem READ speechProblem NOTIFY modelsChanged)
+    Q_PROPERTY(bool hexAppInstalled READ hexAppInstalled NOTIFY modelsChanged)
     Q_PROPERTY(QVariantList presets READ presets CONSTANT)
     Q_PROPERTY(QVariantList inputs READ inputs NOTIFY inputsChanged)
     Q_PROPERTY(QVariantList models READ models NOTIFY modelsChanged)
@@ -41,7 +42,8 @@ public:
     QJsonObject section(const QString &key) const;
     QVariantMap values() const;
     Knowledge *knowledge();
-    bool hexAvailable() const;
+    QString speechProblem() const;
+    bool hexAppInstalled() const;
     QVariantList presets() const;
     Q_INVOKABLE QStringList localPaths(const QList<QUrl> &urls) const;
     Q_INVOKABLE bool updateKnowledge(const QStringList &paths, bool remove);

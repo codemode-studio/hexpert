@@ -60,7 +60,7 @@ void SetupNeeds::update() {
     }
     const auto providers = m_assistant.providers();
     Ready ready;
-    ready.hex = m_settings.hexAvailable();
+    ready.hex = m_settings.speechProblem().isEmpty();
     ready.microphone = !m_settings.withoutMicrophone();
     ready.speechModel = m_speechModel;
     ready.provider = std::any_of(providers.begin(), providers.end(), [](const QVariant &provider) {

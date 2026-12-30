@@ -32,7 +32,7 @@ QtObject {
 
     function title(need) {
         switch (need) {
-        case "hex": return "Hex"
+        case "hex": return qsTr("Speech Engine")
         case "speechModel": return qsTr("Speech Model")
         case "microphone": return qsTr("Microphone")
         case "provider": return qsTr("No Provider Connected")
@@ -44,7 +44,7 @@ QtObject {
 
     function reason(need) {
         switch (need) {
-        case "hex": return qsTr("Hears you and writes what you say. Install the hex command, or set hexPath in config.json.")
+        case "hex": return prefs.speechProblem
         case "speechModel":
             return store.problem ? store.problem
                 : prefs.modelStatus === "error" ? qsTr("Could not list speech models.")
@@ -63,7 +63,7 @@ QtObject {
             return qsTr("%1 things to set up").arg(needs.length)
         switch (needs[0]) {
         case undefined: return ""
-        case "hex": return qsTr("Install Hex")
+        case "hex": return qsTr("Fix speech engine")
         case "speechModel":
             return store.installing ? qsTr("Downloading speech model")
                 : store.problem ? qsTr("Speech model didn’t download")

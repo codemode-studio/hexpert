@@ -9,7 +9,7 @@ ColumnLayout {
     spacing: 10
 
     SettingsGroup {
-        visible: page.prefs.hexAvailable
+        visible: page.prefs.hexAppInstalled || page.prefs.values.followHexMeetings
         SettingRow {
             label: qsTr("Follow Recordings in the Hex App")
             symbol: "meetings"

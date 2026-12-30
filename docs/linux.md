@@ -10,7 +10,7 @@ Run this in a terminal. If it says there’s no package yet, [build Hexpert from
 curl -fsSL https://codemode.studio/hexpert/install.sh | sh
 ```
 
-It checks the newest release’s package against its checksum, then pacman installs it with everything it needs, including the Hex speech engine. Run it again to update. Remove Hexpert with `sudo pacman -Rs hexpert`. Your settings and history stay in your home folder.
+It checks the newest release’s package against its checksum, then pacman installs it with everything it needs. The Hex speech engine is inside the package, so you don’t need the Hex app. Run it again to update. Remove Hexpert with `sudo pacman -Rs hexpert`. Your settings and history stay in your home folder.
 
 Releases have packages for x86-64 and ARM64. The ARM64 package hasn’t been tried on a real computer yet. A copy you built into `~/.local` opens before the installed one, so remove it first.
 
@@ -24,10 +24,10 @@ linux/build/hexpert
 ```
 
 - **Build** with a C++17 compiler, CMake, pkg-config, Cargo, Qt 6.5 or later (Base, Declarative, SVG and Test), LayerShellQt, toml++ 3, GLib/GIO, AT-SPI 2, libxcb, Wayland client headers, `wayland-scanner` and a recent `wayland-protocols` with the staging capture, idle notification and workspace protocols. Tests also use Python 3. Run `linux/bin/build` for a rebuild.
-- **Voice** needs the Linux Hex CLI, an installed model and PipeWire. Hexpert checks PATH and common install locations. To choose a specific binary, set `hexPath` to its absolute path in `config.json`. The app calls `pw-record`, `pw-dump` and `pw-play`. Hex 3.9.1 works with the preview. You can type requests without Hex.
+- **Voice** needs a speech model and PipeWire. The build downloads Hex 3.9.1, about 58 MB, checks it against a pinned checksum and keeps it in `linux/build`. To use another copy of Hex, set `hexPath` to its absolute path in `config.json`. The app calls `pw-record`, `pw-dump` and `pw-play`.
 - **App Control** needs Hyprland, the ability to register a stop shortcut, and `tesseract` with its English data to work apps that hide their controls. Omarchy's `grim` lets it check that nothing covers a spot before clicking. ZIP archives use `bsdtar` or `zip`.
 - **Downloads** need an internet connection. Hexpert uses `bsdtar` for archives. The optional local decision model uses a Vulkan build of llama.cpp on x86-64 and ARM64.
-- **Install** with `cmake --install linux/build --prefix "$HOME/.local"` if you want a launcher entry. Keep `hexpert-decide` beside `hexpert` and the install directory’s `bin` on PATH.
+- **Install** with `cmake --install linux/build --prefix "$HOME/.local"` if you want a launcher entry. Keep `hexpert-decide` beside `hexpert`, Hex in `../lib/hexpert`, and the install directory’s `bin` on PATH.
 
 ## Try it
 
@@ -99,7 +99,7 @@ Turn on **Meetings** and get everyone’s consent before recording. Capture incl
 
 For local call reminders, turn on **Meetings → Remind Me Before Video Calls** and choose an iCalendar file or folder. The reminder comes one minute before a call and never starts recording by itself. Reminders let you choose whether to record.
 
-**Share Transcript for Questions** applies to one meeting. It permits all enabled providers to receive transcript context with your questions, recaps, follow-ups and suggestions. Turning on automatic suggestions can send context when someone asks a question. Changing the enabled providers resets sharing. **Labs → Follow Recordings in the Hex App** follows an existing Hex meeting. Stop that recording in Hex.
+**Share Transcript for Questions** applies to one meeting. It permits all enabled providers to receive transcript context with your questions, recaps, follow-ups and suggestions. Turning on automatic suggestions can send context when someone asks a question. Changing the enabled providers resets sharing. **Labs → Follow Recordings in the Hex App** follows an existing Hex meeting, and appears when the Hex app is installed. Stop that recording in Hex.
 
 **History** searches saved conversations and meetings. Open a meeting to read the transcript, play either track or ask a question. Deleting a recorded meeting removes its audio, transcript and answers. For a followed meeting, deleting the answers leaves the original in Hex. The [MCP server and meeting CLI](mcp-and-cli.md#linux-preview) have separate transcript access controls.
 

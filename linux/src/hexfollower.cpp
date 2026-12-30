@@ -18,7 +18,7 @@ HexFollower::HexFollower() {
         if (error == QProcess::FailedToStart) {
             m_timeout.stop();
             if (m_timer.isActive())
-                emit failed(tr("Install Hex to follow recordings."));
+                emit failed(tr("Could not check for recordings in Hex."));
         }
     });
     connect(&m_hex, &QProcess::finished, this, [this](int code, QProcess::ExitStatus status) {
@@ -67,7 +67,7 @@ void HexFollower::check() {
     const auto program = Speech::executable();
     if (program.isEmpty()) {
         if (m_timer.isActive())
-            emit failed(tr("Install Hex to follow recordings."));
+            emit failed(tr("Could not check for recordings in Hex."));
         return;
     }
     m_hex.start(program, {"meetings", "list", "--json", "--limit", "1"});

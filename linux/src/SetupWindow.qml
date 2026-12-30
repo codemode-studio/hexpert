@@ -31,7 +31,7 @@ ApplicationWindow {
     readonly property var agent: backend.assistant
     readonly property color line: Qt.alpha(theme.foreground, 0.12)
     readonly property bool rtl: Qt.locale(translator.language).textDirection === Qt.RightToLeft
-    readonly property bool hexAvailable: Boolean(prefs.hexAvailable)
+    readonly property bool hexAvailable: !prefs.speechProblem
     readonly property bool speechBusy: backend.listening || backend.transcribing || backend.meeting.active
     readonly property bool speechInstalled: prefs.models.length > 0
     readonly property bool speechInstalling: !!speechStore.installing
@@ -209,7 +209,7 @@ ApplicationWindow {
                                 return active ? qsTr("Installing %1…").arg(active.name) : qsTr("Installing…")
                             }
                             if (!win.hexAvailable)
-                                return qsTr("Hex CLI is missing. Install hex on PATH or set an absolute hexPath in config.json.")
+                                return win.prefs.speechProblem
                             if (win.prefs.modelStatus === "loading")
                                 return qsTr("Checking…")
                             if (win.speechReady)

@@ -3,6 +3,7 @@
 #include "modelstore.h"
 #include "settings.h"
 
+#include <QCoreApplication>
 #include <QDataStream>
 #include <QDir>
 #include <QFile>
@@ -13,6 +14,10 @@
 #include <cmath>
 #include <sys/mman.h>
 #include <unistd.h>
+
+namespace {
+QString tr(const char *text) { return QCoreApplication::translate("Speech", text); }
+}
 
 namespace Speech {
 
@@ -34,18 +39,21 @@ QString executable() {
             return {};
         return QDir::cleanPath(info.absoluteFilePath());
     }
-    if (const auto found = QStandardPaths::findExecutable(QStringLiteral("hex")); !found.isEmpty())
-        return QDir::cleanPath(QFileInfo(found).absoluteFilePath());
-    const QDir home = QDir::home();
-    const QStringList localBins{
-        home.filePath(QStringLiteral(".local/bin")),
-        home.filePath(QStringLiteral(".cargo/bin")),
-        home.filePath(QStringLiteral("bin")),
-        home.filePath(QStringLiteral(".local/share/mise/shims")),
-        home.filePath(QStringLiteral(".nix-profile/bin")),
-    };
-    const auto found = QStandardPaths::findExecutable(QStringLiteral("hex"), localBins);
+    const auto here = QCoreApplication::applicationDirPath();
+    for (const auto *place : {"/../lib/hexpert/hex", "/hex"}) {
+        const QFileInfo info(QDir::cleanPath(here + place));
+        if (info.isFile() && info.isExecutable())
+            return info.filePath();
+    }
+    const auto found = QStandardPaths::findExecutable(QStringLiteral("hex"));
     return found.isEmpty() ? QString{} : QDir::cleanPath(QFileInfo(found).absoluteFilePath());
+}
+
+QString problem() {
+    if (!executable().isEmpty())
+        return {};
+    return Settings::hexPath().isEmpty() ? tr("Reinstall Hexpert. Its speech engine is missing.")
+        : tr("Hexpert can’t run the file set as hexPath in config.json.");
 }
 
 void record(QProcess &process, const QString &microphone, int limit, bool system) {

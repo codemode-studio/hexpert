@@ -772,8 +772,8 @@ void Backend::syncVocabulary() {
 void Backend::beginCapture(bool dictation, bool held) {
     if (m_control.pending() || m_sleeping || m_quitting)
         return;
-    if (Speech::executable().isEmpty()) {
-        report(tr("Install Hex to use voice commands."));
+    if (const auto problem = Speech::problem(); !problem.isEmpty()) {
+        report(problem);
         return;
     }
     m_held = held;

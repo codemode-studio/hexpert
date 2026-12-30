@@ -349,7 +349,11 @@ QStringList Settings::localPaths(const QList<QUrl> &urls) const {
     return paths;
 }
 
-bool Settings::hexAvailable() const { return !Speech::executable().isEmpty(); }
+QString Settings::speechProblem() const { return Speech::problem(); }
+
+bool Settings::hexAppInstalled() const {
+    return !hexPath().isEmpty() || !QStandardPaths::findExecutable("hex").isEmpty();
+}
 
 Knowledge *Settings::knowledge() {
     if (!m_knowledge) {
