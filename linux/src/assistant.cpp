@@ -917,11 +917,11 @@ void Assistant::complete(const QString &id, const QString &outcome, const QStrin
         m_limited.insert(id, QDeadlineTimer(600000));
         emit providersChanged();
     }
-    attempt.abstained = (m_mode == Meeting || m_context.contains("wake")) && outcome == "answered" && attempt.text.trimmed() == Providers::abstain;
+    attempt.abstained = outcome == "answered" && attempt.text.trimmed() == Providers::abstain;
     m_abstained = m_mode == Personal && attempt.abstained;
     if (!m_private && !m_settings.privateMode()) {
         QJsonObject event{{"type", "attempt"}, {"request", m_request}, {"agent", m_presenting.isEmpty() ? id : m_presenting}, {"outcome", attempt.abstained ? QStringLiteral("abstained") : outcome},
-            {"options", m_local ? QJsonObject{} : m_sessions[id]->selectedOptions()}, {"prompt", m_question}, {"text", attempt.text},
+            {"options", m_local ? QJsonObject{} : m_sessions[id]->selectedOptions()}, {"prompt", m_question}, {"text", m_abstained ? QString{} : attempt.text},
             {"seconds", m_clock.elapsed() / 1000.0}};
         if (!error.isEmpty())
             event.insert("error", error);
@@ -1048,7 +1048,7 @@ QVariantMap Assistant::card() const {
         const auto &id = m_presenting.isEmpty() ? key : m_presenting;
         const bool onDevice = m_local && m_presenting.isEmpty();
         responses.append(QVariantMap{{"id", onDevice ? QStringLiteral("local") : id}, {"provider", onDevice ? tr("On Device") : m_sessions.contains(id) ? m_sessions[id]->name() : id},
-            {"answer", attempt.abstained ? tr("Nothing to suggest") : attempt.text}, {"error", attempt.error}, {"firstWords", attempt.firstWords}, {"done", attempt.done}});
+            {"answer", attempt.abstained ? tr("Nothing to suggest") : QString(Providers::abstain).startsWith(attempt.text) ? QString{} : attempt.text}, {"error", attempt.error}, {"firstWords", attempt.firstWords}, {"done", attempt.done}});
     }
     return {{"question", m_question}, {"responses", responses}, {"stopped", m_stopped}, {"learned", m_learned}};
 }
@@ -1084,7 +1084,7 @@ QString Assistant::answer() const {
     QStringList answers;
     for (const auto &id : active()) {
         auto text = m_attempts[id].text;
-        if (!text.isEmpty() && !m_attempts[id].abstained) {
+        if (!text.isEmpty() && !QString(Providers::abstain).startsWith(text)) {
             if (m_order.size() > 1 && m_mode == Meeting)
                 text.prepend((m_sessions.contains(id) ? m_sessions[id]->name() : id) + "\n");
             answers.append(text);

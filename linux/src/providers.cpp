@@ -325,6 +325,7 @@ QString Providers::primer(const QJsonObject &config, bool meeting, const QString
             conditions.insert("hex_notes");
         return Instructions::render(Instructions::File::Meeting, values, conditions);
     }
+    values.insert("abstain", abstain);
     values.insert("computer", "Linux computer");
     values.insert("integrations", "Hexpert's own app tools");
     values.insert("tools", tools.join(", "));

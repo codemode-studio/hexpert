@@ -10,6 +10,8 @@ const LONG_WORDS: usize = 20;
 const MIN_LONG: f64 = 0.35;
 /// How sure d1 must be that speech is for Hexpert to wait for more of it.
 const MIN_WAIT: f64 = 0.22;
+/// Of 82 phrases from real use that stopped mid-thought, 89% went on within four seconds.
+const MID_THOUGHT: f64 = 3.5;
 
 /// What to do with speech once nothing follows it for `wait` seconds.
 #[derive(Debug, PartialEq)]
@@ -29,16 +31,37 @@ pub fn pause(req: &DecideRequest) -> f64 {
     let latest = req.latest.as_deref().unwrap_or(&req.text);
     let norm = rules::normalize(latest);
     let closes = latest.trim_end().ends_with(['.', '?', '!']);
-    let last = norm.split_whitespace().last().unwrap_or_default();
     if rules::is_stop_action_command(&norm) {
         0.6
-    } else if on_call::only_calls_hexpert(latest) || rules::trails_off(&norm) || matches!(last, "my" | "your" | "e" | "ou" | "de" | "que" | "uma") || !closes && needs_more(last) {
+    } else if on_call::only_calls_hexpert(latest) || stops_mid_thought(latest) {
         1.6
     } else if closes {
         0.6
     } else {
         1.2
     }
+}
+
+/// The words stop where nobody ends a sentence: "send the", "we can't use the merge feature that's".
+fn stops_mid_thought(text: &str) -> bool {
+    let norm = rules::normalize(text);
+    let closes = text.trim_end().ends_with(['.', '?', '!']);
+    let last = norm.split_whitespace().last().unwrap_or_default();
+    let clipped = || {
+        let word = text.split_whitespace().last().unwrap_or_default().to_lowercase().replace('’', "'");
+        matches!(word.as_str(), "that's" | "it's" | "there's" | "i'm" | "we're" | "can't" | "don't" | "doesn't" | "isn't" | "won't" | "i'll" | "we'll")
+    };
+    rules::trails_off(&norm) || matches!(last, "my" | "your" | "e" | "ou" | "de" | "que" | "uma") || !closes && (needs_more(last) || clipped())
+}
+
+/// Someone dictating what a message, goal or document should say goes quiet to think, and each part sounds finished.
+fn dictates_content(text: &str) -> bool {
+    const CONTENT: &[&str] = &[
+        "draft", "message", "bullet", "bullets", "description", "title", "goal", "goals", "email", "document", "summary", "deadline",
+        "rascunho", "mensagem", "descricao", "titulo", "meta", "metas", "documento", "resumo", "prazo",
+    ];
+    let norm = rules::normalize(text);
+    is_long(text) && norm.split_whitespace().filter(|word| CONTENT.contains(word)).count() >= 2
 }
 
 /// Words a sentence can end on ("Turn it on."), but rarely does without a full stop.
@@ -60,7 +83,10 @@ pub fn review(req: &DecideRequest, decision: &Decision, route: impl FnOnce() -> 
     let long = is_long(&req.text);
     let finished = rules::ends_sentence(&req.text);
     match decision.action {
+        Action::Delegate if stops_mid_thought(&req.text) => Some(Next { wait: MID_THOUGHT, delegate: false }),
+        Action::Delegate if dictates_content(&req.text) => Some(Next { wait: 2.5, delegate: false }),
         Action::Delegate if long => Some(Next { wait: if finished { 0.6 } else { 1.5 }, delegate: false }),
+        Action::Delegate if !finished => Some(Next { wait: 1.0, delegate: false }),
         Action::Ignore => {
             let addressed = if decision.source == "systemone" {
                 1.0 - decision.confidence
@@ -75,7 +101,7 @@ pub fn review(req: &DecideRequest, decision: &Decision, route: impl FnOnce() -> 
                     None => 0.0,
                 }
             };
-            (addressed >= MIN_WAIT).then_some(Next { wait: if finished { 1.0 } else { 3.5 }, delegate: long && addressed >= MIN_LONG })
+            (addressed >= MIN_WAIT).then_some(Next { wait: if finished { 1.0 } else { MID_THOUGHT }, delegate: long && addressed >= MIN_LONG })
         }
         _ => None,
     }
@@ -97,7 +123,13 @@ mod tests {
         assert_eq!(reviewed(long, false, Action::Delegate, "systemone", 0.8, None), next(1.5, false));
         assert_eq!(reviewed(&format!("{long}."), false, Action::Delegate, "systemone", 0.8, None), next(0.6, false));
         assert_eq!(reviewed(long, true, Action::Delegate, "systemone", 0.8, None), None);
-        assert_eq!(reviewed("what time is it in Tokyo", false, Action::Delegate, "systemone", 0.8, None), None);
+        let passed_on = |text: &str| reviewed(text, false, Action::Delegate, "systemone", 0.8, None);
+        assert_eq!(passed_on("What time is it in Tokyo?"), None);
+        assert_eq!(passed_on("Merge stack stack"), next(1.0, false));
+        for text in ["Uh and the third. send the", "So so why why w so basically we can't", "Okay, we can't use the the merge stack feature that's"] {
+            assert_eq!(passed_on(text), next(3.5, false), "{text}");
+        }
+        assert_eq!(passed_on("Help me draft a message to Ana with the goals for the first quarter. The first goal is automated testing. The deadline is January."), next(2.5, false));
 
         let trailing = |routed| reviewed("look into the latest interactions and", false, Action::Ignore, "rules", 1.0, routed);
         assert_eq!(trailing(Some((Action::Delegate, 0.7))), next(3.5, false));

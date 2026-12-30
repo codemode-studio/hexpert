@@ -34,7 +34,7 @@ package struct AssistantMCP: MCPStdioServer {
             try Task.checkCancellation()
             guard let request = arguments["request"]?.stringValue, !request.isEmpty,
                 try await LocalListener.request(Check(request: request), at: path, timeout: 2)["active"] == true
-            else { throw ToolError("This request is no longer active. Stop here.") }
+            else { throw ToolError("This request is no longer active. If they just said something else, carry on from that with its request ID. Otherwise stop here.") }
         }
         try await check()
         return try await Self.$checkRequest.withValue(check) {

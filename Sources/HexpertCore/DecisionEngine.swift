@@ -524,9 +524,11 @@ public actor DecisionEngine {
             return DecisionResult.parse(try await request("decide", params, timeout: timeout), request: params)
         } catch {
             let reason = Task.isCancelled ? "Dropped because more speech or another request came first." : error.localizedDescription
+            var raw: [String: JSONValue] = ["action": "delegate", "source": "fallback", "confidence": 0, "latencyMs": 0, "error": .string(reason)]
+            // Nothing judged whether the speaker is done, so words that stop mid-thought still wait for the rest.
+            if continuousMode, !settled, let wait = SpeechEnding(text).unsureWait { raw["waitSeconds"] = .number(wait) }
             return DecisionResult(
-                decision: .delegate, source: "fallback", confidence: 0, latencyMs: 0, request: params,
-                raw: ["action": "delegate", "source": "fallback", "confidence": 0, "latencyMs": 0, "error": .string(reason)])
+                decision: .delegate, source: "fallback", confidence: 0, latencyMs: 0, request: params, raw: .object(raw))
         }
     }
 
@@ -648,7 +650,7 @@ public actor DecisionEngine {
         let timer = Task {
             try? await Task.sleep(for: timeout)
             guard !Task.isCancelled else { return }
-            self.failRequest(id, HexEngineError(message: "The helper didn’t answer."))
+            self.takeBack(id, HexEngineError(message: "The helper didn’t answer."))
         }
         defer { timer.cancel() }
         return try await withTaskCancellationHandler {
@@ -668,8 +670,17 @@ public actor DecisionEngine {
                 }
             }
         } onCancel: {
-            Task { await self.failRequest(id) }
+            Task { await self.takeBack(id) }
         }
+    }
+
+    /// The helper answers one question at a time, so one nobody waits for anymore would hold up the next.
+    private func takeBack(_ id: Int, _ error: any Error = CancellationError()) {
+        guard pending[id] != nil else { return }
+        failRequest(id, error)
+        guard var data = try? JSONValue.object(["method": "cancel", "params": ["id": .number(Double(id))]]).encoded() else { return }
+        data.append(0x0A)
+        try? input.write(contentsOf: data)
     }
 
     private func failRequest(_ id: Int, _ error: any Error = CancellationError()) {

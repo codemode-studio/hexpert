@@ -38,6 +38,11 @@ const TOLD_TO: &[&str] = &[
     "voce pode", "pode", "e", "depois", "mas", "entao", "agora", "favor",
 ];
 const ASKS_ABOUT: &[&str] = &["when", "if", "how", "why", "whether", "what", "quando", "como", "por que", "se"];
+/// Said by someone leaving, who then says when they are back.
+const LEAVING: &[&str] = &[
+    "i ll be right back", "i will be right back", "be right back", "i ll be back", "i ll be back soon", "i ll be back in a minute",
+    "i ll be back in a bit", "i ll be back in a moment", "ja volto", "eu ja volto", "volto ja", "volto logo", "ja ja eu volto",
+];
 /// Why someone wants it, said right after: "go idle while I watch this".
 const REASON: &[&str] = &["while i", "while we", "because", "cause", "since i", "enquanto eu", "porque", "que eu vou"];
 /// Also how someone asks for quiet work, so these need the speaker's own return or a length of time.
@@ -75,10 +80,23 @@ const SOMEONE_ELSE: &[&str] = &[
 /// Recognizes the clear ways to ask. `Request::confirmed` handles the ones only d1 understands.
 pub fn asked(text: &str) -> Option<Request> {
     let sentences: Vec<&str> = sentences(text).collect();
+    if leaves(text) {
+        return Some(Request { first: None });
+    }
     sentences.iter().enumerate().find_map(|(index, sentence)| {
         let start = request_start(sentence)?;
         Some(Request { first: task(&sentences, index, &sentence[..start]) })
     })
+}
+
+/// "Good, I'll be right back." Nothing else may be said, since a story can hold those words too.
+fn leaves(text: &str) -> bool {
+    let norm = normalize(text);
+    let mut said = strip_leading_fillers(&norm);
+    while let Some(rest) = ["good ", "great ", "thanks ", "thank you ", "nice ", "perfect ", "cool ", "bom ", "beleza ", "valeu "].iter().find_map(|word| said.strip_prefix(word)) {
+        said = strip_leading_fillers(rest);
+    }
+    LEAVING.contains(&rules::strip_courtesy(said))
 }
 
 /// Whether the words could ask for it at all, so d1 is only asked then.
@@ -406,6 +424,8 @@ mod tests {
             ("Can you stay idle for a while?", None),
             ("Can you go idle for me?", None),
             ("Go idol.", None),
+            ("Good, I'll be right back.", None),
+            ("Já volto.", None),
             ("Take a break for a while.", None),
             ("Pause listening until I call you.", None),
             ("Pode entrar no modo de espera?", None),
@@ -426,7 +446,7 @@ mod tests {
             "Don't reply to Ana until I'm back.", "Don't merge it until I approve.", "Ignore everything in the tests folder.",
             "Don't respond to that email until tomorrow.", "He said don't respond until I ask.", "Wait until I'm back.", "Don't answer the phone.",
             "Did you go idle?", "Are you in idle mode?", "How do I get you to go idle?", "Add a button to go idle.", "Go to the idle mode thread.",
-            "Put the server in idle mode.", "When you go into idle mode, I need a chime.", "Don't go idle.", "Exit idle mode.", "Get the idol.", "Vai, espera!", "I just want to be quiet for a bit.",
+            "Put the server in idle mode.", "When you go into idle mode, I need a chime.", "Don't go idle.", "Exit idle mode.", "Get the idol.", "Vai, espera!", "I'll be right back with the report.", "He said I'll be right back.", "I just want to be quiet for a bit.",
             "What does ignore anything you hear mean?", "Stop talking.", "Stay quiet until the build finishes.", "Não responde a Ana até eu voltar.",
         ] {
             assert_eq!(asked(text), None, "{text}");

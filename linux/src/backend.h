@@ -182,6 +182,7 @@ private:
     void decide(const QString &text, bool settled = false, bool addressed = false);
     QJsonObject decisionParams(const QString &text, bool settled, bool addressed, const Apps &apps);
     void route(const Apps &apps, const QString &phrase, const QJsonObject &params);
+    void carryOut(const Apps &apps, const QString &phrase, const QJsonObject &params, const QJsonObject &result, bool waited = false);
     void settlePhrase();
     void resumeQueue();
     void ask(const QString &text, const QJsonObject &context = {});
@@ -197,6 +198,8 @@ private:
     QString m_unfinished;
     bool m_keepingSpeech = false;
     bool m_thenDelegate = false;
+    // What to do once nothing follows words that were already understood as a request.
+    std::function<void()> m_afterWait;
     Settings m_settings;
     Router m_router{m_settings};
     RoutingLog m_routingLog{m_settings};

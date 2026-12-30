@@ -109,7 +109,7 @@ final class ActionsMCPTests {
         config.macIntegrations[.messages] = false
         try store.save(config)
 
-        #expect(server.tools.compactMap { $0["name"]?.stringValue } == ["find_files", "find_contact", "draft_email", "list_shortcuts", "run_shortcut", "ask_user", "plan_setup", "learn_habit", "forget_habit", "schedule_task", "list_monitors", "stop_monitor", "go_idle"])
+        #expect(server.tools.compactMap { $0["name"]?.stringValue } == ["find_files", "find_contact", "draft_email", "list_shortcuts", "run_shortcut", "ask_user", "plan_setup", "learn_habit", "forget_habit", "schedule_task", "list_monitors", "stop_monitor", "go_idle", "learn_word"])
         let create = try await call(server, "create_folder", ["path": .string(path)])
         let draft = try await call(server, "draft_message", ["to": "+15550100", "text": "Hello"])
         let send = try await call(server, "send_message", ["to": "+15550100", "text": "Hello"])
@@ -252,6 +252,22 @@ final class ActionsMCPTests {
         config.rememberWork = false
         try store.save(config)
         #expect(!server.tools.contains { $0["name"] == "learn_habit" })
+    }
+
+    @Test func `a misheard name joins the user's own words once, and only for Hexpert's assistant`() async throws {
+        let server = ActionsMCP(version: "1", approver: FakeApprover(answer: false), store: store)
+        for word in ["Dhruv", "DHRUV", "Hasnain Ali"] { #expect(try await call(server, "learn_word", ["word": .string(word)])["isError"] == nil) }
+        for word in ["see you tomorrow", "ana@example.com", "https://example.com", "555-0199", "", "Send this to all of them now"] {
+            #expect(try await call(server, "learn_word", ["word": .string(word)])["isError"] == true, "\(word)")
+        }
+        #expect(try await call(ActionsMCP(version: "1", approver: nil, store: store), "learn_word", ["word": "Eve"])["isError"] == true)
+        #expect(try store.load().vocabulary.map(\.term) == ["Dhruv", "Hasnain Ali"])
+        var config = try store.load()
+        config.privateMode = true
+        try store.save(config)
+        #expect(!server.tools.contains { $0["name"] == "learn_word" })
+        #expect(try await call(server, "learn_word", ["word": "Eve"])["isError"] == true, "A provider that still knows the tool can't save a name")
+        #expect(try store.load().vocabulary.count == 2)
     }
 
     @Test func `the assistant goes idle only through Hexpert and for the running request`() async throws {

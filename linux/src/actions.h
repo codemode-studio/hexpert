@@ -86,6 +86,7 @@ private:
     void ask();
     void confirm(const QString &question, const QString &detail, const QString &verb, std::function<void()> perform);
     void execute();
+    QJsonObject learnWord(const QString &word);
     void computerAction();
     void startWorker();
     void workerFinished(QJsonObject result);

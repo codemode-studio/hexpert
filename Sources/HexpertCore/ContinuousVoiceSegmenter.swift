@@ -272,6 +272,15 @@ package enum SpeechEnding: Sendable {
         }
     }
 
+    /// How much longer to wait before sending words nothing else has judged. The helper has the same rule in `long_speech`.
+    package var unsureWait: Double? {
+        switch self {
+        case .finished: nil
+        case .unclear: 1
+        case .unfinished: 3.5
+        }
+    }
+
     /// What people call Hexpert with, before they say what they want. Speech recognition often writes the name as "expert".
     private static let calls: Set<String> = ["hexpert", "expert", "hey", "hi", "hello", "ok", "okay", "oi", "ei", "ola", "olá"]
     /// Never the last word, even when the speech model puts a full stop after it.

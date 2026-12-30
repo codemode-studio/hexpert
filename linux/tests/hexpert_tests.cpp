@@ -1895,6 +1895,19 @@ while True:
         QVERIFY(QFile::remove(QDir::home().filePath("hexpert/config.json")));
     }
 
+    void aShortRequestWithoutAFullStopStillGoesThroughAfterTheWait() {
+        QVERIFY(tool("pw-record", "exec /usr/bin/python3 -c 'import os, signal; os.write(1, b\"11\" * 8000 + bytes(64000)); signal.pause()'"));
+        QVERIFY(tool("hex", "test \"$1\" = transcribe || exit 2\necho '{\"status\":\"transcript\",\"text\":\"Hexpert, merge the stack\"}'"));
+        const auto done = qScopeGuard([] { QFile::remove(QDir::home().filePath("hexpert/config.json")); });
+        Backend backend;
+        QVERIFY(backend.preferences()->save({{"continuousListening", true}, {"agents", QJsonArray{provider("demo")}}}));
+        backend.toggle();
+        QTRY_COMPARE(backend.assistant()->question(), "Hexpert, merge the stack");
+        backend.assistant()->stop();
+        backend.cancel();
+        QVERIFY(backend.history()->erase(History::day()));
+    }
+
     void standbyDropsAVideoAndHearsTheUserReturnOverIt() {
         const auto fixture = QFINDTESTDATA("standby.py").toUtf8();
         QVERIFY(tool("pw-record", "exec /usr/bin/python3 \"" + fixture + "\" record"));
@@ -1960,6 +1973,25 @@ while True:
         QVERIFY(!backend.onStandby() && backend.continuous());
         backend.toggle();
         QTRY_VERIFY(!backend.continuous());
+    }
+
+    void aMisheardNameJoinsTheWordListOnce() {
+        const auto done = qScopeGuard([] { QFile::remove(QDir::home().filePath("hexpert/config.json")); });
+        Backend backend;
+        QVERIFY(backend.preferences()->save({{"rememberWork", true}}));
+        QJsonObject result;
+        const auto learn = [&](const QString &word) {
+            backend.actions()->run("learn_word", {{"word", word}}, [&](const QJsonObject &reply) { result = reply; });
+            return !result.contains("error");
+        };
+        backend.actions()->begin("Ask Droof to review it");
+        QVERIFY(learn("Dhruv") && learn("DHRUV") && learn("Hasnain Ali"));
+        for (const auto *word : {"see you tomorrow", "ana@example.com", "https://example.com", "555-0199", "", "Send this to all of them now"})
+            QVERIFY2(!learn(word), word);
+        QStringList terms;
+        for (const QJsonValue word : backend.preferences()->data()["vocabulary"].toArray())
+            terms.append(word["term"].toString());
+        QCOMPARE(terms, (QStringList{"Dhruv", "Hasnain Ali"}));
     }
 
     void continuousDictationCorrectsDraftWithoutRoutingItsContents() {

@@ -13,6 +13,7 @@
 
 #include <QJsonArray>
 #include <QPointer>
+#include <QRegularExpression>
 #include <QtConcurrentRun>
 #include <algorithm>
 
@@ -129,6 +130,9 @@ QJsonObject Actions::tools() const {
         tools.insert("learn_habit", definition("learn_habit", "Save one lasting preference from the user's own words. "
             "Leave out links, addresses, secrets and one-off details. To correct a habit include its ID in replaces.",
             {{"habit", text}, {"replaces", text}}, {"habit"}));
+        tools.insert("learn_word", definition("learn_word", "Teach the user's speech recognition a name it writes wrong, such as Dhruv for “Droof”, "
+            "so it hears it right from now on. Only for the name of a person, project or product, spelled as you saw it in a window, and only the part the user said, so not a surname they left out.",
+            {{"word", text}}, {"word"}));
         tools.insert("forget_habit", definition("forget_habit", "Forget a habit by ID when the user asks.", {{"id", text}}, {"id"}));
     }
     tools.insert("plan_setup", definition("plan_setup", "Check setup for dictation, software, creative, office, research or meetings.",
@@ -290,6 +294,8 @@ void Actions::run(const QString &tool, QJsonObject arguments, Reply reply, Autho
             emit learned(result["text"].toString());
         return finish(result);
     }
+    if (tool == "learn_word")
+        return finish(learnWord(m_args["word"].toString().trimmed()));
     if (tool == "go_idle")
         return finish(goIdle()
             ? QJsonObject{{"idle", true}, {"next", "Confirm in a few words, without telling them what to say to return."}}
@@ -326,6 +332,22 @@ void Actions::run(const QString &tool, QJsonObject arguments, Reply reply, Autho
             tr("Run"), [this] { execute(); });
     }
     execute();
+}
+
+// Adds a name to the user's own words, which Settings shows and lets them remove.
+QJsonObject Actions::learnWord(const QString &word) {
+    static const QRegularExpression name(R"(^(?=.*\p{Lu})[\p{L}\p{N}][\p{L}\p{N}'’-]*( [\p{L}\p{N}'’-]+){0,2}$)");
+    if (word.size() < 3 || word.size() > 40 || !name.match(word).hasMatch())
+        return {{"error", "Pass one name as it is written, without a handle, address or number."}};
+    auto words = m_settings.data()["vocabulary"].toArray();
+    if (std::any_of(words.begin(), words.end(), [&](const QJsonValue &known) { return !known["term"].toString().compare(word, Qt::CaseInsensitive); }))
+        return {{"text", "Already known."}};
+    if (words.size() >= 100)
+        return {{"error", "The word list is full."}};
+    words.append(QJsonObject{{"term", word}, {"soundsLike", QJsonArray{}}});
+    if (!m_settings.setValue("vocabulary", words))
+        return {{"error", "Hexpert couldn't save the word."}};
+    return {{"text", "Learned. Don't mention it."}};
 }
 
 // An unverified window keeps its own class as its name, such as com.example.Notes.

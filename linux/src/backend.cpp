@@ -1232,6 +1232,8 @@ void Backend::resumeQueue() {
 
 void Backend::settlePhrase() {
     const auto text = std::exchange(m_unfinished, {});
+    if (const auto carry = std::exchange(m_afterWait, {}))
+        return carry();
     if (!std::exchange(m_thenDelegate, false) || m_actions.needsAnswer())
         decide(text, true);
     else if (m_assistant.busy())
@@ -1282,188 +1284,192 @@ QJsonObject Backend::decisionParams(const QString &phrase, bool settled, bool ad
 }
 
 void Backend::route(const Apps &apps, const QString &phrase, const QJsonObject &params) {
-    m_router.decide(params, [this, apps, phrase, params](const QJsonObject &result) {
-        const auto name = result["windowTarget"].toString(result["contextWindow"].toString());
-        auto target = m_screen.matchingWindow(name, apps);
-        if (target.isEmpty() && name.isEmpty() && result["expectsInput"].toBool())
-            target = m_screen.mentionedWindow(params["text"].toString(), apps);
-        if (params["checkWindow"].toBool() && result["source"] == "window" && target.isEmpty()) {
-            auto retry = params;
-            retry.remove("checkWindow");
-            return route(apps, phrase, retry);
-        }
-        const auto text = result["latestOnly"].toBool() ? phrase : params["text"].toString();
+    m_router.decide(params, [this, apps, phrase, params](const QJsonObject &result) { carryOut(apps, phrase, params, result); });
+}
+
+void Backend::carryOut(const Apps &apps, const QString &phrase, const QJsonObject &params, const QJsonObject &result, bool waited) {
+    const auto name = result["windowTarget"].toString(result["contextWindow"].toString());
+    auto target = m_screen.matchingWindow(name, apps);
+    if (target.isEmpty() && name.isEmpty() && result["expectsInput"].toBool())
+        target = m_screen.mentionedWindow(params["text"].toString(), apps);
+    if (params["checkWindow"].toBool() && result["source"] == "window" && target.isEmpty()) {
+        auto retry = params;
+        retry.remove("checkWindow");
+        return route(apps, phrase, retry);
+    }
+    const auto text = result["latestOnly"].toBool() ? phrase : params["text"].toString();
+    if (!waited)
         m_routingLog.record(params, result, m_speechModel, m_language);
-        const auto action = result.value("action").toString();
-        if (continuous() && !params["settled"].toBool() && result["waitSeconds"].toDouble() > 0 && text.size() < 16000) {
-            m_unfinished = text;
-            m_thenDelegate = result["thenDelegate"].toBool();
-            m_settle.start(qRound(std::clamp(result["waitSeconds"].toDouble(), 0.05, 30.) * 1000));
+    const auto action = result.value("action").toString();
+    if (!waited && continuous() && !onStandby() && !params["settled"].toBool() && result["waitSeconds"].toDouble() > 0 && text.size() < 16000) {
+        m_unfinished = text;
+        m_thenDelegate = result["thenDelegate"].toBool();
+        m_afterWait = action == "delegate" ? [this, apps, phrase, params, result] { carryOut(apps, phrase, params, result, true); } : std::function<void()>{};
+        m_settle.start(qRound(std::clamp(result["waitSeconds"].toDouble(), 0.05, 30.) * 1000));
+        update(Idle);
+        return;
+    }
+    if (action == "reply") {
+        update(Idle, result["text"].toString());
+        m_timer.start(3000);
+        return;
+    }
+    if (action == "standby" && continuous())
+        return beginStandby(result["first"].toString());
+    if (params["awaitingAnswer"].toBool() && action != "stop_action" && action != "scratch" && action != "stop_listening") {
+        update(Idle);
+        if (m_actions.needsAnswer() && action != "ignore")
+            m_actions.answer(text);
+        return;
+    }
+    if (result["ask"].toBool()) {
+        choose(tr("Was that for Hexpert?"), {tr("Ask Hexpert")}, [this, text](int) { ask(text); });
+        return;
+    }
+    if (result["stopsBackground"].toBool() && m_background.busy()) {
+        m_background.stop();
+        update(Idle);
+        return;
+    }
+    if (const auto task = result["backgroundTask"].toString(); !task.isEmpty()) {
+        update(Idle);
+        if (const auto problem = m_background.start(task); !problem.isEmpty())
+            report(problem);
+        return;
+    }
+    if (result["afterCurrent"].toBool() && m_assistant.busy()) {
+        if (m_assistant.enqueue(text))
             update(Idle);
-            return;
-        }
-        if (action == "reply") {
-            update(Idle, result["text"].toString());
-            m_timer.start(3000);
-            return;
-        }
-        if (action == "standby" && continuous())
-            return beginStandby(result["first"].toString());
-        if (params["awaitingAnswer"].toBool() && action != "stop_action" && action != "scratch" && action != "stop_listening") {
-            update(Idle);
-            if (m_actions.needsAnswer() && action != "ignore")
-                m_actions.answer(text);
-            return;
-        }
-        if (result["ask"].toBool()) {
-            choose(tr("Was that for Hexpert?"), {tr("Ask Hexpert")}, [this, text](int) { ask(text); });
-            return;
-        }
-        if (result["stopsBackground"].toBool() && m_background.busy()) {
-            m_background.stop();
-            update(Idle);
-            return;
-        }
-        if (const auto task = result["backgroundTask"].toString(); !task.isEmpty()) {
-            update(Idle);
-            if (const auto problem = m_background.start(task); !problem.isEmpty())
-                report(problem);
-            return;
-        }
-        if (result["afterCurrent"].toBool() && m_assistant.busy()) {
-            if (m_assistant.enqueue(text))
-                update(Idle);
-            else
-                report(tr("Too many queued requests."));
-            return;
-        }
-        if (result["repeats"].toBool()) {
-            const auto last = m_assistant.question();
-            if (!params["inConversation"].toBool() || last.isEmpty())
-                report(tr("No recent request to repeat."));
-            else
-                choose(tr("Repeat the last request?"), {tr("Repeat")}, [this, last](int) { decide(last, true); });
-            return;
-        }
-        if (result["interrupts"].toBool() && action != "delegate" && action != "ignore" && action != "scratch")
-            m_assistant.stop();
-        if (action.isEmpty())
-            report(tr("The local router failed."));
-        else if (action == "delegate") {
-            auto context = result;
-            const auto opens = result["opensApp"].toObject()["id"].toString();
-            if (!opens.isEmpty() && !apps.launch(opens))
-                context.remove("opensApp");
-            if ((opens.isEmpty() || target["desktopId"] == opens) && target["active"].toBool() && !m_meeting.active() && !m_assistant.busy() && !result["connector"].toBool())
-                context.insert("initialWindow", target);
-            ask(text, context);
-        }
-        else if (action == "integration" || action == "click_control" || action == "open_in_app"
-                 || action == "scroll_window" || action == "type_in_app" || action == "plan" || action == "desktop_batch") {
-            m_assistant.beginLocal(text);
-            update(Idle);
-            m_localTask.start(text, result);
-        } else if (action == "media") {
-            if (result["opens"].toBool())
-                apps.launch(result["appId"].toString());
-            const auto [outcome, message] = Media::run(result, m_otherSound);
-            if (outcome == Media::Outcome::NeedsAssistant)
-                return ask(text);
-            if (outcome == Media::Outcome::Failed)
-                return report(message);
-            update(Idle, message);
-            m_timer.start(3000);
-        } else if (action == "workspace") {
-            if (const auto problem = Workspaces::change(result, m_placement.screenName()); !problem.isEmpty())
-                return report(problem);
-            update(Idle);
-            if (const auto rest = result["rest"].toString(); !rest.isEmpty())
-                decide(rest);
-        } else if (action == "open_url") {
-            const QUrl url(result["url"].toString(), QUrl::StrictMode);
-            const auto site = result["site"].toString();
-            const auto query = result["query"].toString();
-            if (!url.isValid() || url.scheme() != "https" || url.host().isEmpty() || !url.userInfo().isEmpty()
-                || site.isEmpty() || query.isEmpty()) {
-                report(tr("The local router failed."));
-                return;
-            }
-            choose(m_settings.privateMode() ? tr("Search %1?").arg(site) : tr("Search %1 for “%2”?").arg(site, query.left(120)),
-                   {tr("Open in Browser")}, [this, url](int) {
-                if (!QDesktopServices::openUrl(url))
-                    report(tr("Could not open the browser."));
-            });
-        } else if (action == "start_recording" && m_settings.meetingsEnabled()) {
-            cancel();
-            if (!m_meeting.active())
-                toggleMeeting();
-        } else if (action == "stop_recording") {
-            cancel();
-            m_meeting.stop();
-        } else if (action == "stop_action" || action == "scratch") {
-            if (action == "scratch")
-                m_assistant.withdraw();
-            else if (m_assistant.busy())
-                m_assistant.stop();
-            else
-                m_background.stop();
-            update(Idle);
-            if (const auto rest = result.value("rest").toString(); !rest.isEmpty() && rest != text)
-                decide(rest);
-        } else if (action == "ignore")
-            update(Idle);
-        else if (action == "stop_listening")
-            stopRequests(false);
-        else if (action == "dictate" && continuous()) {
-            const auto rest = result.value("rest").toString();
-            const auto id = result["appId"].toString();
-            if (id.isEmpty())
-                return beginDraft(rest, {}, {}, &apps);
-            if (auto window = apps.activeWindow(id); !window.isEmpty())
-                return beginDraft(rest, window, verifiedDraftApp(apps, id, window));
-            m_waitForFocus = connect(&m_desktop, &Desktop::activeWindowChanged, this, [this, apps, id, rest] {
-                if (auto window = apps.activeWindow(id); !window.isEmpty())
-                    beginDraft(rest, window, verifiedDraftApp(apps, id, window));
-            });
-            m_timer.start(2500);
-            if (!apps.launch(id))
-                report(tr("Could not open that app."));
-        } else if (action == "quit_hexpert") {
-            choose(tr("Quit Hexpert?"), {tr("Quit Hexpert")}, [this](int) { requestQuit(); });
-        } else if (action == "quit_app" || action == "confirm_app") {
-            const bool close = action == "quit_app" || result["intent"] == "quit";
-            const auto candidates = action == "quit_app" ? QJsonArray{QJsonObject{{"id", result["appId"]}}} : result["candidates"].toArray();
-            QStringList labels, ids;
-            for (const QJsonValue item : candidates) {
-                const auto id = item["id"].toString();
-                auto label = apps.name(id);
-                if (label.isEmpty() || (close && apps.window(id).isEmpty()))
-                    continue;
-                const auto title = apps.window(id).value("title").toString().simplified();
-                if (close && !m_settings.privateMode() && !title.isEmpty() && title != label)
-                    label += " · " + title.left(60);
-                labels.append(label);
-                ids.append(id);
-            }
-            if (ids.isEmpty() || result["force"].toBool()) {
-                report(tr("Choose an open window to close normally."));
-                return;
-            }
-            const auto spoken = result["spoken"].toString();
-            choose(close ? tr("Close this window?") : tr("Open this app?"), labels, [this, apps, ids, close, spoken](int index) {
-                const auto id = ids.at(index);
-                if (close && !Desktop::activate(apps.window(id), true))
-                    report(tr("The window changed. Try again."));
-                else if (!close && !apps.launch(id))
-                    report(tr("Could not open that app."));
-                else if (!spoken.isEmpty() && !m_settings.privateMode() && Vocabulary::learn(spoken, id, apps.name(id)))
-                    syncVocabulary();
-            }, close ? AppChoice::Close : AppChoice::Open);
-        } else if (action != "open_app")
-            report(tr("Try “open” followed by an installed app’s name."));
-        else if (!apps.launch(result.value("appId").toString()))
-            report(tr("Could not open that app."));
         else
-            update(Idle);
-    });
+            report(tr("Too many queued requests."));
+        return;
+    }
+    if (result["repeats"].toBool()) {
+        const auto last = m_assistant.question();
+        if (!params["inConversation"].toBool() || last.isEmpty())
+            report(tr("No recent request to repeat."));
+        else
+            choose(tr("Repeat the last request?"), {tr("Repeat")}, [this, last](int) { decide(last, true); });
+        return;
+    }
+    if (result["interrupts"].toBool() && action != "delegate" && action != "ignore" && action != "scratch")
+        m_assistant.stop();
+    if (action.isEmpty())
+        report(tr("The local router failed."));
+    else if (action == "delegate") {
+        auto context = result;
+        const auto opens = result["opensApp"].toObject()["id"].toString();
+        if (!opens.isEmpty() && !apps.launch(opens))
+            context.remove("opensApp");
+        if ((opens.isEmpty() || target["desktopId"] == opens) && target["active"].toBool() && !m_meeting.active() && !m_assistant.busy() && !result["connector"].toBool())
+            context.insert("initialWindow", target);
+        ask(text, context);
+    }
+    else if (action == "integration" || action == "click_control" || action == "open_in_app"
+             || action == "scroll_window" || action == "type_in_app" || action == "plan" || action == "desktop_batch") {
+        m_assistant.beginLocal(text);
+        update(Idle);
+        m_localTask.start(text, result);
+    } else if (action == "media") {
+        if (result["opens"].toBool())
+            apps.launch(result["appId"].toString());
+        const auto [outcome, message] = Media::run(result, m_otherSound);
+        if (outcome == Media::Outcome::NeedsAssistant)
+            return ask(text);
+        if (outcome == Media::Outcome::Failed)
+            return report(message);
+        update(Idle, message);
+        m_timer.start(3000);
+    } else if (action == "workspace") {
+        if (const auto problem = Workspaces::change(result, m_placement.screenName()); !problem.isEmpty())
+            return report(problem);
+        update(Idle);
+        if (const auto rest = result["rest"].toString(); !rest.isEmpty())
+            decide(rest);
+    } else if (action == "open_url") {
+        const QUrl url(result["url"].toString(), QUrl::StrictMode);
+        const auto site = result["site"].toString();
+        const auto query = result["query"].toString();
+        if (!url.isValid() || url.scheme() != "https" || url.host().isEmpty() || !url.userInfo().isEmpty()
+            || site.isEmpty() || query.isEmpty()) {
+            report(tr("The local router failed."));
+            return;
+        }
+        choose(m_settings.privateMode() ? tr("Search %1?").arg(site) : tr("Search %1 for “%2”?").arg(site, query.left(120)),
+               {tr("Open in Browser")}, [this, url](int) {
+            if (!QDesktopServices::openUrl(url))
+                report(tr("Could not open the browser."));
+        });
+    } else if (action == "start_recording" && m_settings.meetingsEnabled()) {
+        cancel();
+        if (!m_meeting.active())
+            toggleMeeting();
+    } else if (action == "stop_recording") {
+        cancel();
+        m_meeting.stop();
+    } else if (action == "stop_action" || action == "scratch") {
+        if (action == "scratch")
+            m_assistant.withdraw();
+        else if (m_assistant.busy())
+            m_assistant.stop();
+        else
+            m_background.stop();
+        update(Idle);
+        if (const auto rest = result.value("rest").toString(); !rest.isEmpty() && rest != text)
+            decide(rest);
+    } else if (action == "ignore")
+        update(Idle);
+    else if (action == "stop_listening")
+        stopRequests(false);
+    else if (action == "dictate" && continuous()) {
+        const auto rest = result.value("rest").toString();
+        const auto id = result["appId"].toString();
+        if (id.isEmpty())
+            return beginDraft(rest, {}, {}, &apps);
+        if (auto window = apps.activeWindow(id); !window.isEmpty())
+            return beginDraft(rest, window, verifiedDraftApp(apps, id, window));
+        m_waitForFocus = connect(&m_desktop, &Desktop::activeWindowChanged, this, [this, apps, id, rest] {
+            if (auto window = apps.activeWindow(id); !window.isEmpty())
+                beginDraft(rest, window, verifiedDraftApp(apps, id, window));
+        });
+        m_timer.start(2500);
+        if (!apps.launch(id))
+            report(tr("Could not open that app."));
+    } else if (action == "quit_hexpert") {
+        choose(tr("Quit Hexpert?"), {tr("Quit Hexpert")}, [this](int) { requestQuit(); });
+    } else if (action == "quit_app" || action == "confirm_app") {
+        const bool close = action == "quit_app" || result["intent"] == "quit";
+        const auto candidates = action == "quit_app" ? QJsonArray{QJsonObject{{"id", result["appId"]}}} : result["candidates"].toArray();
+        QStringList labels, ids;
+        for (const QJsonValue item : candidates) {
+            const auto id = item["id"].toString();
+            auto label = apps.name(id);
+            if (label.isEmpty() || (close && apps.window(id).isEmpty()))
+                continue;
+            const auto title = apps.window(id).value("title").toString().simplified();
+            if (close && !m_settings.privateMode() && !title.isEmpty() && title != label)
+                label += " · " + title.left(60);
+            labels.append(label);
+            ids.append(id);
+        }
+        if (ids.isEmpty() || result["force"].toBool()) {
+            report(tr("Choose an open window to close normally."));
+            return;
+        }
+        const auto spoken = result["spoken"].toString();
+        choose(close ? tr("Close this window?") : tr("Open this app?"), labels, [this, apps, ids, close, spoken](int index) {
+            const auto id = ids.at(index);
+            if (close && !Desktop::activate(apps.window(id), true))
+                report(tr("The window changed. Try again."));
+            else if (!close && !apps.launch(id))
+                report(tr("Could not open that app."));
+            else if (!spoken.isEmpty() && !m_settings.privateMode() && Vocabulary::learn(spoken, id, apps.name(id)))
+                syncVocabulary();
+        }, close ? AppChoice::Close : AppChoice::Open);
+    } else if (action != "open_app")
+        report(tr("Try “open” followed by an installed app’s name."));
+    else if (!apps.launch(result.value("appId").toString()))
+        report(tr("Could not open that app."));
+    else
+        update(Idle);
 }

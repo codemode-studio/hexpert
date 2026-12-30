@@ -40,7 +40,7 @@ public enum Prompts {
         return Instructions.render(
             PackageResources.assistant_md,
             [
-                "name": name, "computer": "Mac", "terminal": terminal, "integrations": "the Mac integrations",
+                "name": name, "abstain": abstain, "computer": "Mac", "terminal": terminal, "integrations": "the Mac integrations",
                 "tools": tools.joined(separator: ", "), "about": about, "facts": facts,
                 "habits": habits.map { "- \($0.id): \($0.text)" }.joined(separator: "\n"),
                 "knowledge": text(of: knowledge), "earlier_work": earlierWork ?? "",

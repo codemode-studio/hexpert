@@ -2328,6 +2328,14 @@ pub fn requests_control(text: &str) -> bool {
     !looks_compound(s) && target.is_some_and(|t| !is_generic_noun(t) && !t.is_empty())
 }
 
+/// Nothing but a scroll: "um, scroll up a bit in Slack". Going somewhere, looking for something or trying again needs the assistant.
+pub fn only_scrolls(text: &str) -> bool {
+    const SCROLLS: &[&str] = &["scroll", "scrolls", "page", "up", "down", "rola", "role", "rolar", "sobe", "desce", "suba", "desca", "baixo", "cima"];
+    let norm = normalize(text);
+    let said = strip_leading_fillers(&norm);
+    said.split(' ').count() <= 10 && said.split(' ').any(|word| SCROLLS.contains(&word)) && !looks_compound(said) && !has_phrase(said, "go to")
+}
+
 fn extract_click_control(norm: &str) -> Option<String> {
     let s = strip_leading_polite(norm);
     if looks_write_or_complex(s) {

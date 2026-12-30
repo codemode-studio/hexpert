@@ -126,10 +126,11 @@ public struct ActionsMCP: MCPStdioServer {
         case listMonitors = "list_monitors"
         case stopMonitor = "stop_monitor"
         case goIdle = "go_idle"
+        case learnWord = "learn_word"
 
         var integration: MacIntegration? {
             switch self {
-            case .askUser, .planSetup, .learnHabit, .forgetHabit, .watchWindow, .scheduleTask, .listMonitors, .stopMonitor, .goIdle: nil
+            case .askUser, .planSetup, .learnHabit, .forgetHabit, .watchWindow, .scheduleTask, .listMonitors, .stopMonitor, .goIdle, .learnWord: nil
             case .findFiles: .spotlight
             case .listFolder, .open, .createFolder, .moveFiles, .copyFiles, .zipFiles, .trashFiles: .finder
             case .findContact: .contacts
@@ -141,7 +142,7 @@ public struct ActionsMCP: MCPStdioServer {
 
         static func enabled(in config: OverlayConfig) -> [Tool] {
             allCases.filter { tool in
-                if [.learnHabit, .forgetHabit].contains(tool) { return config.rememberWork }
+                if [.learnHabit, .forgetHabit, .learnWord].contains(tool) { return config.rememberWork && (tool != .learnWord || !config.privateMode) }
                 if tool == .watchWindow { return config.computerUse.hasAccess }
                 return tool.integration.map { config.macIntegrations[$0] == true } ?? true
             }
@@ -182,6 +183,9 @@ public struct ActionsMCP: MCPStdioServer {
                     + "To change one, schedule it again with the full task from list_monitors, then stop the old one."
             case .listMonitors: "List what Hexpert is watching and what is scheduled, with their IDs and tasks. The user pauses and resumes them in Settings, under Monitors."
             case .stopMonitor: "Stop one watch or scheduled task, or all of them when id is left out."
+            case .learnWord:
+                "Teach the user's speech recognition a name it writes wrong, such as Dhruv for “Droof”, so it hears it right from now on. "
+                    + "Only for the name of a person, project or product, spelled as you saw it in a window, and only the part the user said, so not a surname they left out."
             case .goIdle:
                 "Leave the user alone: ignore everything the microphone hears until they are back. Work under way goes on. "
                     + "Call it last, whenever they want you idle, quiet or out of the way, however they say it."
@@ -239,6 +243,7 @@ public struct ActionsMCP: MCPStdioServer {
                     ["habit": text("One general sentence, such as “Send replies to Ana without showing them first.”"),
                      "replaces": text("The ID of a habit this one updates, such as h3.")],
                     required: ["habit"])
+            case .learnWord: object(["word": text("The name as it is really spelled, such as Dhruv.")], required: ["word"])
             case .forgetHabit: object(["id": text("The habit's ID, such as h3.")], required: ["id"])
             case .watchWindow:
                 object(
@@ -320,6 +325,10 @@ public struct ActionsMCP: MCPStdioServer {
             default: .list
             }
             return .string(try await keeper.monitor(MonitorRequest(action: action, monitorRequest: requestID ?? "")))
+        case .learnWord:
+            guard approver != nil, try Tool.enabled(in: store.load()).contains(.learnWord) else { throw ToolError("Names aren't saved right now.") }
+            let added = try store.learnWord(Self.text(arguments, "word"))
+            return .string(added ? "Learned. Don't mention it." : "Already known.")
         case .goIdle:
             guard let idler = approver as? any Idler else { throw ToolError("Only Hexpert's own assistant can do this.") }
             try await idler.goIdle(IdleRequest(idleRequest: requestID ?? ""))

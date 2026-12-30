@@ -584,7 +584,7 @@ fn interpret_action(
             };
             Some((action, confidence))
         }
-        "scroll_down" | "scroll_up" if req.computer_use_allowed => {
+        "scroll_down" | "scroll_up" if req.computer_use_allowed && crate::rules::only_scrolls(&req.text) => {
             let direction = if route_label == "scroll_up" { "up" } else { "down" }.to_string();
             let (app, confidence) = target_app()?;
             Some((

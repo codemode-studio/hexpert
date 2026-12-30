@@ -17,6 +17,24 @@ public struct SpeechVocabularyEntry: Codable, Sendable, Equatable {
     }
 }
 
+extension ConfigStore {
+    private static let mostWords = 100
+
+    /// Adds a name to the user's own words, which Settings shows and lets them remove. Returns false when it's already there.
+    func learnWord(_ raw: String) throws -> Bool {
+        let word = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard (3...40).contains(word.count), word.split(separator: " ").count <= 3, word.first?.isUppercase == true || word.dropFirst().contains(where: \.isUppercase),
+            word.allSatisfy({ $0.isLetter || $0.isNumber || " -'’".contains($0) })
+        else { throw ToolError("Pass one name as it is written, without a handle, address or number.") }
+        var config = try load()
+        guard !config.vocabulary.contains(where: { $0.term.caseInsensitiveCompare(word) == .orderedSame }) else { return false }
+        guard config.vocabulary.count < Self.mostWords else { throw ToolError("The word list is full.") }
+        config.vocabulary.append(SpeechVocabularyEntry(term: word))
+        try save(config)
+        return true
+    }
+}
+
 public struct LearnedAppAlias: Codable, Sendable, Equatable {
     public let spoken: String
     public let appID: String

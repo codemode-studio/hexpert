@@ -111,6 +111,7 @@ public struct ToolActivity {
             case .listMonitors: "Checking what’s running…"
             case .stopMonitor: "Stopping it…"
             case .goIdle: "Going idle…"
+            case .learnWord: "Learning a name…"
             }
         }
         if let action = ComputerMCP.Tool(rawValue: name) {

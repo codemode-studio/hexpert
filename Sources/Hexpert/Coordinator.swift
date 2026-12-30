@@ -1877,6 +1877,8 @@ enum ProbeResult: Equatable {
                 case .declined: clearQueue()
                 case .notAllowed:
                     showLocal(.failed("Computer Use isn’t allowed for this request."), reply: "")
+                case .partial where localID == turnID && outcome.decision.onlyScrolls:
+                    dispatchToAssistant(text, focused: focused, voice: voice)
                 case .partial(let window, let completed):
                     let stuck = localTask.indices.contains(completed.count) ? localTask[completed.count] : nil
                     showLocal(.failed(Self.stuckMessage(stuck, app: window?.app ?? "that app")), reply: "")
@@ -1884,6 +1886,10 @@ enum ProbeResult: Equatable {
                 return true
             } catch is CancellationError {
                 if localID == turnID { showLocal(.stopped(""), reply: "") }
+                return true
+            } catch where !Task.isCancelled && localID == turnID && outcome.decision.onlyScrolls && LocalComputerAction.isUnconfirmed(error) {
+                // Some pages never show that they moved. The assistant can look, and scrolling twice harms nothing.
+                dispatchToAssistant(text, focused: focused, voice: voice)
                 return true
             } catch {
                 return stopLocal(error)
@@ -2240,7 +2246,7 @@ enum ProbeResult: Equatable {
                 let outcome = await stream(prompt, to: session, card: card, agent: spec.id, asked: asked, assistantUpdates: updates)
                 failure = outcome.error
                 producedOutput = outcome.producedOutput
-                completed = outcome.answer.completed || (outcome.answer == .abstained && pendingQuestion?.requestID == request.toolID)
+                completed = outcome.answer.completed || outcome.answer == .abstained
             } catch {
                 focused?.cancel()
                 failure = error
@@ -3865,7 +3871,7 @@ enum ProbeResult: Equatable {
                         arrived(card: card.id, agent: agent, after: latency)
                     }
                     text += chunk
-                    setAnswer(.streaming(text), card: card.id, agent: agent)
+                    if !Prompts.abstain.hasPrefix(text) { setAnswer(.streaming(text), card: card.id, agent: agent) }
                 }
             }
             if firstWords == nil, !Task.isCancelled, cards.last(where: { $0.id == card.id })?.learned.isEmpty == false {
@@ -3896,7 +3902,7 @@ enum ProbeResult: Equatable {
         let question = answer == .abstained && assistantRequest?.id == card.id && pendingQuestion?.requestID == assistantRequest?.toolID
             ? pendingQuestion?.question : nil
         finish(
-            answer, card: card, agent: agent, prompt: prompt, options: options, text: question ?? text, firstWords: firstWords,
+            answer, card: card, agent: agent, prompt: prompt, options: options, text: question ?? (answer == .abstained ? "" : text), firstWords: firstWords,
             asked: asked, firstActivity: firstActivity)
         return StreamOutcome(error: failure, producedOutput: firstWords != nil || firstActivity != nil, answer: answer)
     }

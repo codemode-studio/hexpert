@@ -36,9 +36,14 @@ package enum LocalTaskOutcome: Sendable, Equatable {
         package let errorDescription: String?
     }
 
+    /// The action went through, but the window didn't show whether it worked.
+    package static func isUnconfirmed(_ error: any Error) -> Bool {
+        error.localizedDescription == LocalWorkflow.unverified.localizedDescription
+    }
+
     package static func failureMessage(_ error: any Error, app: String?) -> String {
         if let block = error as? DesktopBlock, block != .changed { return block.localizedDescription }
-        if error.localizedDescription == LocalWorkflow.unverified.localizedDescription {
+        if isUnconfirmed(error) {
             return "Couldn’t confirm the result. Check the window."
         }
         guard let app, !app.isEmpty else { return "Couldn’t finish that." }

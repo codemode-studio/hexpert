@@ -20,7 +20,9 @@ mod workspace;
 use crate::json::{Value, obj, parse};
 use crate::systemone::SystemOneEngine;
 use crate::types::{Action, DecideRequest, Decision, PickControlDecision, PickControlRequest};
+use std::collections::VecDeque;
 use std::io::{self, BufRead, Write};
+use std::sync::mpsc;
 use std::time::Instant;
 
 fn main() {
@@ -30,17 +32,50 @@ fn main() {
     let mut engine = SystemOneEngine::new();
     let mut workflows = workflow::Workflows::default();
 
-    for line in stdin.lock().lines() {
-        let Ok(line) = line else { break };
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
+    let (arrived, lines) = mpsc::channel();
+    std::thread::spawn(move || {
+        for line in stdin.lock().lines() {
+            let Ok(line) = line else { break };
+            if !line.trim().is_empty() && arrived.send(line).is_err() {
+                break;
+            }
         }
-        let reply = handle_line(trimmed, &mut engine, &mut workflows);
+    });
+    let mut waiting = VecDeque::new();
+    while let Some(line) = next_line(&mut waiting, &lines) {
+        let reply = handle_line(line.trim(), &mut engine, &mut workflows);
         if writeln!(out, "{}", reply.encode()).is_err() || out.flush().is_err() {
             break;
         }
     }
+}
+
+/// The oldest request still wanted. New speech makes earlier questions pointless, and d1 answers one at a time, so without
+/// this a fast speaker waits behind everything they said before.
+fn next_line(waiting: &mut VecDeque<String>, lines: &mpsc::Receiver<String>) -> Option<String> {
+    loop {
+        if waiting.is_empty() {
+            waiting.push_back(lines.recv().ok()?);
+        }
+        waiting.extend(lines.try_iter());
+        let taken_back: Vec<Value> = waiting.iter().filter_map(|line| cancelled(line)).collect();
+        if !taken_back.is_empty() {
+            waiting.retain(|line| cancelled(line).is_none() && !request_id(line).is_some_and(|id| taken_back.contains(&id)));
+        }
+        if let Some(line) = waiting.pop_front() {
+            return Some(line);
+        }
+    }
+}
+
+fn request_id(line: &str) -> Option<Value> {
+    parse(line.trim()).ok()?.get("id").cloned()
+}
+
+/// The request a "cancel" line takes back. It gets no reply.
+fn cancelled(line: &str) -> Option<Value> {
+    let message = parse(line.trim()).ok()?;
+    (message.get("method").and_then(Value::as_str) == Some("cancel")).then(|| message.get("params")?.get("id").cloned())?
 }
 
 fn handle_line(line: &str, engine: &mut SystemOneEngine, workflows: &mut workflow::Workflows) -> Value {
@@ -1239,6 +1274,31 @@ mod tests {
             systemone::decode_chunked("4\r\nWiki\r\n5\r\npedia\r\n0\r\n\r\n").unwrap(),
             "Wikipedia"
         );
+    }
+
+    #[test]
+    fn requests_taken_back_before_their_turn_are_never_answered() {
+        let (arrived, lines) = mpsc::channel();
+        for line in [r#"{"id":1,"method":"decide"}"#, r#"{"id":2,"method":"decide"}"#, r#"{"method":"cancel","params":{"id":1}}"#, r#"{"id":3,"method":"ping"}"#] {
+            arrived.send(line.to_string()).unwrap();
+        }
+        drop(arrived);
+        let mut waiting = VecDeque::new();
+        let answered: Vec<Value> = std::iter::from_fn(|| next_line(&mut waiting, &lines)).filter_map(|line| request_id(&line)).collect();
+        assert_eq!(answered, [Value::Number(2.0), Value::Number(3.0)]);
+    }
+
+    #[test]
+    fn only_a_plain_scroll_is_done_locally() {
+        for text in ["Um scroll up.", "Scroll down in Slack", "Go down a bit", "Rola pra baixo", "scroll up a little more please"] {
+            assert!(rules::only_scrolls(text), "{text}");
+        }
+        for text in [
+            "Um yeah, try again.", "Um bro, go to the channel not in the search, go to the fucking channel and scroll up and figure out",
+            "go to the channel and scroll up and check", "Scroll up and find the QA report", "Again",
+        ] {
+            assert!(!rules::only_scrolls(text), "{text}");
+        }
     }
 
     #[test]

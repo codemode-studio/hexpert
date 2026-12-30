@@ -30,6 +30,10 @@ extension LocalDecision {
         default: return nil
         }
     }
+
+    package var onlyScrolls: Bool {
+        if case .scrollWindow = self { true } else { false }
+    }
 }
 
 extension ComputerWindow {
