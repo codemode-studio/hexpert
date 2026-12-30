@@ -45,7 +45,7 @@ pub fn decide(req: &DecideRequest) -> Option<Action> {
 
     // People also ask each other this on a call, so while recording it only counts when it names Hexpert.
     if !(req.continuous_mode && req.recording_active) || names_hexpert(&req.text) {
-        if let Some(check) = hearing_check(&norm) {
+        if let Some(check) = hearing_check(&norm).or_else(|| asks_if_heard(raw)) {
             return Some(Action::Reply { text: check.answer(req.assistant_busy) });
         }
     }
@@ -164,6 +164,20 @@ impl HearingCheck {
             }
         }
     }
+}
+
+/// Someone who gets no answer asks again: "Are you there? Hello? Are you there?"
+fn asks_if_heard(text: &str) -> Option<HearingCheck> {
+    let sentences = text.split_inclusive(['.', '?', '!']).map(normalize).filter(|sentence| !sentence.is_empty());
+    let mut check = None;
+    for sentence in sentences {
+        match hearing_check(&sentence) {
+            Some(found) => check = Some(found),
+            None if matches!(sentence.as_str(), "hello" | "hey" | "hi" | "oi" | "ola" | "alo" | "hexpert" | "hey hexpert") => {}
+            None => return None,
+        }
+    }
+    check
 }
 
 /// "Can you hear me?" sounds like talk in the room to d1, and staying silent looks like a dead microphone.

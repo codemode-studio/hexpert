@@ -40,6 +40,7 @@ package struct VoiceGate: Sendable {
     private var userLevel: Float = 0
     private var heardVoice = false
     private var isBack = false
+    private var softer: [Float]?
 
     package init() {}
 
@@ -65,6 +66,23 @@ package struct VoiceGate: Sendable {
         }
         pending.removeFirst(offset)
         return phrases
+    }
+
+    /// Feeds samples the ordinary listener already has, returning each phrase meant for Hexpert once. Listening is `settled` when
+    /// the ordinary listener can go on alone, which it can't while it still holds words that were already heard here.
+    package mutating func ingest(
+        _ samples: [Float], alongside segmenter: inout ContinuousVoiceSegmenter, away: Bool
+    ) -> (phrases: [[Float]], settled: Bool) {
+        var phrases = ingest(samples)
+        if segmenter.isSpeaking { softer = nil }
+        if segmenter.pausedSeconds >= 1.5, let words = segmenter.finish(), !takeHeardVoice() { softer = words }
+        // A softer voice counts once nobody else talks after it. Only a return can end standby, so that needs less quiet.
+        let settled = !away && roomIsQuiet && !segmenter.isSpeaking
+        if away || settled, let words = softer {
+            phrases.append(words)
+            softer = nil
+        }
+        return (phrases, settled)
     }
 
     /// Whether a voice stood out since the last time this was asked, so the same words aren't also taken from the whole room.

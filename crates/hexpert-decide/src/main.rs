@@ -1676,6 +1676,9 @@ mod tests {
             assert!(check.answers(false).contains(&first) && check.answers(false).contains(&next) && first != next, "{text}");
             assert!(check.answers(true).contains(&reply(DecideRequest { assistant_busy: true, ..spoken(text) }).expect(text)), "{text}");
         }
+        for text in ["Uh are you there? Uh are you there?", "Hello? Can you hear me? Hello?"] {
+            assert!(reply(spoken(text)).is_some(), "{text}");
+        }
         for text in ["Você está me ouvindo?", "Oi, tá me ouvindo?", "Consegue me ouvir?", "Você tá aí?"] {
             assert!(matches!(rules::hearing_check(&rules::normalize(text)), Some(rules::HearingCheck::Ai | rules::HearingCheck::Ouve)), "{text}");
             assert!(reply(spoken(text)).is_some(), "{text}");

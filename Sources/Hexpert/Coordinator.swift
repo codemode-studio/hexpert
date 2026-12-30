@@ -2978,7 +2978,6 @@ enum ProbeResult: Equatable {
                 silenceSeconds: SpeechEnding.longestPause + 0.4, usesSpeechClassifier: classifier != nil))
             /// Set from standby until the room goes quiet after the user's return, so a video still playing isn't heard as them.
             var gate: VoiceGate?
-            var softer: [Float]?
             var isSpeaking: Bool { gate.map { !onStandby && $0.isSpeaking } ?? segmenter.isSpeaking }
             var pausePreview: PausePreview?
             var lastSpeculation = ContinuousClock.now - .milliseconds(500)
@@ -3111,16 +3110,10 @@ enum ProbeResult: Equatable {
                 var previewed: String?
                 if gate != nil {
                     if !onStandby { gate?.userReturned(byVoice: false) }
-                    completed = gate?.ingest(chunk) ?? []
-                    if segmenter.isSpeaking { softer = nil }
-                    if segmenter.pausedSeconds >= 1.5, let samples = segmenter.finish(), gate?.takeHeardVoice() == false { softer = samples }
-                    // A softer voice counts once nobody else talks after it. Only a return can end standby, so that needs less quiet.
-                    let settled = !onStandby && gate?.roomIsQuiet == true
-                    if onStandby || settled, let samples = softer {
-                        completed.append(samples)
-                        softer = nil
+                    if let heard = gate?.ingest(chunk, alongside: &segmenter, away: onStandby) {
+                        completed = heard.phrases
+                        if heard.settled { gate = nil }
                     }
-                    if settled { gate = nil }
                 } else if segmenter.pausedSeconds >= 0.3 {
                     if pausePreview?.pause != segmenter.pause, let engine, engineState == .ready {
                         speculationTask?.cancel()

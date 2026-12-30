@@ -40,6 +40,25 @@ struct VoiceGateTests {
         }
     }
 
+    @Test func `coming back to a quiet room is heard once`() {
+        var gate: VoiceGate? = VoiceGate()
+        var segmenter = ContinuousVoiceSegmenter(configuration: .init(silenceSeconds: SpeechEnding.longestPause + 0.4))
+        let audio = [Float](repeating: 0.002, count: WAV.sampleRate * 5) + talk(1.2, level: 0.1) + [Float](repeating: 0.002, count: WAV.sampleRate * 5)
+        var phrases = 0
+        for start in stride(from: 0, to: audio.count, by: WAV.sampleRate * 6 / 100) {
+            let chunk = Array(audio[start..<min(audio.count, start + WAV.sampleRate * 6 / 100)])
+            _ = segmenter.ingest(chunk)
+            if let heard = gate?.ingest(chunk, alongside: &segmenter, away: phrases == 0) {
+                phrases += heard.phrases.count
+                if phrases > 0 { gate?.userReturned(byVoice: true) }
+                if heard.settled { gate = nil }
+            } else if segmenter.pausedSeconds >= 1.5, segmenter.finish() != nil {
+                phrases += 1
+            }
+        }
+        #expect(phrases == 1 && gate == nil)
+    }
+
     @Test func `ordinary listening takes over only once the room is quiet`() {
         var gate = VoiceGate()
         _ = gate.ingest(talk(20, level: 0.02))
