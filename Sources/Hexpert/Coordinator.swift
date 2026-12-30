@@ -192,7 +192,8 @@ enum ProbeResult: Equatable {
     private(set) var probes: [String: ProbeResult] = [:]
     private(set) var loadingOptions: Set<String> = []
     private(set) var optionErrors: [String: String] = [:]
-    private(set) var installedProviders: [AgentSpec] = []
+    private(set) var installedProviders: [AgentSpec] = [.chatGPT]
+    let chatGPT = ChatGPTConnection()
     private(set) var knowledgeDocuments: [UUID: [KnowledgeDocument]] = [:]
     @ObservationIgnored var configDidChange: (OverlayConfig) -> Void = { _ in }
     @ObservationIgnored var showOverlay: () -> Void = {}
@@ -332,9 +333,25 @@ enum ProbeResult: Equatable {
         }
         refreshKnowledge()
         refreshStaleOptions()
+        if config.agents.contains(where: { $0.isChatGPT && $0.enabled }) { chatGPT.refresh() }
         if !config.setupComplete, ConfigFile.decisionModels.installed != nil {
             decisionModelState = .ready
         }
+    }
+
+    // MARK: - ChatGPT
+
+    func continueWithChatGPT() {
+        chatGPT.signIn { [weak self] in
+            guard let self else { return }
+            update { $0.connect(.chatGPT) }
+            if config.setupComplete { refreshProvider(AgentSpec.chatGPT.id) } else { test(AgentSpec.chatGPT.id) }
+        }
+    }
+
+    func disconnectProvider(_ agent: AgentSpec) {
+        update { $0.disconnect(agent.id) }
+        if agent.isChatGPT { chatGPT.signOut() }
     }
 
     // MARK: - Provider options
@@ -957,6 +974,7 @@ enum ProbeResult: Equatable {
         next[spec.id] = until
         guard config.assistantAgent(skipping: Set(next.keys)) != nil else { return false }
         limitedProviders = next
+        if spec.isChatGPT { chatGPT.refresh() }
         return true
     }
 

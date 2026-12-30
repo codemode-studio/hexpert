@@ -10,6 +10,7 @@ ColumnLayout {
     readonly property var agent: backend.assistant
     readonly property var models: spec.options[0]?.models || []
     readonly property var shown: models.filter(item => item.enabled)
+    readonly property bool signedIn: entry.status.chatGpt && backend.chatGpt.signedIn
     property bool choosing: false
     signal closed()
     signal answerFirst()
@@ -42,7 +43,7 @@ ColumnLayout {
         Layout.fillWidth: true
         Layout.bottomMargin: 6
         spacing: 12
-        ProviderEntry { id: entry; Layout.fillWidth: true; spec: details.spec; tile: 46; nameSize: theme.textSize + 6 }
+        ProviderEntry { id: entry; Layout.fillWidth: true; spec: details.spec; tile: 46; nameSize: theme.textSize + 6; summaryLines: 4 }
         AnswersFirst { visible: details.first && details.agent.order.length > 1 }
         ActionButton {
             visible: !details.first
@@ -52,7 +53,7 @@ ColumnLayout {
         }
     }
     SettingsGroup {
-        visible: entry.status.failed
+        visible: entry.status.failed && !entry.status.signsInHere
         SettingRow {
             label: entry.status.signInCommand ? qsTr("Run %1 in a terminal to sign in").arg(entry.status.signInCommand) : entry.status.message
             detail: entry.status.signInCommand ? entry.status.message : ""
@@ -89,9 +90,24 @@ ColumnLayout {
             }
         }
     }
-    ActionButton {
-        text: qsTr("Disconnect")
-        enabled: details.editable
-        onClicked: details.disconnected()
+    SettingsGroup {
+        visible: details.signedIn
+        SettingRow {
+            label: qsTr("Using ChatGPT Plan")
+            detail: backend.chatGpt.email
+            ActionButton {
+                text: qsTr("Manage Usage")
+                onClicked: Qt.openUrlExternally("https://chatgpt.com/settings/usage")
+            }
+        }
+    }
+    RowLayout {
+        spacing: 8
+        ChatGptSignIn { visible: entry.status.signsInHere; enabled: details.editable }
+        ActionButton {
+            text: details.signedIn ? qsTr("Sign Out") : qsTr("Disconnect")
+            enabled: details.editable
+            onClicked: details.disconnected()
+        }
     }
 }

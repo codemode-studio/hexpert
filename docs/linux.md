@@ -27,7 +27,7 @@ linux/build/hexpert
 - **Voice** needs the Linux Hex CLI, an installed model and PipeWire. Hexpert checks PATH and common install locations. To choose a specific binary, set `hexPath` to its absolute path in `config.json`. The app calls `pw-record`, `pw-dump` and `pw-play`. Hex 3.9.1 works with the preview. You can type requests without Hex.
 - **App Control** needs Hyprland, the ability to register a stop shortcut, and `tesseract` with its English data to work apps that hide their controls. Omarchy's `grim` lets it check that nothing covers a spot before clicking. ZIP archives use `bsdtar` or `zip`.
 - **Downloads** need an internet connection. Hexpert uses `bsdtar` for archives. The optional local decision model uses a Vulkan build of llama.cpp on x86-64 and ARM64.
-- **Install** with `cmake --install linux/build --prefix "$HOME/.local"` if you want a launcher entry. Keep `hexpert-decide` beside `hexpert` and the install directory’s `bin` on PATH.
+- **Install** with `cmake --install linux/build --prefix "$HOME/.local"` if you want a launcher entry. Keep `hexpert-decide` and `hexpert-chatgpt` beside `hexpert` and the install directory’s `bin` on PATH.
 
 ## Try it
 
@@ -60,6 +60,8 @@ To change a shortcut, click its current binding and press the new keys. For a si
 ## Local actions and providers
 
 **Handle Simple Commands on This Computer** uses local rules by default. Install the optional **d1-2B** model (1.1 GB) in Assistant for more flexible phrasing. Hexpert verifies both the model and llama.cpp downloads before installing them. The rules keep working while the model loads or if it fails. Advanced users can set absolute `decisionModelPath` and `llamaServerPath` values in the config file. For local site searches, put a compatible `extractor.gguf` in the data folder’s `decision/` directory or next to a manually configured model. Restart Hexpert. Confirm a recognized search before it opens your browser.
+
+Choose **Continue with ChatGPT** to use the ChatGPT plan you have. Nothing else has to be installed. See [Providers](providers.md#continue-with-chatgpt).
 
 With a new profile, Hexpert detects installed CLIs and leaves them disabled. It checks the launcher's PATH, Omarchy account wrappers and common user locations including Mise shims and local package manager bins. A detected CLI may still require an ACP adapter. Sign in with the provider’s own CLI, then choose **Connect** in **Providers**. Click a connected provider to choose its model or disconnect it. **Add Provider** lists the ACP Registry and built-in providers that aren’t installed yet. A registry download stays disconnected until you connect it. Package providers may download software through `npx` or `uvx` when first started. Enable only providers you trust. They run as your Linux user, with their own credentials and file access. Hexpert removes common API key variables and declines provider requests for permissions, file operations and terminal access through ACP.
 
@@ -112,7 +114,7 @@ For local call reminders, turn on **Meetings → Remind Me Before Video Calls** 
 | Default location | Contents |
 | --- | --- |
 | `~/.config/hexpert/` | Live-reloaded `config.json`, Markdown notes in `notes/` and desktop shortcuts in `shortcuts/` |
-| `~/.local/share/hexpert/` | `habits.json`, `monitors.json`, `contacts/`, `history/`, `meetings/`, `routing/`, speech models in `engine/`, local models in `decision/`, provider working directories in `providers/` and downloaded executables in `agents/` |
+| `~/.local/share/hexpert/` | `habits.json`, `monitors.json`, `contacts/`, `history/`, `meetings/`, `routing/`, speech models in `engine/`, local models in `decision/`, provider working directories in `providers/`, the ChatGPT sign-in and its copy of Codex in `chatgpt/` and downloaded executables in `agents/` |
 | `$XDG_RUNTIME_DIR/hexpert.sock` | Local commands for the running app |
 
 The preview honors `XDG_CONFIG_HOME` and `XDG_DATA_HOME`. The Mac updater does not run on Linux. Run the install command again to update, or rebuild a copy you built yourself.

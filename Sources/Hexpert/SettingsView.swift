@@ -56,7 +56,7 @@ enum SettingsPage: Identifiable {
         case .general: "name about profile open at login startup launch version updates bubble overlay position spaces private mode privacy screen sharing keyboard shortcuts hotkey"
         case .voice: "speech dictation dictate text talk microphone model parakeet whisper language auto keyboard shortcuts hotkey push to talk hold idle sleep silence continuous listening accessibility vocabulary words names spelling misheard style polished casual notes verbatim fillers"
         case .assistant: "local commands simple routing decision model d1 llama"
-        case .providers: "claude codex grok gemini antigravity copilot cursor acp registry harness agent model effort speed connect disconnect answer first automatic fallback default sign in"
+        case .providers: "chatgpt openai claude codex grok gemini antigravity copilot cursor acp registry harness agent model effort speed connect disconnect answer first automatic fallback default sign in"
         case .control: "computer use cua accessibility screen recording screenshots cursor allowed apps click type scroll permissions supervised autonomous hands-free ask first integrations finder files spotlight search contacts mail messages imessage shortcuts automation"
         case .memory: "knowledge base remember forget erase delete quick facts files folders context resume notes habits earlier work history"
         case .meetings: (["recording microphone system audio calendar reminders video join search transcripts history suggest instructions presets keyboard shortcuts hotkey"] + InstructionPreset.all.map(\.name)).joined(separator: " ")

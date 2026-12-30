@@ -6,13 +6,13 @@ Everything you can do with the bubble, your voice and the keyboard. New here? St
 
 [Download Hexpert for Apple silicon](https://github.com/codemode-studio/hexpert/releases/latest) and drag the app from the disk image into Applications. If you already have Hexpert, choose **Check for Updates…** from the menu bar.
 
-You'll need macOS 26 or later on Apple silicon. You can run Hexpert **100% locally** with the on-device speech and `d1-2B` decision models, or also connect signed-in ACP providers (providers that run through `npx`, such as Claude and Codex, need Node.js; Python providers may use `uvx`).
+You'll need macOS 26 or later on Apple silicon. You can run Hexpert **100% locally** with the on-device speech and `d1-2B` decision models, sign in with ChatGPT, or connect other AI agents (ones that run through `npx`, such as Claude and Codex, need Node.js; Python providers may use `uvx`).
 
 Hexpert bundles the [Hex](https://anoma.ly/hex/) speech engine. You don't need to install or open Hex to use speech or record meetings.
 
 1. In **Set Up Hexpert**, download the on-device speech model and the **recommended `d1-2B` local decision model** (1.1 GB) for instant offline Mac control.
 2. Review **Microphone**, **Accessibility** and **Screen & System Audio Recording**. With **Let Hexpert Use Your Apps** on, choose **Hands-Free**, or **Ask First** to select apps and approve each action.
-3. Optionally enable your ACP providers (sign in first if needed, e.g. `claude auth login` or `codex login`) and choose **Check**.
+3. Optionally choose **Continue with ChatGPT** to use the plan you have, or turn on another provider (sign in first if needed, e.g. `claude auth login`) and choose **Check**.
 4. Turn off **Open at Login** if you’d rather open Hexpert yourself. Enter your name and choose **Start Hands-Free** or **Start Using Hexpert**, depending on your selection.
 
 ## Shortcuts

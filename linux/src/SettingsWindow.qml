@@ -37,7 +37,7 @@ ApplicationWindow {
         {key: "assistant", title: qsTr("Assistant"), symbol: "sparkle", group: 1, view: assistant,
             words: [qsTr("Handle Simple Commands on This Computer"), qsTr("Local Model"), "d1-2B"]},
         {key: "providers", title: qsTr("Providers"), symbol: "providers", group: 1, view: providers,
-            words: ["ACP", "Claude", "Codex", "Gemini", "GitHub Copilot", "Grok", "Antigravity", "OpenCode", qsTr("Answer First"),
+            words: ["ACP", "ChatGPT", "OpenAI", "Claude", "Codex", "Gemini", "GitHub Copilot", "Grok", "Antigravity", "OpenCode", qsTr("Answer First"),
                 qsTr("Model"), qsTr("Models in Menus"), qsTr("Add Provider"), qsTr("Connect"), qsTr("Disconnect")]},
         {key: "control", title: qsTr("App Control"), symbol: "pointer", group: 1, view: control,
             words: [qsTr("Let Hexpert Use Your Apps"), qsTr("Ask First"), qsTr("Hands-Free"), qsTr("Allowed Apps"), qsTr("Click and Type"),

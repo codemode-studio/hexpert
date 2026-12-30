@@ -6,21 +6,29 @@ QtObject {
     required property var spec
     readonly property bool failed: Boolean(spec?.enabled && !spec.connecting && spec.error)
     readonly property bool signIn: failed && needsLogin(spec.error)
-    readonly property bool problem: failed || !spec?.runnable
+    readonly property bool chatGpt: Boolean(spec?.id === "chatgpt" && spec.runnable)
+    readonly property bool signsInHere: chatGpt && !backend.chatGpt.signedIn && (failed || !spec.enabled)
+    readonly property string step: signsInHere ? backend.chatGpt.step : ""
+    readonly property bool problem: step ? !backend.chatGpt.connecting : failed || !spec?.runnable
     readonly property string message: failed ? sanitize(spec.error) : ""
     readonly property string summary: {
         if (!spec?.runnable)
             return qsTr("Not installed")
+        if (step)
+            return step
         if (!spec.enabled)
             return ""
         if (spec.connecting)
             return qsTr("Connecting…")
         if (failed)
-            return signIn ? qsTr("Sign in again") : qsTr("Couldn’t connect")
+            return signIn || signsInHere ? qsTr("Sign in again") : qsTr("Couldn’t connect")
         return [chosen(["model"]), chosen(["thought_level", "reasoning_effort", "effort"])].filter(Boolean).join(" · ") || qsTr("Connected")
     }
     readonly property string signInCommand: !signIn || spec.source ? ""
         : ({claude: "claude auth login", codex: "codex login", grok: "grok"})[spec.id] || ""
+
+    Component.onCompleted: if (chatGpt) backend.chatGpt.refresh()
+    onFailedChanged: if (failed && chatGpt) backend.chatGpt.refresh()
 
     function chosen(categories) {
         const option = (spec.options || []).find(item => categories.includes(item.category))

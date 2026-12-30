@@ -2,6 +2,7 @@
 #include "apps.h"
 #include "computeruse.h"
 #include "media.h"
+#include "providers.h"
 #include "speech.h"
 #include "spokenanswer.h"
 #include "vocabulary.h"
@@ -139,6 +140,11 @@ Backend::Backend() : m_placement(m_settings, QGuiApplication::platformName() == 
             const QString &provider, double seconds) {
         m_finished = Finished{task, answer, error, provider, seconds};
         deliverNews();
+    });
+    connect(&m_chatGpt, &ChatGpt::open, this, [](const QUrl &url) { QDesktopServices::openUrl(url); });
+    connect(&m_chatGpt, &ChatGpt::connected, this, [this] {
+        Providers::update(m_settings, ChatGpt::id, {{"enabled", true}});
+        m_assistant.check(ChatGpt::id);
     });
     connect(&m_assistant, &Assistant::requested, this, [this] { m_lastRequestAt.restart(); });
     connect(&m_actions, &Actions::changed, this, [this, awaiting = false]() mutable {
@@ -468,6 +474,11 @@ void Backend::toggleMeeting() {
         m_meeting.stop();
     else if (!m_meeting.active() && !m_meeting.start({}))
         emit meetingRequested();
+}
+
+void Backend::disconnectProvider(const QString &id) {
+    if (m_assistant.enable(id, false) && id == QLatin1String(ChatGpt::id))
+        m_chatGpt.signOut();
 }
 
 void Backend::requestQuit() {

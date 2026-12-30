@@ -68,6 +68,7 @@
         <file>SetupAccess.qml</file>
         <file>SetupWindow.qml</file>
         <file>ProviderStatus.qml</file>
+        <file>ChatGptSignIn.qml</file>
         <file>ShortcutRow.qml</file>
         <file>VoicePage.qml</file>
         <file alias="providers/claude.svg">../../Support/Icons/claude.svg</file>

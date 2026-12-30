@@ -61,7 +61,7 @@ bool writeForgotten(const QString &filePath) {
 }
 QHash<QString, QString> agentDisplayNames(const Settings &settings) {
     QHash<QString, QString> names{{"local", History::tr("On Device")}, {"queue", History::tr("Queued")},
-        {"claude", "Claude"}, {"codex", "Codex"}, {"gemini", "Gemini CLI"}, {"copilot", "GitHub Copilot"},
+        {"claude", "Claude"}, {"chatgpt", "ChatGPT"}, {"codex", "Codex"}, {"gemini", "Gemini CLI"}, {"copilot", "GitHub Copilot"},
         {"grok", "Grok Build"}, {"antigravity", "Antigravity"}, {"opencode", "OpenCode"}};
     for (const QJsonValue item : settings.data()["agents"].toArray())
         if (const auto id = item["id"].toString(), name = item["name"].toString().trimmed(); !id.isEmpty() && !name.isEmpty())

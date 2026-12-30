@@ -216,14 +216,14 @@ public actor AgentSession {
     ) throws {
         self.spec = spec
         self.repliesOnly = repliesOnly
-        let codexConfig = spec.args.contains { $0.contains("codex-acp") }
+        let codexConfig = spec.runsCodex
             ? try Self.codexConfig(approving: ownServers, extending: environment["CODEX_CONFIG"]) : nil
         preconfiguredServers = codexConfig == nil ? [] : Set(ownServers.map(\.name))
         self.logURL = logURL
         self.allowedTools = allowedTools
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        process.arguments = [spec.command] + spec.args
+        process.arguments = [spec.isChatGPT ? ChatGPTHelper.executable.path : spec.command] + spec.args
         process.environment = environment.merging(codexConfig.map { ["CODEX_CONFIG": $0] } ?? [:]) { _, new in new }
         // Claude holds its first reply for every MCP server the user set up, 30 seconds for one that never answers.
         if spec.args.contains(where: { $0.contains("claude-agent-acp") }), environment["MCP_TIMEOUT"] == nil {

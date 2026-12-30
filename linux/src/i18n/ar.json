@@ -711,5 +711,12 @@
   "Only %1 answers.": "%1 فقط يجيب.",
   "Ready to Connect": "جاهزة للاتصال",
   "Run %1 in a terminal to sign in": "شغّل %1 في الطرفية لتسجيل الدخول",
-  "Sign in again": "سجّل الدخول مجددًا"
+  "Sign in again": "سجّل الدخول مجددًا",
+  "Finish in your browser": "أكمل في المتصفح",
+  "Setting up… %1%": "جارٍ الإعداد… %1%",
+  "Continue with ChatGPT": "المتابعة باستخدام ChatGPT",
+  "Using ChatGPT Plan": "استخدام خطة ChatGPT",
+  "Manage Usage": "إدارة الاستخدام",
+  "Sign Out": "تسجيل الخروج",
+  "The sign-in stopped. Try again.": "توقف تسجيل الدخول. حاول مرة أخرى."
 }

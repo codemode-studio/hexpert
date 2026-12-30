@@ -30,7 +30,7 @@ ColumnLayout {
             editable: page.editable
             onClosed: page.open = ""
             onAnswerFirst: page.agent.reorder([page.open].concat(page.agent.order.filter(id => id !== page.open)))
-            onDisconnected: page.agent.enable(page.open, false)
+            onDisconnected: backend.disconnectProvider(page.open)
         }
     }
 
@@ -64,7 +64,8 @@ ColumnLayout {
             Layout.fillWidth: true
             Layout.minimumHeight: 50
             spacing: 8
-            ProviderEntry { Layout.fillWidth: true; spec: found.modelData }
+            ProviderEntry { id: entry; Layout.fillWidth: true; spec: found.modelData; summaryLines: 4 }
+            ChatGptSignIn { visible: entry.status.signsInHere; enabled: page.editable }
             ActionButton {
                 visible: !!found.modelData.source
                 subtle: true
@@ -77,7 +78,7 @@ ColumnLayout {
                 }
             }
             ActionButton {
-                visible: found.modelData.runnable
+                visible: found.modelData.runnable && !entry.status.signsInHere
                 enabled: page.editable
                 text: qsTr("Connect")
                 Accessible.name: qsTr("Connect %1").arg(found.modelData.name)

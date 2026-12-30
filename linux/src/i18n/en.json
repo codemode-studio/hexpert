@@ -711,5 +711,12 @@
   "Only %1 answers.": "Only %1 answers.",
   "Ready to Connect": "Ready to Connect",
   "Run %1 in a terminal to sign in": "Run %1 in a terminal to sign in",
-  "Sign in again": "Sign in again"
+  "Sign in again": "Sign in again",
+  "Finish in your browser": "Finish in your browser",
+  "Setting up… %1%": "Setting up… %1%",
+  "Continue with ChatGPT": "Continue with ChatGPT",
+  "Using ChatGPT Plan": "Using ChatGPT Plan",
+  "Manage Usage": "Manage Usage",
+  "Sign Out": "Sign Out",
+  "The sign-in stopped. Try again.": "The sign-in stopped. Try again."
 }

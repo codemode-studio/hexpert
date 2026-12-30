@@ -448,21 +448,22 @@ ApplicationWindow {
                                 Layout.leftMargin: 14
                                 Layout.rightMargin: 14
                                 spacing: 8
-                                ProviderEntry { id: providerEntry; Layout.fillWidth: true; spec: providerRow.modelData }
+                                ProviderEntry { id: providerEntry; Layout.fillWidth: true; spec: providerRow.modelData; summaryLines: 4 }
                                 ActionButton {
-                                    visible: providerEntry.status.failed
+                                    visible: providerEntry.status.failed && !providerEntry.status.signsInHere
                                     enabled: win.providersEditable
                                     text: qsTr("Check Again")
                                     onClicked: win.agent.check(providerRow.modelData.id)
                                 }
+                                ChatGptSignIn { visible: providerEntry.status.signsInHere; enabled: win.providersEditable }
                                 ActionButton {
-                                    visible: providerRow.modelData.enabled || providerRow.modelData.runnable
+                                    visible: providerRow.modelData.enabled || providerRow.modelData.runnable && !providerEntry.status.signsInHere
                                     enabled: win.providersEditable
                                     subtle: providerRow.modelData.enabled
                                     text: providerRow.modelData.enabled ? qsTr("Disconnect") : qsTr("Connect")
                                     onClicked: {
                                         if (providerRow.modelData.enabled) {
-                                            win.agent.enable(providerRow.modelData.id, false)
+                                            backend.disconnectProvider(providerRow.modelData.id)
                                         } else {
                                             providerConsent.item = providerRow.modelData
                                             providerConsent.open()
@@ -475,7 +476,7 @@ ApplicationWindow {
                                 Layout.leftMargin: 60
                                 Layout.rightMargin: 14
                                 Layout.bottomMargin: 12
-                                text: providerEntry.status.signInCommand
+                                text: providerEntry.status.signsInHere ? "" : providerEntry.status.signInCommand
                                     ? qsTr("Run %1 in a terminal to sign in").arg(providerEntry.status.signInCommand) : providerEntry.status.message
                             }
                         }

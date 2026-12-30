@@ -11,8 +11,9 @@ struct ProvidersPage: View {
 
     private var ready: [AgentSpec] {
         let saved = coordinator.config.agents
-        return saved.filter { !$0.enabled }
+        let found = saved.filter { !$0.enabled }
             + coordinator.installedProviders.filter { preset in !saved.contains { $0.id == preset.id } }
+        return found.filter(\.isChatGPT) + found.filter { !$0.isChatGPT }
     }
 
     var body: some View {
@@ -24,10 +25,15 @@ struct ProvidersPage: View {
             }
         }
         .sheet(isPresented: $adding) {
-            AddProviderSheet(coordinator: coordinator) { spec in coordinator.update { $0.connect(spec) } }
+            AddProviderSheet(coordinator: coordinator) { spec in
+                if spec.isChatGPT { coordinator.continueWithChatGPT() } else { coordinator.update { $0.connect(spec) } }
+            }
         }
         .task { await coordinator.findInstalledProviders() }
-        .onAppear { coordinator.ensureOptionsLoaded() }
+        .onAppear {
+            coordinator.ensureOptionsLoaded()
+            coordinator.chatGPT.refresh()
+        }
     }
 
     @ViewBuilder private var list: some View {
@@ -43,14 +49,18 @@ struct ProvidersPage: View {
             Section("Ready to Connect") {
                 ForEach(ready) { agent in
                     HStack(spacing: 10) {
-                        ProviderEntry(coordinator: coordinator, agent: agent)
-                        if !coordinator.installedProviders.contains(where: { $0.id == agent.id }) {
-                            Button("Remove") { coordinator.update { config in config.agents.removeAll { $0.id == agent.id } } }
-                                .buttonStyle(.borderless)
-                                .accessibilityLabel("Remove \(agent.name)")
+                        ProviderEntry(coordinator: coordinator, agent: agent, summaryLines: 4)
+                        if ProviderStatus(agent, coordinator: coordinator).signsInHere {
+                            ChatGPTSignIn(coordinator: coordinator)
+                        } else {
+                            if !coordinator.installedProviders.contains(where: { $0.id == agent.id }) {
+                                Button("Remove") { coordinator.update { config in config.agents.removeAll { $0.id == agent.id } } }
+                                    .buttonStyle(.borderless)
+                                    .accessibilityLabel("Remove \(agent.name)")
+                            }
+                            Button("Connect") { coordinator.update { $0.connect(agent) } }
+                                .accessibilityLabel("Connect \(agent.name)")
                         }
-                        Button("Connect") { coordinator.update { $0.connect(agent) } }
-                            .accessibilityLabel("Connect \(agent.name)")
                     }
                 }
             }
@@ -85,6 +95,7 @@ private struct ProviderEntry: View {
     let agent: AgentSpec
     var tile: CGFloat = 32
     var font = Font.body.weight(.semibold)
+    var summaryLines = 1
 
     var body: some View {
         let status = ProviderStatus(agent, coordinator: coordinator)
@@ -97,10 +108,13 @@ private struct ProviderEntry: View {
                     Text(summary)
                         .font(.callout)
                         .foregroundStyle(status.problem == nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(.orange))
-                        .lineLimit(1)
+                        .lineLimit(summaryLines)
                 }
             }
             Spacer(minLength: 0)
+        }
+        .onChange(of: status.problem) {
+            if agent.isChatGPT, agent.enabled, status.problem != nil { coordinator.chatGPT.refresh() }
         }
     }
 }
@@ -190,7 +204,7 @@ private struct ProviderOrder: View {
         }
         .contextMenu {
             if index > 0 { Button("Answer First") { move(index, to: 0) } }
-            Button("Disconnect") { coordinator.update { $0.disconnect(agent.id) } }
+            Button("Disconnect") { coordinator.disconnectProvider(agent) }
         }
     }
 
@@ -238,7 +252,7 @@ private struct ProviderDetails: View {
         let status = ProviderStatus(agent, coordinator: coordinator)
         Section {
             HStack(spacing: 10) {
-                ProviderEntry(coordinator: coordinator, agent: agent, tile: 42, font: .title3.weight(.semibold))
+                ProviderEntry(coordinator: coordinator, agent: agent, tile: 42, font: .title3.weight(.semibold), summaryLines: 4)
                 if status.isLoading { ProgressView().controlSize(.small) }
                 if !isFirst {
                     Button("Answer First") {
@@ -256,7 +270,7 @@ private struct ProviderDetails: View {
                 .buttonStyle(.borderless)
                 .keyboardShortcut("[", modifiers: .command)
         }
-        if let problem = status.problem {
+        if let problem = status.problem, !status.signsInHere {
             Section {
                 LabeledContent {
                     Button("Check Again") { coordinator.refreshProvider(agent.id) }.disabled(status.isLoading)
@@ -271,10 +285,22 @@ private struct ProviderDetails: View {
             }
         }
         options
+        if case .signedIn(let email) = coordinator.chatGPT.state, agent.isChatGPT {
+            Section {
+                LabeledContent {
+                    Link("Manage Usage", destination: ChatGPTConnection.usage)
+                } label: {
+                    RowLabel("Using ChatGPT Plan", detail: email)
+                }
+            }
+        }
         Section {
-            Button("Disconnect") {
-                coordinator.update { $0.disconnect(agent.id) }
-                close()
+            HStack {
+                if status.signsInHere { ChatGPTSignIn(coordinator: coordinator) }
+                Button(agent.isChatGPT && coordinator.chatGPT.isSignedIn ? "Sign Out" : "Disconnect") {
+                    coordinator.disconnectProvider(agent)
+                    close()
+                }
             }
         }
     }
@@ -340,17 +366,31 @@ private struct ProviderStatus {
     /// The provider's own words about what went wrong.
     var problem: String?
     var isLoading = false
+    /// Whether the way forward is Hexpert's own ChatGPT button.
+    var signsInHere = false
 
     var needsSignIn: Bool { problem.map(ProviderSignIn.isNeeded) ?? false }
 
     init(_ agent: AgentSpec, coordinator: Coordinator) {
-        guard agent.enabled else { return }
+        let account = coordinator.chatGPT
+        let signedOut = agent.isChatGPT && !account.isSignedIn
+        guard agent.enabled else {
+            signsInHere = signedOut
+            if signedOut { (summary, problem) = (account.step, account.issue) }
+            return
+        }
         let state: AgentState =
             if coordinator.meeting == nil, coordinator.assistantAgent?.id == agent.id { coordinator.assistantState }
             else { coordinator.agentStates[agent.id] ?? .off }
         if coordinator.loadingOptions.contains(agent.id) || state == .starting {
             summary = "Connecting…"
             isLoading = true
+            return
+        }
+        if signedOut {
+            signsInHere = true
+            summary = account.step ?? "Sign in again"
+            if account.state == .signedOut { problem = summary }
             return
         }
         if case .failed(let message) = state { problem = message } else { problem = coordinator.optionErrors[agent.id] }

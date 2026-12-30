@@ -8,6 +8,7 @@ RowLayout {
     required property var spec
     property int tile: 34
     property int nameSize: theme.textSize + 1
+    property int summaryLines: 1
     readonly property ProviderStatus status: ProviderStatus { spec: entry.spec }
     spacing: 12
     ProviderTile {
@@ -36,6 +37,8 @@ RowLayout {
             font.pixelSize: Math.max(12, theme.textSize - 1)
             textFormat: Text.PlainText
             horizontalAlignment: Text.AlignLeft
+            wrapMode: Text.Wrap
+            maximumLineCount: entry.summaryLines
             elide: Text.ElideRight
         }
     }

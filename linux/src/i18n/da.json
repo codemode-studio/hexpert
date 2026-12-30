@@ -711,5 +711,12 @@
   "Only %1 answers.": "Kun %1 svarer.",
   "Ready to Connect": "Klar til at forbinde",
   "Run %1 in a terminal to sign in": "Kør %1 i en terminal for at logge ind",
-  "Sign in again": "Log ind igen"
+  "Sign in again": "Log ind igen",
+  "Finish in your browser": "Gør det færdigt i browseren",
+  "Setting up… %1%": "Klargør… %1%",
+  "Continue with ChatGPT": "Fortsæt med ChatGPT",
+  "Using ChatGPT Plan": "Bruger ChatGPT-abonnement",
+  "Manage Usage": "Administrer forbrug",
+  "Sign Out": "Log ud",
+  "The sign-in stopped. Try again.": "Login stoppede. Prøv igen."
 }

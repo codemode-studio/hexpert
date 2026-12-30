@@ -711,5 +711,12 @@
   "Only %1 answers.": "Só o %1 responde.",
   "Ready to Connect": "Prontos para conectar",
   "Run %1 in a terminal to sign in": "Execute %1 em um terminal para entrar",
-  "Sign in again": "Entre de novo"
+  "Sign in again": "Entre de novo",
+  "Finish in your browser": "Conclua no navegador",
+  "Setting up… %1%": "Configurando… %1%",
+  "Continue with ChatGPT": "Continuar com o ChatGPT",
+  "Using ChatGPT Plan": "Usando seu plano do ChatGPT",
+  "Manage Usage": "Gerenciar uso",
+  "Sign Out": "Sair",
+  "The sign-in stopped. Try again.": "A conexão foi interrompida. Tente de novo."
 }

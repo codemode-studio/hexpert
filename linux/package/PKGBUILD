@@ -6,7 +6,7 @@ pkgdesc='Use your computer by voice'
 arch=(x86_64 aarch64)
 url=https://codemode.studio/hexpert
 license=(MIT)
-options=(!debug)
+options=(!debug !lto)
 depends=(
   at-spi2-core
   glib2
