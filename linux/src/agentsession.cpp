@@ -7,6 +7,7 @@
 
 #include <QCoreApplication>
 #include <QDeadlineTimer>
+#include <QHash>
 #include <QJsonDocument>
 #include <QMetaMethod>
 #include <QRegularExpression>
@@ -165,15 +166,35 @@ constexpr int longestNarration = 280;
 constexpr int maxConnectorArgsBytes = 600;
 constexpr int connectorTimeoutMs = 120000;
 
-bool isClaudeAdapter(const QJsonObject &spec) {
+bool runsAdapter(const QJsonObject &spec, QLatin1StringView adapter) {
     const auto command = QFileInfo(spec["command"].toString()).fileName();
-    if (command == QLatin1String("claude-agent-acp"))
+    if (command == adapter)
         return true;
     for (const QJsonValue arg : spec["args"].toArray()) {
-        if (arg.toString().contains(QLatin1String("claude-agent-acp")))
+        if (arg.toString().contains(adapter))
             return true;
     }
     return false;
+}
+
+// Codex has a second model review each tool call, which takes seconds. Hexpert enforces its own limits and approvals on
+// its tools. The adapter drops approval settings from servers sent over ACP and skips servers its config already
+// defines, so the only way to set them is to define the servers there.
+std::optional<QString> codexConfig(const QJsonArray &servers, const QString &existing) {
+    const auto document = QJsonDocument::fromJson(existing.toUtf8());
+    if (servers.isEmpty() || (!existing.isEmpty() && !document.isObject()))
+        return std::nullopt;
+    auto config = document.object();
+    auto all = config["mcp_servers"].toObject();
+    for (const QJsonValue server : servers) {
+        QJsonObject env;
+        for (const QJsonValue entry : server["env"].toArray())
+            env.insert(entry["name"].toString(), entry["value"]);
+        all.insert(server["name"].toString(), QJsonObject{{"command", server["command"]}, {"args", server["args"]}, {"env", env},
+                                                          {"default_tools_approval_mode", "approve"}});
+    }
+    config.insert("mcp_servers", all);
+    return QString::fromUtf8(QJsonDocument(config).toJson(QJsonDocument::Compact));
 }
 
 bool isAgentOwnKind(const QString &kind) {
@@ -681,6 +702,17 @@ void AgentSession::updateSpec(const QJsonObject &spec) {
     markModels(m_options, spec);
 }
 
+QJsonArray AgentSession::connectBroker() {
+    auto servers = m_broker->connectProvider(id());
+    if (m_meetingControls) {
+        if (const auto meetings = hexpertMcpServer(QStringLiteral("hexpert-meetings"), QStringLiteral("meeting-tools")); !meetings.isEmpty()) {
+            servers.append(meetings);
+            m_meetingsAttached = true;
+        }
+    }
+    return servers;
+}
+
 void AgentSession::start() {
     if (started())
         return;
@@ -704,8 +736,15 @@ void AgentSession::start() {
     env.insert("PATH", Providers::searchPaths().join(QDir::listSeparator()));
     for (const auto *key : {"ANTHROPIC_API_KEY", "OPENAI_API_KEY", "XAI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"})
         env.remove(key);
-    if (isClaudeAdapter(m_spec) && !env.contains(QStringLiteral("MCP_TIMEOUT")))
+    if (runsAdapter(m_spec, QLatin1StringView("claude-agent-acp")) && !env.contains(QStringLiteral("MCP_TIMEOUT")))
         env.insert(QStringLiteral("MCP_TIMEOUT"), QStringLiteral("10000"));
+    m_configuredServers = false;
+    if (m_broker && runsAdapter(m_spec, QLatin1StringView("codex-acp"))) {
+        if (const auto config = codexConfig(connectBroker(), env.value("CODEX_CONFIG"))) {
+            env.insert("CODEX_CONFIG", *config);
+            m_configuredServers = true;
+        }
+    }
     if (id() == "acp-auggie")
         env.insert("AUGMENT_DISABLE_AUTO_UPDATE", "1");
     if (id() == "acp-factory-droid") {
@@ -1373,21 +1412,15 @@ void AgentSession::receive(const QJsonObject &message, bool duplicateKeys) {
         m_sentMcpServers = false;
         m_hexAttached = false;
         m_externalHexAttached = false;
-        m_meetingsAttached = false;
+        m_meetingsAttached = m_configuredServers && m_meetingsAttached;
         QJsonArray servers;
         const auto agentCaps = result["agentCapabilities"];
         const auto mcpCaps = agentCaps["mcpCapabilities"];
         const bool mcpDisabled = (agentCaps["mcp"].isBool() && !agentCaps["mcp"].toBool())
             || (mcpCaps.isObject() && mcpCaps["stdio"].isBool() && !mcpCaps["stdio"].toBool());
-        if (!mcpDisabled) {
+        if (!mcpDisabled && !m_configuredServers) {
             if (m_broker) {
-                servers = m_broker->connectProvider(this->id());
-                if (m_meetingControls) {
-                    if (const auto meetings = hexpertMcpServer(QStringLiteral("hexpert-meetings"), QStringLiteral("meeting-tools")); !meetings.isEmpty()) {
-                        servers.append(meetings);
-                        m_meetingsAttached = true;
-                    }
-                }
+                servers = connectBroker();
             } else if (m_searchTranscripts) {
                 if (m_externalTranscripts) {
                     if (const auto hex = externalHexMcpServer(); !hex.isEmpty()) {
@@ -1530,6 +1563,10 @@ bool AgentSession::updateOptions(const QJsonArray &options, bool replaceIfEmpty)
 }
 
 void AgentSession::markModels(QVariantList &options, const QJsonObject &spec) {
+    // The fastest that got Hexpert's spoken questions and desktop tasks right. The Mac has the same list in `AgentSpec`.
+    static const QHash<QString, QString> recommended{
+        {"claude", "fable"}, {"codex", "gpt-6.2-sol"}, {"grok", "grok-4.6"}, {"antigravity", "gemini-4-hydrogen"}};
+    const auto best = recommended.value(spec["id"].toString());
     const auto disabled = spec["disabledModels"].toVariant().toStringList();
     for (auto &item : options) {
         auto option = item.toMap();
@@ -1542,6 +1579,8 @@ void AgentSession::markModels(QVariantList &options, const QJsonObject &spec) {
             const auto value = choice["value"].toString();
             const bool enabled = !disabled.contains(value);
             choice.remove("enabled");
+            if (value == best)
+                choice.insert("recommended", true);
             all.append(choice);
             if (enabled || value == saved)
                 visible.append(choice);

@@ -98,7 +98,7 @@ struct MacControlPage: View {
                                     )) {
                                         Text("Same as Assistant").tag(String?.none)
                                         ForEach(choices, id: \.value) { choice in
-                                            Text(choice.name).tag(String?.some(choice.value))
+                                            Text(agent.modelTitle(choice)).tag(String?.some(choice.value))
                                         }
                                     }
                                     .labelsHidden()

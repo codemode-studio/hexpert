@@ -54,16 +54,17 @@ T.ComboBox {
         id: choice
         required property int index
         required property var modelData
+        readonly property string title: modelData.recommended ? qsTr("%1 (Recommended)").arg(modelData.label) : modelData.label
         width: list.width
         implicitHeight: Math.max(34, implicitContentHeight + 14)
         highlighted: picker.highlightedIndex === index
         hoverEnabled: true
         leftPadding: picker.mirrored ? 28 : 10
         rightPadding: picker.mirrored ? 10 : 28
-        Accessible.name: modelData.label
+        Accessible.name: title
         Accessible.selected: picker.currentIndex === index
         contentItem: Label {
-            text: choice.modelData.label
+            text: choice.title
             textFormat: Text.PlainText
             font.pixelSize: theme.textSize
             wrapMode: Text.Wrap

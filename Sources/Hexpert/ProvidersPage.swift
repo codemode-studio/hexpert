@@ -286,7 +286,7 @@ private struct ProviderDetails: View {
         if modelOption != nil || !current.isEmpty {
             Section {
                 if let modelOption, let model {
-                    picker("Model", modelOption, value: model, choices: agent.visibleModelChoices(in: modelOption, preserving: model)) { $0.name }
+                    picker("Model", modelOption, value: model, choices: agent.visibleModelChoices(in: modelOption, preserving: model), title: agent.modelTitle)
                 }
                 if let effort = option("thought_level", in: current) {
                     picker("Effort", effort, value: selected(in: effort), choices: effort.choices) { $0.name }

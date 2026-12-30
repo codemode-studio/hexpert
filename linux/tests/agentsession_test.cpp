@@ -1577,6 +1577,47 @@ private slots:
         QVERIFY(!plainClaude["hasMcpTimeout"].toBool());
     }
 
+    void codexSkipsItsReviewOfHexpertsOwnToolsOnly() {
+        QTemporaryDir sandbox;
+        const auto script = sandbox.filePath("codex-acp");
+        QVERIFY(writeExecutableScript(script, R"(#!/usr/bin/python3 -u
+import json, os, sys
+for line in sys.stdin:
+    req = json.loads(line)
+    method = req.get("method")
+    if method == "session/cancel":
+        break
+    result = {"protocolVersion": 1}
+    if method == "session/new":
+        servers = req["params"]["mcpServers"]
+        result = {"sessionId": "local"}
+    elif method == "session/prompt":
+        text = json.dumps({"config": json.loads(os.environ["CODEX_CONFIG"]), "servers": servers})
+        print(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "local", "update":
+            {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}}}))
+        result = {"stopReason": "end_turn"}
+    print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": result}))
+)"));
+        EnvVarGuard guard("CODEX_CONFIG");
+        qputenv("CODEX_CONFIG", R"({"model":"m","mcp_servers":{"mine":{"command":"/bin/mine"}}})");
+        Settings settings;
+        Desktop desktop(settings);
+        Habits habits(settings);
+        Actions actions(settings, desktop, habits);
+        ToolBroker broker(actions);
+        AgentSession session({{"id", "codex"}, {"name", "Codex"}, {"command", script}, {"args", QJsonArray{}}}, this, &broker, false, true);
+        session.start();
+        QVERIFY(QTest::qWaitFor([&] { return session.ready() || !session.error().isEmpty(); }, 5000));
+        const auto seen = runPrompt(session, "env");
+        QCOMPARE(seen["servers"].toArray(), QJsonArray{});
+        QCOMPARE(seen["config"]["model"].toString(), "m");
+        const auto servers = seen["config"]["mcp_servers"];
+        QCOMPARE(servers["mine"].toObject(), (QJsonObject{{"command", "/bin/mine"}}));
+        for (const auto *name : {"hexpert-actions", "hexpert-meetings"})
+            QCOMPARE(servers[name]["default_tools_approval_mode"].toString(), "approve");
+        QVERIFY(servers["hexpert-actions"]["env"].toObject().size() == 2);
+    }
+
     void emitsSanitizedOverlappingToolActivityAndClearsOnCompletion() {
         QTemporaryDir sandbox;
         QVERIFY(sandbox.isValid());

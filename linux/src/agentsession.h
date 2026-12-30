@@ -111,6 +111,7 @@ private:
     void recordDefaults(bool onlyMissing);
     QString activeModel() const;
     QString defaultModelValue(const QVariantMap &option) const;
+    QJsonArray connectBroker();
     bool isRejected(const QString &category, const QString &key, const QString &value) const;
     void fail(const QString &error, bool usageLimited = false);
     void abandon();
@@ -123,6 +124,8 @@ private:
     bool m_hexAttached = false;
     bool m_externalHexAttached = false;
     bool m_meetingsAttached = false;
+    // The provider was started with Hexpert's tools instead of getting them with the session.
+    bool m_configuredServers = false;
     bool m_sentMcpServers = false;
     bool m_mcpFallback = false;
     QHash<QString, QJsonObject> m_announced;

@@ -6,7 +6,7 @@ Hexpert does the everyday things itself. For everything else it talks to an AI a
 
 Hexpert supports Claude, Codex, Grok Build, Antigravity, Gemini CLI and GitHub Copilot. For more providers, search the [ACP Registry](https://agentclientprotocol.com/get-started/registry) from **Add Provider** in setup or **Settings → Providers**.
 
-**Settings → Providers** lists connected providers in the order they answer. The first one answers. If it fails or reaches its limit, the next one does. Drag a provider by its handle to change the order. **Ready to Connect** shows the ones found on your computer. Click a connected provider to choose its model and effort, or to disconnect it.
+**Settings → Providers** lists connected providers in the order they answer. The first one answers. If it fails or reaches its limit, the next one does. Drag a provider by its handle to change the order. **Ready to Connect** shows the ones found on your computer. Click a connected provider to choose its model and effort, or to disconnect it. The model marked **Recommended** did best at spoken questions and desktop tasks in our own tests, weighing speed and correct answers. It isn’t selected for you, and may use more of your plan than a smaller one.
 
 For a registry agent, choose **Add**, review its source and version, then choose **Connect**. Only connect agents you trust. They run under your Mac account. Hexpert uses the listed package version and checks native downloads against the registry's SHA-256 checksum. If the registry supplies no checksum for a binary, Hexpert looks for a copy you already have.
 

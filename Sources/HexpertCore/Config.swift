@@ -40,6 +40,21 @@ public struct AgentSpec: Codable, Sendable, Hashable, Identifiable {
         !disabledModels.contains(value)
     }
 
+    /// The fastest that got Hexpert's spoken questions and desktop tasks right. Linux has the same list in `markModels`.
+    private var recommendedModel: String? {
+        switch id {
+        case "claude": "fable"
+        case "codex": "gpt-6.2-sol"
+        case "grok": "grok-4.6"
+        case "antigravity": "gemini-4-hydrogen"
+        default: nil
+        }
+    }
+
+    public func modelTitle(_ choice: SessionOption.Choice) -> String {
+        choice.value == recommendedModel ? "\(choice.name) (Recommended)" : choice.name
+    }
+
     /// Model choices offered for this provider (omits Claude's ambiguous `"default"` placeholder when concrete models exist).
     public func selectableModelChoices(in option: SessionOption) -> [SessionOption.Choice] {
         guard id == "claude", option.category == "model" else { return option.choices }
