@@ -387,10 +387,15 @@ private struct ProviderStatus {
             isLoading = true
             return
         }
+        if signedOut {
+            signsInHere = true
+            summary = account.step ?? "Sign in again"
+            if account.state == .signedOut { problem = summary }
+            return
+        }
         if case .failed(let message) = state { problem = message } else { problem = coordinator.optionErrors[agent.id] }
         if problem != nil {
-            signsInHere = signedOut
-            summary = signedOut ? account.step ?? "Sign in again" : needsSignIn ? "Sign in again" : "Couldn’t connect"
+            summary = needsSignIn ? "Sign in again" : "Couldn’t connect"
             return
         }
         let model = coordinator.agentOptions[agent.id]?.first { $0.category == "model" }

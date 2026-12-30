@@ -333,6 +333,7 @@ enum ProbeResult: Equatable {
         }
         refreshKnowledge()
         refreshStaleOptions()
+        if config.agents.contains(where: { $0.isChatGPT && $0.enabled }) { chatGPT.refresh() }
         if !config.setupComplete, ConfigFile.decisionModels.installed != nil {
             decisionModelState = .ready
         }
@@ -973,6 +974,7 @@ enum ProbeResult: Equatable {
         next[spec.id] = until
         guard config.assistantAgent(skipping: Set(next.keys)) != nil else { return false }
         limitedProviders = next
+        if spec.isChatGPT { chatGPT.refresh() }
         return true
     }
 
