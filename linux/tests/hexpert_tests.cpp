@@ -1431,6 +1431,50 @@ while True:
         QVERIFY(QFile::remove(QDir::home().filePath("hexpert/config.json")));
     }
 
+    void stoppingTakesRepliesOffTheScreen() {
+        Theme theme;
+        Translator translator;
+        Backend backend;
+        ReplyText replyText;
+        QVERIFY(backend.preferences()->save({{"agents", QJsonArray{provider("details")}}}));
+        QQmlApplicationEngine engine;
+        engine.rootContext()->setContextProperty("replyText", &replyText);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        window->show();
+        auto *latest = window->property("responseWindow").value<QQuickWindow *>();
+        auto *assistant = backend.assistant();
+        QSignalSpy finished(assistant, &Assistant::finished);
+
+        QVERIFY(assistant->ask("Flights") && finished.wait());
+        QVERIFY(assistant->ask("Stock"));
+        QVERIFY(!assistant->arrangeReplies({{"keep", "previous"}}).contains("error"));
+        QVERIFY(finished.wait());
+        QVERIFY(latest->isVisible() && assistant->earlierReplies().size() == 1);
+        QVERIFY(QMetaObject::invokeMethod(&backend, "prepareForSleep", true));
+        QVERIFY(QMetaObject::invokeMethod(&backend, "prepareForSleep", false));
+        QVERIFY2(latest->isVisible(), "Sleeping isn't the user stopping Hexpert");
+        emit backend.desktop()->activated("escape", false);
+        QVERIFY(!latest->isVisible());
+        QVERIFY(assistant->earlierReplies().isEmpty());
+
+        QVERIFY(backend.preferences()->save({{"agents", QJsonArray{provider("wait")}}}));
+        QVERIFY(assistant->ask("Write a poem"));
+        QTRY_VERIFY(assistant->answer().startsWith("Partial reply") && latest->isVisible());
+        emit backend.desktop()->activated("escape", false);
+        QVERIFY(assistant->stopped() && !assistant->answer().isEmpty());
+        QVERIFY2(!latest->isVisible(), "What was written so far goes away as well");
+        QVERIFY(window->property("stopped").toBool());
+        emit backend.replyRequested(assistant);
+        QVERIFY2(latest->isVisible(), "It can still be opened again");
+        QVERIFY(backend.history()->erase(History::day()));
+        QVERIFY(QFile::remove(QDir::home().filePath("hexpert/config.json")));
+    }
+
     void speechThatWasNotForHexpertLeavesTheReplyUp() {
         Backend backend;
         auto *assistant = backend.assistant();

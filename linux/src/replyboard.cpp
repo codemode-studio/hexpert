@@ -36,6 +36,10 @@ void ReplyBoard::close(const QString &id) {
     m_entries.removeIf([&](const Entry &entry) { return entry.id == id; });
 }
 
+void ReplyBoard::clear() {
+    m_entries.clear();
+}
+
 QString ReplyBoard::apply(const QJsonObject &arguments) {
     const auto keep = arguments["keep"].toString();
     const auto numbers = arguments["erase"].toArray();

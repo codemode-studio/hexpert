@@ -16,6 +16,7 @@ public:
     // The user went on to something else.
     void moveOn();
     void close(const QString &id);
+    void clear();
     // Applies a keep_replies call. Returns what is wrong with it, if anything.
     QString apply(const QJsonObject &arguments);
 

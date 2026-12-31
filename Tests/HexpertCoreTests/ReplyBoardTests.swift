@@ -19,6 +19,8 @@ struct ReplyBoardTests {
         #expect(board.ids == [flights, hotel], "Only the reply that was kept outlives the next one")
         board.moveOn()
         #expect(board.ids == [flights], "A local command clears the newest reply too")
+        board.clear()
+        #expect(board.ids.isEmpty, "Stopping Hexpert clears kept replies too")
     }
 
     @Test func `asking not to erase keeps every reply until they are cleared`() throws {

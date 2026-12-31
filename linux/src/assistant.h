@@ -57,6 +57,7 @@ public:
     double firstWords() const;
     QVariantList cards() const;
     bool latestShown() const;
+    bool showsReplies() const { return !m_replies.ids().isEmpty(); }
     QStringList earlierReplies() const { return m_shownReplies; }
     Q_INVOKABLE QVariantMap reply(const QString &id) const;
     Q_INVOKABLE void closeReply(const QString &id);
@@ -81,6 +82,8 @@ public:
     Q_INVOKABLE void selectOption(const QString &id, const QString &key, const QString &choice);
     Q_INVOKABLE void showModel(const QString &id, const QString &model, bool show);
     Q_INVOKABLE void stop();
+    // The user stopped Hexpert, so its replies leave the screen too.
+    Q_INVOKABLE void stopAndClear();
     Q_INVOKABLE void retry();
     Q_INVOKABLE void reset();
     Q_INVOKABLE bool forget();
@@ -89,6 +92,7 @@ signals:
     void requested();
     void changed();
     void repliesChanged();
+    void cleared();
     void providersChanged();
     void enabledProvidersChanged();
     void finished();

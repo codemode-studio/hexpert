@@ -20,7 +20,7 @@ Hexpert bundles the [Hex](https://anoma.ly/hex/) speech engine. You don't need t
 | Shortcut | Action |
 | --- | --- |
 | ⌃⌥D (hold) | Talk to Hexpert or correct a running request |
-| Esc twice | Stop the current request and cancel active speech |
+| Esc twice | Stop the current request, cancel active speech and clear replies |
 | ⌃⌥V (hold) | Dictate into the focused field or copy to the clipboard |
 | ⌃⌥Space | Suggest something to say during a meeting |
 | ⌃⌥R | Start or stop recording a meeting |
@@ -35,7 +35,7 @@ To use **⌃⌘** for dictation, click the shortcut next to **Dictate Text**, ho
 
 ## Ask for something
 
-Hold **⌃⌥D**, speak and release. **Listening…**, **Transcribing…**, progress, and alerts stay beside the bubble. The bubble sways while the assistant works on your request, and straightens when it needs an answer from you or hears you speak. Local confirmations disappear after a few seconds. Questions and approval prompts show there too, and you can answer them out loud. Replies open in a separate panel. Hexpert asks for a short summary. If a provider writes more, choose **Show full reply** to read the rest. Click the reply to open follow-up controls. It stays on screen until your next request, and clicking elsewhere leaves it alone. To close it sooner, point at it and click the **X** in its corner. Hexpert keeps an earlier reply beside the new one when you’ll want both, such as two options to compare. You can also say “don’t erase your messages” to keep them all, or “clear the messages”. Drag any reply to move it. With **Keep Replies Off Content** on in **Settings → Labs**, replies look for an empty spot near the bubble, and again when the window in front changes. One you dragged stays where you put it. Private Mode shows one reply at a time. In Private Mode, click **Answer ready** beside the bubble to open the masked reply.
+Hold **⌃⌥D**, speak and release. **Listening…**, **Transcribing…**, progress, and alerts stay beside the bubble. The bubble sways while the assistant works on your request, and straightens when it needs an answer from you or hears you speak. Local confirmations disappear after a few seconds. Questions and approval prompts show there too, and you can answer them out loud. Replies open in a separate panel. Hexpert asks for a short summary. If a provider writes more, choose **Show full reply** to read the rest. Click the reply to open follow-up controls. It stays on screen until your next request, and clicking elsewhere leaves it alone. To close it sooner, point at it and click the **X** in its corner, or press **Esc** twice to clear every reply. Hexpert keeps an earlier reply beside the new one when you’ll want both, such as two options to compare. You can also say “don’t erase your messages” to keep them all, or “clear the messages”. Drag any reply to move it. With **Keep Replies Off Content** on in **Settings → Labs**, replies look for an empty spot near the bubble, and again when the window in front changes. One you dragged stays where you put it. Private Mode shows one reply at a time. In Private Mode, click **Answer ready** beside the bubble to open the masked reply.
 
 Drag the bubble anywhere. Drop it near a corner or the top center of the screen to snap it into place. The status, questions and approval prompts move with it. Replies and meeting views hang below them, and move down when one of them appears. Drag a reply away to keep it somewhere else, and drag it back under the bubble to attach it again. Hexpert remembers both positions on this Mac. Right-click the bubble to choose a provider or type in **Ask Hexpert**. These controls move down when a status appears, and close when you send. **⌃⌥O** hides or shows the entire overlay.
 
@@ -85,7 +85,7 @@ Say “Skip this song”, “Pause the music”, “Turn the volume down a bit�
 
 **To turn Hexpert off by voice**, say “Go to sleep” or “Stop listening” to end continuous listening, which also stops the current request. Click the bubble to start again. Say “Quit Hexpert” or “Close yourself” to close it. Hexpert asks before quitting, and you can answer by voice. **Quit Hexpert** is also in the bubble’s right-click controls and the menu bar.
 
-**To stop a request**, click the bubble, choose **Stop Request** in the menu bar or press **Esc** twice quickly. Moving the pointer while the corners glow also stops the request. Your partial reply stays visible. Stop declines pending approvals. It can't undo completed actions.
+**To stop a request**, click the bubble, choose **Stop Request** in the menu bar or press **Esc** twice quickly. Moving the pointer while the corners glow also stops the request. Stopping yourself also clears the replies on screen. Moving the pointer leaves earlier ones up. To read what was written so far, choose **Show Answer** in the bubble’s right-click controls. Stop declines pending approvals. It can't undo completed actions.
 
 - **Decline** refuses a single action. Unanswered approvals expire after two minutes.
 - Clicking outside a reply hides it while work continues. Right-click the bubble and choose **Show Answer** to reopen it.

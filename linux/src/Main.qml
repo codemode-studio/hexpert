@@ -29,7 +29,7 @@ ApplicationWindow {
     readonly property bool working: showReply && replyAgent.busy
     readonly property bool driving: !!backend.actions.activity
     readonly property var asking: backend.actions.pending ? backend.actions : backend.background
-    readonly property bool stopped: showReply && !backend.editing && !replyAgent.busy && Boolean(reply.entry.stopped) && !reply.current.answer
+    readonly property bool stopped: showReply && !backend.editing && !replyAgent.busy && Boolean(reply.entry.stopped)
         && reply.latest && !reply.revealed && !reply.isMeeting
     Timer { running: win.stopped; interval: 3000; onTriggered: win.showReply = false }
     readonly property bool locked: showReply && backend.preferences.values.privateMode && !reply.revealed
@@ -161,6 +161,10 @@ ApplicationWindow {
         function onRepliesChanged() { win.syncReplies() }
     }
     Connections {
+        target: win.replyAgent
+        function onCleared() { if (!win.stopped) win.showReply = false }
+    }
+    Connections {
         target: backend.meeting.assistant
         function onRequested() {
             win.replyAgent = backend.meeting.assistant
@@ -214,10 +218,10 @@ ApplicationWindow {
                     else
                         backend.edit()
                 } else if (reply.agent.busy && !backend.listening && !win.asking.needsAnswer) {
-                    reply.agent.stop()
+                    reply.agent.stopAndClear()
                 } else {
                     if (backend.continuous && !backend.onStandby)
-                        reply.agent.stop()
+                        reply.agent.stopAndClear()
                     backend.toggle()
                 }
             }
@@ -370,7 +374,7 @@ ApplicationWindow {
                 : win.driving ? (hidden ? qsTr("Controlling an app") : qsTr("Controlling %1").arg(backend.actions.activity))
                 : win.working ? (win.replyAgent.activity || (win.replyAgent.answer ? qsTr("Responding…") : qsTr("Thinking…")))
                 : win.stopped ? qsTr("Stopped") : qsTr("Answer ready")
-            onStop: backend.assistant.stop()
+            onStop: backend.assistant.stopAndClear()
             onClicked: reply.revealed = true
             Timer { id: settling; interval: 600; running: backend.actions.waiting }
         }

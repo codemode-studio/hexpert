@@ -232,7 +232,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func stopRequest(_ item: NSMenuItem) {
-        if let id = item.representedObject as? UUID { coordinator.stopAssistantRequest(id) }
+        guard let id = item.representedObject as? UUID else { return }
+        coordinator.stopAssistantRequest(id)
+        coordinator.clearReplies()
     }
 
     @objc private func stopMonitoring(_ item: NSMenuItem) {

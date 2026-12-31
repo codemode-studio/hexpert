@@ -49,7 +49,7 @@ Tray::Tray(QWindow &window, Backend &backend, Theme &theme, Translator &translat
         window.show();
         emit backend.replyRequested(backend.assistant());
     });
-    auto *stop = m_menu.addAction(QString(), backend.assistant(), &Assistant::stop);
+    auto *stop = m_menu.addAction(QString(), backend.assistant(), &Assistant::stopAndClear);
     auto *background = m_menu.addAction(QString(), backend.background(), &Background::stop);
     auto *afterMonitors = m_menu.addSeparator();
     auto *dictate = m_menu.addAction(QString(), [&] {
@@ -69,7 +69,7 @@ Tray::Tray(QWindow &window, Backend &backend, Theme &theme, Translator &translat
         window.show();
         emit backend.replyRequested(backend.meeting()->assistant());
     });
-    auto *meetingStop = m_menu.addAction(QString(), backend.meeting()->assistant(), &Assistant::stop);
+    auto *meetingStop = m_menu.addAction(QString(), backend.meeting()->assistant(), &Assistant::stopAndClear);
     auto *transcript = m_menu.addAction(QString(), [&] { backend.copyText(backend.meeting()->transcript()); });
     auto *section = m_menu.addSeparator();
     auto *privacy = m_menu.addAction(QString());

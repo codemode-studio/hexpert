@@ -17,6 +17,8 @@ private slots:
         QCOMPARE(board.ids(), QStringList({"flights", "hotel"}));
         board.moveOn();
         QCOMPARE(board.ids(), QStringList({"flights"}));
+        board.clear();
+        QVERIFY2(board.ids().isEmpty(), "Stopping Hexpert clears kept replies too");
     }
 
     void keepingAllLastsUntilTheyAreCleared() {

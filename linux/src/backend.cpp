@@ -123,7 +123,7 @@ Backend::Backend() : m_placement(m_settings, QGuiApplication::platformName() == 
     m_draftPool.setExpiryTimeout(-1);
     const auto updateStopKey = [this] {
         m_desktop.setInterruptible(listening() || transcribing() || routing() || m_state == Choosing
-            || m_annotator.active() || m_assistant.busy() || m_background.busy() || m_meeting.assistant()->busy() || m_control.pending() || m_actions.pending());
+            || m_annotator.active() || m_assistant.busy() || m_assistant.showsReplies() || m_background.busy() || m_meeting.assistant()->busy() || m_control.pending() || m_actions.pending());
     };
     connect(this, &Backend::changed, this, updateStopKey);
     connect(&m_assistant, &Assistant::changed, this, updateStopKey);
@@ -326,6 +326,8 @@ Backend::Backend() : m_placement(m_settings, QGuiApplication::platformName() == 
             stopAnnotation();
         } else if (action == "escape") {
             stopRequests();
+            m_assistant.stopAndClear();
+            m_meeting.assistant()->stopAndClear();
         } else if (action == "annotationKey") {
             toggleAnnotation();
         } else if (action == "annotationClick") {

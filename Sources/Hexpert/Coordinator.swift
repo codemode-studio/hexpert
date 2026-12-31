@@ -189,7 +189,11 @@ enum ProbeResult: Equatable {
     private(set) var hasAnnotations = FileManager.default.fileExists(atPath: ConfigFile.annotations.path)
     /// This meeting's requests, oldest first.
     private(set) var cards: [Card] = []
-    private(set) var replies = ReplyBoard()
+    private(set) var replies = ReplyBoard() {
+        didSet { if oldValue.ids.isEmpty != replies.ids.isEmpty { updateStopGesture() } }
+    }
+    /// How often the user stopped Hexpert, which takes its replies off the screen.
+    private(set) var clearings = 0
     /// Each provider's session options (model, effort), as it last reported them.
     private(set) var agentOptions: [String: [SessionOption]] = [:]
     /// Per-model session options (`[agentID: [modelValue: options]]`) when a provider varies options by model.
@@ -261,7 +265,10 @@ enum ProbeResult: Equatable {
     @ObservationIgnored private let liveWindowBuffer = LiveWindowBuffer()
     @ObservationIgnored private var localStop: (() -> Void)?
     @ObservationIgnored private(set) lazy var control = AssistantControl { [weak self] owner in
-        if let owner { self?.stopAssistantRequest(owner) } else { self?.interrupt() }
+        guard let self else { return }
+        if let owner { return stopAssistantRequest(owner) }
+        interrupt()
+        clearReplies()
     }
     @ObservationIgnored private lazy var microphone = Microphone { [weak self] in
         Task { @MainActor in await self?.restartMicrophone() }
@@ -1127,6 +1134,11 @@ enum ProbeResult: Equatable {
     }
 
     func closeReply(_ id: Card.ID) { replies.close(id) }
+
+    func clearReplies() {
+        replies.clear()
+        clearings += 1
+    }
 
     func reopenReply(_ id: Card.ID) { replies.show(id, asked: false) }
 
@@ -2554,7 +2566,7 @@ enum ProbeResult: Equatable {
     }
 
     private func updateStopGesture() {
-        control.listen(assistantRequest != nil || speech != .idle || localTurn != nil || assistantListening || annotator.isActive)
+        control.listen(assistantRequest != nil || !replies.ids.isEmpty || speech != .idle || localTurn != nil || assistantListening || annotator.isActive)
     }
 
     func interrupt() {
@@ -3974,7 +3986,7 @@ enum ProbeResult: Equatable {
         firstWords: Duration?, asked: ContinuousClock.Instant, firstActivity: Duration? = nil
     ) {
         setAnswer(answer, card: card.id, agent: agent)
-        if cards.last(where: { $0.id == card.id })?.hasReply == true { replies.show(card.id, asked: !card.unprompted) }
+        if !answer.isStopped, cards.last(where: { $0.id == card.id })?.hasReply == true { replies.show(card.id, asked: !card.unprompted) }
 
         let (outcome, failure): (HistoryEvent.Attempt.Outcome, String?) =
             switch answer {

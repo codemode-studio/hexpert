@@ -975,7 +975,7 @@ void Assistant::complete(const QString &id, const QString &outcome, const QStrin
     m_history.setAnswering(m_group, false);
     if (replaced)
         return;
-    if (m_mode == Personal && !m_abstained) {
+    if (m_mode == Personal && !m_abstained && outcome != "stopped") {
         const bool fleeting = m_local && !m_news && m_presenting.isEmpty();
         if ((!fleeting && !answer().isEmpty()) || !m_learned.isEmpty())
             m_replies.show(m_request, asked());
@@ -1009,6 +1009,13 @@ void Assistant::stop() {
         }
     }
     emit providersChanged();
+}
+
+void Assistant::stopAndClear() {
+    stop();
+    m_replies.clear();
+    emit changed();
+    emit cleared();
 }
 
 void Assistant::retry() {

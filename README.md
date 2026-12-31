@@ -92,7 +92,7 @@ Then hold **⌃⌥D**, say “Open Safari” and let go.
 | --- | --- |
 | **⌃⌥D** (hold) | Talk to Hexpert |
 | **⌃⌥V** (hold) | Dictate where your cursor is |
-| **Esc** twice | Stop the current request |
+| **Esc** twice | Stop the current request and clear replies |
 | **⌃⌥O** | Show or hide the bubble |
 | **⌃⌥R** | Start or stop recording a meeting |
 | **⌃⌥Space** | Get a suggestion during a meeting |

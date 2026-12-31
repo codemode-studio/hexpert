@@ -37,6 +37,8 @@ package struct ReplyBoard: Equatable, Sendable {
 
     package mutating func close(_ id: UUID) { entries.removeAll { $0.id == id } }
 
+    package mutating func clear() { entries = [] }
+
     /// Numbers count from 1, oldest first.
     package mutating func apply(_ change: RepliesRequest) throws {
         guard change.keep != nil || !change.erase.isEmpty else { throw ToolError("Pass keep, erase or both.") }

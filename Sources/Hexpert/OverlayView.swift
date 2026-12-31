@@ -158,6 +158,9 @@ struct OverlayView: View {
                 hovering = false
             }
         }
+        .onChange(of: coordinator.clearings) {
+            if !attached { collapse() }
+        }
         .onChange(of: coordinator.config.privateMode) {
             if !attached {
                 viewing = nil
@@ -242,8 +245,11 @@ struct OverlayView: View {
                     .accessibilityLabel("Allow control of \(app)")
             }
             if status.phase != .asking {
-                StopButton { coordinator.stopAssistantRequest(status.owner) }
-                    .accessibilityLabel("Stop request")
+                StopButton {
+                    coordinator.stopAssistantRequest(status.owner)
+                    coordinator.clearReplies()
+                }
+                .accessibilityLabel("Stop request")
             }
         }
         .overlay(Capsule().strokeBorder(tint.opacity(0.38), lineWidth: 1).allowsHitTesting(false))
@@ -688,8 +694,10 @@ struct Halo: View {
                 coordinator.endStandby()
             } else if coordinator.assistantListening {
                 coordinator.stopContinuousAssistant(keepingSpeech: true)
+                coordinator.clearReplies()
             } else if let request = coordinator.assistantRequest {
                 coordinator.stopAssistantRequest(request.id)
+                coordinator.clearReplies()
             } else {
                 coordinator.toggleSpeech(.assistant)
             }
@@ -894,7 +902,7 @@ extension Card {
 }
 
 extension Answer {
-    fileprivate var isStopped: Bool { if case .stopped = self { true } else { false } }
+    var isStopped: Bool { if case .stopped = self { true } else { false } }
 
     fileprivate var isFinished: Bool {
         switch self {
