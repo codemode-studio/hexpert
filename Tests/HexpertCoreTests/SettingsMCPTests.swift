@@ -160,6 +160,7 @@ final class SettingsMCPTests {
             "recordKey": ["key": "K", "modifiers": ["control", "option"]],
             "annotationKey": ["key": "N", "modifiers": ["control", "option"]],
             "annotations": true,
+            "repliesAvoidContent": true,
             "localRouting": false,
             "decisionModelPath": "/tmp/d1-2B.gguf",
             "llamaServerPath": "/tmp/llama-server",
@@ -170,7 +171,7 @@ final class SettingsMCPTests {
         #expect(updated.overlayKey.symbols == ["⌃", "⌥", "H"])
         #expect(updated.suggestKey.symbols == ["⌃", "⌥", "S"])
         #expect(updated.recordKey.symbols == ["⌃", "⌥", "K"])
-        #expect(updated.annotationKey.symbols == ["⌃", "⌥", "N"] && updated.annotations)
+        #expect(updated.annotationKey.symbols == ["⌃", "⌥", "N"] && updated.annotations && updated.repliesAvoidContent)
         #expect(!updated.localRouting)
         #expect(updated.decisionModelPath == "/tmp/d1-2B.gguf")
         #expect(updated.llamaServerPath == "/tmp/llama-server")

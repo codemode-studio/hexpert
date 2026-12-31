@@ -26,6 +26,13 @@ struct LabsPage: View {
                     }
                 }
             }
+            Section {
+                Toggle(isOn: coordinator.binding(\.repliesAvoidContent)) {
+                    RowLabel(
+                        "Keep Replies Off Content", symbol: "rectangle.dashed",
+                        detail: "Moves replies to an empty spot nearby, and again when the window changes.")
+                }
+            }
             if FileManager.default.isExecutableFile(atPath: coordinator.config.hexPath) {
                 Section {
                     Toggle(isOn: coordinator.binding(\.followHexMeetings)) { RowLabel("Follow Recordings in the Hex App", symbol: "link") }

@@ -50,8 +50,17 @@ final class OverlayController: NSObject {
     private let moved: (OverlayPosition) -> Void
     /// Replies kept on screen beside the newest one, oldest first.
     private var earlier: [(id: Card.ID, panel: OverlayPanel)] = []
-    /// Where single replies were dragged to while others were on screen.
+    /// Where single replies were dragged to.
     private var spots: [Card.ID: CGPoint] = [:]
+    /// An empty place the replies moved to, when the one they belong in covers something.
+    private var emptySpot: Anchor?
+    private var roomWatch: Task<Void, Never>?
+    private var roomSearch: Task<Void, Never>?
+    private var searchedIDs: [Card.ID] = []
+    private var searchedSizes: [CGSize] = []
+    private var needsRoom = false
+    /// New replies wait for the search, so they don't show up in one place and jump to another.
+    private var holdsNewReplies = false
     private var placement: OverlayPlacement
     private var dragged: OverlayPanel?
     var isVisible: Bool { interaction.visible }
@@ -149,6 +158,7 @@ final class OverlayController: NSObject {
 
     func apply(_ config: OverlayConfig) {
         for panel in [launcher, status] + replies { apply(config, to: panel) }
+        if config.repliesAvoidContent != (roomWatch != nil) { config.repliesAvoidContent ? watchContent() : stopWatchingContent() }
         if config.position != placement.preset {
             placement.preset = config.position
             placement.launcherCenter = nil
@@ -211,6 +221,8 @@ final class OverlayController: NSObject {
         }
         placement.save()
         endDrag()
+        emptySpot = nil
+        needsRoom = roomWatch != nil
         place(status)
         placeReplies()
     }
@@ -219,10 +231,12 @@ final class OverlayController: NSObject {
         let rect = reply.contentRect
         let spot = attachedRect(for: reply, near: rect) == nil
             ? rect.clamped(to: Self.bounds(on: screen)).anchor(in: screen.visibleFrame) : nil
-        if let id = id(of: reply), stack.contains(where: { $0 !== reply }) {
-            spots[id] = spot
-        } else {
-            if let id = id(of: reply) { spots[id] = nil }
+        let id = id(of: reply)
+        let alone = id == nil || !stack.contains { $0 !== reply }
+        // A place the user chose is never one Hexpert moves the reply away from.
+        if let id { spots[id] = alone && roomWatch == nil ? nil : spot }
+        if alone {
+            emptySpot = nil
             placement.detachedAt = spot
             placement.save()
         }
@@ -242,7 +256,106 @@ final class OverlayController: NSObject {
     private func ownSpot(of reply: OverlayPanel) -> CGPoint? { id(of: reply).flatMap { spots[$0] } }
 
     private func placeReplies(animate: Bool = false) {
+        let ids = coordinator.shownReplies.map(\.id), sizes = stack.map(\.layout.size)
+        if roomWatch != nil, ids != searchedIDs || sizes != searchedSizes {
+            (searchedIDs, searchedSizes) = (ids, sizes)
+            needsRoom = !sizes.isEmpty
+            if sizes.isEmpty { emptySpot = nil } else if !stack.contains(where: \.isVisible) { holdNewReplies() }
+            findRoom()
+        }
         for panel in replies { place(panel, animate: animate) }
+    }
+
+    // MARK: Keeping off content
+
+    private func watchContent() {
+        searchedIDs = []
+        roomWatch = Task { [weak self] in
+            var seen = DisplayGlance.frontWindows()
+            var changed = false
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                guard let self, self.isVisible, !self.stack.isEmpty else { continue }
+                let now = DisplayGlance.frontWindows()
+                // A window that is still loading or moving gets a second to settle.
+                if now != seen { changed = true } else if changed { (changed, needsRoom) = (false, true) }
+                seen = now
+                if needsRoom { findRoom() }
+            }
+        }
+        placeReplies()
+    }
+
+    private func stopWatchingContent() {
+        roomWatch?.cancel()
+        roomWatch = nil
+        roomSearch?.cancel()
+        emptySpot = nil
+        needsRoom = false
+        holdsNewReplies = false
+        placeReplies(animate: true)
+    }
+
+    private func holdNewReplies() {
+        holdsNewReplies = true
+        Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(400))
+            self?.showNewReplies()
+        }
+    }
+
+    private func showNewReplies() {
+        guard holdsNewReplies else { return }
+        holdsNewReplies = false
+        for panel in replies { place(panel) }
+    }
+
+    private var isReading: Bool {
+        dragged != nil || response.isKeyWindow || replies.contains { $0.isVisible && $0.contentRect.contains(NSEvent.mouseLocation) }
+    }
+
+    private func findRoom() {
+        guard needsRoom, roomSearch == nil, coordinator.meeting == nil else { return }
+        guard !isReading, let screen = screen(at: placement.detachedAt ?? launcher.contentRect.center), let display = screen.displayID else {
+            return showNewReplies()
+        }
+        needsRoom = false
+        roomSearch = Task { [weak self] in
+            let detail = await DisplayGlance.detail(of: display)
+            guard let self else { return }
+            roomSearch = nil
+            if let detail, !Task.isCancelled, !isReading { move(toRoomIn: detail, on: screen) }
+            showNewReplies()
+            if needsRoom, !isReading { findRoom() }
+        }
+    }
+
+    private func move(toRoomIn detail: ScreenDetail, on screen: NSScreen) {
+        guard let current = stackRect(from: stackAnchor), let home = stackRect(from: homeAnchor) else { return }
+        func flipped(_ rect: CGRect) -> CGRect {
+            CGRect(x: rect.minX - screen.frame.minX, y: screen.frame.maxY - rect.maxY, width: rect.width, height: rect.height)
+        }
+        // The pill beside the bubble comes and goes, so its place stays free.
+        let pill = spot(for: status, size: CGSize(width: 260, height: 40), anchor: nil)?.rect
+        let dragged = replies.filter { $0.isVisible && ownSpot(of: $0) != nil }.map(\.contentRect)
+        let taken = ([launcher.contentRect] + dragged + [pill].compactMap(\.self)).map(flipped)
+        guard let place = detail.place(
+            for: flipped(current), home: flipped(home), in: flipped(Self.bounds(on: screen)), avoiding: taken) else { return }
+        emptySpot = place == flipped(home) ? nil
+            : Anchor(point: CGPoint(x: place.midX + screen.frame.minX, y: screen.frame.maxY - place.minY), down: true)
+        for panel in replies { self.place(panel, animate: true) }
+    }
+
+    private func stackRect(from anchor: Anchor?) -> CGRect? {
+        let rects = stack.compactMap { spot(for: $0, size: $0.layout.size, anchor: anchor)?.rect }
+        return rects.first.map { rects.reduce($0) { $0.union($1) } }
+    }
+
+    private var homeAnchor: Anchor? { placement.detachedAt.flatMap(anchor) }
+    private var stackAnchor: Anchor? { emptySpot ?? homeAnchor }
+
+    private func anchor(at point: CGPoint) -> Anchor? {
+        screen(at: point).map { Anchor(point: point, down: point.y > Self.bounds(on: $0).midY) }
     }
 
     private func endDrag() {
@@ -253,7 +366,7 @@ final class OverlayController: NSObject {
     /// Where a reply dragged to `rect` attaches, once it's close enough.
     private func attachedRect(for reply: OverlayPanel, near rect: CGRect) -> CGRect? {
         let alone = !stack.contains { $0 !== reply }
-        guard let (target, down) = spot(for: reply, size: rect.size, anchor: alone ? nil : placement.detachedAt) else { return nil }
+        guard let (target, down) = spot(for: reply, size: rect.size, anchor: alone ? nil : stackAnchor) else { return nil }
         let edge = down ? rect.maxY - target.maxY : rect.minY - target.minY
         return hypot(rect.midX - target.midX, edge) <= Self.attachDistance ? target : nil
     }
@@ -263,10 +376,10 @@ final class OverlayController: NSObject {
             if panel.isVisible { panel.orderOut(nil) }
             return
         }
-        let own = panel === status ? nil : ownSpot(of: panel)
-        guard panel !== dragged,
+        let own = panel === status ? nil : ownSpot(of: panel).flatMap(anchor)
+        guard panel !== dragged, panel === status || panel.isVisible || !holdsNewReplies,
             let (rect, down) = spot(
-                for: panel, size: panel.layout.size, anchor: panel === status ? nil : own ?? placement.detachedAt, alone: own != nil)
+                for: panel, size: panel.layout.size, anchor: panel === status ? nil : own ?? stackAnchor, alone: own != nil)
         else { return }
         if panel === status { interaction.statusBelow = down } else if panel === response { interaction.responseBelow = down }
         panel.place(rect, animate: animate && panel.isVisible)
@@ -274,11 +387,11 @@ final class OverlayController: NSObject {
     }
 
     /// Hangs a panel from its anchor, or from the bubble: the status first, then the replies after it, oldest first.
-    private func spot(for panel: OverlayPanel, size: CGSize, anchor: CGPoint?, alone: Bool = false) -> (rect: CGRect, down: Bool)? {
+    private func spot(for panel: OverlayPanel, size: CGSize, anchor: Anchor?, alone: Bool = false) -> (rect: CGRect, down: Bool)? {
         let halo = launcher.contentRect
-        guard let screen = screen(at: anchor ?? halo.center) else { return nil }
+        guard let screen = screen(at: anchor?.point ?? halo.center) else { return nil }
         let bounds = Self.bounds(on: screen)
-        let down = (anchor?.y ?? halo.midY) > bounds.midY
+        let down = anchor?.down ?? (halo.midY > bounds.midY)
         let before = alone || panel === status ? nil : replies.prefix { $0 !== panel }.last { reply in stack.contains { $0 === reply } }
         var above = halo
         var gap: CGFloat = 10
@@ -290,7 +403,7 @@ final class OverlayController: NSObject {
             above = shown
             gap = 8
         }
-        let hangs = before == nil ? anchor : nil
+        let hangs = before == nil ? anchor?.point : nil
         let edge = hangs?.y ?? (down ? above.minY - gap : above.maxY + gap)
         var center = CGPoint(x: hangs?.x ?? (before == nil ? halo.midX : above.midX), y: edge + (down ? -1 : 1) * size.height / 2)
         let space = down ? edge - bounds.minY : bounds.maxY - edge
@@ -324,6 +437,16 @@ final class OverlayController: NSObject {
         }
         return CGPoint(x: x, y: position.isTop ? area.maxY : area.minY)
     }
+}
+
+/// The edge a stack of replies hangs from, down or up.
+private struct Anchor {
+    let point: CGPoint
+    let down: Bool
+}
+
+private extension NSScreen {
+    var displayID: CGDirectDisplayID? { deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID }
 }
 
 private extension CGRect {

@@ -179,6 +179,8 @@ public struct OverlayConfig: Codable, Sendable, Equatable {
     public var routingAudio: Bool
     /// Offer recordings of the screen that turn into notes about what the user pointed at.
     public var annotations: Bool
+    /// Move replies to an empty part of the screen near where they belong.
+    public var repliesAvoidContent: Bool
     /// Optional path to a local System One GGUF model (such as d1-2B) for `hexpert-decide`.
     public var decisionModelPath: String?
     /// Optional path to a `llama-server` executable that supports `/v1/systemone`.
@@ -246,6 +248,7 @@ public struct OverlayConfig: Codable, Sendable, Equatable {
             routingLog: false,
             routingAudio: false,
             annotations: false,
+            repliesAvoidContent: false,
             decisionModelPath: nil,
             llamaServerPath: nil,
             macIntegrations: MacIntegration.defaults,
@@ -368,6 +371,7 @@ extension OverlayConfig {
         routingLog = try value(.routingLog, defaults.routingLog)
         routingAudio = try value(.routingAudio, defaults.routingAudio)
         annotations = try value(.annotations, defaults.annotations)
+        repliesAvoidContent = try value(.repliesAvoidContent, defaults.repliesAvoidContent)
         decisionModelPath = try container.decodeIfPresent(String.self, forKey: .decisionModelPath)
         llamaServerPath = try container.decodeIfPresent(String.self, forKey: .llamaServerPath)
         macIntegrations = try defaults.macIntegrations.merging(value(.macIntegrations, [:])) { _, saved in saved }

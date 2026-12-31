@@ -93,6 +93,7 @@ public struct SettingsMCP: MCPStdioServer {
                         "localRouting": flag("Route clear local commands (open/quit apps, start/stop recording) through the local Rust router before calling an ACP provider."),
                         "routingLog": flag("Record every local routing decision, including speech Hexpert ignores, to daily files on this Mac for benchmarking. Not written in private mode."),
                         "routingAudio": flag("While routingLog is on, also keep the audio of the last \(RoutingLog.maxClips) spoken requests on this Mac, including overheard speech, to check transcription. Off by default. Not written in private mode."),
+                        "repliesAvoidContent": flag("Move replies to an empty part of the screen near the bubble, and again when the window in front changes. Off by default. Needs Screen Recording."),
                         "annotations": flag("Offer annotations: record a display while the user talks and points, then write notes about what they meant. Off by default. Nothing leaves this Mac until the user sends one."),
                         "decisionModelPath": [
                             "type": ["string", "null"],
@@ -334,6 +335,7 @@ public struct SettingsMCP: MCPStdioServer {
         case "routingLog": config.routingLog = try flag()
         case "routingAudio": config.routingAudio = try flag()
         case "annotations": config.annotations = try flag()
+        case "repliesAvoidContent": config.repliesAvoidContent = try flag()
         case "decisionModelPath":
             config.decisionModelPath = value == .null || value == "" ? nil : try text()
         case "llamaServerPath":
@@ -456,6 +458,7 @@ public struct SettingsMCP: MCPStdioServer {
             "routingLog": .bool(config.routingLog),
             "routingAudio": .bool(config.routingAudio),
             "annotations": .bool(config.annotations),
+            "repliesAvoidContent": .bool(config.repliesAvoidContent),
             "decisionModelPath": config.decisionModelPath.map(JSONValue.string) ?? .null,
             "llamaServerPath": config.llamaServerPath.map(JSONValue.string) ?? .null,
             "macIntegrations": .object(Dictionary(uniqueKeysWithValues: config.macIntegrations.map { ($0.key.rawValue, .bool($0.value)) })),
