@@ -23,6 +23,8 @@ public:
         }
     }
     ~Shell() {
+        if (m_pid <= 0)
+            return;
         kill(m_pid, SIGKILL);
         waitpid(m_pid, nullptr, 0);
         close(m_pty);
