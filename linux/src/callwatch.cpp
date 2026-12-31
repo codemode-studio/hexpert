@@ -7,12 +7,11 @@
 
 CallWatch::CallWatch(QObject *parent) : QObject(parent) {
     connect(&m_dump, &QProcess::finished, this, [this](int code) {
-        const auto objects = code == 0 ? QJsonDocument::fromJson(m_dump.readAllStandardOutput()).array() : QJsonArray{};
-        finish(inCall(objects), speakersPlaying(objects));
+        finish(code == 0 ? QJsonDocument::fromJson(m_dump.readAllStandardOutput()).array() : QJsonArray{});
     });
     connect(&m_dump, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
         if (error == QProcess::FailedToStart)
-            finish(false, 0);
+            finish({});
     });
 }
 
@@ -22,8 +21,10 @@ CallWatch::~CallWatch() {
     m_dump.waitForFinished(150);
 }
 
-void CallWatch::finish(bool active, int speakers) {
-    m_speakers = speakers;
+void CallWatch::finish(const QJsonArray &objects) {
+    m_objects = objects;
+    m_speakers = speakersPlaying(objects);
+    const bool active = inCall(objects);
     if (std::exchange(m_active, active) != active)
         emit changed();
     if (const auto then = std::exchange(m_then, {}))

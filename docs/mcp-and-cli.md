@@ -25,7 +25,7 @@ Linux starts with `localRouting` and `hideFromSharing` on, and with `continuousL
 | `hiddenProviders` | Built-in IDs to skip when scanning installed CLIs. Pass an empty list to show them again. Explicit `agents` entries still take precedence. |
 | `decisionModelPath`, `llamaServerPath` | Use an absolute path to a readable GGUF and an installed `llama-server` on the launcher’s PATH or the managed server. Use `null` to reset either override. Set other executable paths directly in `config.json`. |
 | `turnOffMicWhenIdle` | Defaults to true. Ask before keeping the microphone open. |
-| `lowerOtherSound` | Defaults to true. Turns the speakers down while the user talks to Hexpert and another app plays sound. |
+| `lowerOtherSound` | Defaults to true. Turns the speakers down while the user talks to Hexpert and another app plays sound. On Linux, pauses the music instead while a Bluetooth headset’s microphone is in use. |
 | `vocabulary` | Words to spell a certain way, e.g. `[{"term":"tldraw","soundsLike":["TL draw"]}]`. Replaces the whole list. |
 | `dictationStyle` | `polished` (default), `casual`, `notes` or `verbatim`. |
 | `openAtLogin` | Defaults to false. Adds `hexpert.desktop` to `~/.config/autostart/`. An entry you edited or turned off stays as it is. |

@@ -2,6 +2,7 @@
 
 #include <QJsonObject>
 #include <QString>
+#include <QStringList>
 
 class OtherSound;
 
@@ -12,5 +13,9 @@ struct Result {
     Outcome outcome;
     QString message;
 };
-Result run(const QJsonObject &decision, OtherSound &sound);
+// Players on hold count as playing. Pausing one takes it off hold, so it stays paused.
+Result run(const QJsonObject &decision, OtherSound &sound, QStringList &onHold);
+// Returns the players it paused.
+QStringList pausePlaying();
+void resume(const QStringList &players);
 }

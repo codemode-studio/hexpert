@@ -66,8 +66,12 @@ QList<Player> with(const QList<Player> &all, const QString &status) {
     return matching;
 }
 
-Result control(const QString &command, const QJsonObject &decision) {
-    const auto all = players(decision);
+Result control(const QString &command, const QJsonObject &decision, QStringList &onHold) {
+    auto all = players(decision);
+    if (command != "play")
+        for (auto &player : all)
+            if (onHold.contains(player.service))
+                player.status = "Playing";
     const auto playing = with(all, "Playing");
     const auto paused = with(all, "Paused");
     const auto nothing = [&]() -> Result {
@@ -81,7 +85,10 @@ Result control(const QString &command, const QJsonObject &decision) {
     if (command == "pause") {
         if (playing.isEmpty())
             return nothing();
-        const auto stopped = std::count_if(playing.begin(), playing.end(), [](const Player &player) { return player.call("Pause"); });
+        const auto stopped = std::count_if(playing.begin(), playing.end(), [&](const Player &player) {
+            onHold.removeAll(player.service);
+            return player.call("Pause");
+        });
         return stopped == playing.size() ? Result{Outcome::Done, tr("Paused.")} : failed;
     }
     if (command == "play") {
@@ -123,11 +130,25 @@ Result changeVolume(const QString &command, const QJsonObject &decision, OtherSo
 }
 }
 
-Result Media::run(const QJsonObject &decision, OtherSound &sound) {
+Result Media::run(const QJsonObject &decision, OtherSound &sound, QStringList &onHold) {
     const auto command = decision["command"].toString();
     if (command.endsWith("volume") || command.endsWith("mute"))
         return changeVolume(command, decision, sound);
     if (command == "next" || command == "previous" || command == "play" || command == "pause")
-        return control(command, decision);
+        return control(command, decision, onHold);
     return {Outcome::NeedsAssistant, {}};
+}
+
+QStringList Media::pausePlaying() {
+    QStringList paused;
+    for (const auto &player : with(players({}), "Playing"))
+        if (player.call("Pause"))
+            paused.append(player.service);
+    return paused;
+}
+
+void Media::resume(const QStringList &services) {
+    for (const auto &player : with(players({}), "Paused"))
+        if (services.contains(player.service))
+            player.call("Play");
 }

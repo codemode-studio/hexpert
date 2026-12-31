@@ -239,10 +239,14 @@ Backend::Backend() : m_placement(m_settings, QGuiApplication::platformName() == 
     });
     connect(&m_call, &CallWatch::changed, this, &Backend::changed);
     connect(&m_call, &CallWatch::refreshed, this, &Backend::followSound);
+    connect(&m_call, &CallWatch::refreshed, this, [this] {
+        m_headsetMusic.follow(m_call.objects(), m_settings.microphone(), continuous() || m_microphone.active(),
+                              m_settings.data()["lowerOtherSound"].toBool(true), m_call.active() || m_meeting.recording());
+    });
     connect(&m_listener, &Listener::speechChanged, this, &Backend::followSound);
     m_soundCheck.setInterval(1500);
     connect(&m_soundCheck, &QTimer::timeout, this, [this] {
-        if (continuous() || m_microphone.active() || m_otherSound.lowered())
+        if (continuous() || m_microphone.active() || m_otherSound.lowered() || m_headsetMusic.holding())
             m_call.refresh();
         else
             m_soundCheck.stop();
@@ -1373,7 +1377,7 @@ void Backend::carryOut(const Apps &apps, const QString &phrase, const QJsonObjec
     } else if (action == "media") {
         if (result["opens"].toBool())
             apps.launch(result["appId"].toString());
-        const auto [outcome, message] = Media::run(result, m_otherSound);
+        const auto [outcome, message] = Media::run(result, m_otherSound, m_headsetMusic.players());
         if (outcome == Media::Outcome::NeedsAssistant)
             return ask(text);
         if (outcome == Media::Outcome::Failed)

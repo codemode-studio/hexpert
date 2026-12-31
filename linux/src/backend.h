@@ -21,6 +21,7 @@
 #include "control.h"
 #include "listener.h"
 #include "othersound.h"
+#include "headsetmusic.h"
 #include "microphone.h"
 #include "setupneeds.h"
 #include "chimes.h"
@@ -254,6 +255,7 @@ private:
     QStringList m_outdated;
     CallWatch m_call;
     OtherSound m_otherSound;
+    HeadsetMusic m_headsetMusic;
     QTimer m_soundCheck;
     QTimer m_quietAgain;
     QElapsedTimer m_played;

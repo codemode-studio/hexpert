@@ -16,6 +16,8 @@ public:
     void check(std::function<void()> then);
     // The speakers another app plays through, or 0 when none does. A microphone can't hear Bluetooth headphones.
     int speakersPlaying() const { return m_speakers; }
+    // What pw-dump listed last.
+    const QJsonArray &objects() const { return m_objects; }
     static bool inCall(const QJsonArray &objects);
     static int speakersPlaying(const QJsonArray &objects);
 
@@ -24,9 +26,10 @@ signals:
     void refreshed();
 
 private:
-    void finish(bool active, int speakers);
+    void finish(const QJsonArray &objects);
 
     QProcess m_dump;
+    QJsonArray m_objects;
     std::function<void()> m_then;
     bool m_active = false;
     int m_speakers = 0;
