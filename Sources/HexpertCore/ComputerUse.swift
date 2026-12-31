@@ -1589,7 +1589,7 @@ package struct ComputerWindow: Codable, Equatable, Sendable {
         keepReader = true
         let missedNewWindow = newWindowExpected
         let diffState: WindowSnapshot? = if choosing {
-            try? await readSuggestions(in: window, changes: changes)
+            try? await readSuggestions(in: window)
         } else if steps.last?["action"] == "verify" {
             currentSnapshot
         } else {
@@ -1635,16 +1635,11 @@ package struct ComputerWindow: Codable, Equatable, Sendable {
     }
 
     /// Suggestions are looked up as you type, so read until they arrive and stop changing.
-    private func readSuggestions(in window: ComputerWindow, changes: WindowChanges?) async throws -> WindowSnapshot {
-        let deadline = ContinuousClock.now + .milliseconds(900)
+    private func readSuggestions(in window: ComputerWindow) async throws -> WindowSnapshot {
         var state = try await read(window, query: nil)
         var arrived = false
-        while ContinuousClock.now < deadline {
-            if let changes {
-                try await changes.wait(after: changes.revision, timeout: .milliseconds(150))
-            } else {
-                try await Task.sleep(for: .milliseconds(150))
-            }
+        for _ in 0..<6 {
+            try await Task.sleep(for: .milliseconds(150))
             let latest = try await read(window, query: nil)
             let changed = latest.diffTree != state.diffTree
             state = latest
