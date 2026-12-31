@@ -885,7 +885,7 @@ mod tests {
     fn hands_an_annotation_to_the_agent_app_they_name() {
         let app = |id: &str, name: &str| AppInfo { id: id.into(), name: name.into(), ..sample_apps()[0].clone() };
         let ask = |text: &str, ready: bool| {
-            let mut request = DecideRequest { annotations: true, annotation_ready: ready, ..req(text) };
+            let mut request = DecideRequest { annotations: true, annotation_ready: ready, terminals: true, ..req(text) };
             request.apps.push(app("com.anthropic.claudefordesktop", "Claude"));
             rules::decide(&request)
         };
@@ -899,6 +899,10 @@ mod tests {
             assert_eq!(ask(elsewhere, true), Some(Action::Delegate), "{elsewhere}");
         }
         assert!(!matches!(ask("Send it to T3 Code.", false), Some(Action::SendAnnotation { .. })), "nothing to send");
+        for terminal in ["Send it to Claude CLI", "Send it to Claude in my terminal"] {
+            let request = DecideRequest { annotations: true, annotation_ready: true, terminals: false, ..req(terminal) };
+            assert_eq!(rules::decide(&request), Some(Action::CopyAnnotation), "{terminal}");
+        }
     }
 
     #[test]

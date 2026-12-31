@@ -19,8 +19,11 @@ public:
     ~Desktop() override;
     Q_INVOKABLE bool configure(bool force = false);
     void setInterruptible(bool active);
+    // Reports clicks, and takes drags with Alt held for drawing.
+    void setAnnotating(bool active);
     void event(const QByteArray &name);
     static QJsonObject shortcuts();
+    static QJsonObject shortcuts(const Settings &settings);
     static bool validShortcut(const QJsonValue &value);
     static bool uniqueShortcuts(const QJsonObject &keys);
     static QList<QJsonObject> windows();
@@ -55,6 +58,7 @@ private:
     QJsonObject m_keys;
     bool m_active = false;
     bool m_interruptible = false;
+    bool m_annotating = false;
     bool m_hide = true;
     bool m_captureExclusion = false;
     bool m_bound = false;

@@ -41,6 +41,8 @@ public:
     bool replyBelow() const { return m_replyBelow; }
     QString snapTarget() const { return m_snapTarget; }
     bool willAttach() const { return m_willAttach; }
+    // Whether a point on the desktop is over the bubble or a panel.
+    bool covers(const QPoint &at) const;
     QRectF bubbleRect() const { return m_bubbleRect; }
     QRectF panelRect() const { return m_panelRect; }
     QRectF replyRect() const { return m_replyRect; }

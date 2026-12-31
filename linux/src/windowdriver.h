@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QJsonArray>
 #include <QJsonObject>
 #include <QString>
 
@@ -58,7 +59,7 @@ bool recheckTarget(const PinnedTarget &pinned, QString *error = nullptr);
 bool focusedWebField(AtspiAccessible *field);
 bool pressKey(const QString &address, qint64 pid, const QString &mods, const QString &key, int count = 1);
 bool verifyCaptureAccessibility(const PinnedTarget &pinned, QString *error = nullptr, int *firstButtonY = nullptr,
-                                bool *hidden = nullptr);
+                                bool *hidden = nullptr, QJsonArray *controls = nullptr);
 
 // Reads a window that may be in the background. Sends no input and never focuses it.
 QJsonObject content(const QJsonObject &window);

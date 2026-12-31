@@ -563,6 +563,13 @@ QRectF OverlayPosition::currentBounds(const QSizeF &screenSize) const {
     return area.adjusted(inset, inset, -inset, -inset);
 }
 
+bool OverlayPosition::covers(const QPoint &at) const {
+    if (!m_screen || !m_bubble || !m_bubble->isVisible())
+        return false;
+    const QPointF point = at - m_screen->geometry().topLeft();
+    return overlayRect().contains(point) || (m_reply && m_reply->isVisible() && m_replyRect.contains(point));
+}
+
 QRectF OverlayPosition::overlayRect() const {
     return m_panel && m_panel->isVisible() ? m_bubbleRect.united(m_panelRect) : m_bubbleRect;
 }

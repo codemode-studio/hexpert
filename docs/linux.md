@@ -55,6 +55,7 @@ To change a shortcut, click its current binding and press the new keys. For a si
 | Ctrl+Alt+O | Show or hide the overlay |
 | Ctrl+Alt+R | Start or stop a recording |
 | Ctrl+Alt+Space | Suggest an answer |
+| Ctrl+Alt+A | Start or stop an annotation, when **Labs → Annotations** is on |
 | Esc twice | Cancel speech and stop current replies |
 
 ## Local actions and providers
@@ -87,6 +88,16 @@ In Hands-Free mode, when you name an app or window and it uniquely matches the a
 
 Move the mouse or press **Esc twice** to stop a desktop task. Hexpert waits until your hands have been still for a second before it takes control. Between actions, while the assistant is thinking, moving the mouse only makes it wait. Hexpert checks that it has the right window, and that the spot it is about to click hasn't changed. Protected apps, terminals and password fields are unavailable. If you have to take over, check which steps completed before trying again.
 
+## Annotate your screen
+
+Show a coding agent what you mean by pointing at it. Turn on **Labs → Annotations**, then say “Start an annotation”, press **Ctrl+Alt+A**, or use the tray menu or the bubble’s right-click panel. Your assistant can start one too, and asks you first.
+
+Talk while you point. Hexpert outlines what you rest the pointer on and notes it with what you said. Clicks still reach your apps and are noted too. To mark a gap or an area, hold **Alt** and drag. The app below doesn’t get that drag. To finish, say “Stop annotation”, click the bubble, press the shortcut again or press **Esc** twice. An annotation ends by itself after 30 minutes.
+
+Then say where it should go. “Send it to T3 Code” types one line there that points to your notes, and sends it. This also works with Claude, OpenCode, Codex, ChatGPT and Conductor, and needs **App Control**. “Paste it into T3 Code” leaves it for you to send. Hexpert doesn’t type in terminals, so “Send it to Claude in my terminal” copies the line for you to paste. Your assistant handles other places, such as a thread or an editor. The other tool has to be able to read files on this computer. For one that can’t, choose **Copy to Clipboard**.
+
+Unlike the Mac app, Hexpert doesn’t record a video here. It takes pictures of the window in front while you point at it, and each note keeps only the part it’s about. Protected apps, terminals and windows that ask for a password are left out. In an app that hides its controls, Hexpert reads the text on screen and recognizes a password prompt by its words. The bar next to the bubble shows what it heard last.
+
 ## Keep an eye on things
 
 Ask your assistant to tell you when something in a window is done, such as a coding agent, a build or a download. You can also say “Keep choosing Allow once in this thread until it's done”, and Hexpert answers that thread's prompts with the one-time choice until its work ends. It never chooses “Always allow” or answers password prompts, and asks you about anything that goes further. You can also ask for something later or regularly, such as a reminder. Hexpert keeps checking after the reply and speaks up when there is news. **Settings → Monitors** lists everything it's watching or has scheduled, with the next run and how the last one went. Pause one with its switch, or use the **…** menu to run it now or delete it. To add or change one, ask Hexpert. You can also stop one by right-clicking the bubble or from the tray menu. Hexpert has to be running, so turn on **General → Open at Login**. After a restart it checks every watched window right away, and tells you what it dropped if it was closed for more than a day.
@@ -112,7 +123,7 @@ For local call reminders, turn on **Meetings → Remind Me Before Video Calls** 
 | Default location | Contents |
 | --- | --- |
 | `~/.config/hexpert/` | Live-reloaded `config.json`, Markdown notes in `notes/` and desktop shortcuts in `shortcuts/` |
-| `~/.local/share/hexpert/` | `habits.json`, `monitors.json`, `contacts/`, `history/`, `meetings/`, `routing/`, speech models in `engine/`, local models in `decision/`, provider working directories in `providers/` and downloaded executables in `agents/` |
+| `~/.local/share/hexpert/` | `habits.json`, `monitors.json`, `annotations/`, `contacts/`, `history/`, `meetings/`, `routing/`, speech models in `engine/`, local models in `decision/`, provider working directories in `providers/` and downloaded executables in `agents/` |
 | `$XDG_RUNTIME_DIR/hexpert.sock` | Local commands for the running app |
 
 The preview honors `XDG_CONFIG_HOME` and `XDG_DATA_HOME`. The Mac updater does not run on Linux. Run the install command again to update, or rebuild a copy you built yourself.

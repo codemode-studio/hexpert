@@ -2,6 +2,9 @@
     <qresource prefix="/">
         <file>ActionButton.qml</file>
         <file>ActionPrompt.qml</file>
+        <file>AnnotationBar.qml</file>
+        <file>AnnotationCard.qml</file>
+        <file>AnnotationInk.qml</file>
         <file>AllowedAppsSheet.qml</file>
         <file>AutonomyConsent.qml</file>
         <file>OverlayDragArea.qml</file>

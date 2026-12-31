@@ -215,6 +215,12 @@ void Router::returned(const QString &text, bool onCall, std::function<void(QJson
     ask("returned", {{"text", text}, {"onCall", onCall}}, std::move(handle));
 }
 
+void Router::endsAnnotation(const QString &text, std::function<void(bool)> handle) {
+    askRules("decide", {{"text", text}, {"annotating", true}}, [handle = std::move(handle)](const QJsonObject &result) {
+        handle(result["action"] == "stop_annotation");
+    });
+}
+
 void Router::pickControl(const QString &query, const QJsonArray &controls, std::function<void(QJsonObject)> handle) {
     cancelPick();
     m_pick = std::move(handle);

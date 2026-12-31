@@ -2678,7 +2678,7 @@ bool pressKey(const QString &address, qint64 pid, const QString &mods, const QSt
     return false;
 }
 
-bool verifyCaptureAccessibility(const PinnedTarget &pinned, QString *error, int *firstButtonY, bool *hidden) {
+bool verifyCaptureAccessibility(const PinnedTarget &pinned, QString *error, int *firstButtonY, bool *hidden, QJsonArray *controls) {
     auto failGate = [&](const QString &msg) {
         if (error)
             *error = msg;
@@ -2714,6 +2714,16 @@ bool verifyCaptureAccessibility(const PinnedTarget &pinned, QString *error, int 
             if (node.includeInControls && node.meta.role == ATSPI_ROLE_PUSH_BUTTON && node.hasBounds)
                 *firstButtonY = std::min(*firstButtonY, node.bounds["y"].toInt());
     }
+    if (controls)
+        for (const auto &node : scan.nodes)
+            if (node.meta.visible && node.meta.showing && !node.meta.displayName().isEmpty()) {
+                QJsonObject control;
+                if (!readBounds(node.node.get(), control))
+                    continue;
+                control.insert("role", node.meta.roleName);
+                control.insert("name", node.meta.displayName());
+                controls->append(control);
+            }
     if (!recheckTarget(pinned, &localErr))
         return failGate(localErr);
     return true;

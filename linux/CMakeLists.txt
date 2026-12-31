@@ -81,7 +81,7 @@ endif()
 file(CREATE_LINK "${hex_dir}/bin/hex" "${CMAKE_BINARY_DIR}/hex" SYMBOLIC)
 
 add_library(hexpert_core STATIC
-    src/presets.cpp meeting-presets.generated.h src/instructions.cpp src/questiondetector.cpp src/replytext.cpp
+    src/annotation.cpp src/annotationlook.cpp src/annotator.cpp src/presets.cpp meeting-presets.generated.h src/instructions.cpp src/questiondetector.cpp src/replytext.cpp
     src/actions.cpp src/toolbroker.cpp src/localtask.cpp src/localworkflow.cpp src/desktopplan.cpp
     src/accessibility.cpp src/screencontext.cpp src/inputguard.cpp ${generated_protocols} src/calendar.cpp
     src/computeruse.cpp src/computerbatch.cpp src/appfocus.cpp src/windowcapture.cpp src/windowframe.cpp src/windowgesture.cpp src/virtualpointer.cpp src/screenreader.cpp
@@ -118,7 +118,7 @@ add_dependencies(hexpert_tests hexpert)
 target_link_libraries(hexpert_tests PRIVATE hexpert_core Qt6::Test)
 add_test(NAME hexpert_tests COMMAND hexpert_tests)
 set(qt_tests hexpert_tests)
-foreach(test calendar integrations overlayposition texttarget windowdriver windowcapture accessibility screenreader habits agentsession localtask
+foreach(test annotation calendar integrations overlayposition texttarget windowdriver windowcapture accessibility screenreader habits agentsession localtask
              desktopplan atspidriver screencontext microphone headsetmusic hexpath vocabulary windowframe computerbatch appfocus
              windowgesture chimes presets instructions questiondetector knowledge replytext history speechlanguage monitor)
     add_executable(${test}_test tests/${test}_test.cpp)

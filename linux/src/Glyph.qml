@@ -54,6 +54,8 @@ Item {
         case "sparkle": return "M10 4q1 7 8 8-7 1-8 8-1-7-8-8 7-1 8-8Z M19 3v4 M17 5h4"
         case "pointer": return "M5 3l14 8-6 2-2 6Z M13.5 13.5l5 5"
         case "memory": return "M12 5.5a3 3 0 0 0-5.8.6A3.8 3.8 0 0 0 4 12a3.8 3.8 0 0 0 2.6 6A3 3 0 0 0 12 18.5Z M12 5.5a3 3 0 0 1 5.8.6A3.8 3.8 0 0 1 20 12a3.8 3.8 0 0 1-2.6 6A3 3 0 0 1 12 18.5Z M8 10.5q2 0 2 2 M16 10.5q-2 0-2 2"
+        case "annotate": return "M4 20l1.2-4.4L16.5 4.3a1.8 1.8 0 0 1 2.6 0l.6.6a1.8 1.8 0 0 1 0 2.6L8.4 18.8Z M14.5 6.5l3 3 M12.5 20.5h8"
+        case "trash": return "M4 6h16 M9 6V3.5h6V6 M6 6l1 14.5h10L18 6 M10 10v6.5 M14 10v6.5"
         case "labs": return "M9 3h6 M10 3v6L4.5 18.5a1.7 1.7 0 0 0 1.5 2.5h12a1.7 1.7 0 0 0 1.5-2.5L14 9V3 M7.5 14.5h9"
         default: return ""
         }

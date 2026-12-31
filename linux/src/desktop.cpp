@@ -8,6 +8,7 @@
 #include <QCoreApplication>
 #include <QUuid>
 #include <algorithm>
+#include <utility>
 
 namespace {
 const auto cleanup = QStringLiteral(R"(
@@ -46,6 +47,10 @@ bool windowRules(bool hide) {
             hexpert_hide_dialog = hl.window_rule({name="hexpert-hide-dialog",
                 match={class="^hexpert$"}, no_screen_share=true})
         end
+        if not hexpert_ink then
+            hexpert_ink = hl.layer_rule({name="hexpert-ink", match={namespace="^hexpert-ink$"}, no_anim=true, animation="none"})
+            hexpert_hide_ink = hl.layer_rule({name="hexpert-hide-ink", match={namespace="^hexpert-ink$"}, no_screen_share=true})
+        end
         if not hexpert_blur_panel then
             hexpert_blur_panel = hl.layer_rule({name="hexpert-blur-panel",
                 match={namespace="^hexpert$"}, blur=true, blur_popups=true, ignore_alpha=0.3})
@@ -59,6 +64,7 @@ bool windowRules(bool hide) {
         end
         hexpert_hide_picker:set_enabled(%1)
         hexpert_hide_panel:set_enabled(%1)
+        hexpert_hide_ink:set_enabled(%1)
         hexpert_hide_dialog:set_enabled(%1)
     )").arg(hide ? "true" : "false"));
 }
@@ -151,13 +157,6 @@ QString label(const QJsonValue &shortcut) {
     return parts.join(" + ");
 }
 
-QJsonObject selected(const Settings &settings) {
-    auto keys = Desktop::shortcuts();
-    for (auto key : keys.keys())
-        if (settings.data().contains(key))
-            keys.insert(key, settings.data().value(key));
-    return keys;
-}
 }
 
 bool Desktop::protectedWindow(const QJsonObject &window) {
@@ -313,7 +312,21 @@ QJsonObject Desktop::shortcuts() {
         return QJsonObject{{"key", name}, {"modifiers", QJsonArray{"control", "option"}}};
     };
     return {{"talkKey", key("D")}, {"dictationKey", key("V")}, {"overlayKey", key("O")},
-            {"recordKey", key("R")}, {"suggestKey", key("Space")}};
+            {"recordKey", key("R")}, {"suggestKey", key("Space")}, {"annotationKey", key("A")}};
+}
+
+QJsonObject Desktop::shortcuts(const Settings &settings) {
+    auto keys = shortcuts();
+    for (const auto &key : keys.keys())
+        if (settings.data().contains(key))
+            keys.insert(key, settings.data()[key]);
+    // It came after the others, so someone may already use it for one of them.
+    for (const auto *spare : {"N", "M", "J", "K", "L", "B"}) {
+        if (settings.data().contains("annotationKey") || uniqueShortcuts(keys))
+            break;
+        keys.insert("annotationKey", QJsonObject{{"key", spare}, {"modifiers", QJsonArray{"control", "option"}}});
+    }
+    return keys;
 }
 
 bool Desktop::validShortcut(const QJsonValue &value) {
@@ -338,7 +351,7 @@ bool Desktop::uniqueShortcuts(const QJsonObject &keys) {
 }
 
 QVariantMap Desktop::labels() const {
-    const auto keys = selected(m_settings);
+    const auto keys = shortcuts(m_settings);
     QVariantMap map;
     for (auto it = keys.begin(); it != keys.end(); ++it)
         map.insert(it.key(), validShortcut(it.value()) ? label(it.value()) : tr("Unavailable"));
@@ -353,7 +366,7 @@ bool Desktop::assign(const QString &action, int key, int flags, quint32 scanCode
         if (flags & modifier.flag)
             mods.append(modifier.id);
     const QJsonObject shortcut{{"key", keyFromQt(key, scanCode)}, {"modifiers", mods}};
-    auto keys = selected(m_settings);
+    auto keys = shortcuts(m_settings);
     keys.insert(action, shortcut);
     return uniqueShortcuts(keys) && m_settings.save({{action, shortcut}});
 }
@@ -386,18 +399,27 @@ void Desktop::setInterruptible(bool active) {
         emit failed();
 }
 
+void Desktop::setAnnotating(bool active) {
+    if (std::exchange(m_annotating, active) != active && m_active && !configure())
+        emit failed();
+}
+
 bool Desktop::configure(bool force) {
     const bool hide = m_settings.hideFromSharing();
     if ((force || !m_active || hide != m_hide) && !windowRules(hide))
         return false;
     m_hide = hide;
-    auto keys = m_settings.data().value("shortcutsEnabled").toBool() ? selected(m_settings) : QJsonObject{};
+    auto keys = m_settings.data().value("shortcutsEnabled").toBool() ? shortcuts(m_settings) : QJsonObject{};
     if (!m_settings.meetingsEnabled()) {
         keys.remove("recordKey");
         keys.remove("suggestKey");
     }
+    if (!m_settings.data()["annotations"].toBool())
+        keys.remove("annotationKey");
     if (!keys.isEmpty() || m_interruptible || m_settings.section("computerUse")["enabled"].toBool())
         keys.insert("hold", m_settings.data().value("talkMode") == "hold");
+    if (m_annotating)
+        keys.insert("annotating", true);
     if (force || !m_active || keys != m_keys) {
         m_keys = keys;
         applyShortcuts(keys);
@@ -458,7 +480,7 @@ void Desktop::applyShortcuts(const QJsonObject &keys) {
         return false;
     };
     for (auto it = keys.constBegin(); it != keys.constEnd(); ++it) {
-        if (it.key() == "hold")
+        if (it.key() == "hold" || it.key() == "annotating")
             continue;
         if (!validShortcut(it.value())) {
             unavailable.append(it.key());
@@ -490,6 +512,11 @@ void Desktop::applyShortcuts(const QJsonObject &keys) {
         }
     }
     bind("Escape", "escape", "non_consuming=true,transparent=true");
+    if (keys["annotating"].toBool()) {
+        bind("mouse:272", "annotationClick", "non_consuming=true,transparent=true");
+        bind("ALT + mouse:272", "annotationDraw", "");
+        bind("ALT + mouse:272", "annotationDraw:up", "release=true,ignore_mods=true,transparent=true");
+    }
     m_bound = true;
     if (!apply(code)) {
         apply(cleanup);

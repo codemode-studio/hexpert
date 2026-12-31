@@ -50,6 +50,8 @@ pub struct DecideRequest {
     /// Whether this app can record annotations, and whether one is on screen waiting to be sent.
     pub annotations: bool,
     pub annotation_ready: bool,
+    /// Whether the assistant may work in a terminal.
+    pub terminals: bool,
     /// An annotation is recording, so only words that end it matter.
     pub annotating: bool,
     pub continuous_mode: bool,
@@ -152,6 +154,7 @@ impl DecideRequest {
             meetings_enabled,
             annotations: v.get("annotations").and_then(Value::as_bool).unwrap_or(false),
             annotation_ready: v.get("annotationReady").and_then(Value::as_bool).unwrap_or(false),
+            terminals: v.get("terminals").and_then(Value::as_bool).unwrap_or(true),
             annotating: v.get("annotating").and_then(Value::as_bool).unwrap_or(false),
             continuous_mode,
             assistant_busy,
@@ -305,6 +308,8 @@ pub enum Action {
         app_name: String,
         submit: bool,
     },
+    /// Put the last annotation on the clipboard, for a place only the user can paste into.
+    CopyAnnotation,
     StopAction,
     StopListening,
     /// Keep running but take no notice of speech until the speaker returns.
@@ -562,6 +567,9 @@ impl Decision {
                 map.insert("appId".into(), Value::String(app_id.clone()));
                 map.insert("appName".into(), Value::String(app_name.clone()));
                 map.insert("submit".into(), Value::Bool(*submit));
+            }
+            Action::CopyAnnotation => {
+                map.insert("action".into(), Value::String("copy_annotation".into()));
             }
             Action::StopAction => {
                 map.insert("action".into(), Value::String("stop_action".into()));

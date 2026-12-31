@@ -815,7 +815,7 @@ QJsonObject runLocalOcr(const QImage &captured, int maxChars, bool numeric) {
 namespace WindowCapture {
 
 bool image(const QJsonObject &window, WindowDriver::PinnedTarget &pinned, QImage &out, QString *error, bool *hidden,
-           int *firstButtonY) {
+           int *firstButtonY, QJsonArray *controls) {
     const WindowDriver::PinOptions options{.requireProcessIdentity = true, .requireWaylandDisplay = true};
     bool unseen = false;
     if (!hidden)
@@ -824,7 +824,7 @@ bool image(const QJsonObject &window, WindowDriver::PinnedTarget &pinned, QImage
         || !WindowDriver::verifyCaptureAccessibility(pinned, error, nullptr, hidden)
         || !captureToplevelImage(pinned, out, *error))
         return false;
-    if (WindowDriver::verifyCaptureAccessibility(pinned, error, firstButtonY, hidden))
+    if (WindowDriver::verifyCaptureAccessibility(pinned, error, firstButtonY, hidden, controls))
         return true;
     out = {};
     return false;

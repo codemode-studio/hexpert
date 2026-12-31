@@ -1975,6 +1975,66 @@ while True:
         QTRY_VERIFY(!backend.continuous());
     }
 
+    void wordsSaidWhileAnnotatingNeverBecomeARequest_data() {
+        QTest::addColumn<bool>("goesPrivate");
+        QTest::newRow("listening comes back") << false;
+        QTest::newRow("private mode keeps the microphone off") << true;
+    }
+
+    void wordsSaidWhileAnnotatingNeverBecomeARequest() {
+        QFETCH(bool, goesPrivate);
+        const auto speaking = QDir::home().filePath("speaking"), launched = QDir::home().filePath("launched");
+        const auto done = qScopeGuard([&] {
+            QFile::remove(speaking);
+            QFile::remove(QDir::home().filePath("hexpert/config.json"));
+        });
+        QFile::remove(launched);
+        QVERIFY(tool("pw-record", "exec /usr/bin/python3 -c 'import os, signal; os.path.exists(\"" + speaking.toUtf8()
+            + "\") and os.write(1, b\"11\" * 8000 + bytes(48000)); signal.pause()'"));
+        QVERIFY(tool("hex", "test \"$1\" = transcribe || exit 2\n/usr/bin/sleep 0.6\necho '{\"status\":\"transcript\",\"text\":\"Open Chromium.\"}'"));
+        Backend backend;
+        QVERIFY(backend.preferences()->save({{"continuousListening", true}, {"annotations", true}}));
+        backend.toggle();
+        QTRY_VERIFY(backend.continuous());
+        QVERIFY(writeFile(speaking, {}));
+        backend.toggleAnnotation();
+        QVERIFY(backend.annotator()->recording() && !backend.continuous());
+        QTRY_VERIFY(backend.annotator()->hearing());
+        QFile::remove(speaking);
+        if (goesPrivate)
+            QVERIFY(backend.preferences()->setValue("privateMode", true));
+        else
+            backend.toggleAnnotation();
+        QTRY_VERIFY(backend.annotator()->ready());
+        QCOMPARE(backend.annotator()->notes().value(0).toMap()["said"].toString(), "Open Chromium.");
+        QCoreApplication::processEvents();
+        QCOMPARE(backend.listening(), !goesPrivate);
+        QCOMPARE(backend.state(), Backend::Idle);
+        QVERIFY(!QFile::exists(launched));
+        backend.cancel();
+    }
+
+    void theAssistantRecordsAnAnnotationOnlyWithAYes() {
+        const auto done = qScopeGuard([] { QFile::remove(QDir::home().filePath("hexpert/config.json")); });
+        Backend backend;
+        QVERIFY(backend.preferences()->save({{"agents", QJsonArray{provider("demo")}}}));
+        auto &actions = *backend.actions();
+        int started = 0;
+        actions.annotate = [&] { return ++started, QString{}; };
+        actions.begin("Let me show you");
+        QVERIFY(!actions.tools().contains("start_annotation"));
+        QVERIFY(backend.preferences()->setValue("annotations", true));
+        QJsonObject result;
+        const auto ask = [&] { actions.run("start_annotation", {}, [&](const QJsonObject &reply) { result = reply; }); };
+        ask();
+        QVERIFY(actions.pending() && !started);
+        actions.decline();
+        QVERIFY(!started && result.contains("error"));
+        ask();
+        actions.approve();
+        QVERIFY(started == 1 && !result.contains("error"));
+    }
+
     void aMisheardNameJoinsTheWordListOnce() {
         const auto done = qScopeGuard([] { QFile::remove(QDir::home().filePath("hexpert/config.json")); });
         Backend backend;

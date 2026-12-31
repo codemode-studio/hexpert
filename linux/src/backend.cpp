@@ -123,7 +123,7 @@ Backend::Backend() : m_placement(m_settings, QGuiApplication::platformName() == 
     m_draftPool.setExpiryTimeout(-1);
     const auto updateStopKey = [this] {
         m_desktop.setInterruptible(listening() || transcribing() || routing() || m_state == Choosing
-            || m_assistant.busy() || m_background.busy() || m_meeting.assistant()->busy() || m_control.pending() || m_actions.pending());
+            || m_annotator.active() || m_assistant.busy() || m_background.busy() || m_meeting.assistant()->busy() || m_control.pending() || m_actions.pending());
     };
     connect(this, &Backend::changed, this, updateStopKey);
     connect(&m_assistant, &Assistant::changed, this, updateStopKey);
@@ -191,6 +191,24 @@ Backend::Backend() : m_placement(m_settings, QGuiApplication::platformName() == 
         }
         return true;
     };
+    m_actions.annotate = [this] { return startAnnotation(); };
+    m_annotator.ends = [this](const QString &text, std::function<void(bool)> done) { m_router.endsAnnotation(text, std::move(done)); };
+    m_annotator.overOverlay = [this](const QPoint &at) { return m_placement.covers(at); };
+    connect(&m_annotator, &Annotator::changed, this, updateStopKey);
+    connect(&m_annotator, &Annotator::changed, this, [this] { m_desktop.setAnnotating(m_annotator.recording()); });
+    connect(&m_annotator, &Annotator::failed, this, [this](const QString &message) {
+        if (!m_quitting)
+            say(message);
+    });
+    connect(&m_annotator, &Annotator::ended, this, [this] {
+        if (m_quitting)
+            return QCoreApplication::quit();
+        updateStandby();
+        if (std::exchange(m_listensAfterAnnotation, false) && m_state == Idle && !continuous() && keepsListening()
+            && !m_settings.privateMode() && !m_meeting.active() && m_settings.data()["localRouting"].toBool(true))
+            beginCapture(false);
+    }, Qt::QueuedConnection);
+    connect(&m_desktop, &Desktop::activeWindowChanged, &m_annotator, &Annotator::windowChanged);
     connect(&m_assistant, &Assistant::cancelLocal, &m_localTask, &LocalTask::cancel);
     connect(&m_assistant, &Assistant::cancelLocal, this, [this] { m_routingLog.outcome("stopped", {}); });
     connect(&m_assistant, &Assistant::retryLocal, this, [this](const QString &question) {
@@ -274,6 +292,8 @@ Backend::Backend() : m_placement(m_settings, QGuiApplication::platformName() == 
     connect(&m_meeting, &Meeting::changed, this, [this] {
         if ((m_meeting.active() && continuous()) || (editingMeeting() && !m_meeting.sharing()))
             cancel();
+        if (m_meeting.recording())
+            stopAnnotation();
         updateStandby();
     });
     connect(&m_control, &Control::showRequest, this, [this] {
@@ -299,8 +319,16 @@ Backend::Backend() : m_placement(m_settings, QGuiApplication::platformName() == 
             QCoreApplication::quit();
     });
     connect(&m_desktop, &Desktop::activated, this, [this](const QString &action, bool release) {
-        if (action == "escape") {
+        if (action == "escape" && m_annotator.recording()) {
+            stopAnnotation();
+        } else if (action == "escape") {
             stopRequests();
+        } else if (action == "annotationKey") {
+            toggleAnnotation();
+        } else if (action == "annotationClick") {
+            m_annotator.click();
+        } else if (action == "annotationDraw") {
+            m_annotator.draw(!release);
         } else if (action == "overlayKey") {
             cancel();
             emit overlayRequested(true);
@@ -350,6 +378,8 @@ Backend::Backend() : m_placement(m_settings, QGuiApplication::platformName() == 
     connect(&m_settings, &Settings::changed, this, [this, wasPrivate = m_settings.privateMode(),
             wasLocal = m_settings.data()["localRouting"].toBool(true)]() mutable {
         const auto &prefs = m_settings.data();
+        if (!prefs["annotations"].toBool() || m_settings.privateMode())
+            stopAnnotation();
         const bool local = prefs["localRouting"].toBool(true);
         const bool policyChanged = wasLocal != local;
         wasLocal = local;
@@ -361,7 +391,7 @@ Backend::Backend() : m_placement(m_settings, QGuiApplication::platformName() == 
                                   || (!m_dictation && (listening() || transcribing()))))
                    || (continuous() && !keepsListening()))
             cancel();
-        if (!listening() && !transcribing() && m_speechModel != m_settings.modelInUse())
+        if (!listening() && !transcribing() && !m_annotator.active() && m_speechModel != m_settings.modelInUse())
             m_transcriber.stop();
         updateStandby();
     });
@@ -381,7 +411,7 @@ Backend::Backend() : m_placement(m_settings, QGuiApplication::platformName() == 
 }
 
 bool Backend::quiet() const {
-    return m_state == Idle && !dictating() && !m_listener.speaking() && !m_transcriber.busy() && m_unfinished.isEmpty()
+    return m_state == Idle && !m_annotator.active() && !dictating() && !m_listener.speaking() && !m_transcriber.busy() && m_unfinished.isEmpty()
         && !m_assistant.busy() && !m_actions.pending() && !m_control.pending() && !m_meeting.active() && !m_sleeping && !m_quitting;
 }
 
@@ -465,9 +495,61 @@ void Backend::prepareForSleep(bool sleeping) {
     m_chimes.stop();
     m_history.stopPlayback();
     m_meeting.stop();
+    stopAnnotation();
+}
+
+void Backend::toggleAnnotation() {
+    if (m_annotator.recording())
+        stopAnnotation();
+    else if (const auto problem = startAnnotation(); !problem.isEmpty())
+        say(problem);
+}
+
+QString Backend::startAnnotation() {
+    if (m_annotator.active())
+        return {};
+    if (!m_settings.data()["annotations"].toBool())
+        return tr("Turn on Annotations in Settings › Labs first.");
+    if (m_settings.privateMode())
+        return tr("Turn off Private Mode to start an annotation.");
+    if (m_meeting.recording())
+        return tr("Stop recording the meeting to start an annotation.");
+    if (const auto problem = Speech::problem(); !problem.isEmpty())
+        return problem;
+    if (m_sleeping || m_quitting)
+        return tr("This action is unavailable.");
+    m_listensAfterAnnotation = continuous() && !onStandby() && !m_dictation;
+    cancel();
+    m_microphone.standby(m_settings.microphone(), false);
+    m_annotator.start();
+    m_chimes.play(Chimes::Sound::Listening);
+    emit overlayRequested(false);
+    return {};
+}
+
+void Backend::stopAnnotation() {
+    if (!m_annotator.recording())
+        return;
+    if (!m_sleeping && !m_quitting)
+        m_chimes.play(Chimes::Sound::Stopped);
+    m_annotator.stop();
+}
+
+// What to type into another tool, or tell the assistant, to hand over the annotation a request is about.
+QString Backend::annotationNote(const QString &text) const {
+    const bool about = m_annotator.ready() || text.contains("annotat", Qt::CaseInsensitive) || text.contains("anota", Qt::CaseInsensitive);
+    return about && m_settings.data()["annotations"].toBool() && !m_settings.privateMode() ? m_annotator.handOff() : QString{};
+}
+
+void Backend::say(const QString &message) {
+    emit overlayRequested(false);
+    update(Idle, message);
+    m_timer.start(4500);
 }
 
 void Backend::toggleMeeting() {
+    if (m_annotator.active())
+        return say(tr("Stop the annotation to record a meeting."));
     if (m_meeting.recording())
         m_meeting.stop();
     else if (!m_meeting.active() && !m_meeting.start({}))
@@ -480,9 +562,10 @@ void Backend::requestQuit() {
     m_actions.monitors()->pause();
     cancel();
     m_chimes.stop();
+    stopAnnotation();
     if (m_meeting.active() && !m_meeting.following()) {
         m_meeting.stop();
-    } else
+    } else if (!m_annotator.active())
         QCoreApplication::quit();
 }
 
@@ -492,7 +575,7 @@ void Backend::updateStandby() {
     const auto &prefs = m_settings.data();
     const bool enabled = !prefs["turnOffMicWhenIdle"].toBool(true) && prefs["setupComplete"].toBool()
         && !m_settings.privateMode() && !m_settings.saveFailed() && !m_sleeping && !m_quitting
-        && !continuous() && !m_meeting.active() && !Speech::executable().isEmpty();
+        && !continuous() && !m_meeting.active() && !m_annotator.active() && !Speech::executable().isEmpty();
     m_microphone.standby(m_settings.microphone(), enabled);
 }
 
@@ -587,7 +670,7 @@ void Backend::copyText(const QString &text) {
 }
 
 void Backend::edit(bool personal) {
-    if (m_control.pending() || (m_actions.pending() && !m_actions.needsAnswer()))
+    if (m_annotator.active() || m_control.pending() || (m_actions.pending() && !m_actions.needsAnswer()))
         return;
     stopListening();
     m_editingMeeting = !personal && m_meeting.active() && m_meeting.sharing();
@@ -723,6 +806,8 @@ void Backend::selectAction(int index) {
 }
 
 void Backend::toggle() {
+    if (m_annotator.recording())
+        return stopAnnotation();
     if (onStandby())
         return endStandby(false);
     if (continuous()) {
@@ -774,7 +859,7 @@ void Backend::syncVocabulary() {
 }
 
 void Backend::beginCapture(bool dictation, bool held) {
-    if (m_control.pending() || m_sleeping || m_quitting)
+    if (m_control.pending() || m_annotator.active() || m_sleeping || m_quitting)
         return;
     if (const auto problem = Speech::problem(); !problem.isEmpty()) {
         report(problem);
@@ -1218,7 +1303,10 @@ void Backend::dictatePhrase(const QString &text, const QString &takenBack) {
     });
 }
 
-void Backend::ask(const QString &text, const QJsonObject &context) {
+void Backend::ask(const QString &text, const QJsonObject &details) {
+    auto context = details;
+    if (const auto line = annotationNote(text); !line.isEmpty())
+        context.insert("annotation", line);
     if (m_assistant.ask(text, "task", {}, context))
         update(Idle);
     else if (!m_settings.data()["assistant"].toString().isEmpty())
@@ -1270,7 +1358,8 @@ QJsonObject Backend::decisionParams(const QString &phrase, bool settled, bool ad
                       {"awaitingAnswer", m_actions.needsAnswer()},
                       {"addressed", addressed || (continuous() && m_returnedAt.isValid() && !m_returnedAt.hasExpired(20000))},
                       {"backgroundAllowed", Background::available()},
-                      {"recordingActive", m_meeting.recording()}, {"workspaces", true}};
+                      {"recordingActive", m_meeting.recording()}, {"workspaces", true},
+                      {"annotations", true}, {"annotationReady", m_annotator.ready()}, {"terminals", false}};
     if (m_actions.canDrive() && ComputerUse::autonomous(m_actions.policy()) && !m_settings.privateMode())
         params.insert("batchApps", LocalTask::batchApps(params["apps"].toArray()));
     const auto enabled = m_settings.section("macIntegrations");
@@ -1317,6 +1406,21 @@ void Backend::carryOut(const Apps &apps, const QString &phrase, const QJsonObjec
         update(Idle, result["text"].toString());
         m_timer.start(3000);
         return;
+    }
+    if (action == "start_annotation")
+        return toggleAnnotation();
+    if (action == "copy_annotation" || action == "send_annotation") {
+        const auto line = annotationNote("annotation");
+        if (line.isEmpty())
+            return say(tr("There’s no annotation yet."));
+        if (action == "copy_annotation") {
+            copyText(line);
+            return say(tr("Copied. Paste it in your terminal."));
+        }
+        m_assistant.beginLocal(text);
+        update(Idle);
+        return m_localTask.start(text, {{"action", "type_in_app"}, {"appId", result["appId"]}, {"appName", result["appName"]},
+                                        {"text", line}, {"submit", result["submit"]}});
     }
     if (action == "standby" && continuous())
         return beginStandby(result["first"].toString());

@@ -57,6 +57,7 @@ Tray::Tray(QWindow &window, Backend &backend, Theme &theme, Translator &translat
         backend.dictate();
     });
     auto *copy = m_menu.addAction(QString(), [&] { backend.copyText(backend.lastDictation()); });
+    auto *annotate = m_menu.addAction(QString(), &backend, &Backend::toggleAnnotation);
     m_menu.addSeparator();
     auto *record = m_menu.addAction(QString(), &backend, &Backend::toggleMeeting);
     auto *meeting = m_menu.addAction(QString(), &backend, &Backend::meetingRequested);
@@ -95,6 +96,9 @@ Tray::Tray(QWindow &window, Backend &backend, Theme &theme, Translator &translat
                                             : tr("Dictate"));
         copy->setText(tr("Copy Last Dictation"));
         copy->setEnabled(!backend.preferences()->privateMode() && !backend.lastDictation().isEmpty() && !backend.dictating());
+        annotate->setText(backend.annotator()->recording() ? tr("Stop Annotation") : tr("Start Annotation"));
+        annotate->setVisible(backend.preferences()->data()["annotations"].toBool() && !backend.preferences()->privateMode());
+        annotate->setEnabled(!backend.annotator()->writing());
         const auto *session = backend.meeting();
         const bool enabled = session->active() || backend.preferences()->meetingsEnabled();
         record->setVisible(enabled && !session->following());
@@ -145,6 +149,7 @@ Tray::Tray(QWindow &window, Backend &backend, Theme &theme, Translator &translat
     connect(&backend, &Backend::changed, this, refresh);
     connect(backend.assistant(), &Assistant::changed, this, refresh);
     connect(backend.background(), &Background::changed, this, refresh);
+    connect(backend.annotator(), &Annotator::changed, this, refresh);
     connect(backend.preferences(), &Settings::changed, this, refresh);
     connect(backend.meeting(), &Meeting::changed, this, refresh);
     connect(backend.meeting()->assistant(), &Assistant::changed, this, refresh);
@@ -155,11 +160,12 @@ Tray::Tray(QWindow &window, Backend &backend, Theme &theme, Translator &translat
     refresh();
 
     auto updateIcon = [this, &backend, &theme] {
-        setIcon(statusIcon(backend.listening() || backend.meeting()->recording(), theme.foreground()));
+        setIcon(statusIcon(backend.listening() || backend.meeting()->recording() || backend.annotator()->recording(), theme.foreground()));
         setToolTip(backend.meeting()->recording() ? tr("Recording Meeting") : QStringLiteral("Hexpert"));
     };
     connect(&backend, &Backend::changed, this, updateIcon);
     connect(backend.meeting(), &Meeting::changed, this, updateIcon);
+    connect(backend.annotator(), &Annotator::changed, this, updateIcon);
     connect(&theme, &Theme::changed, this, updateIcon);
     updateIcon();
     setContextMenu(&m_menu);

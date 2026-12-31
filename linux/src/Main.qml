@@ -13,11 +13,12 @@ ApplicationWindow {
     property alias panelWindow: panels
     property alias responseWindow: response
     property alias cursorWindow: indicator
+    property alias inkWindow: ink
     property bool followingUp: false
     readonly property bool editing: backend.editing && !followingUp
     readonly property Item pinned: !win.editing ? null : prompt.visible ? prompt : glance.visible ? glance : null
     readonly property Item panel: approval.visible ? approval : prompt.visible && !pinned ? prompt : card.visible ? card
-        : status.visible ? status : dictation.visible ? dictation : glance.visible ? glance : reminder.visible ? reminder : recording.visible ? recording : elsewhere.visible ? elsewhere : null
+        : status.visible ? status : dictation.visible ? dictation : glance.visible ? glance : reminder.visible ? reminder : annotating.visible ? annotating : annotation.visible ? annotation : recording.visible ? recording : elsewhere.visible ? elsewhere : null
     width: 90
     height: 86
     readonly property var editorMenu: backend.editingMeeting ? meetingPreset.popup : providerMenu.popup
@@ -32,6 +33,7 @@ ApplicationWindow {
         && reply.latest && !reply.revealed && !reply.isMeeting
     Timer { running: win.stopped; interval: 3000; onTriggered: win.showReply = false }
     readonly property bool locked: showReply && backend.preferences.values.privateMode && !reply.revealed
+    readonly property bool annotatingNow: backend.annotator.recording || backend.annotator.writing
     readonly property bool free: !expanded && !approval.visible && !backend.manualCopy && !prompt.visible
     property SettingsWindow settings
     property SetupWindow setup
@@ -41,6 +43,7 @@ ApplicationWindow {
         if (backend.actions.pending || win.driving) backend.assistant.stop()
         if (backend.listening || backend.editing) backend.cancel()
     }
+    onAnnotatingNowChanged: if (annotatingNow) showReply = false
 
     Component { id: settingsComponent; SettingsWindow { overlay: win } }
     Component {
@@ -145,16 +148,16 @@ ApplicationWindow {
         width: 52
         height: 54
         Accessible.role: Accessible.Button
-        Accessible.name: backend.onStandby ? qsTr("Resume Listening") : backend.continuous ? qsTr("Stop Listening") : backend.listening ? qsTr("Finish Speaking")
+        Accessible.name: backend.annotator.recording ? qsTr("Stop Annotation") : backend.onStandby ? qsTr("Resume Listening") : backend.continuous ? qsTr("Stop Listening") : backend.listening ? qsTr("Finish Speaking")
             : win.busy ? qsTr("Cancel") : backend.editing ? qsTr("Dismiss") : qsTr("Talk to Hexpert")
         Accessible.onPressAction: backend.toggle()
 
         BubbleWave {
             anchors.centerIn: parent
-            listening: backend.listening
+            listening: backend.listening || backend.annotator.recording
             ignoring: backend.onStandby
             hearing: backend.hearingSpeech
-            transcribing: win.busy
+            transcribing: win.busy || backend.annotator.writing
             working: reply.agent.busy && !win.asking.pending
         }
         OverlayDragArea {
@@ -168,7 +171,11 @@ ApplicationWindow {
                 }
             }
             onClicked: mouse => {
-                if (held || dragged || backend.control.pending) return
+                if (held || dragged || backend.control.pending || backend.annotator.writing) return
+                if (backend.annotator.recording) {
+                    backend.toggleAnnotation()
+                    return
+                }
                 if (mouse.button === Qt.RightButton) {
                     if (win.expanded || backend.editing)
                         backend.cancel()
@@ -188,6 +195,8 @@ ApplicationWindow {
     readonly property bool busy: backend.transcribing || backend.routing
     readonly property bool expanded: win.editing || busy || backend.message.length > 0 ||
         backend.hearingSpeech || (backend.continuous && backend.dictating)
+
+    AnnotationInk { id: ink }
 
     Window {
         id: indicator
@@ -349,9 +358,19 @@ ApplicationWindow {
             onChosen: index => buttons[index].run()
         }
 
+        AnnotationBar {
+            id: annotating
+            visible: win.annotatingNow && !approval.visible && !prompt.visible && !win.expanded
+        }
+
+        AnnotationCard {
+            id: annotation
+            visible: backend.annotator.ready && !backend.preferences.values.privateMode && win.free && !glance.visible && !reminder.visible
+        }
+
         MeetingBar {
             id: recording
-            visible: backend.meeting.active && win.free && !glance.visible && !reminder.visible
+            visible: backend.meeting.active && win.free && !annotating.visible && !annotation.visible && !glance.visible && !reminder.visible
         }
 
         StatusPill {
@@ -545,6 +564,13 @@ ApplicationWindow {
                     implicitHeight: 26
                     Layout.preferredWidth: 170
                     Layout.minimumWidth: 80
+                }
+                IslandButton {
+                    compact: true
+                    visible: !backend.editingMeeting && backend.preferences.values.annotations && !backend.preferences.values.privateMode
+                    text: qsTr("Annotate")
+                    symbol: "annotate"
+                    onClicked: backend.toggleAnnotation()
                 }
                 IslandButton {
                     compact: true

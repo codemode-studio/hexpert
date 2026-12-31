@@ -1,6 +1,7 @@
 #pragma once
 
 #include "settings.h"
+#include "annotator.h"
 #include "assistant.h"
 #include "actions.h"
 #include "background.h"
@@ -47,6 +48,7 @@ class Backend : public QObject {
     Q_PROPERTY(Desktop *desktop READ desktop CONSTANT)
     Q_PROPERTY(OverlayPosition *placement READ placement CONSTANT)
     Q_PROPERTY(Meeting *meeting READ meeting CONSTANT)
+    Q_PROPERTY(Annotator *annotator READ annotator CONSTANT)
     Q_PROPERTY(Calendar *calendar READ calendar CONSTANT)
     Q_PROPERTY(Router *router READ router CONSTANT)
     Q_PROPERTY(RoutingLog *routingLog READ routingLog CONSTANT)
@@ -117,6 +119,7 @@ public:
     Desktop *desktop() { return &m_desktop; }
     OverlayPosition *placement() { return &m_placement; }
     Meeting *meeting() { return &m_meeting; }
+    Annotator *annotator() { return &m_annotator; }
     Calendar *calendar() { return &m_calendar; }
     Router *router() { return &m_router; }
     RoutingLog *routingLog() { return &m_routingLog; }
@@ -126,6 +129,7 @@ public:
     SetupNeeds *setup() { return &m_setup; }
     Q_INVOKABLE void requestQuit();
     void toggleMeeting();
+    Q_INVOKABLE void toggleAnnotation();
 
 signals:
     void answerArrived();
@@ -142,6 +146,10 @@ private slots:
 
 private:
     void stopRequests(bool background = true);
+    QString startAnnotation();
+    void stopAnnotation();
+    QString annotationNote(const QString &text) const;
+    void say(const QString &message);
     bool quiet() const;
     bool answersPrompt(const QString &text);
     void deliverNews();
@@ -227,6 +235,8 @@ private:
     void syncVocabulary();
     TextTarget m_target;
     Transcriber m_transcriber;
+    Annotator m_annotator{m_settings, m_transcriber};
+    bool m_listensAfterAnnotation = false;
     Microphone m_microphone;
     Listener m_listener;
     bool m_preparing = false;

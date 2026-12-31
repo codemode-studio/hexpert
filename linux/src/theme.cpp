@@ -117,7 +117,7 @@ Theme::Theme()
                 emit workAreaChanged();
                 refreshCompositor();
             } else if ((event.startsWith("openlayer>>") || event.startsWith("closelayer>>"))
-                && !event.endsWith(">>hexpert")) {
+                && !event.endsWith(">>hexpert") && !event.endsWith(">>hexpert-ink")) {
                 emit workAreaChanged();
             } else if (event.startsWith("activewindowv2>>"))
                 emit activeWindowChanged();

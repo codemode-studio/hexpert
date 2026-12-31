@@ -94,6 +94,9 @@ fn send(req: &DecideRequest, norm: &str) -> Option<Action> {
     if place.len() > 1 && place.last().is_some_and(|word| matches!(*word, "desktop" | "app")) {
         place.pop();
     }
+    if !req.terminals && place.iter().any(|word| matches!(*word, "terminal" | "terminals" | "cli" | "tui" | "shell")) {
+        return Some(Action::CopyAnnotation);
+    }
     // Another way to reach it, such as a thread or a command-line tool, takes looking at the screen.
     let spoken = place.concat();
     let app = resolve_app(&place.join(" "), &req.apps, false).filter(|app| {

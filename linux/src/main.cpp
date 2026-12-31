@@ -17,6 +17,7 @@
 #include "backend.h"
 #include "hiddendesktop.h"
 #include "actionjob.h"
+#include "annotationlook.h"
 #include "clipboard.h"
 #include "commands.h"
 #include "theme.h"
@@ -55,6 +56,10 @@ int main(int argc, char *argv[]) {
     if (first == "--action-worker") {
         QCoreApplication worker(argc, argv);
         return argc == 3 ? ActionJob::worker(atoi(argv[2])) : 1;
+    }
+    if (first == "--annotation-look") {
+        QCoreApplication look(argc, argv);
+        return AnnotationLook::serve();
     }
     if (first == "mcp" || first == "assistant-tools" || first == "meetings" || first == "--help"
         || first == "transcripts" || first == "meeting-tools") {
@@ -125,15 +130,16 @@ int main(int argc, char *argv[]) {
     auto *panels = window->property("panelWindow").value<QQuickWindow *>();
     auto *reply = window->property("responseWindow").value<QQuickWindow *>();
     auto *cursor = window->property("cursorWindow").value<QQuickWindow *>();
-    if (!panels || !reply || !cursor)
+    auto *ink = window->property("inkWindow").value<QQuickWindow *>();
+    if (!panels || !reply || !cursor || !ink)
         return 1;
     if (!offscreen) {
         QDBusConnection::systemBus().connect("org.freedesktop.login1", "/org/freedesktop/login1",
             "org.freedesktop.login1.Manager", "PrepareForSleep", &backend, SLOT(prepareForSleep(bool)));
         using Layer = LayerShellQt::Window;
-        for (auto *panel : {window, panels, reply, cursor}) {
+        for (auto *panel : {window, panels, reply, cursor, ink}) {
             auto *surface = Layer::get(panel);
-            surface->setScope(panel == cursor ? "hexpert-cursor" : "hexpert");
+            surface->setScope(panel == cursor ? "hexpert-cursor" : panel == ink ? "hexpert-ink" : "hexpert");
             surface->setLayer(Layer::LayerOverlay);
             surface->setAnchors(Layer::Anchors(Layer::AnchorTop) | Layer::AnchorLeft);
             surface->setExclusiveZone(-1);
@@ -157,6 +163,16 @@ int main(int argc, char *argv[]) {
             QMetaObject::invokeMethod(cursor, "point");
         });
         QObject::connect(backend.preferences(), &Settings::changed, cursor, &QWindow::hide);
+        QObject::connect(backend.annotator(), &Annotator::moved, ink, [ink](const QPoint &at) {
+            auto *screen = QGuiApplication::screenAt(at);
+            if (!screen || (ink->isVisible() && ink->screen() == screen))
+                return;
+            ink->hide();
+            ink->setScreen(screen);
+            ink->setGeometry(screen->geometry());
+            ink->show();
+        });
+        QObject::connect(backend.annotator(), &Annotator::ended, ink, &QWindow::hide);
         // Hyprland hands on-demand focus to the window under the pointer, so the field holds the keyboard until the
         // pointer is over Hexpert.
         auto *pointer = new PointerWatch(&app);

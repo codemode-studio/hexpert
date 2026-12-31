@@ -30,14 +30,6 @@ QByteArray json(const QJsonValue &value) {
     return wrapped.mid(1, wrapped.size() - 2);
 }
 
-QJsonObject shortcuts(const Settings &settings) {
-    auto keys = Desktop::shortcuts();
-    for (const auto &key : keys.keys())
-        if (settings.data().contains(key))
-            keys.insert(key, settings.data()[key]);
-    return keys;
-}
-
 QString providerName(const QJsonObject &spec) { return spec["name"].toString().isEmpty() ? spec["id"].toString() : spec["name"].toString(); }
 
 QJsonArray disabledModels(const QJsonValue &value) {
@@ -65,7 +57,7 @@ QJsonArray noteTitles() {
 
 QJsonObject configuration(const Settings &settings) {
     auto values = QJsonObject::fromVariantMap(settings.values());
-    const auto keys = shortcuts(settings);
+    const auto keys = Desktop::shortcuts(settings);
     for (auto it = keys.begin(); it != keys.end(); ++it)
         values.insert(it.key(), it.value());
     QJsonArray agents;
@@ -86,7 +78,7 @@ QJsonObject configuration(const Settings &settings) {
 }
 
 Reply update(Settings &settings, const QJsonObject &args) {
-    auto keys = shortcuts(settings);
+    auto keys = Desktop::shortcuts(settings);
     const auto defaults = Settings::defaults();
     QStringList enabled;
     for (const auto &agent : Providers::list(settings))
@@ -179,7 +171,7 @@ Reply plan(const Settings &settings, const QJsonObject &args) {
     if (checks.contains("dictation")) {
         result.insert("selectedSpeechModel", values["speechModel"]);
         result.insert("talkMode", values["talkMode"]);
-        result.insert("dictationShortcut", shortcuts(settings)["dictationKey"]);
+        result.insert("dictationShortcut", Desktop::shortcuts(settings)["dictationKey"]);
         result.insert("shortcutsEnabled", values["shortcutsEnabled"]);
     }
     if (!checks.contains("dictation") || checks.size() > 1) {

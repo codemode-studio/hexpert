@@ -31,7 +31,7 @@ Treat these as defaults. When one gets in the way of the task, say which and why
 - **primer** means the first prompt of a provider session (profile, instructions, and enabled knowledge).
 - **monitor** means something Hexpert keeps doing after a turn ends (`MonitorEngine`, run by `MonitorRunner`): watching a window for a sign, or running a scheduled task. Checks are local; only news wakes the assistant.
 - **request** means a spoken or typed command sent to the local router/assistant, or a meeting question sent to enabled providers. Each reply is an **attempt**.
-- **annotation** means a screen recording made while the user talks, points and draws, turned into notes for an agent (`Annotator`, `AnnotationNote`).
+- **annotation** means what the user showed while talking, pointing and drawing, turned into notes with pictures for an agent (`Annotator`, `AnnotationNote`; `annotation.cpp` on Linux, which takes window pictures instead of a video).
 - **card** means one request and its answers in the island.
 - **preset** means a built-in set of meeting instructions (`InstructionPreset`).
 - **knowledge** means files and folders included in the primer (`KnowledgeSource`).

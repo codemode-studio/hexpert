@@ -222,7 +222,7 @@ QJsonObject Settings::defaults() {
             {"macIntegrations", QJsonObject{{"finder", true}, {"spotlight", true}, {"contacts", true},
                 {"mail", true}, {"messages", true}, {"shortcuts", true}}},
             {"rememberWork", false}, {"autoSuggest", false}, {"followHexMeetings", false},
-            {"routingLog", false}, {"routingAudio", false},
+            {"routingLog", false}, {"routingAudio", false}, {"annotations", false},
             {"turnOffMicWhenIdle", true}, {"lowerOtherSound", true}, {"continuousListening", true}, {"autoSleepListening", true}, {"autoSleepSeconds", 60},
             {"name", ""}, {"about", ""}, {"facts", ""}, {"instructions", ""}, {"preset", ""},
             {"decisionModelPath", ""}, {"llamaServerPath", ""},
