@@ -8,6 +8,8 @@ typedef struct _AtspiAccessible AtspiAccessible;
 
 namespace WindowDriver {
 
+constexpr qsizetype longestText = 20000;
+
 struct ProcessIdentity {
     qint64 pid = 0;
     qint64 startTime = 0;
@@ -58,7 +60,7 @@ QString windowId(const QJsonObject &window, qint64 startTime);
 bool pinTarget(const QJsonObject &window, PinnedTarget &out, QString *error = nullptr,
                const PinOptions &options = {});
 bool recheckTarget(const PinnedTarget &pinned, QString *error = nullptr);
-bool focusedWebField(AtspiAccessible *field);
+bool focusedField(AtspiAccessible *field, const QString &toolkit = QStringLiteral("Chromium"));
 bool secretWebField(AtspiAccessible *field);
 bool pressKey(const QString &address, qint64 pid, const QString &mods, const QString &key, int count = 1);
 bool verifyCaptureAccessibility(const PinnedTarget &pinned, QString *error = nullptr, int *firstButtonY = nullptr,

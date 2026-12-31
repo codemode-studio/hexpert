@@ -530,6 +530,8 @@ QString activityLabelForTool(const QString &tool) {
     if (tool == "learn_habit") return AgentSession::tr("Learning a habit…");
     if (tool == "forget_habit") return AgentSession::tr("Forgetting a habit…");
     if (tool == "learn_word") return AgentSession::tr("Learning a name…");
+    if (tool == "copy_text") return AgentSession::tr("Copying text…");
+    if (tool == "insert_text") return AgentSession::tr("Typing…");
     if (tool == "go_idle") return AgentSession::tr("Going idle…");
     if (tool == "switch_workspace") return AgentSession::tr("Switching workspace…");
     if (tool == "keep_replies") return AgentSession::tr("Arranging replies…");

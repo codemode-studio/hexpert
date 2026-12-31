@@ -79,7 +79,10 @@ struct FakeNode {
     bool clearPlaceholderOnInsert = false;
     bool keepTrailingNewlineOnInsert = false;
     bool failGrabFocus = false;
+    bool refusesInsert = false;
+    int framesUntilInsert = 0;
     QString text;
+    QString pending;
     int caret = 0;
     int selections = 0;
     std::vector<AtspiAccessible *> children;
@@ -449,6 +452,11 @@ AtspiRect *atspi_component_get_extents(AtspiComponent *, AtspiCoordType, GError 
 
 gint atspi_text_get_character_count(AtspiText *obj, GError **) {
     auto *n = nodeOf(obj);
+    if (n && !n->pending.isEmpty() && --n->framesUntilInsert < 0) {
+        n->text.insert(n->caret, n->pending);
+        n->caret += n->pending.size();
+        n->pending.clear();
+    }
     return n ? n->text.size() : -1;
 }
 
@@ -491,6 +499,12 @@ gboolean atspi_editable_text_insert_text(AtspiEditableText *obj, gint pos, const
     if (!n || !str)
         return FALSE;
     const auto added = QString::fromUtf8(str, len);
+    if (n->refusesInsert)
+        return FALSE;
+    if (n->framesUntilInsert > 0) {
+        n->pending = added;
+        return TRUE;
+    }
     if (n->clearPlaceholderOnInsert) {
         n->text = added;
         n->caret = n->text.size();
@@ -684,6 +698,8 @@ private slots:
         m_env.set("PATH", binDir.toUtf8());
         m_env.set("HYPRLAND_INSTANCE_SIGNATURE", "isolated-fake-hyprland");
         m_env.unset("WAYLAND_DISPLAY");
+        // Pasting must never reach the clipboard of the desktop that runs the tests.
+        m_env.set("XDG_RUNTIME_DIR", m_dir.path().toUtf8());
     }
 
     void cleanupTestCase() {
@@ -725,6 +741,32 @@ private slots:
             {{QStringLiteral("text"), QStringLiteral("Hi there")}});
         QVERIFY2(insertRes[QStringLiteral("ok")].toBool(), qPrintable(insertRes[QStringLiteral("error")].toString()));
         QCOMPARE(nodeOf(ed)->text, QStringLiteral("Hi there"));
+    }
+
+    void typesWhereEditsAreRefusedOrLandLate() {
+        const auto type = [this](const FakeNode &spec, const QString &text) {
+            harness().clear();
+            auto *field = harness().make(spec);
+            setupTree({field}, QStringLiteral("Web Chat"), true, QStringLiteral("Rune"));
+            return std::pair{WindowDriver::perform(windowObj(), "computer_type", {{"text", text}}), nodeOf(field)};
+        };
+        auto late = baseEditor("/edit/late", "Ask anything", "Kept. ", true);
+        late.caret = late.text.size();
+        late.framesUntilInsert = 2;
+        const auto text = QString("A longer line.\n").repeated(200);
+        const auto [typed, field] = type(late, text);
+        QVERIFY2(typed["ok"].toBool(), qPrintable(typed["error"].toString()));
+        QCOMPARE(field->text, "Kept. " + text);
+
+        const auto all = WindowDriver::perform(windowObj(), "computer_read", {{"query", typed["id"]}});
+        QCOMPARE(all["controls"][0]["value"].toString(), field->text);
+
+        // There is no desktop here to paste on, so what matters is that pasting is tried and the field stays as it was.
+        auto refusing = baseEditor("/edit/refuses", "Ask anything", {}, true);
+        refusing.refusesInsert = true;
+        const auto [refused, untouched] = type(refusing, "Hello");
+        QCOMPARE(refused["error"].toString(), "Could not use the clipboard to insert text.");
+        QVERIFY(untouched->text.isEmpty());
     }
 
     void rejectsAmbiguousFocusFocusShiftAndMidWriteMutation() {

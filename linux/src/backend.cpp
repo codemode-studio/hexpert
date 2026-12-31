@@ -192,6 +192,7 @@ Backend::Backend() : m_placement(m_settings, QGuiApplication::platformName() == 
         }
         return true;
     };
+    m_actions.lastDictation = [this] { return m_settings.privateMode() ? QString{} : m_lastDictation; };
     m_actions.annotate = [this] { return startAnnotation(); };
     m_actions.arrangeReplies = [this](const QJsonObject &arguments) { return m_assistant.arrangeReplies(arguments); };
     m_annotator.ends = [this](const QString &text, std::function<void(bool)> done) { m_router.endsAnnotation(text, std::move(done)); };

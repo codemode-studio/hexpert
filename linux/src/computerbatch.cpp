@@ -16,8 +16,7 @@ namespace {
 
 constexpr int kMaxSteps = 30;
 constexpr int kMaxReadControls = 300;
-constexpr int kMaxTypeChars = 1000;
-constexpr int kMaxTypeUtf8Bytes = 4000;
+constexpr int kMaxTypeChars = int(WindowDriver::longestText);
 constexpr int kMaxQueryLen = 256;
 constexpr int kMaxIdLen = 128;
 constexpr int kMaxWindowIdLen = 256;
@@ -695,8 +694,8 @@ bool ComputerBatch::parseArgs(const QJsonObject &args, Plan &plan, QString &erro
                 return false;
             }
             step.text = textVal.toString();
-            if (step.text.isEmpty() || step.text.size() > kMaxTypeChars || step.text.toUtf8().size() > kMaxTypeUtf8Bytes) {
-                error = QStringLiteral("Pass between 1 and 1000 characters of text.");
+            if (step.text.isEmpty() || step.text.size() > kMaxTypeChars) {
+                error = QStringLiteral("Pass between 1 and %1 characters of text.").arg(kMaxTypeChars);
                 return false;
             }
             if (hasDisallowedControlChars(step.text, /*allowMultiline=*/!step.submit)) {
@@ -707,7 +706,7 @@ bool ComputerBatch::parseArgs(const QJsonObject &args, Plan &plan, QString &erro
             }
             if (obj.contains(QStringLiteral("expected_text"))) {
                 if (!obj.value(QStringLiteral("expected_text")).isString()
-                    || obj.value(QStringLiteral("expected_text")).toString().size() > kMaxTypeUtf8Bytes
+                    || obj.value(QStringLiteral("expected_text")).toString().size() > kMaxTypeChars
                     || hasDisallowedControlChars(obj.value(QStringLiteral("expected_text")).toString(), true)) {
                     error = QStringLiteral("Invalid expected_text.");
                     return false;

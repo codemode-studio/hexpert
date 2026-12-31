@@ -56,6 +56,7 @@ struct TargetIdentity {
     QByteArray busName;
     QByteArray objectPath;
     AtspiRole role = ATSPI_ROLE_INVALID;
+    bool refusesEdits = false;
 
     bool valid() const {
         return !windowId.isEmpty() && pid > 1 && !busName.isEmpty() && !objectPath.isEmpty()
@@ -212,7 +213,7 @@ Accessible focusedWebField(AtspiAccessible *app, bool &pasteable) {
         auto field = ref(WebField::focused(window.get(), &answered));
         for (int retry = 0; !answered && retry < 2; ++retry)
             field = ref(WebField::focused(window.get(), &answered));
-        if (field && WindowDriver::focusedWebField(field.get()))
+        if (field && WindowDriver::focusedField(field.get()))
             return field;
         pasteable &= answered && (!field || !WindowDriver::secretWebField(field.get()));
     }
@@ -231,6 +232,15 @@ bool readMetrics(AtspiText *readable, int &caret, int &length, int &selections) 
     if (err || length < caret)
         return false;
     return true;
+}
+
+// Some toolkits accept an edit now and apply it a frame later.
+void awaitEdit(const std::atomic<bool> &cancelled, AtspiText *readable, int lengthBefore) {
+    for (int attempt = 0; attempt < 20 && !cancelled; ++attempt) {
+        if (atspi_text_get_character_count(readable, nullptr) != lengthBefore)
+            return;
+        QThread::msleep(50);
+    }
 }
 
 bool readBackMatches(AtspiText *readable, int start, int end, const EncodedText &expected) {
@@ -307,12 +317,13 @@ FieldHandle locateField(const std::atomic<bool> &cancelled, const TargetIdentity
         const auto *obj = ATSPI_OBJECT(field.get());
         if (!obj || !obj->path || !*obj->path || !obj->app || !obj->app->bus_name || !*obj->app->bus_name)
             return {};
-        TargetIdentity id{window.id, window.pid, QByteArray(obj->app->bus_name), QByteArray(obj->path), role};
+        TargetIdentity id{window.id, window.pid, QByteArray(obj->app->bus_name), QByteArray(obj->path), role,
+                          expected && expected->refusesEdits};
         if (expected && !(id == *expected))
             return {};
         auto readable = ref(atspi_accessible_get_text_iface(field.get()));
         auto editable = ref(atspi_accessible_get_editable_text_iface(field.get()));
-        if (web && readable) {
+        if ((web || id.refusesEdits) && readable) {
             if (atspi_text_get_n_selections(readable.get(), err.out()) != 0 || err)
                 return pasteOnly();
             auto content = WebField::text(field.get());
@@ -347,7 +358,7 @@ struct TextTarget::Session {
 
     bool press(const std::atomic<bool> &cancelled, AtspiAccessible *field, const QString &mods, const QString &key, int count = 1) const {
         const auto address = QString::fromUtf8(target.windowId.left(target.windowId.indexOf('/')));
-        return !cancelled && WindowDriver::focusedWebField(field)
+        return !cancelled && (target.refusesEdits ? safeField(field) : WindowDriver::focusedField(field))
             && WindowDriver::pressKey(address, target.pid, mods, key, count);
     }
 
@@ -374,6 +385,36 @@ struct TextTarget::Session {
         remember(after);
         owned.append(text);
         return true;
+    }
+
+    // Rune before anomalyco/rune#13004 lists fields as editable and then refuses the edit.
+    bool insertRefused(const std::atomic<bool> &cancelled, const FieldHandle &tried, const QString &text) {
+        const auto unchanged = [&tried] {
+            int liveCaret = -1;
+            int liveLength = -1;
+            int liveSelections = -1;
+            return readMetrics(tried.readable.get(), liveCaret, liveLength, liveSelections)
+                && liveCaret == tried.caret && liveLength == tried.length && liveSelections == 0;
+        };
+        if (!unchanged()) {
+            resetTracking();
+            return false;
+        }
+        const auto kept = owned;
+        target.refusesEdits = true;
+        if (const auto handle = locateField(cancelled, &target)) {
+            remember(handle);
+            if (insertWeb(cancelled, handle, text))
+                return true;
+        }
+        target.refusesEdits = false;
+        resetTracking();
+        if (unchanged()) {
+            owned = kept;
+            caret = tried.caret;
+            length = tried.length;
+        }
+        return false;
     }
 
     bool editWeb(const std::atomic<bool> &cancelled, const FieldHandle &handle, const QString &remove, const QString &append) {
@@ -463,13 +504,14 @@ struct TextTarget::Session {
         GErrorGuard err;
         if (!atspi_editable_text_insert_text(handle.editable.get(), handle.caret,
                 encoded.utf8.constData(), encoded.utf8.size(), err.out()) || err)
-            return false;
+            return insertRefused(cancelled, handle, text);
         // GTK can leave the caret before the insertion.
         int afterCaret = -1;
         int afterLength = -1;
         int afterSelections = -1;
         const int expectedLength = handle.length + encoded.codePoints;
         const int expectedCaret = handle.caret + encoded.codePoints;
+        awaitEdit(cancelled, handle.readable.get(), handle.length);
         if (!cancelled && readMetrics(handle.readable.get(), afterCaret, afterLength, afterSelections)
             && afterLength == expectedLength && afterCaret == handle.caret) {
             atspi_text_set_caret_offset(handle.readable.get(), expectedCaret, err.out());
@@ -481,10 +523,10 @@ struct TextTarget::Session {
             caret = afterCaret;
             length = afterLength;
             owned.append(encoded.canonical);
-        } else {
-            resetTracking();
+            return true;
         }
-        return true;
+        resetTracking();
+        return afterLength != handle.length;
     }
 
     bool edit(const std::atomic<bool> &cancelled, const QString &remove, const QString &append) {
@@ -523,6 +565,8 @@ struct TextTarget::Session {
 
             GErrorGuard err;
             const gboolean deleted = atspi_editable_text_delete_text(handle.editable.get(), start, currentCaret, err.out());
+            if (deleted && !err)
+                awaitEdit(cancelled, handle.readable.get(), currentLength);
             int afterCaret = -1;
             int afterLength = -1;
             int afterSelections = -1;
@@ -576,17 +620,18 @@ struct TextTarget::Session {
         GErrorGuard err;
         const gboolean inserted = atspi_editable_text_insert_text(
             handle.editable.get(), currentCaret, toAppend.utf8.constData(), toAppend.utf8.size(), err.out());
+        if (!inserted || err) {
+            handle.caret = currentCaret;
+            handle.length = currentLength;
+            return insertRefused(cancelled, handle, append);
+        }
+        awaitEdit(cancelled, handle.readable.get(), currentLength);
         int afterCaret = -1;
         int afterLength = -1;
         int afterSelections = -1;
         const bool readableAfter = readMetrics(handle.readable.get(), afterCaret, afterLength, afterSelections);
         const int expectedLength = currentLength + toAppend.codePoints;
         const int expectedCaret = currentCaret + toAppend.codePoints;
-        if (!inserted || err) {
-            if (!readableAfter || afterCaret != currentCaret || afterLength != currentLength || afterSelections != 0)
-                resetTracking();
-            return false;
-        }
         if (!readableAfter || afterLength != expectedLength) {
             resetTracking();
             return false;

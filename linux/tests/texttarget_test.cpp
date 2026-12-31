@@ -510,6 +510,9 @@ private slots:
 
         qputenv("PATH", m_tempDir.path().toUtf8() + ':' + m_origPath);
         qputenv("HYPRLAND_INSTANCE_SIGNATURE", "fake-test-instance");
+        // Pasting must never reach the clipboard of the desktop that runs the tests.
+        qunsetenv("WAYLAND_DISPLAY");
+        qputenv("XDG_RUNTIME_DIR", m_tempDir.path().toUtf8());
     }
 
     void cleanup() {

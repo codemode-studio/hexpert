@@ -340,6 +340,23 @@ esac)"));
         QVERIFY(QFile::remove(QDir::home().filePath("bin/swaymsg")));
     }
 
+    void theAssistantCopiesTextWithoutAppControl() {
+        Backend backend;
+        backend.actions()->begin("Copy that to my clipboard");
+        const auto copy = [&](const QJsonObject &arguments) {
+            QJsonObject result;
+            backend.actions()->run("copy_text", arguments, [&](const QJsonObject &reply) { result = reply; });
+            return result;
+        };
+        const auto text = QString("Olá, Ana.\n\n").repeated(400) + "Até logo.";
+        QCOMPARE(copy({{"text", text}}), QJsonObject({{"ok", true}, {"length", text.size()}}));
+        QCOMPARE(QGuiApplication::clipboard()->text(), text);
+        for (const auto &bad : {QJsonObject{}, QJsonObject{{"text", " "}}, QJsonObject{{"text", "Hi"}, {"submit", true}}, QJsonObject{{"text", QString(20001, 'a')}}})
+            QVERIFY(copy(bad).contains("error"));
+        QCOMPARE(QGuiApplication::clipboard()->text(), text);
+        QVERIFY(!backend.actions()->tools().contains("insert_text"));
+    }
+
     void unsupportedRequestDoesNotLaunch() {
         Backend backend;
         backend.edit();

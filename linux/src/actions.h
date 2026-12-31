@@ -65,6 +65,8 @@ public:
     std::function<QString(const QJsonObject &)> switchWorkspace;
     // Keeps or erases earlier replies. Returns which are left.
     std::function<QJsonObject(const QJsonObject &)> arrangeReplies;
+    // What the user last dictated, or nothing when it has to stay private.
+    std::function<QString()> lastDictation;
     // Records what the user shows on the screen. Returns what is in the way, if anything.
     std::function<QString()> annotate;
     Monitors *monitors() { return &m_monitors; }
@@ -96,6 +98,7 @@ private:
     void confirm(const QString &question, const QString &detail, const QString &verb, std::function<void()> perform);
     void execute();
     QJsonObject learnWord(const QString &word);
+    void useText();
     void computerAction();
     void pauseForUser();
     void startWorker();

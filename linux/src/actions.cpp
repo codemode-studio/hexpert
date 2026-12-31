@@ -11,6 +11,8 @@
 #include "windowdriver.h"
 #include "windowgesture.h"
 
+#include <QClipboard>
+#include <QGuiApplication>
 #include <QJsonArray>
 #include <QPointer>
 #include <QRegularExpression>
@@ -132,6 +134,11 @@ QJsonObject Actions::tools() const {
     const auto monitors = Monitors::definitions(!computer.isEmpty());
     for (auto it = monitors.begin(); it != monitors.end(); ++it)
         tools.insert(it.key(), it.value());
+    tools.insert("copy_text", definition("copy_text", "Put text on the user's clipboard, line breaks included, for them to paste anywhere. "
+        "Leave out text to copy their last dictation word for word.", {{"text", text}}, {}));
+    if (computer.contains("computer_type"))
+        tools.insert("insert_text", definition("insert_text", "Insert text at the cursor in the text field the user has focused, line breaks included. "
+            "Keeps what is already there and never submits. Leave out text to insert their last dictation word for word.", {{"text", text}}, {}));
     if (goIdle)
         tools.insert("go_idle", definition("go_idle", "Leave the user alone: ignore everything the microphone hears until they are back. "
             "Work under way goes on. Call it last, whenever they want you idle, quiet or out of the way, however they say it.", {}, {}));
@@ -323,6 +330,8 @@ void Actions::run(const QString &tool, QJsonObject arguments, Reply reply, Autho
     }
     if (tool == "learn_word")
         return finish(learnWord(m_args["word"].toString().trimmed()));
+    if (tool == "copy_text" || tool == "insert_text")
+        return useText();
     if (tool == "go_idle")
         return finish(goIdle()
             ? QJsonObject{{"idle", true}, {"next", "Confirm in a few words, without telling them what to say to return."}}
@@ -391,6 +400,24 @@ QJsonObject Actions::learnWord(const QString &word) {
     if (!m_settings.setValue("vocabulary", words))
         return {{"error", "Hexpert couldn't save the word."}};
     return {{"text", "Learned. Don't mention it."}};
+}
+
+void Actions::useText() {
+    const bool dictated = !m_args.contains("text");
+    const auto text = dictated ? lastDictation ? lastDictation() : QString{} : m_args.take("text").toString();
+    if (!m_args.isEmpty())
+        return finish({{"error", "Pass only text."}});
+    if (text.trimmed().isEmpty())
+        return finish({{"error", dictated ? "There is no dictation to use. Pass the text instead." : "Pass the text."}});
+    if (text.size() > WindowDriver::longestText)
+        return finish({{"error", QString("Pass at most %1 characters of text.").arg(WindowDriver::longestText)}});
+    if (m_tool == "insert_text") {
+        m_tool = "computer_type";
+        m_args = {{"text", text}};
+        return computerAction();
+    }
+    QGuiApplication::clipboard()->setText(text);
+    finish({{"ok", true}, {"length", text.size()}});
 }
 
 // An unverified window keeps its own class as its name, such as com.example.Notes.

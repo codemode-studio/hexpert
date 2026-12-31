@@ -16,8 +16,7 @@ namespace {
 
 constexpr int kMaxPlanSteps = 12;
 constexpr int kMaxTargetLen = 256;
-constexpr int kMaxTypeChars = 1000;
-constexpr int kMaxTypeUtf8Bytes = 4000;
+constexpr int kMaxTypeChars = int(WindowDriver::longestText);
 constexpr int kMaxReadControls = 300;
 constexpr int kDefaultScrollAmount = 3;
 constexpr int kFocusPollAttempts = 4;
@@ -51,7 +50,7 @@ bool isValidTargetString(const QString &target) {
 }
 
 bool isValidTypeText(const QString &text, bool submit) {
-    if (text.isEmpty() || text.size() > kMaxTypeChars || text.toUtf8().size() > kMaxTypeUtf8Bytes)
+    if (text.isEmpty() || text.size() > kMaxTypeChars)
         return false;
     return !hasDisallowedControlChars(text, !submit);
 }

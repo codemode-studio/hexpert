@@ -1302,7 +1302,7 @@ QString computeSnapshotDigest(const PinnedTarget &pinned, const TreeScan &scan) 
     return QString::fromLatin1(hash.result().toHex().left(16));
 }
 
-QJsonObject serializeControl(const WalkedNode &wn, const QString &toolkit) {
+QJsonObject serializeControl(const WalkedNode &wn, const QString &toolkit, int longestValue) {
     QJsonObject obj{
         {"id", wn.id},
         {"name", wn.meta.displayName()},
@@ -1320,11 +1320,11 @@ QJsonObject serializeControl(const WalkedNode &wn, const QString &toolkit) {
         obj.insert(QStringLiteral("multiline"), wn.meta.multiLine);
         int caret = -1;
         int len = -1;
-        const auto val = readFieldContent(wn.node.get(), wn.meta, toolkit, 1000, &caret, &len);
+        const auto val = readFieldContent(wn.node.get(), wn.meta, toolkit, longestValue, &caret, &len);
         obj.insert(QStringLiteral("value"), val);
         if (!wn.meta.placeholder.isEmpty())
             obj.insert(QStringLiteral("placeholder"), wn.meta.placeholder);
-        const bool fullValueRead = len >= 0 && len <= 1000;
+        const bool fullValueRead = len >= 0 && len <= longestValue;
         obj.insert(QStringLiteral("empty"), fullValueRead && isEmptyEditorText(wn.meta, val));
         if (caret >= 0)
             obj.insert(QStringLiteral("caret"), caret);
@@ -1472,7 +1472,8 @@ QJsonObject handleRead(const PinnedTarget &pinned, const AtspiWindowMatch &winMa
             truncated = true;
             break;
         }
-        controls.append(serializeControl(wn, winMatch.toolkit));
+        // Asking for a single field by its id returns everything in it, so a long text can be checked.
+        controls.append(serializeControl(wn, winMatch.toolkit, wn.id == query ? int(WindowDriver::longestText) : 1000));
     }
 
     if (!recheckTarget(pinned, recheckErr))
@@ -1512,6 +1513,14 @@ QJsonObject handleRead(const PinnedTarget &pinned, const AtspiWindowMatch &winMa
         {"text", text},
         {"truncated", truncated},
     };
+}
+
+// Focusing a field wakes the input method, which the desktop reports as someone typing.
+bool grabFocus(AtspiAccessible *node) {
+    const auto component = gRef(atspi_accessible_get_component_iface(node));
+    GErrorGuard gerr;
+    const OwnInput input;
+    return component && atspi_component_grab_focus(component.get(), gerr.slot()) && !gerr.failed();
 }
 
 QJsonObject handleClick(const PinnedTarget &pinned, const AtspiWindowMatch &winMatch, const QJsonObject &arguments) {
@@ -1570,13 +1579,30 @@ QJsonObject handleClick(const PinnedTarget &pinned, const AtspiWindowMatch &winM
     }
 
     if (isSafeEditableField(target->meta, winMatch.toolkit) && target->meta.focusable) {
-        if (auto comp = gRef(atspi_accessible_get_component_iface(target->node.get()))) {
-            if (atspi_component_grab_focus(comp.get(), gerr.slot()) && !gerr.failed())
-                return {{"ok", true}, {"id", id}, {"action", QStringLiteral("focus")}};
-        }
+        if (grabFocus(target->node.get()))
+            return {{"ok", true}, {"id", id}, {"action", QStringLiteral("focus")}};
     }
 
     return fail(QStringLiteral("Control does not support semantic click."));
+}
+
+QJsonObject pasteIntoField(const PinnedTarget &pinned, const QString &toolkit, const WalkedNode &target,
+                           const NodeMeta &meta, const QString &text, bool replace) {
+    auto *node = target.node.get();
+    QString error;
+    const auto press = [&](const QString &mods, const QString &key) {
+        return recheckTarget(pinned, error) && WindowDriver::focusedField(node, toolkit)
+            && WindowDriver::pressKey(pinned.address, pinned.pid, mods, key);
+    };
+    if (!WebField::insert(node, text, replace, press, &error))
+        return fail(error);
+    int caret = -1;
+    int length = -1;
+    readFieldContent(node, meta, toolkit, 1024 * 1024, &caret, &length);
+    QJsonObject result{{"ok", true}, {"id", target.id}, {"length", length}};
+    if (caret >= 0)
+        result.insert(QStringLiteral("caret"), caret);
+    return result;
 }
 
 QJsonObject typeIntoWebField(const PinnedTarget &pinned, const AtspiWindowMatch &winMatch, const WalkedNode &target,
@@ -1604,10 +1630,9 @@ QJsonObject typeIntoWebField(const PinnedTarget &pinned, const AtspiWindowMatch 
             return fail(QStringLiteral("Refusing to insert while text is selected."));
     }
     if (!target.meta.focused) {
-        const auto component = gRef(atspi_accessible_get_component_iface(node));
-        if (!component || !atspi_component_grab_focus(component.get(), gerr.slot()) || gerr.failed())
+        if (!grabFocus(node))
             return fail(QStringLiteral("Could not focus target text field."));
-        for (int attempt = 0; attempt < 20 && !WindowDriver::focusedWebField(node); ++attempt)
+        for (int attempt = 0; attempt < 20 && !WindowDriver::focusedField(node); ++attempt)
             QThread::msleep(50);
         if (!empty && !replace && !WindowDriver::pressKey(pinned.address, pinned.pid, "CTRL", "End"))
             return fail(QStringLiteral("Could not focus target text field."));
@@ -1616,18 +1641,7 @@ QJsonObject typeIntoWebField(const PinnedTarget &pinned, const AtspiWindowMatch 
     if (fresh.displayName() != target.meta.displayName() || fresh.role != target.meta.role
         || fresh.accessibleId != target.meta.accessibleId)
         return fail(QStringLiteral("Target field changed before typing."));
-    QString error;
-    const auto press = [&](const QString &mods, const QString &key) {
-        return recheckTarget(pinned, error) && WindowDriver::focusedWebField(node)
-            && WindowDriver::pressKey(pinned.address, pinned.pid, mods, key);
-    };
-    if (!WebField::insert(node, text, replace && !empty, press, &error))
-        return fail(error);
-    readFieldContent(node, fresh, winMatch.toolkit, 1024 * 1024, &caret, &length);
-    QJsonObject result{{"ok", true}, {"id", target.id}, {"length", length}};
-    if (caret >= 0)
-        result.insert(QStringLiteral("caret"), caret);
-    return result;
+    return pasteIntoField(pinned, winMatch.toolkit, target, fresh, text, replace && !empty);
 }
 
 QJsonObject handleType(const PinnedTarget &pinned, const AtspiWindowMatch &winMatch, const QJsonObject &arguments) {
@@ -1635,8 +1649,8 @@ QJsonObject handleType(const PinnedTarget &pinned, const AtspiWindowMatch &winMa
         return fail(QStringLiteral("computer_type requires text."));
     const auto text = arguments[QStringLiteral("text")].toString();
     const auto utf8 = text.toUtf8();
-    if (text.isEmpty() || text.size() > 1000 || utf8.size() > 4000)
-        return fail(QStringLiteral("Pass between 1 and 1000 characters of text."));
+    if (text.isEmpty() || text.size() > WindowDriver::longestText)
+        return fail(QStringLiteral("Pass between 1 and %1 characters of text.").arg(WindowDriver::longestText));
 
     const bool replace = arguments[QStringLiteral("replace")].toBool(false);
     const auto id = arguments[QStringLiteral("id")].toString().trimmed();
@@ -1731,12 +1745,10 @@ QJsonObject handleType(const PinnedTarget &pinned, const AtspiWindowMatch &winMa
     }
 
     bool grabbedFocus = false;
-    if (!target->meta.focused && target->meta.focusable) {
-        if (auto comp = gRef(atspi_accessible_get_component_iface(target->node.get()))) {
-            grabbedFocus = atspi_component_grab_focus(comp.get(), gerr.slot()) != FALSE && !gerr.failed();
-            if (!grabbedFocus)
-                return fail(QStringLiteral("Could not focus target text field."));
-        }
+    if (!target->meta.focused && target->meta.focusable && gRef(atspi_accessible_get_component_iface(target->node.get()))) {
+        grabbedFocus = grabFocus(target->node.get());
+        if (!grabbedFocus)
+            return fail(QStringLiteral("Could not focus target text field."));
     }
 
     // Re-check node metadata, focus, target window, and executable immediately before writing.
@@ -1774,10 +1786,22 @@ QJsonObject handleType(const PinnedTarget &pinned, const AtspiWindowMatch &winMa
                       editable.get(), liveCaret, utf8.constData(), utf8.size(), gerr.slot()) != FALSE
             && !gerr.failed();
     }
-    if (!writeOk)
-        return fail(QStringLiteral("Semantic text insertion failed."));
+    if (!writeOk) {
+        if (atspi_text_get_character_count(readable.get(), gerr.slot()) != liveLen || gerr.failed()
+            || (!replace && (atspi_text_get_caret_offset(readable.get(), gerr.slot()) != liveCaret || gerr.failed())))
+            return fail(QStringLiteral("Text insertion could not be verified."));
+        // Rune before anomalyco/rune#13004 lists fields as editable and then refuses the edit.
+        for (int attempt = 0; attempt < 20 && !WindowDriver::focusedField(target->node.get(), winMatch.toolkit); ++attempt)
+            QThread::msleep(50);
+        return pasteIntoField(pinned, winMatch.toolkit, *target, freshMeta, text, replace && liveLen > 0);
+    }
 
-    const int afterLen = atspi_text_get_character_count(readable.get(), gerr.slot());
+    // Some toolkits accept an edit now and apply it a frame later.
+    int afterLen = atspi_text_get_character_count(readable.get(), gerr.slot());
+    for (int attempt = 0; attempt < 20 && !gerr.failed() && afterLen == liveLen && !(replace && liveLen == addedChars); ++attempt) {
+        QThread::msleep(50);
+        afterLen = atspi_text_get_character_count(readable.get(), gerr.slot());
+    }
     int afterCaret = atspi_text_get_caret_offset(readable.get(), gerr.slot());
     const bool normalInsert = !replace && afterLen == liveLen + addedChars;
     bool ghostClearedInsert = false;
@@ -2649,10 +2673,9 @@ bool recheckTarget(const PinnedTarget &pinned, QString *error) {
     return recheckTargetLive(pinned, nullptr, error);
 }
 
-bool focusedWebField(AtspiAccessible *field) {
+bool focusedField(AtspiAccessible *field, const QString &toolkit) {
     const auto meta = inspectNode(field);
-    const auto toolkit = QStringLiteral("Chromium");
-    return meta.focused && isWebField(meta, toolkit) && isSafeEditableField(meta, toolkit);
+    return meta.focused && isSafeEditableField(meta, toolkit);
 }
 
 bool secretWebField(AtspiAccessible *field) {
