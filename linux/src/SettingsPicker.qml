@@ -14,8 +14,9 @@ T.ComboBox {
     property string emptyLabel: qsTr("Unavailable")
     readonly property real windowHeight: Window.height
     readonly property color outline: Qt.alpha(theme.foreground, 0.15)
-    implicitWidth: 248
-    Layout.preferredWidth: Math.min(268, (Window.width - 276) * 0.55)
+    readonly property real widestChoice: model.reduce((widest, item) => Math.max(widest, metrics.advanceWidth(item.label)), 0)
+    implicitWidth: plain ? Math.ceil(implicitContentWidth) + leftPadding + rightPadding : 248
+    Layout.preferredWidth: plain ? Math.min(180, implicitWidth) : Math.min(268, (Window.width - 276) * 0.55)
     Layout.maximumWidth: Layout.preferredWidth
     implicitHeight: Math.max(32, theme.textSize + 16)
     opacity: enabled ? 1 : 0.55
@@ -26,6 +27,7 @@ T.ComboBox {
     leftPadding: mirrored ? 30 : 10
     rightPadding: mirrored ? 10 : 30
     font.pixelSize: theme.textSize
+    FontMetrics { id: metrics; font: picker.font }
 
     background: Rectangle {
         visible: !picker.plain || picker.hovered || picker.down || picker.visualFocus
@@ -95,7 +97,7 @@ T.ComboBox {
             && bottomSpace < Math.min(210, list.contentHeight + 10) && topSpace > bottomSpace)
         onAboutToShow: topSpace = picker.mapToItem(null, 0, 0).y - 14
         y: above ? -height - picker.popupGap : picker.height + picker.popupGap
-        width: picker.width
+        width: picker.plain ? Math.max(picker.width, Math.min(268, Math.ceil(picker.widestChoice) + 38 + 2 * padding)) : picker.width
         height: Math.min(list.contentHeight + 2 * padding, picker.placement === "auto"
             ? Math.min(300, Math.max(48, above ? topSpace : bottomSpace)) : 220)
         margins: 10

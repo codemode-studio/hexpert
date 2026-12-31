@@ -535,7 +535,6 @@ ApplicationWindow {
                     placement: win.bottom ? "above" : "below"
                     popupGap: win.bottom ? 12 : card.height - 8 - height + 4
                     implicitHeight: 26
-                    Layout.preferredWidth: 196
                     onConfirmingChanged: if (!confirming && backend.editing) request.focusInput()
                     Connections {
                         target: win.editorMenu
@@ -564,7 +563,6 @@ ApplicationWindow {
                     placement: win.bottom ? "above" : "below"
                     popupGap: win.bottom ? 12 : card.height - 8 - height + 4
                     implicitHeight: 26
-                    Layout.preferredWidth: 170
                     Layout.minimumWidth: 80
                 }
                 IslandButton {
