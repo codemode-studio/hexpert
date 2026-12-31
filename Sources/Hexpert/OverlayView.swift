@@ -30,6 +30,7 @@ struct OverlayView: View {
     let resize: (Layout) -> Void
     @State private var hovering = false
     @State private var readingHovered = false
+    @State private var readingTime: ReadingTime?
     @State private var leaving: Task<Void, Never>?
     @State private var outsideClicks: Any?
     @State private var choosingPreset = false
@@ -101,27 +102,26 @@ struct OverlayView: View {
         return request.map(Glance.working)
     }
 
-    private struct AutoDismiss: Equatable {
-        let id: UUID
-        let delay: Duration
-        let hidesReply: Bool
+    private var expiring: UUID? {
+        guard attached, case .result(let card, let agent, let answer) = glance else { return nil }
+        if case .done = answer, agent == "local" { return card.id }
+        return answer.isStopped ? card.id : nil
     }
 
-    private var autoDismiss: AutoDismiss? {
-        if attached {
-            guard case .result(let card, let agent, let answer) = glance else { return nil }
-            if answer.isStopped { return AutoDismiss(id: card.id, delay: .seconds(3), hidesReply: false) }
-            if case .done = answer, agent == "local" { return AutoDismiss(id: card.id, delay: .seconds(3), hidesReply: false) }
-            return nil
-        }
-        guard !meeting, !engaged, !readingHovered, !coordinator.awaitingInput, !interaction.dragging,
-            case .result(let card, _, let answer) = glance, answer.isFinished, card.unpromptedAt == nil,
-            interaction.openedReply != card.id
+    private struct Reading: Equatable {
+        let id: UUID
+        let needed: Duration
+        let unpromptedAt: ContinuousClock.Instant?
+        let hidesItself: Bool
+    }
+
+    private var reading: Reading? {
+        guard expiring == nil, !engaged, !readingHovered, !coordinator.awaitingInput, !interaction.dragging,
+            case .result(let card, _, let answer) = glance, answer.isFinished
         else { return nil }
-        let delay: Duration = answer.isStopped
-            ? .seconds(3)
-            : OverlayMessage.autoDismissDelay(for: answer.bodyText, needsAttention: answer.needsAttention)
-        return AutoDismiss(id: card.id, delay: delay, hidesReply: true)
+        return Reading(
+            id: card.id, needed: OverlayMessage.autoDismissDelay(for: answer.bodyText, needsAttention: answer.needsAttention),
+            unpromptedAt: card.unpromptedAt, hidesItself: !attached && card.unpromptedAt == nil)
     }
 
     var body: some View {
@@ -176,13 +176,20 @@ struct OverlayView: View {
                 interaction.openedReply = nil
             }
         }
-        .task(id: autoDismiss) {
-            guard let target = autoDismiss else { return }
-            do { try await Task.sleep(for: target.delay) } catch { return }
-            if target.hidesReply {
-                collapse()
-            } else {
-                expired = target.id
+        .task(id: expiring) {
+            guard let expiring else { return }
+            do { try await Task.sleep(for: .seconds(3)) } catch { return }
+            expired = expiring
+        }
+        .task(id: reading) {
+            readingTime = reading.map {
+                ReadingTime(needed: $0.needed, away: AssistantControl.userIsAway, unpromptedAt: $0.unpromptedAt)
+            }
+            guard let reading else { return }
+            while true {
+                do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+                readingTime?.update(away: AssistantControl.userIsAway)
+                if reading.hidesItself, readingTime?.hasPassed() == true { return collapse() }
             }
         }
         .onChange(of: sections) { tooltip.clear() }
@@ -202,9 +209,8 @@ struct OverlayView: View {
             if coordinator.speechIssue != nil { coordinator.speechIssue = nil } else { coordinator.clearRecordingIssue() }
         } else if bodySection == .reminder {
             coordinator.dismissReminder()
-        } else if case .result(let card, _, let answer) = glance {
-            // A click meant for another app shouldn't take away news the user hasn't had time to read.
-            let unread = card.unpromptedAt.map { .now - $0 < OverlayMessage.autoDismissDelay(for: answer.bodyText) } ?? false
+        } else if case .result(let card, _, _) = glance {
+            let unread = readingTime?.survivesClick() == true
             if attached, !unread { expired = card.id }
             if attached || !unread { collapse() }
         } else if showsTray || bodySection == .answer || choosingPreset {

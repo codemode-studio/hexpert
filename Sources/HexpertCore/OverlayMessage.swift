@@ -49,7 +49,7 @@ package struct OverlayMessage {
         return prefix[..<(prefix.lastIndex(where: \.isWhitespace) ?? prefix.endIndex)].trimmingCharacters(in: .whitespacesAndNewlines) + "…"
     }
 
-    /// How long a finished response stays visible before hiding itself while the user isn't hovering or typing.
+    /// How long it takes to notice and read a finished response.
     package static func autoDismissDelay(for text: String, needsAttention: Bool = false) -> Duration {
         let words = text.split(whereSeparator: \.isWhitespace).count
         let minimum = needsAttention ? 12 : 8
