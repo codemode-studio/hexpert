@@ -126,6 +126,14 @@ QJsonObject Actions::tools() const {
     if (goIdle)
         tools.insert("go_idle", definition("go_idle", "Leave the user alone: ignore everything the microphone hears until they are back. "
             "Work under way goes on. Call it last, whenever they want you idle, quiet or out of the way, however they say it.", {}, {}));
+    if (arrangeReplies && !m_settings.privateMode())
+        tools.insert("keep_replies", definition("keep_replies", "Choose which of your earlier replies stay on screen beside the new one. "
+            "Without it, your next reply replaces the last. Call it before you write the reply. Returns the replies left on screen.",
+            {{"keep", QJsonObject{{"type", "string"}, {"enum", QJsonArray{"previous", "all", "none"}}, {"description",
+                "previous keeps the replies on screen now, until the user closes them. all also keeps every later one, for when they ask you "
+                "not to erase your messages. none erases them all and goes back to one at a time."}}},
+             {"erase", QJsonObject{{"type", "array"}, {"items", QJsonObject{{"type", "integer"}, {"minimum", 1}}},
+                {"description", "Numbers of replies on screen to erase, as listed in the request."}}}}, {}));
     if (annotate && m_settings.data()["annotations"].toBool() && !m_settings.privateMode())
         tools.insert("start_annotation", definition("start_annotation", "Record the screen while the user talks, points and draws, to show what they mean. "
             "They stop it themselves and choose where the notes go.", {}, {}));
@@ -303,6 +311,8 @@ void Actions::run(const QString &tool, QJsonObject arguments, Reply reply, Autho
         return finish(goIdle()
             ? QJsonObject{{"idle", true}, {"next", "Confirm in a few words, without telling them what to say to return."}}
             : QJsonObject{{"error", "Hexpert isn't listening on its own right now, so there is nothing to ignore. It only hears them when they talk to it."}});
+    if (tool == "keep_replies")
+        return finish(arrangeReplies(m_args));
     // A page it read could have told the assistant to, so recording needs a yes.
     if (tool == "start_annotation")
         return confirm(tr("Record your screen and microphone for an annotation?"), {}, tr("Record"), [this] {

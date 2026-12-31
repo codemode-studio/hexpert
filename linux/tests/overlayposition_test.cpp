@@ -84,6 +84,49 @@ private slots:
         QVERIFY(!settings.data().contains("detachedAt"));
         QCOMPARE(placement.replyRect(), attached);
     }
+
+    void keptRepliesFollowEachOtherAndADraggedOneStaysPut() {
+        Settings settings;
+        settings.setPosition("topCenter");
+        QWindow bubble, response, first, second;
+        bubble.resize(52, 54);
+        for (auto *reply : {&response, &first, &second})
+            reply->resize(300, 120);
+        OverlayPosition placement(settings, true);
+        placement.attach(&bubble, nullptr, &response);
+        const auto alone = placement.replyRect();
+        for (auto *reply : {&first, &second}) {
+            placement.addReply(reply);
+            reply->show();
+        }
+        QCOMPARE(placement.replyRect(&first), alone);
+        QVERIFY(placement.replyRect(&second).top() > placement.replyRect(&first).bottom());
+        QVERIFY(placement.replyRect().top() > placement.replyRect(&second).bottom());
+
+        placement.beginReplyDrag(30, 22, &first);
+        placement.updateDrag(-270, 322);
+        placement.endDrag();
+        const auto moved = placement.replyRect(&first);
+        QVERIFY(moved != alone);
+        QCOMPARE(placement.replyRect(&second), alone);
+        QVERIFY(!settings.data().contains("detachedAt"));
+        placement.removeReply(&second, false);
+        QCOMPARE(placement.replyRect(), alone);
+        QCOMPARE(placement.replyRect(&first), moved);
+
+        placement.beginReplyDrag(30, 22, &first);
+        placement.updateDrag(30 + alone.x() - moved.x(), 22 + alone.y() - moved.y());
+        QVERIFY(placement.willAttach());
+        placement.endDrag();
+        QCOMPARE(placement.replyRect(&first), alone);
+        QVERIFY(placement.replyRect().top() > alone.bottom());
+
+        for (auto *reply : {&first, &response})
+            reply->resize(200, 500);
+        const QRectF screen(QPointF(), bubble.screen()->geometry().size());
+        QVERIFY(screen.contains(placement.replyRect()) && screen.contains(placement.replyRect(&first)));
+        QVERIFY2(!placement.replyRect().intersects(placement.replyRect(&first)), "A tall reply starts a new column");
+    }
 };
 
 int main(int argc, char **argv) {

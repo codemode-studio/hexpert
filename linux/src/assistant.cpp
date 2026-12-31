@@ -87,6 +87,8 @@ Assistant::Assistant(Settings &settings, History &history, Mode mode, ToolBroker
         }
     });
     connect(&settings, &Settings::changed, this, &Assistant::configure);
+    connect(&settings, &Settings::changed, this, &Assistant::updateReplies);
+    connect(this, &Assistant::changed, this, &Assistant::updateReplies);
     if (m_broker) {
         connect(m_broker, &ToolBroker::resume, this, [this](const QString &id, const QString &request,
                                                            const QString &prompt, const QString &error) {
@@ -663,9 +665,11 @@ void Assistant::beginTurn(const QString &question, const QString &kind, const QS
         m_earlier.prepend(card());
         if (m_earlier.size() > 11)
             m_earlier.removeLast();
-    }
+    } else if (!m_question.isEmpty())
+        m_replies.close(m_request);
     m_local = local;
     m_presenting.clear();
+    m_news = false;
     m_pending = providers;
     m_request = QUuid::createUuid().toString(QUuid::WithoutBraces);
     m_private = m_settings.privateMode();
@@ -684,6 +688,8 @@ void Assistant::beginTurn(const QString &question, const QString &kind, const QS
         m_group = History::day();
     m_busy = true;
     m_clock.start();
+    // Before the card changes, so the last reply can move to its own window without a gap.
+    updateReplies();
     if (!m_context.contains("wake"))
         emit requested();
     if (!m_private) {
@@ -727,6 +733,12 @@ void Assistant::finishLocal(const QString &answer, const QString &error) {
     if (m_mode == Personal && error.isEmpty() && !m_private && !m_settings.privateMode())
         recordLocalAction(m_question, answer);
     complete("local", error.isEmpty() ? "answered" : "failed", error);
+}
+
+void Assistant::tell(const QString &title, const QString &message) {
+    beginLocal(title);
+    m_news = true;
+    finishLocal(message, {});
 }
 
 void Assistant::present(const QString &question, const QString &answer, const QString &error, const QString &provider, double seconds) {
@@ -878,6 +890,8 @@ void Assistant::advance(const QString &id) {
         if (m_context.value("expectsDraft").toBool())
             parts.append("The user asked for a draft. Leave it unsent.");
     }
+    if (const auto shown = m_mode == Personal && !m_private && !m_settings.privateMode() ? replySummaries() : QStringList{}; shown.size() > 1)
+        parts.append("Your replies on screen: " + shown.join(' '));
     QString sending;
     if (m_broker && !report && !connector && m_mode == Personal && !m_context.contains("prompt")) {
         const auto &habits = m_broker->habits();
@@ -958,6 +972,13 @@ void Assistant::complete(const QString &id, const QString &outcome, const QStrin
     m_history.setAnswering(m_group, false);
     if (replaced)
         return;
+    if (m_mode == Personal && !m_abstained) {
+        const bool fleeting = m_local && !m_news && m_presenting.isEmpty();
+        if ((!fleeting && !answer().isEmpty()) || !m_learned.isEmpty())
+            m_replies.show(m_request, asked());
+        else if (fleeting && outcome == "answered")
+            m_replies.moveOn();
+    }
     if (outcome != "answered")
         discardQueue();
     ++m_turns;
@@ -1024,6 +1045,7 @@ void Assistant::reset() {
         agent->close();
     m_attempts.clear();
     m_earlier.clear();
+    m_replies = {};
     m_order.clear();
     m_stopped = false;
     m_question.clear();
@@ -1054,7 +1076,8 @@ QVariantMap Assistant::card() const {
         responses.append(QVariantMap{{"id", onDevice ? QStringLiteral("local") : id}, {"provider", onDevice ? tr("On Device") : m_sessions.contains(id) ? m_sessions[id]->name() : id},
             {"answer", attempt.abstained ? tr("Nothing to suggest") : QString(Providers::abstain).startsWith(attempt.text) ? QString{} : attempt.text}, {"error", attempt.error}, {"firstWords", attempt.firstWords}, {"done", attempt.done}});
     }
-    return {{"question", m_question}, {"responses", responses}, {"stopped", m_stopped}, {"learned", m_learned}};
+    return {{"id", m_request}, {"question", m_question}, {"responses", responses}, {"stopped", m_stopped}, {"learned", m_learned},
+        {"fleeting", m_local && !m_news && m_presenting.isEmpty()}};
 }
 
 QVariantList Assistant::cards() const {
@@ -1062,6 +1085,71 @@ QVariantList Assistant::cards() const {
     if (!m_question.isEmpty())
         result.prepend(card());
     return result;
+}
+
+QString Assistant::latestId() const {
+    return !m_question.isEmpty() ? m_request : m_earlier.isEmpty() ? QString{} : m_earlier.first().toMap()["id"].toString();
+}
+
+bool Assistant::asked() const {
+    return !m_context.contains("wake") && !m_news && m_presenting.isEmpty();
+}
+
+bool Assistant::latestShown() const {
+    return m_mode == Meeting || !m_question.isEmpty() || m_replies.ids().contains(latestId());
+}
+
+QVariantMap Assistant::reply(const QString &id) const {
+    for (const auto &item : cards())
+        if (item.toMap()["id"].toString() == id)
+            return item.toMap();
+    return {};
+}
+
+void Assistant::closeReply(const QString &id) {
+    m_replies.close(id);
+    emit changed();
+}
+
+void Assistant::reopenReply() {
+    if (m_mode == Personal && !m_busy && !latestId().isEmpty())
+        m_replies.show(latestId(), false);
+    emit changed();
+}
+
+void Assistant::updateReplies() {
+    QStringList shown;
+    if (m_mode == Personal && !m_settings.privateMode()) {
+        // A new answer takes the last one's place as soon as it starts, by which time the assistant has said what to keep.
+        const bool replacing = m_busy && asked() && !answer().isEmpty();
+        shown = replacing ? m_replies.kept() : m_replies.ids();
+        shown.removeAll(latestId());
+        shown.removeIf([this](const QString &id) { return reply(id).isEmpty(); });
+    }
+    if (shown == m_shownReplies)
+        return;
+    m_shownReplies = shown;
+    emit repliesChanged();
+}
+
+QStringList Assistant::replySummaries() const {
+    QStringList summaries;
+    for (const auto &id : m_replies.ids()) {
+        QString text;
+        for (const auto &response : reply(id)["responses"].toList())
+            text += response.toMap()["answer"].toString() + ' ';
+        text = text.simplified();
+        summaries.append(QString("%1. “%2”").arg(summaries.size() + 1).arg(text.size() > 100 ? text.left(100) + "…" : text));
+    }
+    return summaries;
+}
+
+QJsonObject Assistant::arrangeReplies(const QJsonObject &arguments) {
+    if (const auto problem = m_replies.apply(arguments); !problem.isEmpty())
+        return {{"error", problem}};
+    const auto left = replySummaries();
+    emit changed();
+    return {{"text", left.isEmpty() ? "No earlier reply is on screen." : "On screen beside your next reply: " + left.join(' ')}};
 }
 
 QString Assistant::provider() const {

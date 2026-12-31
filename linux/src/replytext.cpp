@@ -104,14 +104,3 @@ QVariantMap ReplyText::format(const QString &text) const {
     return {{"html", html}, {"note", note}, {"folded", preview != clean},
             {"preview", preview == clean ? html : render(preview)}};
 }
-
-int ReplyText::autoDismissDelayMs(const QString &text, bool needsAttention) const {
-    int words = 0;
-    bool space = true;
-    for (const auto c : text) {
-        if (!c.isSpace() && space && ++words == 40)
-            break;
-        space = c.isSpace();
-    }
-    return qBound(needsAttention ? 12 : 8, 6 + words / 4, 16) * 1000;
-}

@@ -59,6 +59,8 @@
         <file>PromptLayout.qml</file>
         <file>ProviderTile.qml</file>
         <file>IconButton.qml</file>
+        <file>CloseCorner.qml</file>
+        <file>EarlierReply.qml</file>
         <file>StatusPill.qml</file>
         <file>SettingEditor.qml</file>
         <file>SettingRow.qml</file>

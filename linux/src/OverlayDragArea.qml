@@ -28,7 +28,7 @@ MouseArea {
             if (bubble)
                 backend.placement.beginBubbleDrag(origin.x, origin.y)
             else
-                backend.placement.beginReplyDrag(origin.x, origin.y)
+                backend.placement.beginReplyDrag(origin.x, origin.y, drag.Window.window)
         }
         backend.placement.updateDrag(point.x, point.y)
     }

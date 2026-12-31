@@ -60,6 +60,8 @@ public:
     bool canDrive() const;
     // Takes no notice of speech until the user is back. Returns false when Hexpert isn't listening on its own.
     std::function<bool()> goIdle;
+    // Keeps or erases earlier replies. Returns which are left.
+    std::function<QJsonObject(const QJsonObject &)> arrangeReplies;
     // Records what the user shows on the screen. Returns what is in the way, if anything.
     std::function<QString()> annotate;
     Monitors *monitors() { return &m_monitors; }

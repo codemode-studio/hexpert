@@ -1353,6 +1353,90 @@ while True:
         QVERIFY(QFile::remove(QDir::home().filePath("hexpert/config.json")));
     }
 
+    void repliesStayBesideTheNextOneOnlyWhenKept() {
+        Theme theme;
+        Translator translator;
+        Backend backend;
+        ReplyText replyText;
+        QVERIFY(backend.preferences()->save({{"agents", QJsonArray{provider("details")}}}));
+        QQmlApplicationEngine engine;
+        engine.rootContext()->setContextProperty("replyText", &replyText);
+        QSignalSpy warnings(&engine, &QQmlEngine::warnings);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        window->show();
+        auto *latest = window->property("responseWindow").value<QQuickWindow *>();
+        backend.placement()->attach(window, window->property("panelWindow").value<QQuickWindow *>(), latest);
+        const auto earlier = [] {
+            QList<QQuickWindow *> windows;
+            for (auto *each : QGuiApplication::allWindows())
+                if (each->isVisible() && each->property("replyId").isValid())
+                    windows.append(qobject_cast<QQuickWindow *>(each));
+            return windows;
+        };
+        auto *assistant = backend.assistant();
+        QSignalSpy finished(assistant, &Assistant::finished);
+        const auto id = [assistant] { return assistant->cards().first().toMap()["id"].toString(); };
+
+        QVERIFY(assistant->ask("Flights") && finished.wait());
+        const auto flights = id();
+        QVERIFY(latest->isVisible() && earlier().isEmpty());
+
+        QVERIFY(assistant->ask("Stock"));
+        QCOMPARE(assistant->earlierReplies(), QStringList{flights});
+        QCOMPARE(earlier().size(), 1);
+        QVERIFY2(latest->isVisible(), "The reply stays put until its own window is on screen");
+        QCOMPARE(backend.placement()->replyRect(earlier().first()), backend.placement()->replyRect());
+        QVERIFY(!assistant->arrangeReplies({{"keep", "previous"}}).contains("error"));
+        QVERIFY(finished.wait());
+        const auto stock = id();
+        QVERIFY(latest->isVisible());
+        QCOMPARE(earlier().size(), 1);
+        QTRY_VERIFY(!backend.placement()->replyRect(earlier().first()).intersects(backend.placement()->replyRect()));
+
+        QVERIFY(assistant->ask("Hotel"));
+        QCOMPARE(assistant->earlierReplies(), QStringList({flights, stock}));
+        QVERIFY(finished.wait());
+        QCOMPARE(assistant->earlierReplies(), QStringList{flights});
+
+        assistant->beginLocal("Open Files");
+        assistant->finishLocal("Opened Files", {});
+        QCOMPARE(assistant->earlierReplies(), QStringList{flights});
+
+        QTRY_COMPARE(earlier().size(), 1);
+        auto *kept = earlier().first();
+        QVERIFY(QTest::qWaitForWindowExposed(kept));
+        QTest::mouseMove(kept, QPoint(60, 30));
+        QTest::mouseClick(kept, Qt::LeftButton, {}, QPoint(11, 11));
+        QTRY_VERIFY(earlier().isEmpty());
+        QVERIFY(assistant->earlierReplies().isEmpty());
+        QCOMPARE(warnings.size(), 0);
+        QVERIFY(backend.history()->erase(History::day()));
+        QVERIFY(QFile::remove(QDir::home().filePath("hexpert/config.json")));
+    }
+
+    void speechThatWasNotForHexpertLeavesTheReplyUp() {
+        Backend backend;
+        auto *assistant = backend.assistant();
+        QVERIFY(backend.preferences()->save({{"agents", QJsonArray{provider("nothing-new")}}}));
+        QSignalSpy finished(assistant, &Assistant::finished);
+        assistant->tell("Stretch", "It's time.");
+        const auto news = assistant->cards().first().toMap();
+        QVERIFY(!news["fleeting"].toBool() && assistant->latestShown());
+        QVERIFY(assistant->ask("Someone talking in the room") && finished.wait());
+        QCOMPARE(assistant->cards().first().toMap()["id"], news["id"]);
+        QVERIFY(assistant->latestShown());
+        assistant->closeReply(news["id"].toString());
+        QVERIFY(assistant->ask("Someone talking again") && finished.wait());
+        QVERIFY2(!assistant->latestShown(), "A reply the user closed doesn't come back");
+        QVERIFY(backend.history()->erase(History::day()));
+        QVERIFY(QFile::remove(QDir::home().filePath("hexpert/config.json")));
+    }
+
     void plannedTasksWakeTheAssistantOnceAndSayWhenThereIsNoProvider() {
         const auto store = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + "/hexpert/monitors.json";
         const auto plan = [&store](bool repeats) {

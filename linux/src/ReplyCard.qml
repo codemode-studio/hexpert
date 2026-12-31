@@ -7,6 +7,8 @@ IslandPanel {
     id: card
     required property var agent
     property bool embedded: false
+    // Stays beside the newest reply, so it can only be read, moved and closed.
+    property bool kept: false
     property bool followingUp: false
     property bool engaged: false
     property int offset: 0
@@ -23,23 +25,23 @@ IslandPanel {
     readonly property bool hasLearned: !masked && (entry.learned || []).length > 0
     readonly property bool longAnswer: Boolean(formatted.folded)
     readonly property bool masked: backend.preferences.values.privateMode && !revealed
-    readonly property var entry: agent.cards[offset] || agent.cards[0] || ({})
+    // What to show instead while another window takes this reply over.
+    property var held: null
+    readonly property var entry: held || agent.cards[offset] || agent.cards[0] || ({})
     readonly property var replies: entry.responses || []
     readonly property var current: replies[providerIndex] || replies[0] || ({})
     readonly property bool latest: offset === 0
-    readonly property bool expanded: embedded || isMeeting || revealed || engaged || followingUp || !latest || Boolean(entry.stopped)
+    readonly property bool expanded: embedded || isMeeting || revealed || engaged || followingUp || !latest || (!kept && Boolean(entry.stopped))
     readonly property int inset: 16
     readonly property int replySize: Math.round(theme.textSize * 16 / 13)
     readonly property real maxScrollHeight: Screen.height > 0 ? Math.min(360, Math.max(120, Screen.height * 0.42)) : 360
-    readonly property bool isMeeting: agent === backend.meeting.assistant || backend.meeting.active
+    readonly property bool isMeeting: !kept && (agent === backend.meeting.assistant || backend.meeting.active)
     readonly property bool userBusy: backend.editing || backend.hearingSpeech || backend.transcribing || backend.routing
         || backend.actions.pending || backend.background.pending || backend.choices.length > 0 || backend.control.pending || backend.placement.dragging
-    readonly property bool localDone: !card.entry.stopped && !card.hasError && card.current.id === "local"
-    readonly property bool completed: !card.agent.busy && (Boolean(card.current.done) || Boolean(card.entry.stopped))
-        && (Boolean(card.entry.stopped) || !!card.current.answer || !!card.current.error || card.hasLearned)
-    readonly property bool shouldAutoDismiss: !card.embedded && card.visible
-        && !card.isMeeting && !card.masked && !card.revealed && card.latest && !card.full && !card.engaged
-        && !card.hovered && card.completed && card.agent.queuedCount === 0 && !card.userBusy
+    // Only confirmations of something done on this computer go away by themselves.
+    readonly property bool fleeting: !card.embedded && card.visible && Boolean(card.entry.fleeting) && !card.entry.stopped
+        && !card.hasError && Boolean(card.current.done) && !card.agent.busy && !card.isMeeting && !card.masked && !card.revealed
+        && card.latest && !card.full && !card.engaged && !card.hovered && card.agent.queuedCount === 0 && !card.userBusy
 
     signal dismiss()
     signal followUp()
@@ -70,7 +72,7 @@ IslandPanel {
     }
 
     color: embedded ? Qt.alpha(theme.foreground, 0.05) : theme.panelBackground
-    border.color: !embedded && backend.placement && backend.placement.willAttach ? theme.accent : theme.border
+    border.color: !embedded && backend.placement && backend.placement.willAttach && backend.placement.draggedReply === Window.window ? theme.accent : theme.border
     implicitWidth: expanded || hasError || hasLearned || hasNote || longAnswer ? widest
         : Math.min(widest, Math.ceil(probe.implicitWidth) + 2 * inset + 1)
     implicitHeight: body.implicitHeight
@@ -89,10 +91,9 @@ IslandPanel {
     }
     onFollowingUpChanged: if (!followingUp) leaving.restart()
     Timer {
-        running: card.shouldAutoDismiss
-        interval: card.entry.stopped || card.localDone ? 3000
-            : replyText.autoDismissDelayMs(card.current.answer || card.current.error || "", card.hasError)
-        onTriggered: if (card.shouldAutoDismiss) card.dismiss()
+        running: card.fleeting
+        interval: 3000
+        onTriggered: card.dismiss()
     }
     Label {
         id: probe
@@ -104,8 +105,8 @@ IslandPanel {
 
     component Grab: OverlayDragArea {
         enabled: !card.embedded
-        onClicked: if (!dragged) card.engaged = true
-        cursorShape: dragged ? Qt.ClosedHandCursor : card.expanded ? Qt.OpenHandCursor : Qt.PointingHandCursor
+        onClicked: if (!dragged && !card.kept) card.engaged = true
+        cursorShape: dragged ? Qt.ClosedHandCursor : card.expanded || card.kept ? Qt.OpenHandCursor : Qt.PointingHandCursor
     }
     Grab {}
 

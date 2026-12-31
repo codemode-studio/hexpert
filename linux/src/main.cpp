@@ -138,13 +138,7 @@ int main(int argc, char *argv[]) {
             "org.freedesktop.login1.Manager", "PrepareForSleep", &backend, SLOT(prepareForSleep(bool)));
         using Layer = LayerShellQt::Window;
         for (auto *panel : {window, panels, reply, cursor, ink}) {
-            auto *surface = Layer::get(panel);
-            surface->setScope(panel == cursor ? "hexpert-cursor" : panel == ink ? "hexpert-ink" : "hexpert");
-            surface->setLayer(Layer::LayerOverlay);
-            surface->setAnchors(Layer::Anchors(Layer::AnchorTop) | Layer::AnchorLeft);
-            surface->setExclusiveZone(-1);
-            surface->setActivateOnShow(false);
-            surface->setKeyboardInteractivity(Layer::KeyboardInteractivityNone);
+            OverlayPosition::prepareLayer(panel, panel == cursor ? "hexpert-cursor" : panel == ink ? "hexpert-ink" : "hexpert");
         }
         QObject::connect(backend.actions(), &Actions::highlighted, cursor, [cursor, window, &backend](QRectF bounds) {
             if (!window->isVisible() || backend.preferences()->hideFromSharing() || bounds.isEmpty()

@@ -192,6 +192,7 @@ Backend::Backend() : m_placement(m_settings, QGuiApplication::platformName() == 
         return true;
     };
     m_actions.annotate = [this] { return startAnnotation(); };
+    m_actions.arrangeReplies = [this](const QJsonObject &arguments) { return m_assistant.arrangeReplies(arguments); };
     m_annotator.ends = [this](const QString &text, std::function<void(bool)> done) { m_router.endsAnnotation(text, std::move(done)); };
     m_annotator.overOverlay = [this](const QPoint &at) { return m_placement.covers(at); };
     connect(&m_annotator, &Annotator::changed, this, updateStopKey);
@@ -448,8 +449,7 @@ void Backend::deliverNews() {
 }
 
 void Backend::tell(const QString &title, const QString &message) {
-    m_assistant.beginLocal(title);
-    m_assistant.finishLocal(message, {});
+    m_assistant.tell(title, message);
     m_chimes.play(Chimes::Sound::Question);
     emit answerArrived();
 }

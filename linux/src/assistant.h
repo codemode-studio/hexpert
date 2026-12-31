@@ -3,6 +3,7 @@
 #include "agentsession.h"
 #include "history.h"
 #include "monitor.h"
+#include "replyboard.h"
 #include "settings.h"
 #include <QDeadlineTimer>
 #include <QElapsedTimer>
@@ -24,6 +25,10 @@ class Assistant : public QObject {
     Q_PROPERTY(QString error READ error NOTIFY changed)
     Q_PROPERTY(double firstWords READ firstWords NOTIFY changed)
     Q_PROPERTY(QVariantList cards READ cards NOTIFY changed)
+    // Whether the first card is still wanted, or was closed or left behind.
+    Q_PROPERTY(bool latestShown READ latestShown NOTIFY changed)
+    // The replies that stay on screen beside the first card, oldest first.
+    Q_PROPERTY(QStringList earlierReplies READ earlierReplies NOTIFY repliesChanged)
 
 public:
     enum Mode { Personal, Meeting };
@@ -51,6 +56,13 @@ public:
     QString error() const;
     double firstWords() const;
     QVariantList cards() const;
+    bool latestShown() const;
+    QStringList earlierReplies() const { return m_shownReplies; }
+    Q_INVOKABLE QVariantMap reply(const QString &id) const;
+    Q_INVOKABLE void closeReply(const QString &id);
+    Q_INVOKABLE void reopenReply();
+    // Keeps or erases replies for the assistant, and says which are left.
+    QJsonObject arrangeReplies(const QJsonObject &arguments);
     void activateMeeting(const QString &id, MeetingSource source = MeetingSource::Unshared);
     bool ask(const QString &question, const QString &kind = "task", const QString &transcript = {},
              const QJsonObject &context = {});
@@ -60,6 +72,7 @@ public:
     void beginLocal(const QString &question);
     void finishLocal(const QString &answer, const QString &error);
     // An answer a provider already gave elsewhere, shown as its own.
+    void tell(const QString &title, const QString &message);
     void present(const QString &question, const QString &answer, const QString &error, const QString &provider, double seconds);
     Q_INVOKABLE void refreshProviders();
     Q_INVOKABLE bool enable(const QString &id, bool enabled, bool select = false, const QString &expectedCommand = {});
@@ -75,6 +88,7 @@ public:
 signals:
     void requested();
     void changed();
+    void repliesChanged();
     void providersChanged();
     void enabledProvidersChanged();
     void finished();
@@ -119,6 +133,10 @@ private:
     void dropProbes(const QString &id);
     QStringList active() const;
     QVariantMap card() const;
+    QString latestId() const;
+    bool asked() const;
+    void updateReplies();
+    QStringList replySummaries() const;
     void endConversation();
     void disconnectAll();
 
@@ -171,6 +189,10 @@ private:
     QString m_conversation;
     QStringList m_order;
     QVariantList m_earlier;
+    ReplyBoard m_replies;
+    QStringList m_shownReplies;
+    // The local card tells the user something they didn't ask for, so it stays like a reply.
+    bool m_news = false;
     QElapsedTimer m_clock;
     bool m_busy = false;
     bool m_stopped = false;

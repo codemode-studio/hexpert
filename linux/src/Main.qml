@@ -43,7 +43,9 @@ ApplicationWindow {
         if (backend.actions.pending || win.driving) backend.assistant.stop()
         if (backend.listening || backend.editing) backend.cancel()
     }
-    onAnnotatingNowChanged: if (annotatingNow) showReply = false
+    // Replies step aside for a moment, and come back.
+    readonly property bool repliesAside: annotatingNow || editorMenu.visible || providerMenu.confirming
+        || recording.confirming
 
     Component { id: settingsComponent; SettingsWindow { overlay: win } }
     Component {
@@ -62,8 +64,36 @@ ApplicationWindow {
         setup.showNormal()
         setup.requestActivate()
     }
+    function dismissReply() {
+        if (replyAgent === backend.assistant && replyAgent.cards.length)
+            replyAgent.closeReply(replyAgent.cards[0].id)
+        showReply = false
+    }
+    function syncReplies() {
+        const ids = backend.assistant.earlierReplies
+        for (let i = kept.count - 1; i >= 0; --i) {
+            const id = kept.get(i).replyId
+            if (ids.includes(id)) continue
+            if (reply.held?.id === id) release()
+            backend.placement.removeReply(earlier.objectAt(i), id === backend.assistant.cards[0]?.id)
+            kept.remove(i)
+        }
+        ids.forEach((id, i) => {
+            if (kept.get(i)?.replyId === id) return
+            if (response.visible && reply.entry.id === id) reply.held = reply.entry
+            kept.insert(i, {replyId: id})
+            if (reply.held?.id === id) backend.placement.coverReply(earlier.objectAt(i))
+        })
+    }
+    function release() {
+        if (!reply.held) return
+        reply.held = null
+        backend.placement.coverReply(null)
+    }
+    // The compositor shows a new window a few frames after its first one is drawn.
+    Timer { id: settled; interval: 120; onTriggered: win.release() }
+    Timer { running: !!reply.held; interval: 500; onTriggered: win.release() }
     function showSettings() {
-        win.showReply = false
         if (!settings)
             settings = settingsComponent.createObject(win)
         if (!settings.visible || settings.visibility === Window.Minimized)
@@ -94,6 +124,7 @@ ApplicationWindow {
         function onReplyRequested(agent) {
             if (backend.editing) backend.cancel()
             win.replyAgent = agent
+            agent.reopenReply()
             reply.revealed = true
             win.showReply = true
         }
@@ -127,6 +158,7 @@ ApplicationWindow {
     Connections {
         target: backend.assistant
         function onRequested() { win.replyAgent = backend.assistant; win.showReply = true }
+        function onRepliesChanged() { win.syncReplies() }
     }
     Connections {
         target: backend.meeting.assistant
@@ -222,6 +254,16 @@ ApplicationWindow {
         }
     }
 
+    Instantiator {
+        id: earlier
+        model: ListModel { id: kept }
+        delegate: EarlierReply {
+            shown: win.visible && !win.repliesAside && !backend.meeting.active
+            onDismiss: backend.assistant.closeReply(replyId)
+            onDrawn: if (reply.held?.id === replyId && !settled.running) settled.start()
+        }
+    }
+
     Window {
         id: response
         title: "Hexpert"
@@ -229,22 +271,24 @@ ApplicationWindow {
         color: "transparent"
         flags: Qt.FramelessWindowHint | Qt.Window
         onActiveChanged: if (!active && win.followingUp) backend.cancel()
-        visible: win.visible && win.showReply && !win.stopped && !win.locked && !win.editorMenu.visible && !providerMenu.confirming && !recording.confirming && !!reply.agent.question &&
-            (!reply.agent.busy || !!reply.agent.answer)
-        width: Math.max(1, reply.implicitWidth)
-        height: Math.max(1, reply.implicitHeight)
+        visible: win.visible && win.showReply && !win.stopped && !win.locked && !win.repliesAside && (!!reply.held || !!reply.agent.question &&
+            reply.agent.latestShown && (!reply.agent.busy || !!reply.agent.answer))
+        width: Math.max(1, reply.implicitWidth) + reply.x
+        height: Math.max(1, reply.implicitHeight) + reply.y
         Material.theme: theme.light ? Material.Light : Material.Dark
         Material.accent: theme.accent
         Material.foreground: theme.foreground
         Material.background: theme.panelBackground
         ReplyCard {
             id: reply
+            x: 8
+            y: 8
             agent: win.replyAgent
             followingUp: win.followingUp
             onDismiss: {
                 if (win.followingUp)
                     backend.cancel()
-                win.showReply = false
+                win.dismissReply()
             }
             onFollowUp: {
                 if (agent === backend.assistant || backend.meeting.active)
@@ -254,6 +298,8 @@ ApplicationWindow {
             }
             onSubmitted: text => backend.submit(text)
         }
+        HoverHandler { id: overReply }
+        CloseCorner { shown: overReply.hovered && !reply.expanded; onClicked: win.dismissReply() }
         Shortcut { sequence: "Escape"; onActivated: backend.cancel() }
     }
 
@@ -291,7 +337,7 @@ ApplicationWindow {
                 else if (win.asking.pending && !backend.editing)
                     win.asking.decline()
                 else if (response.visible && !backend.editing)
-                    win.showReply = false
+                    win.dismissReply()
                 else
                     backend.cancel()
             }

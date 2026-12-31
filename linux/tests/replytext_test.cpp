@@ -39,9 +39,6 @@ private slots:
         const auto list = replies.format("Options:\n" + QString("- One\n").repeated(16) + "- Last");
         QVERIFY(list["preview"].toString().contains("One"));
         QVERIFY(!list["preview"].toString().contains("Last"));
-        QCOMPARE(replies.autoDismissDelayMs("Done."), 8000);
-        QCOMPARE(replies.autoDismissDelayMs("Unavailable", true), 12000);
-        QCOMPARE(replies.autoDismissDelayMs(QString("word ").repeated(60)), 16000);
     }
 };
 
