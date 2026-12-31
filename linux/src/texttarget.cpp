@@ -4,6 +4,7 @@
 #include "clipboard.h"
 #include "desktop.h"
 #include "inputmethod.h"
+#include "terminal.h"
 #include "webfield.h"
 #include "windowdriver.h"
 
@@ -12,8 +13,11 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QProcess>
+#include <QRegularExpression>
 #include <QThread>
 #include <QtConcurrent/QtConcurrentRun>
+#include <algorithm>
+#include <array>
 #include <cstring>
 #include <limits>
 #include <utility>
@@ -43,6 +47,7 @@ struct Window {
     qint64 pid = 0;
     QString app;
     bool chromium = false;
+    bool terminal = false;
 };
 
 struct TargetIdentity {
@@ -163,12 +168,13 @@ Window focusedWindow(const std::atomic<bool> &cancelled) {
         return {};
     const QFileInfo program(QFileInfo(QString("/proc/%1/exe").arg(pid)).symLinkTarget());
     const auto name = (data["class"].toString() + " " + data["initialClass"].toString() + " " + program.fileName()).toLower();
-    for (const auto *blocked : {"terminal", "alacritty", "ghostty", "kitty", "wezterm", "konsole",
-            "foot", "xterm", "terminator", "tilix", "urxvt", "rxvt", "sakura", "guake", "yakuake", "askpass"})
-        if (name.contains(blocked))
-            return {};
+    if (name.contains("askpass"))
+        return {};
+    static constexpr std::array terminals{"terminal", "alacritty", "ghostty", "kitty", "wezterm", "konsole",
+            "foot", "xterm", "terminator", "tilix", "urxvt", "rxvt", "sakura", "guake", "yakuake"};
     return {address + '/' + QByteArray::number(pid), pid, data["class"].toString(),
-            QFileInfo::exists(program.path() + "/chrome_100_percent.pak")};
+            QFileInfo::exists(program.path() + "/chrome_100_percent.pak"),
+            std::any_of(terminals.begin(), terminals.end(), [&](const char *terminal) { return name.contains(terminal); })};
 }
 
 Accessible findField(Accessible node, const std::atomic<bool> &cancelled, const QDeadlineTimer &deadline, int &budget, int depth) {
@@ -202,10 +208,13 @@ Accessible focusedWebField(AtspiAccessible *app, bool &pasteable) {
         const auto states = window ? ref(atspi_accessible_get_state_set(window.get())) : ref<AtspiStateSet>(nullptr);
         if (!states || !atspi_state_set_contains(states.get(), ATSPI_STATE_ACTIVE))
             continue;
-        auto field = ref(WebField::focused(window.get()));
+        bool answered = false;
+        auto field = ref(WebField::focused(window.get(), &answered));
+        for (int retry = 0; !answered && retry < 2; ++retry)
+            field = ref(WebField::focused(window.get(), &answered));
         if (field && WindowDriver::focusedWebField(field.get()))
             return field;
-        pasteable &= !field || !WindowDriver::secretWebField(field.get());
+        pasteable &= answered && (!field || !WindowDriver::secretWebField(field.get()));
     }
     return ref<AtspiAccessible>(nullptr);
 }
@@ -255,6 +264,8 @@ FieldHandle locateField(const std::atomic<bool> &cancelled, const TargetIdentity
         return {};
     if (expected && (!expected->valid() || window.id != expected->windowId || window.pid != expected->pid))
         return {};
+    if (window.terminal)
+        return pasteOnly();
     const auto unseen = [&] { return window.chromium ? pasteOnly() : FieldHandle{}; };
     if (!Accessibility::connect())
         return unseen();
@@ -321,7 +332,7 @@ FieldHandle locateField(const std::atomic<bool> &cancelled, const TargetIdentity
             return pasteOnly();
         return {std::move(id), std::move(field), std::move(readable), std::move(editable), caret, length, false, {}, {}};
     }
-    return unseen();
+    return deadline.hasExpired() ? FieldHandle{} : unseen();
 }
 }
 
@@ -403,13 +414,19 @@ struct TextTarget::Session {
         const auto focused = focusedWindow(cancelled);
         if (!focused.pid || focused.id != window)
             return false;
-        const auto field = InputMethod::focusedField(focused.app);
+        const auto accepts = [&] {
+            return focused.terminal ? Terminal::acceptsText(focused.pid)
+                                    : InputMethod::hasFocusedField(focused.app) && !Terminal::asksForPassword(focused.pid);
+        };
+        // A line break could run what was dictated so far as a command.
+        static const QRegularExpression lineBreaks("\\s*[\\r\\n]+\\s*");
         ClipboardLoan loan;
-        if (field.isEmpty() || !loan.take(text, nullptr))
+        if (!accepts() || !loan.take(focused.terminal ? QString(text).replace(lineBreaks, " ") : text, nullptr))
             return false;
         return loan.paste([&] {
-            return !cancelled && InputMethod::focusedField(focused.app) == field
-                && WindowDriver::pressKey(QString::fromUtf8(window.left(window.indexOf('/'))), focused.pid, "CTRL", "v");
+            return !cancelled && accepts()
+                && WindowDriver::pressKey(QString::fromUtf8(window.left(window.indexOf('/'))), focused.pid,
+                                          focused.terminal ? "CTRL SHIFT" : "CTRL", "v");
         });
     }
 

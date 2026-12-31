@@ -562,12 +562,12 @@ private slots:
                 .arg(kind).arg(focus);
         };
         const QString app = "com.t3tools.T3Code";
-        QCOMPARE(InputMethod::focusedField(app, contexts("80072", 1)), QByteArray("035bc0c0"));
-        QVERIFY(InputMethod::focusedField(app, contexts("80072", 0)).isEmpty());
-        QVERIFY(InputMethod::focusedField("helium", contexts("80072", 1)).isEmpty());
-        QVERIFY(InputMethod::focusedField({}, contexts("80072", 1)).isEmpty());
-        QVERIFY(InputMethod::focusedField(app, contexts("100000007a", 1)).isEmpty());
-        QVERIFY(InputMethod::focusedField(app, contexts("100000072", 1)).isEmpty());
+        QVERIFY(InputMethod::hasFocusedField(app, contexts("80072", 1)));
+        QVERIFY(!InputMethod::hasFocusedField(app, contexts("80072", 0)));
+        QVERIFY(!InputMethod::hasFocusedField("helium", contexts("80072", 1)));
+        QVERIFY(!InputMethod::hasFocusedField({}, contexts("80072", 1)));
+        QVERIFY(!InputMethod::hasFocusedField(app, contexts("100000007a", 1)));
+        QVERIFY(!InputMethod::hasFocusedField(app, contexts("100000072", 1)));
     }
 
     void continuousAppendUndoReplaceAndFifoOrdering() {

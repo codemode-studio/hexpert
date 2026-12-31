@@ -2656,7 +2656,8 @@ bool focusedWebField(AtspiAccessible *field) {
 }
 
 bool secretWebField(AtspiAccessible *field) {
-    return isSecretOrMaskedNode(inspectNode(field), QStringLiteral("Chromium"));
+    const auto meta = inspectNode(field);
+    return meta.role == ATSPI_ROLE_INVALID || isSecretOrMaskedNode(meta, QStringLiteral("Chromium"));
 }
 
 bool pressKey(const QString &address, qint64 pid, const QString &mods, const QString &key, int count) {

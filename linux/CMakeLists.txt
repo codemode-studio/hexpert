@@ -87,7 +87,7 @@ add_library(hexpert_core STATIC
     src/computeruse.cpp src/computerbatch.cpp src/appfocus.cpp src/windowcapture.cpp src/windowframe.cpp src/windowgesture.cpp src/virtualpointer.cpp src/screenreader.cpp
     src/autostart.cpp src/callwatch.cpp src/setupneeds.cpp src/spokenanswer.cpp src/sending.cpp src/monitor.cpp src/monitors.cpp src/habits.cpp src/chimes.cpp src/knowledge.cpp
     src/background.cpp src/hiddendesktop.cpp
-    src/integrations.cpp src/actionjob.cpp src/overlayposition.cpp src/windowdriver.cpp src/webfield.cpp src/clipboard.cpp src/inputmethod.cpp
+    src/integrations.cpp src/actionjob.cpp src/overlayposition.cpp src/windowdriver.cpp src/webfield.cpp src/clipboard.cpp src/inputmethod.cpp src/terminal.cpp
     src/settings.cpp src/tray.cpp src/backend.cpp src/apps.cpp src/theme.cpp src/translator.cpp src/vocabulary.cpp
     src/speech.cpp src/speechcatalog.cpp src/hexservice.cpp src/modelstore.cpp src/transcriber.cpp src/listener.cpp src/audiometer.cpp src/microphone.cpp src/ownvoice.cpp src/othersound.cpp src/media.cpp src/headsetmusic.cpp src/workspaces.cpp
     src/history.cpp src/agentsession.cpp src/assistant.cpp src/providers.cpp src/providerregistry.cpp src/texttarget.cpp src/desktop.cpp
@@ -120,7 +120,7 @@ add_test(NAME hexpert_tests COMMAND hexpert_tests)
 set(qt_tests hexpert_tests)
 foreach(test annotation calendar integrations overlayposition texttarget windowdriver windowcapture accessibility screenreader habits agentsession localtask
              desktopplan atspidriver screencontext microphone headsetmusic hexpath vocabulary windowframe computerbatch appfocus
-             windowgesture chimes presets instructions questiondetector knowledge replytext history speechlanguage monitor)
+             windowgesture chimes presets instructions questiondetector knowledge replytext history speechlanguage monitor terminal)
     add_executable(${test}_test tests/${test}_test.cpp)
     target_link_libraries(${test}_test PRIVATE hexpert_core Qt6::Test)
     add_test(NAME ${test}_test COMMAND ${test}_test)
