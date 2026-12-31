@@ -9,7 +9,7 @@ final class OverlayInteraction {
     var dragging = false
     var statusBelow = true
     var responseBelow = true
-    var hiddenReply: UUID?
+    var hiddenAnswer: UUID?
     var openedReply: UUID?
 }
 
@@ -46,7 +46,12 @@ final class OverlayController: NSObject {
     private let status = OverlayPanel(.status)
     private let response = OverlayPanel(.response)
     private let interaction = OverlayInteraction()
+    private let coordinator: Coordinator
     private let moved: (OverlayPosition) -> Void
+    /// Replies kept on screen beside the newest one, oldest first.
+    private var earlier: [(id: Card.ID, panel: OverlayPanel)] = []
+    /// Where single replies were dragged to while others were on screen.
+    private var spots: [Card.ID: CGPoint] = [:]
     private var placement: OverlayPlacement
     private var dragged: OverlayPanel?
     var isVisible: Bool { interaction.visible }
@@ -54,6 +59,7 @@ final class OverlayController: NSObject {
     init(coordinator: Coordinator, openSettings: @escaping () -> Void, moved: @escaping (OverlayPosition) -> Void) {
         placement = .load(preset: coordinator.config.position)
         self.moved = moved
+        self.coordinator = coordinator
         super.init()
         launcher.host(Halo(coordinator: coordinator, interaction: interaction).environment(\.colorScheme, .dark), size: BubbleWave.size)
         for panel in [status, response] {
@@ -63,20 +69,20 @@ final class OverlayController: NSObject {
                 // AppKit keeps the panel key after its text field disappears until it's ordered out.
                 if !layout.acceptsTyping, panel.isKeyWindow { panel.orderOut(nil) }
                 panel.layout = layout
-                place(panel)
-                if panel === status { place(response, animate: true) }
+                if panel === status {
+                    place(panel)
+                    placeReplies(animate: true)
+                } else {
+                    updateEarlier()
+                    placeReplies()
+                }
             }, size: .zero)
         }
-        for panel in [launcher, response] {
-            panel.beganDrag = { [weak self, weak panel] in
-                self?.dragged = panel
-                self?.interaction.dragging = true
-            }
-        }
+        trackDrag(launcher)
         launcher.dropped = { [weak self] screen in self?.dropLauncher(on: screen) }
-        response.dropped = { [weak self] screen in self?.dropResponse(on: screen) }
-        response.magnet = { [weak self] rect in self?.attachedRect(near: rect) }
+        makeMovable(response)
         apply(coordinator.config)
+        watchReplies()
         placeLauncher()
         NotificationCenter.default.addObserver(
             self, selector: #selector(launcherMoved), name: NSWindow.didMoveNotification, object: launcher)
@@ -84,11 +90,65 @@ final class OverlayController: NSObject {
             self, selector: #selector(screensChanged), name: NSApplication.didChangeScreenParametersNotification, object: nil)
     }
 
-    func apply(_ config: OverlayConfig) {
-        for panel in [launcher, status, response] {
-            panel.sharingType = config.hideFromSharing ? .none : .readOnly
-            panel.collectionBehavior = config.allSpaces ? [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle] : [.ignoresCycle]
+    private func trackDrag(_ panel: OverlayPanel) {
+        panel.beganDrag = { [weak self, weak panel] in
+            self?.dragged = panel
+            self?.interaction.dragging = true
         }
+    }
+
+    private func makeMovable(_ reply: OverlayPanel) {
+        trackDrag(reply)
+        reply.dropped = { [weak self, weak reply] screen in
+            if let reply { self?.drop(reply, on: screen) }
+        }
+        reply.magnet = { [weak self, weak reply] rect in
+            reply.flatMap { self?.attachedRect(for: $0, near: rect) }
+        }
+    }
+
+    private func watchReplies() {
+        withObservationTracking {
+            _ = coordinator.shownReplies.map(\.id)
+        } onChange: { [weak self] in
+            Task { @MainActor in
+                guard let self else { return }
+                self.updateEarlier()
+                self.placeReplies()
+                self.watchReplies()
+            }
+        }
+    }
+
+    private func updateEarlier() {
+        let shown = coordinator.shownReplies.map(\.id)
+        let ids = Array(shown.dropLast())
+        guard ids != earlier.map(\.id) else { return }
+        spots = spots.filter { shown.contains($0.key) }
+        for (id, panel) in earlier where !ids.contains(id) { panel.orderOut(nil) }
+        earlier = ids.map { id in (id, earlier.first { $0.id == id }?.panel ?? earlierPanel(for: id)) }
+    }
+
+    private func earlierPanel(for id: Card.ID) -> OverlayPanel {
+        let panel = OverlayPanel(.response)
+        apply(coordinator.config, to: panel)
+        makeMovable(panel)
+        let size = panel.host(EarlierReply(coordinator: coordinator, id: id) { [weak self, weak panel] size in
+            guard let self, let panel, size != panel.layout.size else { return }
+            panel.layout.size = size
+            placeReplies()
+        }, size: .zero)
+        panel.layout = OverlayView.Layout(size: size, dragAnywhere: true)
+        return panel
+    }
+
+    private func apply(_ config: OverlayConfig, to panel: OverlayPanel) {
+        panel.sharingType = config.hideFromSharing ? .none : .readOnly
+        panel.collectionBehavior = config.allSpaces ? [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle] : [.ignoresCycle]
+    }
+
+    func apply(_ config: OverlayConfig) {
+        for panel in [launcher, status] + replies { apply(config, to: panel) }
         if config.position != placement.preset {
             placement.preset = config.position
             placement.launcherCenter = nil
@@ -102,25 +162,25 @@ final class OverlayController: NSObject {
         interaction.visible = true
         launcher.orderFrontRegardless()
         place(status)
-        place(response)
+        placeReplies()
     }
 
     func hide() {
         interaction.visible = false
-        response.orderOut(nil)
+        for panel in replies { panel.orderOut(nil) }
         status.orderOut(nil)
         launcher.orderOut(nil)
     }
 
     @objc private func launcherMoved() {
         place(status)
-        if placement.detachedAt == nil { place(response) }
+        if placement.detachedAt == nil { placeReplies() }
     }
 
     @objc private func screensChanged() {
         placeLauncher()
         place(status)
-        place(response)
+        placeReplies()
     }
 
     private func placeLauncher() {
@@ -152,16 +212,37 @@ final class OverlayController: NSObject {
         placement.save()
         endDrag()
         place(status)
-        place(response)
+        placeReplies()
     }
 
-    private func dropResponse(on screen: NSScreen) {
-        let rect = response.contentRect
-        placement.detachedAt = attachedRect(near: rect) == nil
+    private func drop(_ reply: OverlayPanel, on screen: NSScreen) {
+        let rect = reply.contentRect
+        let spot = attachedRect(for: reply, near: rect) == nil
             ? rect.clamped(to: Self.bounds(on: screen)).anchor(in: screen.visibleFrame) : nil
-        placement.save()
+        if let id = id(of: reply), stack.contains(where: { $0 !== reply }) {
+            spots[id] = spot
+        } else {
+            if let id = id(of: reply) { spots[id] = nil }
+            placement.detachedAt = spot
+            placement.save()
+        }
         endDrag()
-        place(response)
+        placeReplies()
+    }
+
+    private var replies: [OverlayPanel] { earlier.map(\.panel) + [response] }
+
+    /// The replies that follow each other, without the ones dragged away on their own.
+    private var stack: [OverlayPanel] { replies.filter { $0.layout.size != .zero && ownSpot(of: $0) == nil } }
+
+    private func id(of reply: OverlayPanel) -> Card.ID? {
+        reply === response ? coordinator.shownReplies.last?.id : earlier.first { $0.panel === reply }?.id
+    }
+
+    private func ownSpot(of reply: OverlayPanel) -> CGPoint? { id(of: reply).flatMap { spots[$0] } }
+
+    private func placeReplies(animate: Bool = false) {
+        for panel in replies { place(panel, animate: animate) }
     }
 
     private func endDrag() {
@@ -170,8 +251,9 @@ final class OverlayController: NSObject {
     }
 
     /// Where a reply dragged to `rect` attaches, once it's close enough.
-    private func attachedRect(near rect: CGRect) -> CGRect? {
-        guard let (target, down) = spot(for: response, size: rect.size, anchor: nil) else { return nil }
+    private func attachedRect(for reply: OverlayPanel, near rect: CGRect) -> CGRect? {
+        let alone = !stack.contains { $0 !== reply }
+        guard let (target, down) = spot(for: reply, size: rect.size, anchor: alone ? nil : placement.detachedAt) else { return nil }
         let edge = down ? rect.maxY - target.maxY : rect.minY - target.minY
         return hypot(rect.midX - target.midX, edge) <= Self.attachDistance ? target : nil
     }
@@ -181,32 +263,44 @@ final class OverlayController: NSObject {
             if panel.isVisible { panel.orderOut(nil) }
             return
         }
+        let own = panel === status ? nil : ownSpot(of: panel)
         guard panel !== dragged,
-            let (rect, down) = spot(for: panel, size: panel.layout.size, anchor: panel === response ? placement.detachedAt : nil)
+            let (rect, down) = spot(
+                for: panel, size: panel.layout.size, anchor: panel === status ? nil : own ?? placement.detachedAt, alone: own != nil)
         else { return }
-        if panel === status { interaction.statusBelow = down } else { interaction.responseBelow = down }
+        if panel === status { interaction.statusBelow = down } else if panel === response { interaction.responseBelow = down }
         panel.place(rect, animate: animate && panel.isVisible)
         if !panel.isVisible { panel.orderFrontRegardless() }
     }
 
-    /// Hangs a panel from its anchor, or from the bubble: the status first, then the reply after it.
-    private func spot(for panel: OverlayPanel, size: CGSize, anchor: CGPoint?) -> (rect: CGRect, down: Bool)? {
+    /// Hangs a panel from its anchor, or from the bubble: the status first, then the replies after it, oldest first.
+    private func spot(for panel: OverlayPanel, size: CGSize, anchor: CGPoint?, alone: Bool = false) -> (rect: CGRect, down: Bool)? {
         let halo = launcher.contentRect
         guard let screen = screen(at: anchor ?? halo.center) else { return nil }
         let bounds = Self.bounds(on: screen)
         let down = (anchor?.y ?? halo.midY) > bounds.midY
+        let before = alone || panel === status ? nil : replies.prefix { $0 !== panel }.last { reply in stack.contains { $0 === reply } }
         var above = halo
         var gap: CGFloat = 10
-        if panel === response, status.layout.size != .zero, let (shown, _) = spot(for: status, size: status.layout.size, anchor: nil) {
+        if let before, let (shown, _) = spot(for: before, size: before.layout.size, anchor: anchor) {
+            above = shown
+            gap = 8
+        } else if anchor == nil, panel !== status, status.layout.size != .zero,
+            let (shown, _) = spot(for: status, size: status.layout.size, anchor: nil) {
             above = shown
             gap = 8
         }
-        let edge = anchor?.y ?? (down ? above.minY - gap : above.maxY + gap)
-        var center = CGPoint(x: anchor?.x ?? halo.midX, y: edge + (down ? -1 : 1) * size.height / 2)
+        let hangs = before == nil ? anchor : nil
+        let edge = hangs?.y ?? (down ? above.minY - gap : above.maxY + gap)
+        var center = CGPoint(x: hangs?.x ?? (before == nil ? halo.midX : above.midX), y: edge + (down ? -1 : 1) * size.height / 2)
         let space = down ? edge - bounds.minY : bounds.maxY - edge
-        if anchor == nil, size.height > space {
-            let offset = 10 + size.width / 2
-            center.x = halo.midX > bounds.midX ? above.minX - offset : above.maxX + offset
+        if hangs == nil, size.height > space {
+            let offset = (before == nil ? 10 : gap) + size.width / 2
+            center.x = above.midX > bounds.midX ? above.minX - offset : above.maxX + offset
+            // The next column starts level with the first reply.
+            if before != nil, let first = stack.first, let (top, _) = spot(for: first, size: first.layout.size, anchor: anchor) {
+                center.y = down ? top.maxY - size.height / 2 : top.minY + size.height / 2
+            }
         }
         let origin = CGPoint(x: center.x - size.width / 2, y: center.y - size.height / 2)
         return (CGRect(origin: origin, size: size).clamped(to: bounds), down)
@@ -286,11 +380,14 @@ final class OverlayPanel: NSPanel {
 
     var contentRect: CGRect { frame.insetBy(dx: padding, dy: padding) }
 
-    func host(_ view: some View, size: CGSize) {
+    /// Returns the size the view asks for.
+    @discardableResult func host(_ view: some View, size: CGSize) -> CGSize {
         let host = NSHostingView(rootView: view.fixedSize().padding(padding))
         host.sizingOptions = []
         setContentSize(CGSize(width: size.width + 2 * padding, height: size.height + 2 * padding))
         contentView = host
+        let fitting = host.fittingSize
+        return CGSize(width: fitting.width - 2 * padding, height: fitting.height - 2 * padding)
     }
 
     func place(size: CGSize, center: CGPoint, in bounds: CGRect, animate: Bool = false) {

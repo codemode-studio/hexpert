@@ -863,39 +863,6 @@ struct SuggestionTests {
         let different = repeated + "Reconnect the account."
         #expect(OverlayMessage(different, isNotice: true).details == different)
         #expect(OverlayMessage(repeated).details != nil)
-        #expect(OverlayMessage.autoDismissDelay(for: "Done.") == .seconds(8))
-        #expect(OverlayMessage.autoDismissDelay(for: "Done.", needsAttention: true) == .seconds(12))
-        #expect(OverlayMessage.autoDismissDelay(for: String(repeating: "word ", count: 60)) == .seconds(16))
-    }
-}
-
-struct ReadingTimeTests {
-    private let start = ContinuousClock.now
-
-    @Test func `a reply waits while the user is away and gives them the full time when they return`() {
-        var reading = ReadingTime(needed: .seconds(8), away: false, now: start)
-        reading.update(away: true, now: start + .seconds(6))
-        #expect(!reading.hasPassed(now: start + .seconds(600)))
-        #expect(reading.survivesClick(now: start + .seconds(600)))
-        reading.update(away: false, now: start + .seconds(600))
-        #expect(!reading.hasPassed(now: start + .seconds(607)))
-        #expect(reading.survivesClick(now: start + .seconds(607)))
-        #expect(reading.hasPassed(now: start + .seconds(608)))
-        #expect(!reading.survivesClick(now: start + .seconds(608)))
-    }
-
-    @Test func `a reply to someone at the computer hides on time, and a click dismisses it sooner`() {
-        var reading = ReadingTime(needed: .seconds(8), away: false, now: start)
-        reading.update(away: false, now: start + .seconds(7))
-        #expect(!reading.survivesClick(now: start + .seconds(1)))
-        #expect(!reading.hasPassed(now: start + .seconds(7)))
-        #expect(reading.hasPassed(now: start + .seconds(8)))
-    }
-
-    @Test func `news Hexpert brings up by itself survives an early click`() {
-        let reading = ReadingTime(needed: .seconds(8), away: false, unpromptedAt: start, now: start + .seconds(2))
-        #expect(reading.survivesClick(now: start + .seconds(7)))
-        #expect(!reading.survivesClick(now: start + .seconds(8)))
     }
 }
 

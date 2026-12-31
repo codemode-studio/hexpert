@@ -29,8 +29,6 @@ struct OverlayView: View {
     let attached: Bool
     let resize: (Layout) -> Void
     @State private var hovering = false
-    @State private var readingHovered = false
-    @State private var readingTime: ReadingTime?
     @State private var leaving: Task<Void, Never>?
     @State private var outsideClicks: Any?
     @State private var choosingPreset = false
@@ -75,9 +73,16 @@ struct OverlayView: View {
     }
 
     private var latestReply: Card? {
-        if meeting { return coordinator.cards.last }
+        meeting ? coordinator.cards.last : coordinator.shownReplies.last
+    }
+
+    /// A reply the user closed or moved on from, which the tray can bring back.
+    private var closedReply: Card? {
+        if meeting { return coordinator.cards.last.flatMap { $0.id == interaction.hiddenAnswer ? $0 : nil } }
         let active = coordinator.assistantRequest?.id
-        return coordinator.cards.last { $0.id != active && $0.hasReply }
+        guard let card = coordinator.cards.last(where: { $0.id != active && $0.hasReply }) else { return nil }
+        let shown = coordinator.shownReplies.last?.id == card.id
+        return shown && (!coordinator.config.privateMode || interaction.openedReply == card.id) ? nil : card
     }
 
     private var glance: Glance? {
@@ -95,7 +100,7 @@ struct OverlayView: View {
         if !meeting, let last, last.id != expired, let entry = last.answers.first, entry.value.isFinished {
             if !entry.value.isStopped, last.hasReply {
                 guard coordinator.config.privateMode, last.id != interaction.openedReply,
-                      last.id != interaction.hiddenReply else { return nil }
+                      coordinator.shownReplies.last?.id == last.id else { return nil }
             }
             return .result(last, agent: entry.key, answer: entry.value)
         }
@@ -106,22 +111,6 @@ struct OverlayView: View {
         guard attached, case .result(let card, let agent, let answer) = glance else { return nil }
         if case .done = answer, agent == "local" { return card.id }
         return answer.isStopped ? card.id : nil
-    }
-
-    private struct Reading: Equatable {
-        let id: UUID
-        let needed: Duration
-        let unpromptedAt: ContinuousClock.Instant?
-        let hidesItself: Bool
-    }
-
-    private var reading: Reading? {
-        guard expiring == nil, !engaged, !readingHovered, !coordinator.awaitingInput, !interaction.dragging,
-            case .result(let card, _, let answer) = glance, answer.isFinished
-        else { return nil }
-        return Reading(
-            id: card.id, needed: OverlayMessage.autoDismissDelay(for: answer.bodyText, needsAttention: answer.needsAttention),
-            unpromptedAt: card.unpromptedAt, hidesItself: !attached && card.unpromptedAt == nil)
     }
 
     var body: some View {
@@ -164,7 +153,6 @@ struct OverlayView: View {
         .onChange(of: coordinator.cards.last?.id) {
             choosingPreset = false
             viewing = nil
-            readingHovered = false
             if !attached, coordinator.assistantRequest != nil {
                 leaving?.cancel()
                 hovering = false
@@ -180,17 +168,6 @@ struct OverlayView: View {
             guard let expiring else { return }
             do { try await Task.sleep(for: .seconds(3)) } catch { return }
             expired = expiring
-        }
-        .task(id: reading) {
-            readingTime = reading.map {
-                ReadingTime(needed: $0.needed, away: AssistantControl.userIsAway, unpromptedAt: $0.unpromptedAt)
-            }
-            guard let reading else { return }
-            while true {
-                do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
-                readingTime?.update(away: AssistantControl.userIsAway)
-                if reading.hidesItself, readingTime?.hasPassed() == true { return collapse() }
-            }
         }
         .onChange(of: sections) { tooltip.clear() }
         .onAppear {
@@ -209,10 +186,9 @@ struct OverlayView: View {
             if coordinator.speechIssue != nil { coordinator.speechIssue = nil } else { coordinator.clearRecordingIssue() }
         } else if bodySection == .reminder {
             coordinator.dismissReminder()
-        } else if case .result(let card, _, _) = glance {
-            let unread = readingTime?.survivesClick() == true
-            if attached, !unread { expired = card.id }
-            if attached || !unread { collapse() }
+        } else if attached, case .result(let card, _, _) = glance {
+            if !card.hasReply { expired = card.id }
+            collapse()
         } else if showsTray || bodySection == .answer || choosingPreset {
             collapse()
         }
@@ -311,19 +287,11 @@ struct OverlayView: View {
             .accessibilityAddTraits(.isButton)
             .accessibilityAction(.default, showAnswer)
         case .result(let card, let agent, let answer):
-            let inset: CGFloat = attached ? 14 : replyInset
-            let message = AnswerText(answer: answer, privateMode: config.privateMode, local: agent == "local", learned: card.learned)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .fittedMessage(width: responseWidth - 2 * inset, compact: attached)
-                .padding(.horizontal, inset)
-                .padding(.vertical, attached ? 8 : 12)
-                .overlaySurface(RoundedRectangle(cornerRadius: 20, style: .continuous))
-                .contentShape(.rect(cornerRadius: 20))
             if attached {
-                message
+                AnswerText(answer: answer, privateMode: config.privateMode, local: agent == "local", learned: card.learned)
+                    .messageBubble(inset: 14, vertical: 8, compact: true)
             } else {
-                message
-                    .onHover { readingHovered = $0 }
+                ReplyBubble(card: card, answer: answer, privateMode: config.privateMode, close: closeReply)
                     .onTapGesture(perform: expand)
                     .accessibilityAction(named: "Show Follow-up Controls") { expand() }
             }
@@ -406,7 +374,7 @@ struct OverlayView: View {
                     }
                 case .tray:
                     Tray(
-                        coordinator: coordinator, question: $question, typing: $typing, canShowAnswer: hiddenCard, followUp: bodySection == .answer,
+                        coordinator: coordinator, question: $question, typing: $typing, canShowAnswer: closedReply != nil, followUp: bodySection == .answer,
                         choosePreset: { choosingPreset = true }, showAnswer: showAnswer, openSettings: openSettings,
                         sent: { if attached { collapse() } })
                 }
@@ -426,6 +394,7 @@ struct OverlayView: View {
             updateTooltip()
         })
         .overlaySurface(RoundedRectangle(cornerRadius: 20, style: .continuous), approval: [.approval, .question].contains(bodySection))
+        .modifier(CloseCorner(shown: bodySection == .answer && hovering, close: closeReply))
         .overlay(alignment: isTop ? .bottomLeading : .topLeading) {
             if let tip = tooltip.current {
                 TooltipPill(text: coordinator.config.display(tip.text), shortcut: tip.shortcut)
@@ -445,15 +414,19 @@ struct OverlayView: View {
     private func collapse() {
         leaving?.cancel()
         if !attached {
-            if bodySection == .answer || glance != nil { interaction.hiddenReply = latestReply?.id }
+            if meeting { interaction.hiddenAnswer = shownCard?.id }
             interaction.openedReply = nil
             choosingPreset = false
         }
         viewing = nil
         typing = false
         hovering = false
-        readingHovered = false
         question = ""
+    }
+
+    private func closeReply() {
+        if let card = latestReply { coordinator.closeReply(card.id) }
+        collapse()
     }
 
     private func toggleControls() {
@@ -523,19 +496,16 @@ struct OverlayView: View {
 
     private var shownCard: Card? {
         if let viewing, let card = coordinator.cards.first(where: { $0.id == viewing }) { return card }
-        guard let card = latestReply, card.id != interaction.hiddenReply else { return nil }
+        guard let card = latestReply, !meeting || card.id != interaction.hiddenAnswer else { return nil }
         if !meeting, coordinator.config.privateMode, interaction.openedReply != card.id { return nil }
         return card
     }
 
-    private var hiddenCard: Bool {
-        guard let card = latestReply else { return false }
-        return card.id == interaction.hiddenReply || (!meeting && coordinator.config.privateMode && interaction.openedReply != card.id)
-    }
-
     private func showAnswer() {
-        interaction.hiddenReply = nil
-        interaction.openedReply = latestReply?.id
+        interaction.hiddenAnswer = nil
+        guard let card = closedReply ?? latestReply else { return }
+        if !meeting { coordinator.reopenReply(card.id) }
+        interaction.openedReply = card.id
         if attached { hovering = false }
     }
 
@@ -911,7 +881,7 @@ private struct AnswerBody: View {
     }
 }
 
-private extension Card {
+extension Card {
     var hasReply: Bool {
         !learned.isEmpty || answers.contains { id, answer in
             guard id != "local" else { return false }
@@ -940,7 +910,7 @@ extension Answer {
         }
     }
 
-    fileprivate var bodyText: String {
+    var bodyText: String {
         switch self {
         case .streaming(let text), .done(let text), .unconfirmed(_, let text), .failed(let text), .stopped(let text): text
         case .waiting, .abstained: ""
@@ -954,6 +924,15 @@ private extension View {
             .padding(.leading, hasActions ? 15 : 14)
             .padding(.trailing, hasActions ? 8 : 14)
             .padding(.vertical, 8)
+    }
+
+    func messageBubble(inset: CGFloat, vertical: CGFloat, compact: Bool) -> some View {
+        frame(maxWidth: .infinity, alignment: .leading)
+            .fittedMessage(width: responseWidth - 2 * inset, compact: compact)
+            .padding(.horizontal, inset)
+            .padding(.vertical, vertical)
+            .overlaySurface(RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .contentShape(.rect(cornerRadius: 20))
     }
 
     func fittedMessage(width: CGFloat, compact: Bool) -> some View {
@@ -990,6 +969,64 @@ private struct FittedWidth: Layout {
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
+    }
+}
+
+private struct ReplyBubble: View {
+    let card: Card
+    let answer: Answer
+    let privateMode: Bool
+    let close: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        AnswerText(answer: answer, privateMode: privateMode, local: false, learned: card.learned)
+            .messageBubble(inset: replyInset, vertical: 12, compact: false)
+            .modifier(CloseCorner(shown: hovering, close: close))
+            .onHover { hovering = $0 }
+            .accessibilityAction(named: "Close", close)
+    }
+}
+
+/// A reply that stays beside the newest one.
+struct EarlierReply: View {
+    let coordinator: Coordinator
+    let id: Card.ID
+    let resize: (CGSize) -> Void
+
+    var body: some View {
+        ZStack {
+            if let card = coordinator.cards.first(where: { $0.id == id }), let answer = card.answers.values.first {
+                ReplyBubble(card: card, answer: answer, privateMode: coordinator.config.privateMode) { coordinator.closeReply(id) }
+            }
+        }
+        .font(OverlayFont.label)
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { resize($0) }
+    }
+}
+
+private struct CloseCorner: ViewModifier {
+    let shown: Bool
+    let close: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        content.overlay(alignment: .topLeading) {
+            Button(action: close) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(Color.primary)
+                    .frame(width: 22, height: 22)
+                    .overlaySurface(Circle())
+            }
+            .buttonStyle(.pressable)
+            .accessibilityLabel("Close")
+            .offset(x: -8, y: -8)
+            .opacity(shown ? 1 : 0)
+            .scaleEffect(shown || reduceMotion ? 1 : 0.9)
+            .allowsHitTesting(shown)
+            .animation(.easeOut(duration: 0.12), value: shown)
+        }
     }
 }
 

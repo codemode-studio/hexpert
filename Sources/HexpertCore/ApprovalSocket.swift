@@ -16,6 +16,7 @@ public final class ApprovalListener: Sendable {
         monitor: @escaping @Sendable (MonitorRequest) async throws -> String = { _ in throw ToolError("Hexpert can't monitor anything here.") },
         goIdle: @escaping @Sendable (IdleRequest) async throws -> Void = { _ in throw ToolError("Hexpert isn't listening here.") },
         annotate: @escaping @Sendable (AnnotationRequest) async throws -> Void = { _ in throw ToolError("Hexpert can't record here.") },
+        arrange: @escaping @Sendable (RepliesRequest) async throws -> String = { _ in throw ToolError("Hexpert has no replies on screen.") },
         decide: @escaping @Sendable (ApprovalRequest) async throws -> Bool
     ) throws {
         listener = try LocalListener(path: path) { data in
@@ -38,6 +39,9 @@ public final class ApprovalListener: Sendable {
             if let request = try? JSONDecoder().decode(AnnotationRequest.self, from: data) {
                 try await annotate(request)
                 return ["annotating": true]
+            }
+            if let request = try? JSONDecoder().decode(RepliesRequest.self, from: data) {
+                return ["replies": .string(try await arrange(request))]
             }
             let request = try JSONDecoder().decode(ApprovalRequest.self, from: data)
             return ["approved": .bool(try await decide(request))]
@@ -188,7 +192,7 @@ final class LocalListener: Sendable {
 }
 
 /// Asks the Hexpert app listening at `path`, and waits for the user's answer.
-public struct SocketApprover: Approver, HabitLearner, MonitorKeeper, Idler, ScreenAnnotator {
+public struct SocketApprover: Approver, HabitLearner, MonitorKeeper, Idler, ScreenAnnotator, ReplyKeeper {
     let path: String
 
     public init(path: String) {
@@ -213,6 +217,11 @@ public struct SocketApprover: Approver, HabitLearner, MonitorKeeper, Idler, Scre
 
     @concurrent package func annotate(_ request: AnnotationRequest) async throws {
         _ = try await LocalListener.request(request, at: path)
+    }
+
+    @concurrent package func arrange(_ request: RepliesRequest) async throws -> String {
+        guard let reply = try await LocalListener.request(request, at: path)["replies"]?.stringValue else { throw ToolError("Hexpert didn't respond.") }
+        return reply
     }
 
     @concurrent package func monitor(_ request: MonitorRequest) async throws -> String {

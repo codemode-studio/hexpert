@@ -30,6 +30,11 @@ package struct AnnotationRequest: Codable, Sendable, Equatable {
     package let annotationRequest: String
 }
 
+package protocol ReplyKeeper: Sendable {
+    /// Keeps or erases earlier replies. Returns what is left on screen.
+    func arrange(_ request: RepliesRequest) async throws -> String
+}
+
 /// Asks the user whether an action may run, such as sending a message. Returns false when they decline.
 public protocol Approver: Sendable {
     func approve(_ request: ApprovalRequest) async throws -> Bool
@@ -137,10 +142,11 @@ public struct ActionsMCP: MCPStdioServer {
         case goIdle = "go_idle"
         case learnWord = "learn_word"
         case startAnnotation = "start_annotation"
+        case keepReplies = "keep_replies"
 
         var integration: MacIntegration? {
             switch self {
-            case .askUser, .planSetup, .learnHabit, .forgetHabit, .watchWindow, .scheduleTask, .listMonitors, .stopMonitor, .goIdle, .learnWord, .startAnnotation: nil
+            case .askUser, .planSetup, .learnHabit, .forgetHabit, .watchWindow, .scheduleTask, .listMonitors, .stopMonitor, .goIdle, .learnWord, .startAnnotation, .keepReplies: nil
             case .findFiles: .spotlight
             case .listFolder, .open, .createFolder, .moveFiles, .copyFiles, .zipFiles, .trashFiles: .finder
             case .findContact: .contacts
@@ -155,6 +161,7 @@ public struct ActionsMCP: MCPStdioServer {
                 if [.learnHabit, .forgetHabit, .learnWord].contains(tool) { return config.rememberWork && (tool != .learnWord || !config.privateMode) }
                 if tool == .watchWindow { return config.computerUse.hasAccess }
                 if tool == .startAnnotation { return config.annotations }
+                if tool == .keepReplies { return !config.privateMode }
                 return tool.integration.map { config.macIntegrations[$0] == true } ?? true
             }
         }
@@ -202,6 +209,9 @@ public struct ActionsMCP: MCPStdioServer {
                     + "Call it last, whenever they want you idle, quiet or out of the way, however they say it."
             case .startAnnotation:
                 "Record the screen while the user talks, points and draws, to show what they mean. They stop it themselves and choose where the notes go."
+            case .keepReplies:
+                "Choose which of your earlier replies stay on screen beside the new one. Without it, your next reply replaces the last. "
+                    + "Call it before you write the reply. Returns the replies left on screen."
             case .askUser:
                 "Ask the user a question when you need them to choose or clarify, such as which of several items they mean. "
                     + "Hexpert shows it with a sound and waits however long they take; their answer arrives as your next prompt. "
@@ -279,6 +289,12 @@ public struct ActionsMCP: MCPStdioServer {
                      "repeats": ["type": "boolean", "description": "Do it at that time every day or on those days."]],
                     required: ["title", "task"])
             case .listMonitors, .goIdle, .startAnnotation: object([:], required: [])
+            case .keepReplies:
+                object(
+                    ["keep": ["type": "string", "enum": .array(RepliesRequest.Keep.allCases.map { .string($0.rawValue) }),
+                              "description": "previous keeps the replies on screen now, until the user closes them. all also keeps every later one, for when they ask you not to erase your messages. none erases them all and goes back to one at a time."],
+                     "erase": ["type": "array", "items": ["type": "integer", "minimum": 1], "description": "Numbers of replies on screen to erase, as listed in the request."]],
+                    required: [])
             case .stopMonitor: object(["id": text("The ID from list_monitors, such as m3.")], required: [])
             case .askUser:
                 object(
@@ -352,6 +368,14 @@ public struct ActionsMCP: MCPStdioServer {
             }
             try await annotator.annotate(AnnotationRequest(annotationRequest: requestID ?? ""))
             return "Recording. End your turn now with a few words at most."
+        case .keepReplies:
+            guard let keeper = approver as? any ReplyKeeper else { throw ToolError("Only Hexpert's own assistant can do this.") }
+            let keep = try arguments["keep"]?.stringValue.map { value in
+                guard let keep = RepliesRequest.Keep(rawValue: value) else { throw ToolError("keep is previous, all or none.") }
+                return keep
+            }
+            let erase = (arguments["erase"]?.arrayValue ?? []).compactMap { if case .number(let n) = $0 { Int(n) } else { nil } }
+            return .string(try await keeper.arrange(RepliesRequest(keep: keep, erase: erase, repliesRequest: requestID ?? "")))
         case .createFolder:
             let path = Self.expand(try Self.text(arguments, "path"))
             try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)

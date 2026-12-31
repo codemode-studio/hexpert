@@ -30,11 +30,6 @@ import Observation
         self.stop = stop
     }
 
-    static var userIsAway: Bool {
-        let session = CGSessionCopyCurrentDictionary() as? [String: Any]
-        return session?["CGSSessionScreenIsLocked"] as? Bool == true || !userIsBusy(within: 5)
-    }
-
     private static func userIsBusy(within seconds: Double) -> Bool {
         let recent: [CGEventType] = [.keyDown, .mouseMoved, .leftMouseDown, .rightMouseDown, .scrollWheel, .leftMouseDragged]
         return NSEvent.pressedMouseButtons != 0 || recent.contains {

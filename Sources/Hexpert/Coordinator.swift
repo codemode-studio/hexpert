@@ -36,8 +36,8 @@ struct Card: Identifiable {
     var answers: [String: Answer]
     var voice: HistoryEvent.Attempt.Speech?
     var privateMode = false
-    /// When Hexpert spoke up on its own, so the user may be away or in the middle of something.
-    var unpromptedAt: ContinuousClock.Instant?
+    /// Hexpert spoke up on its own, so the user may be away or in the middle of something.
+    var unprompted = false
     var desktopRequest: DecisionResult.DesktopRequest?
     /// The request only asks to open or switch to something.
     var navigates = false
@@ -189,6 +189,7 @@ enum ProbeResult: Equatable {
     private(set) var hasAnnotations = FileManager.default.fileExists(atPath: ConfigFile.annotations.path)
     /// This meeting's requests, oldest first.
     private(set) var cards: [Card] = []
+    private(set) var replies = ReplyBoard()
     /// Each provider's session options (model, effort), as it last reported them.
     private(set) var agentOptions: [String: [SessionOption]] = [:]
     /// Per-model session options (`[agentID: [modelValue: options]]`) when a provider varies options by model.
@@ -1119,6 +1120,31 @@ enum ProbeResult: Equatable {
         return EarlierWork.section(requests: await finishedRequests())
     }
 
+    /// The replies on screen, oldest first. Meetings and Private Mode show one at a time.
+    var shownReplies: [Card] {
+        let shown = replies.ids.compactMap { id in cards.first { $0.id == id } }
+        return meeting == nil && recordingPhase == .idle && !config.privateMode ? shown : shown.suffix(1)
+    }
+
+    func closeReply(_ id: Card.ID) { replies.close(id) }
+
+    func reopenReply(_ id: Card.ID) { replies.show(id, asked: false) }
+
+    private func arrange(_ request: RepliesRequest) throws -> String {
+        guard conversation.authorizeTool(request.repliesRequest) else { throw CancellationError() }
+        try replies.apply(request)
+        let shown = replySummaries()
+        return shown.isEmpty ? "No earlier reply is on screen."
+            : "On screen beside your next reply: " + shown.enumerated().map { "\($0.offset + 1). “\($0.element)”" }.joined(separator: " ")
+    }
+
+    private func replySummaries() -> [String] {
+        shownReplies.map { card in
+            let text = card.answers.values.first?.bodyText.split(whereSeparator: \.isWhitespace).joined(separator: " ") ?? ""
+            return text.count > 100 ? text.prefix(100) + "…" : text
+        }
+    }
+
     private func goIdle(_ request: IdleRequest) throws {
         guard conversation.authorizeTool(request.idleRequest) else { throw CancellationError() }
         guard assistantListening else {
@@ -1158,6 +1184,7 @@ enum ProbeResult: Equatable {
         let running = stoppableRequestID
         let erased = try history.eraseAssistantRequests { $0 != running && (id == nil || $0 == id) }
         cards.removeAll { erased.contains($0.id) }
+        for id in erased { replies.close(id) }
         if let asked = desktopQuestion?.card, erased.contains(asked) { dismissQuestion() }
         if id == nil { localSince = [] }
         conversation.erased()
@@ -1634,6 +1661,7 @@ enum ProbeResult: Equatable {
             card.arrived = ["local"]
             card.latency = ["local": latency]
             cards.append(card)
+            if answer.completed { replies.moveOn() }
             showOverlay()
             record(.request(.init(id: card.id, request: card.request, reasons: [], agents: ["local"])), meeting: card.meeting)
             let outcomeKind: HistoryEvent.Attempt.Outcome = switch answer {
@@ -2054,6 +2082,7 @@ enum ProbeResult: Equatable {
             }
             logRouting(answer, id: routingID)
             arrived(card: card.id, agent: "local", after: .now - started)
+            if answer.completed { replies.moveOn() }
             finish(answer, card: card, agent: "local", prompt: text, options: ["source": source],
                 text: reply, firstWords: reply.isEmpty ? nil : .now - started, asked: started)
             if assistantRequest?.id == card.id {
@@ -2100,7 +2129,7 @@ enum ProbeResult: Equatable {
         let spec = assistantAgent
         let id = spec?.id ?? "assistant"
         let card = retrying ?? Card(meeting: assistantLog(), request: .task(wake?.title ?? text), answers: [id: .waiting], voice: voice,
-                                    privateMode: config.privateMode, unpromptedAt: wake.map { _ in .now }, desktopRequest: desktopRequest, navigates: navigates)
+                                    privateMode: config.privateMode, unprompted: wake != nil, desktopRequest: desktopRequest, navigates: navigates)
         if let index = cards.lastIndex(where: { $0.id == card.id }) {
             cards[index].answers = [id: .waiting]
         } else {
@@ -2201,7 +2230,7 @@ enum ProbeResult: Equatable {
             var prompt = wake?.report ?? Prompts.task(
                 text, at: date, requestID: requestID, interrupted: recovering ? request.lastSubmitted : nil,
                 localPrep: retrying == nil ? localPrep : nil, answering: answering, continuing: continuing, during: request.unfinished, cutOff: cutOffReply(), withdrawn: withdrawn, localSince: since,
-                habits: habits, sendReminders: reminders, annotation: annotation, privateMode: config.privateMode || card.privateMode, connector: connector)
+                habits: habits, sendReminders: reminders, annotation: annotation, replies: config.privateMode || card.privateMode ? [] : replySummaries(), privateMode: config.privateMode || card.privateMode, connector: connector)
             await previous?.value
             if assistantState == .starting { await assistantStartup?.value }
             var spec = handOver(card.id, from: spec)
@@ -2239,7 +2268,7 @@ enum ProbeResult: Equatable {
                             screenContext: allowVisualsNow ? visuals.screenContext : nil,
                             openWindows: allowVisualsNow ? visuals.openWindows : [],
                             requestedWindow: desktop && allowVisualsNow ? card.desktopRequest?.contextWindow : nil,
-                            habits: habits, sendReminders: reminders, annotation: annotation, privateMode: isPrivateNow, connector: connector)
+                            habits: habits, sendReminders: reminders, annotation: annotation, replies: isPrivateNow ? [] : replySummaries(), privateMode: isPrivateNow, connector: connector)
                     }
                     updates = try await session.redirect(prompt, image: allowVisualsNow ? visuals.image : nil, review: review)
                 } catch is AgentSession.UnsentCorrection {
@@ -2262,7 +2291,7 @@ enum ProbeResult: Equatable {
                             screenContext: retryAllowVisuals ? retryVisuals.screenContext : nil,
                             openWindows: retryAllowVisuals ? retryVisuals.openWindows : [],
                             requestedWindow: desktop && retryAllowVisuals ? card.desktopRequest?.contextWindow : nil,
-                            habits: habits, sendReminders: reminders, annotation: annotation, privateMode: retryPrivate,
+                            habits: habits, sendReminders: reminders, annotation: annotation, replies: retryPrivate ? [] : replySummaries(), privateMode: retryPrivate,
                             connector: connector)
                     }
                     updates = try await session.prompt(prompt, image: retryAllowVisuals ? retryVisuals.image : nil, review: review)
@@ -2378,7 +2407,6 @@ enum ProbeResult: Equatable {
         switch cards.last(where: { $0.id == id })?.answers.values.first {
         case .abstained: return pendingQuestion?.requestID == earlierQuestion ? .nothingYet : .told
         case .done, .unconfirmed:
-            if let index = cards.lastIndex(where: { $0.id == id }) { cards[index].unpromptedAt = .now }
             chimes.play(.question)
             showOverlay()
             return .done
@@ -2396,7 +2424,7 @@ enum ProbeResult: Equatable {
     private func tell(_ title: String, _ message: String) {
         var card = Card(
             meeting: assistantLog(), request: .task(title), answers: ["Hexpert": .done(message)], privateMode: config.privateMode,
-            unpromptedAt: .now)
+            unprompted: true)
         card.arrived = ["Hexpert"]
         cards.append(card)
         record(.request(.init(id: card.id, request: card.request, reasons: [], agents: ["Hexpert"])), meeting: card.meeting, privateMode: card.privateMode)
@@ -2618,6 +2646,9 @@ enum ProbeResult: Equatable {
                 try await MainActor.run { try self?.goIdle(request) }
             }, annotate: { [weak self] request in
                 try await self?.annotate(request)
+            }, arrange: { [weak self] request in
+                guard let self else { throw CancellationError() }
+                return try await self.arrange(request)
             }) { [weak self] request in
                 try await self?.requestApproval(request, fromAssistant: true) ?? false
             }
@@ -3799,6 +3830,7 @@ enum ProbeResult: Equatable {
         transcriptModified = nil
         trigger = QuestionTrigger(myNames: config.myNames)
         cards.removeAll { $0.id != assistantRequest?.id }
+        replies = ReplyBoard()
         record(
             .meeting(.init(title: meeting.title, startedAt: meeting.startedAt, transcript: transcriptURL)),
             meeting: meeting.id)
@@ -3942,6 +3974,7 @@ enum ProbeResult: Equatable {
         firstWords: Duration?, asked: ContinuousClock.Instant, firstActivity: Duration? = nil
     ) {
         setAnswer(answer, card: card.id, agent: agent)
+        if cards.last(where: { $0.id == card.id })?.hasReply == true { replies.show(card.id, asked: !card.unprompted) }
 
         let (outcome, failure): (HistoryEvent.Attempt.Outcome, String?) =
             switch answer {

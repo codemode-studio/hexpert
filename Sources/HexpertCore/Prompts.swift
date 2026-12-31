@@ -55,7 +55,7 @@ public enum Prompts {
     public static func task(
         _ text: String, at date: Date, requestID: String? = nil, interrupted: String? = nil, localPrep: String? = nil,
         answering: String? = nil, continuing: String? = nil, during: [String] = [], cutOff: String? = nil, withdrawn: Bool = false, localSince: [String] = [], screenContext: String? = nil, openWindows: [String] = [],
-        requestedWindow: String? = nil, habits: [Habit] = [], sendReminders: Int = 0, annotation: String? = nil, privateMode: Bool = false, connector: Bool = false
+        requestedWindow: String? = nil, habits: [Habit] = [], sendReminders: Int = 0, annotation: String? = nil, replies: [String] = [], privateMode: Bool = false, connector: Bool = false
     ) -> String {
         let sending = sendingNote(text, habits: habits, reminders: sendReminders)
         let text = (answering.map { "You asked: “\($0)”\nTheir answer: \(text)" }
@@ -105,7 +105,9 @@ public enum Prompts {
                 they asked to send it: \(line)
                 """
         } ?? ""
-        let header = "It's \(date.formatted(.dateTime.weekday(.wide).day().month(.wide).year().hour().minute())).\(scope)\(since)\(marked)"
+        let shown = replies.count < 2 ? "" : "\n\nYour replies on screen: "
+            + replies.enumerated().map { "\($0.offset + 1). “\($0.element)”" }.joined(separator: " ")
+        let header = "It's \(date.formatted(.dateTime.weekday(.wide).day().month(.wide).year().hour().minute())).\(scope)\(since)\(marked)\(shown)"
             + (privateMode ? "\n\n\(privateReply)" : "")
         let takenBack = withdrawn
             ? "\n\nThey took back their previous request and what they explained about it. Never resume, finish or mention it, and don't use its details here."

@@ -113,6 +113,7 @@ public struct ToolActivity {
             case .goIdle: "Going idle…"
             case .learnWord: "Learning a name…"
             case .startAnnotation: "Starting an annotation…"
+            case .keepReplies: "Arranging replies…"
             }
         }
         if let action = ComputerMCP.Tool(rawValue: name) {
