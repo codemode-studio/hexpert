@@ -57,6 +57,7 @@ bool pinTarget(const QJsonObject &window, PinnedTarget &out, QString *error = nu
                const PinOptions &options = {});
 bool recheckTarget(const PinnedTarget &pinned, QString *error = nullptr);
 bool focusedWebField(AtspiAccessible *field);
+bool secretWebField(AtspiAccessible *field);
 bool pressKey(const QString &address, qint64 pid, const QString &mods, const QString &key, int count = 1);
 bool verifyCaptureAccessibility(const PinnedTarget &pinned, QString *error = nullptr, int *firstButtonY = nullptr,
                                 bool *hidden = nullptr, QJsonArray *controls = nullptr);

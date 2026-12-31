@@ -1,4 +1,5 @@
 #include <atspi/atspi.h>
+#include "inputmethod.h"
 #include "texttarget.h"
 
 #include <QCoreApplication>
@@ -530,20 +531,43 @@ private slots:
         field->gtkCaretBeforeInsert = true;
 
         TextTarget target;
-        target.capture();
         QVERIFY(waitInsert(target, "world!"));
         QCOMPARE(fieldText(field), QString("Hello world!"));
         QCOMPARE(field->caret, 12);
 
-        // Moving caret between capture and insert still rejects dedicated insert.
+        // The text goes where the caret is when dictation ends, not where it was when it began.
         target.capture();
         QVERIFY(waitEdit(target, {}, {}));
         {
             std::lock_guard<std::mutex> lock(env().mutex);
             field->caret = 5;
         }
-        QVERIFY(!waitInsert(target, "nope"));
-        QCOMPARE(fieldText(field), QString("Hello world!"));
+        QVERIFY(waitInsert(target, ","));
+        QCOMPARE(fieldText(field), QString("Hello, world!"));
+    }
+
+    void insertsWhenATitleMentionsATerminal() {
+        auto *field = setupSingleEditor("", 0, "org.gnome.TextEditor", "Fix the footer in the terminal");
+        TextTarget target;
+        target.capture();
+        QVERIFY(waitInsert(target, "Done."));
+        QCOMPARE(fieldText(field), QString("Done."));
+    }
+
+    void inputMethodFindsOnlyOrdinaryFocusedFields() {
+        const auto contexts = [](const QByteArray &kind, int focus) {
+            return QString("Group [x11::0] has 0 InputContext(s)\nGroup [wayland:] has 2 InputContext(s)\n"
+                "  IC [035bc0c0] program:com.t3tools.T3Code frontend:wayland_v2 cap:%1 focus:%2\n"
+                "  IC [464730be] program:helium frontend:wayland_v2 cap:1072 focus:0\nInput Context without group\n")
+                .arg(kind).arg(focus);
+        };
+        const QString app = "com.t3tools.T3Code";
+        QCOMPARE(InputMethod::focusedField(app, contexts("80072", 1)), QByteArray("035bc0c0"));
+        QVERIFY(InputMethod::focusedField(app, contexts("80072", 0)).isEmpty());
+        QVERIFY(InputMethod::focusedField("helium", contexts("80072", 1)).isEmpty());
+        QVERIFY(InputMethod::focusedField({}, contexts("80072", 1)).isEmpty());
+        QVERIFY(InputMethod::focusedField(app, contexts("100000007a", 1)).isEmpty());
+        QVERIFY(InputMethod::focusedField(app, contexts("100000072", 1)).isEmpty());
     }
 
     void continuousAppendUndoReplaceAndFifoOrdering() {

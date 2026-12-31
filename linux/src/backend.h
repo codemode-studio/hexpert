@@ -69,7 +69,6 @@ class Backend : public QObject {
     Q_PROPERTY(bool routing READ routing NOTIFY changed)
     Q_PROPERTY(bool dictating READ dictating NOTIFY changed)
     Q_PROPERTY(QString dictatingInto READ dictatingInto NOTIFY changed)
-    Q_PROPERTY(bool manualCopy READ manualCopy NOTIFY changed)
     Q_PROPERTY(QString lastDictation READ lastDictation NOTIFY changed)
     Q_PROPERTY(QString message READ message NOTIFY changed)
 
@@ -98,7 +97,6 @@ public:
     QString dictatingInto() const {
         return (continuous() && dictating() && !m_buffered && !m_settings.privateMode()) ? m_dictatingInto : QString{};
     }
-    bool manualCopy() const { return m_state == Result && m_manual; }
     QString lastDictation() const { return m_lastDictation; }
     State state() const { return m_state; }
     QString message() const { return m_message; }
@@ -171,6 +169,7 @@ private:
     void followSound();
     void understand(const QString &text);
     void beginCapture(bool dictation, bool held = false);
+    void copyDictation(const QString &message);
     void nextPhrase();
     void keepSpeech();
     void beginDraft(const QString &rest, const QJsonObject &window = {}, const QString &appName = {},
@@ -296,7 +295,6 @@ private:
     qsizetype m_previewed = 0;
     double m_sendAfter = 0;
     bool m_editingMeeting = false;
-    bool m_manual = false;
     Chimes m_chimes;
     QElapsedTimer m_lastRequestAt;
     bool m_listeningCue = false;

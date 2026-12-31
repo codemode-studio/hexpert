@@ -4,6 +4,7 @@
 #include <QCoreApplication>
 #include <QDeadlineTimer>
 #include <QList>
+#include <QThread>
 #include <algorithm>
 #include <csignal>
 #include <cstdio>
@@ -37,6 +38,7 @@ struct Clipboard {
     Offer *current = nullptr;
     QList<Entry> served;
     bool owned = false;
+    bool lending = false;
     bool lost = false;
 };
 
@@ -100,12 +102,18 @@ const ext_data_control_device_v1_listener selections{
 
 const ext_data_control_source_v1_listener requests{
     [](void *data, ext_data_control_source_v1 *, const char *type, int32_t fd) {
-        for (const auto &entry : std::as_const(static_cast<Clipboard *>(data)->served))
+        const auto &self = *static_cast<Clipboard *>(data);
+        bool taken = false;
+        for (const auto &entry : self.served)
             if (entry.type == type) {
-                writeAll(fd, entry.data);
+                taken = writeAll(fd, entry.data) && self.lending && entry.type != sensitiveHint;
                 break;
             }
         ::close(fd);
+        if (taken) {
+            std::puts("taken");
+            std::fflush(stdout);
+        }
     },
     [](void *data, ext_data_control_source_v1 *source) {
         auto &self = *static_cast<Clipboard *>(data);
@@ -222,6 +230,18 @@ bool ClipboardLoan::take(const QString &text, QString *error) {
         : QStringLiteral("Could not use the clipboard to insert text."));
 }
 
+bool ClipboardLoan::paste(const std::function<bool()> &press) {
+    // Clipboard managers read new text at once, so what's read after the shortcut is the app's doing.
+    QThread::msleep(100);
+    m_helper.waitForReadyRead(1);
+    m_helper.readAll();
+    if (!press() || !m_helper.waitForReadyRead(3000))
+        return false;
+    // Some apps read it a second time.
+    QThread::msleep(200);
+    return true;
+}
+
 int ClipboardLoan::serve() {
     std::signal(SIGPIPE, SIG_IGN);
     QByteArray header;
@@ -261,6 +281,7 @@ int ClipboardLoan::serve() {
     offer(board, {{"text/plain;charset=utf-8", text}, {"text/plain", text}, {"UTF8_STRING", text}, {sensitiveHint, "secret"}});
     if (board.lost || !board.owned)
         return report("unavailable");
+    board.lending = true;
     report("ready");
     bool returned = false;
     while (!returned && board.owned)
@@ -268,6 +289,7 @@ int ClipboardLoan::serve() {
             return 1;
     if (!board.owned)
         return 0;
+    board.lending = false;
     offer(board, std::move(saved));
     if (!board.owned || ::fork() != 0)
         ::_exit(0);

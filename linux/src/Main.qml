@@ -18,7 +18,7 @@ ApplicationWindow {
     readonly property bool editing: backend.editing && !followingUp
     readonly property Item pinned: !win.editing ? null : prompt.visible ? prompt : glance.visible ? glance : null
     readonly property Item panel: approval.visible ? approval : prompt.visible && !pinned ? prompt : card.visible ? card
-        : status.visible ? status : dictation.visible ? dictation : glance.visible ? glance : reminder.visible ? reminder : annotating.visible ? annotating : annotation.visible ? annotation : recording.visible ? recording : elsewhere.visible ? elsewhere : null
+        : status.visible ? status : glance.visible ? glance : reminder.visible ? reminder : annotating.visible ? annotating : annotation.visible ? annotation : recording.visible ? recording : elsewhere.visible ? elsewhere : null
     width: 90
     height: 86
     readonly property var editorMenu: backend.editingMeeting ? meetingPreset.popup : providerMenu.popup
@@ -34,7 +34,7 @@ ApplicationWindow {
     Timer { running: win.stopped; interval: 3000; onTriggered: win.showReply = false }
     readonly property bool locked: showReply && backend.preferences.values.privateMode && !reply.revealed
     readonly property bool annotatingNow: backend.annotator.recording || backend.annotator.writing
-    readonly property bool free: !expanded && !approval.visible && !backend.manualCopy && !prompt.visible
+    readonly property bool free: !expanded && !approval.visible && !prompt.visible
     property SettingsWindow settings
     property SetupWindow setup
     onVisibleChanged: if (!visible && !backend.placement.away) {
@@ -301,7 +301,7 @@ ApplicationWindow {
 
         ActionPrompt {
             id: prompt
-            visible: win.asking.pending && !(win.editing && win.asking.needsAnswer) && !approval.visible && !backend.manualCopy
+            visible: win.asking.pending && !(win.editing && win.asking.needsAnswer) && !approval.visible
             anchors.horizontalCenter: parent.horizontalCenter
             y: win.bottom && win.pinned ? panels.menuSpace + card.height + 8 : 0
         }
@@ -384,54 +384,10 @@ ApplicationWindow {
             onStop: backend.background.stop()
         }
 
-        IslandPanel {
-            id: dictation
-            visible: backend.manualCopy
-            width: Math.min(widest, copyRow.implicitWidth + 23)
-            height: copyRow.implicitHeight + 16
-            RowLayout {
-                id: copyRow
-                anchors.fill: parent
-                anchors.margins: 8
-                anchors.leftMargin: 15
-                spacing: 8
-                Glyph {
-                    symbol: "warning"
-                    ink: theme.warning
-                    implicitWidth: 16
-                }
-                Label {
-                    Layout.fillWidth: true
-                    text: backend.message
-                    textFormat: Text.PlainText
-                    horizontalAlignment: Text.AlignLeft
-                    wrapMode: Text.Wrap
-                    maximumLineCount: 4
-                    elide: Text.ElideRight
-                    color: theme.foreground
-                    font.pixelSize: theme.textSize
-                    font.weight: Font.Medium
-                }
-                IslandButton {
-                    compact: true
-                    text: qsTr("Copy to Clipboard")
-                    onClicked: {
-                        backend.copyText(backend.lastDictation)
-                        backend.cancel()
-                    }
-                }
-                IconButton {
-                    symbol: "close"
-                    text: qsTr("Dismiss")
-                    onClicked: backend.cancel()
-                }
-            }
-        }
-
         StatusPill {
             id: status
             anchors.horizontalCenter: parent.horizontalCenter
-            visible: win.expanded && !win.editing && !backend.manualCopy && !approval.visible && !prompt.visible
+            visible: win.expanded && !win.editing && !approval.visible && !prompt.visible
             width: Math.min(implicitWidth, widest)
             lines: moving ? 1 : 4
             readonly property bool answering: backend.continuous && !backend.dictating && !backend.hearingSpeech
@@ -453,7 +409,7 @@ ApplicationWindow {
             opacity: providerMenu.confirming ? 0 : 1
             anchors.horizontalCenter: parent.horizontalCenter
             y: win.bottom ? panels.menuSpace : panels.pinnedSpace
-            visible: win.editing && !backend.manualCopy && !approval.visible && !prompt.visible
+            visible: win.editing && !approval.visible && !prompt.visible
             width: widest
             height: 50 + contextHeight
             readonly property var monitors: backend.editing && !backend.editingMeeting && !win.asking.needsAnswer ? backend.actions.monitors.items : []

@@ -1,11 +1,14 @@
 #include <atspi/atspi.h>
 #include "texttarget.h"
 #include "accessibility.h"
+#include "clipboard.h"
 #include "desktop.h"
+#include "inputmethod.h"
 #include "webfield.h"
 #include "windowdriver.h"
 
 #include <QDeadlineTimer>
+#include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QProcess>
@@ -38,6 +41,8 @@ struct GErrorGuard {
 struct Window {
     QByteArray id;
     qint64 pid = 0;
+    QString app;
+    bool chromium = false;
 };
 
 struct TargetIdentity {
@@ -68,6 +73,7 @@ struct FieldHandle {
     bool web = false;
     QString content;
     QString before;
+    bool pasteable = false;
 
     explicit operator bool() const {
         return identity.valid() && field && readable && (web || (editable && caret >= 0 && length >= caret));
@@ -155,13 +161,14 @@ Window focusedWindow(const std::atomic<bool> &cancelled) {
     if (address.isEmpty() || address == "0x0" || pid <= 1 || data["class"].toString().isEmpty()
         || Desktop::protectedWindow(data))
         return {};
-    const auto name = (data["class"].toString() + " " + data["initialClass"].toString()
-        + " " + data["title"].toString()).toLower();
+    const QFileInfo program(QFileInfo(QString("/proc/%1/exe").arg(pid)).symLinkTarget());
+    const auto name = (data["class"].toString() + " " + data["initialClass"].toString() + " " + program.fileName()).toLower();
     for (const auto *blocked : {"terminal", "alacritty", "ghostty", "kitty", "wezterm", "konsole",
             "foot", "xterm", "terminator", "tilix", "urxvt", "rxvt", "sakura", "guake", "yakuake", "askpass"})
         if (name.contains(blocked))
             return {};
-    return {address + '/' + QByteArray::number(pid), pid};
+    return {address + '/' + QByteArray::number(pid), pid, data["class"].toString(),
+            QFileInfo::exists(program.path() + "/chrome_100_percent.pak")};
 }
 
 Accessible findField(Accessible node, const std::atomic<bool> &cancelled, const QDeadlineTimer &deadline, int &budget, int depth) {
@@ -188,7 +195,7 @@ Accessible findField(Accessible node, const std::atomic<bool> &cancelled, const 
     return ref<AtspiAccessible>(nullptr);
 }
 
-Accessible focusedWebField(AtspiAccessible *app) {
+Accessible focusedWebField(AtspiAccessible *app, bool &pasteable) {
     const int windows = atspi_accessible_get_child_count(app, nullptr);
     for (int i = 0; i < windows; ++i) {
         const auto window = ref(atspi_accessible_get_child_at_index(app, i, nullptr));
@@ -198,6 +205,7 @@ Accessible focusedWebField(AtspiAccessible *app) {
         auto field = ref(WebField::focused(window.get()));
         if (field && WindowDriver::focusedWebField(field.get()))
             return field;
+        pasteable &= !field || !WindowDriver::secretWebField(field.get());
     }
     return ref<AtspiAccessible>(nullptr);
 }
@@ -235,23 +243,30 @@ bool readBackMatches(AtspiText *readable, int start, int end, const EncodedText 
     return normalizeSpaces(actual) == normalizeSpaces(expected.canonical);
 }
 
+FieldHandle pasteOnly() {
+    FieldHandle handle;
+    handle.pasteable = true;
+    return handle;
+}
+
 FieldHandle locateField(const std::atomic<bool> &cancelled, const TargetIdentity *expected = nullptr) {
     const auto window = focusedWindow(cancelled);
     if (cancelled || !window.pid)
         return {};
     if (expected && (!expected->valid() || window.id != expected->windowId || window.pid != expected->pid))
         return {};
+    const auto unseen = [&] { return window.chromium ? pasteOnly() : FieldHandle{}; };
     if (!Accessibility::connect())
-        return {};
+        return unseen();
     atspi_set_timeout(100, 200);
     const auto desktop = ref(atspi_get_desktop(0));
     if (!desktop || cancelled)
-        return {};
+        return unseen();
     atspi_accessible_clear_cache_single(desktop.get());
     GErrorGuard err;
     const int apps = atspi_accessible_get_child_count(desktop.get(), err.out());
     if (err || apps <= 0)
-        return {};
+        return unseen();
     const QDeadlineTimer deadline(1000);
     int budget = 600;
     for (int i = 0; i < apps && !deadline.hasExpired() && !cancelled; ++i) {
@@ -266,7 +281,10 @@ FieldHandle locateField(const std::atomic<bool> &cancelled, const TargetIdentity
         const bool web = toolkit && !std::strcmp(toolkit.get(), "Chromium");
         if (web)
             atspi_set_timeout(800, 800);
-        auto field = web ? focusedWebField(app.get()) : findField(std::move(app), cancelled, deadline, budget, 0);
+        bool pasteable = web;
+        auto field = web ? focusedWebField(app.get(), pasteable) : findField(std::move(app), cancelled, deadline, budget, 0);
+        if (web && !field)
+            return pasteable ? pasteOnly() : FieldHandle{};
         if (!field || cancelled)
             continue;
         const auto fieldPid = static_cast<qint64>(atspi_accessible_get_process_id(field.get(), err.out()));
@@ -285,7 +303,7 @@ FieldHandle locateField(const std::atomic<bool> &cancelled, const TargetIdentity
         auto editable = ref(atspi_accessible_get_editable_text_iface(field.get()));
         if (web && readable) {
             if (atspi_text_get_n_selections(readable.get(), err.out()) != 0 || err)
-                return {};
+                return pasteOnly();
             auto content = WebField::text(field.get());
             auto before = WebField::beforeCaret(field.get());
             const int length = static_cast<int>(content.size());
@@ -297,16 +315,19 @@ FieldHandle locateField(const std::atomic<bool> &cancelled, const TargetIdentity
         int caret = -1;
         int length = -1;
         int selections = -1;
-        if (!readMetrics(readable.get(), caret, length, selections) || selections != 0)
+        if (!readMetrics(readable.get(), caret, length, selections))
             return {};
+        if (selections != 0)
+            return pasteOnly();
         return {std::move(id), std::move(field), std::move(readable), std::move(editable), caret, length, false, {}, {}};
     }
-    return {};
+    return unseen();
 }
 }
 
 struct TextTarget::Session {
     TargetIdentity target;
+    QByteArray window;
     int caret = -1;
     int length = -1;
     QString owned;
@@ -377,11 +398,27 @@ struct TextTarget::Session {
         length = -1;
     }
 
+    // Pastes where accessibility can't edit. The input method tells passwords apart in Chromium, but not in GTK.
+    bool paste(const std::atomic<bool> &cancelled, const QString &text) const {
+        const auto focused = focusedWindow(cancelled);
+        if (!focused.pid || focused.id != window)
+            return false;
+        const auto field = InputMethod::focusedField(focused.app);
+        ClipboardLoan loan;
+        if (field.isEmpty() || !loan.take(text, nullptr))
+            return false;
+        return loan.paste([&] {
+            return !cancelled && InputMethod::focusedField(focused.app) == field
+                && WindowDriver::pressKey(QString::fromUtf8(window.left(window.indexOf('/'))), focused.pid, "CTRL", "v");
+        });
+    }
+
     void capture(const std::atomic<bool> &cancelled, const QByteArray &expectedWindow) {
         if (cancelled)
             return;
+        window = expectedWindow.isEmpty() ? focusedWindow(cancelled).id : expectedWindow;
         if (auto handle = locateField(cancelled)) {
-            if (!expectedWindow.isEmpty() && handle.identity.windowId != expectedWindow)
+            if (handle.identity.windowId != window)
                 return;
             remember(handle);
             target = std::move(handle.identity);
@@ -389,15 +426,15 @@ struct TextTarget::Session {
     }
 
     bool insert(const std::atomic<bool> &cancelled, const QString &text) {
-        if (cancelled || !target.valid())
-            return false;
         const auto encoded = encodeText(text);
         if (!encoded.valid || encoded.codePoints == 0)
             return false;
-        auto handle = locateField(cancelled, &target);
-        if (!handle || cancelled || handle.caret != caret || handle.length != length
-            || handle.content != content || handle.before != before)
-            return false;
+        window = focusedWindow(cancelled).id;
+        auto handle = locateField(cancelled);
+        if (!handle)
+            return handle.pasteable && paste(cancelled, text);
+        target = handle.identity;
+        remember(handle);
         if (handle.web)
             return insertWeb(cancelled, handle, text);
         if (encoded.codePoints > std::numeric_limits<int>::max() - handle.length)
@@ -434,8 +471,10 @@ struct TextTarget::Session {
     }
 
     bool edit(const std::atomic<bool> &cancelled, const QString &remove, const QString &append) {
-        if (cancelled || !target.valid())
+        if (cancelled)
             return false;
+        if (!target.valid())
+            return remove.isEmpty() && !append.isEmpty() && locateField(cancelled).pasteable && paste(cancelled, append);
         const auto toRemove = encodeText(remove);
         const auto toAppend = encodeText(append);
         if (!toRemove.valid || !toAppend.valid)
@@ -581,12 +620,11 @@ void TextTarget::capture(const QJsonObject &window) {
 }
 
 void TextTarget::insert(const QString &text) {
-    if (!m_cancelled)
-        m_cancelled = std::make_shared<std::atomic<bool>>(false);
+    cancel();
+    m_cancelled = std::make_shared<std::atomic<bool>>(false);
     auto guard = m_cancelled;
-    auto session = m_session;
-    auto future = QtConcurrent::run(&m_pool, [session = std::move(session), guard, text] {
-        return session && session->insert(*guard, text);
+    auto future = QtConcurrent::run(&m_pool, [guard, text] {
+        return Session{}.insert(*guard, text);
     });
     track(std::move(future), std::move(guard), &TextTarget::finished);
 }

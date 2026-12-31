@@ -2655,6 +2655,10 @@ bool focusedWebField(AtspiAccessible *field) {
     return meta.focused && isWebField(meta, toolkit) && isSafeEditableField(meta, toolkit);
 }
 
+bool secretWebField(AtspiAccessible *field) {
+    return isSecretOrMaskedNode(inspectNode(field), QStringLiteral("Chromium"));
+}
+
 bool pressKey(const QString &address, qint64 pid, const QString &mods, const QString &key, int count) {
     if (!validAddress(address))
         return false;

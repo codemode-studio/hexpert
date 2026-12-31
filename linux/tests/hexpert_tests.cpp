@@ -1701,7 +1701,8 @@ while True:
         QVERIFY(changes.wait());
         QCOMPARE(backend.state(), Backend::Inserting);
         QVERIFY(changes.wait());
-        QVERIFY(backend.manualCopy());
+        QCOMPARE(backend.message(), "Copied to clipboard");
+        QCOMPARE(QGuiApplication::clipboard()->text(), "Open chromium.");
         QCOMPARE(backend.lastDictation(), "Open chromium.");
         QVERIFY(!backend.routingLog()->saved());
         QVERIFY(agent->busy());
@@ -1718,8 +1719,7 @@ while True:
         QVERIFY(changes.wait());
         QVERIFY(changes.wait());
         QVERIFY(changes.wait());
-        QVERIFY(backend.manualCopy());
-        backend.edit();
+        QCOMPARE(backend.message(), "Copied to clipboard");
         QVERIFY(backend.lastDictation().isEmpty());
         QVERIFY(QFile::remove(QDir::home().filePath("hexpert/config.json")));
     }
@@ -2071,7 +2071,8 @@ while True:
         QVERIFY(backend.continuous());
         loop.exec();
         QVERIFY(!backend.routingLog()->saved());
-        QVERIFY2(backend.manualCopy(), qPrintable(backend.message()));
+        QCOMPARE(backend.message(), "Copied to clipboard");
+        QCOMPARE(QGuiApplication::clipboard()->text(), "Let us begin. Write the report.");
         QCOMPARE(backend.lastDictation(), "Let us begin. Write the report.");
         QVERIFY(!backend.listening());
         QVERIFY(backend.assistant()->question().isEmpty());

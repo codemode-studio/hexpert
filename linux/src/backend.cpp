@@ -362,10 +362,8 @@ Backend::Backend() : m_placement(m_settings, QGuiApplication::platformName() == 
             return;
         if (inserted)
             cancel();
-        else {
-            m_manual = true;
-            update(Result, tr("Dictation ready"));
-        }
+        else
+            copyDictation(tr("Copied to clipboard"));
     });
     connect(&m_settings, &Settings::changed, this, &Backend::keepsListeningChanged);
     connect(&m_router, &Router::changed, this, &Backend::keepsListeningChanged);
@@ -603,14 +601,12 @@ void Backend::update(State state, const QString &message) {
         m_target.cancel();
     if (!(continuous() && m_dictation) || state == Editing || state == Result || state == Choosing)
         clearDraftTarget();
-    if (state != Result)
-        m_manual = false;
     m_state = state;
     m_message = message;
     updateStandby();
     if (!continuous() && (state == Idle || state == Result || state == Editing || state == Choosing))
         m_routingLog.clear();
-    if (m_settings.privateMode() && state != Inserting && !manualCopy())
+    if (m_settings.privateMode() && state != Inserting)
         m_lastDictation.clear();
     emit changed();
     if (state == Idle && continuous())
@@ -667,6 +663,12 @@ void Backend::stopListening() {
 void Backend::copyText(const QString &text) {
     if (!text.isEmpty())
         QGuiApplication::clipboard()->setText(text);
+}
+
+void Backend::copyDictation(const QString &message) {
+    copyText(m_lastDictation);
+    update(Result, message);
+    m_timer.start(4500);
 }
 
 void Backend::edit(bool personal) {
@@ -870,9 +872,7 @@ void Backend::beginCapture(bool dictation, bool held) {
     m_soundCheck.start();
     m_dictation = dictation;
     clearDraftTarget();
-    if (dictation)
-        m_target.capture();
-    else if (!m_actions.pending())
+    if (!dictation && !m_actions.pending())
         m_screen.prepare();
     const int limit = dictation ? Speech::dictationSeconds : Speech::seconds;
     m_speechModel = m_settings.modelInUse();
@@ -1235,8 +1235,7 @@ void Backend::finishDraft() {
     clearDraftTarget();
     if (m_buffered && !m_lastDictation.isEmpty()) {
         stopListening();
-        m_manual = true;
-        update(Result, m_insertedPhrase ? tr("Check the draft before pasting") : tr("Dictation ready"));
+        copyDictation(m_insertedPhrase ? tr("Copied. Check the draft before pasting") : tr("Copied to clipboard"));
     } else if (!command.isEmpty()) {
         m_routingLog.begin("continuous");
         decide(command);
