@@ -24,6 +24,7 @@ class Annotator : public QObject {
     Q_PROPERTY(bool ready READ ready NOTIFY changed)
     Q_PROPERTY(QString duration READ duration NOTIFY changed)
     Q_PROPERTY(QString heard READ heard NOTIFY changed)
+    Q_PROPERTY(bool unseen READ unseen NOTIFY changed)
     Q_PROPERTY(QVariantList notes READ notes NOTIFY changed)
     Q_PROPERTY(bool saved READ saved NOTIFY changed)
     Q_PROPERTY(QRect outline READ outline NOTIFY outlineChanged)
@@ -43,6 +44,8 @@ public:
     bool saved() const;
     QString duration() const;
     QString heard() const { return m_heard; }
+    // The window in front can't be pictured, such as a terminal or one that asks for a password.
+    bool unseen() const { return recording() && m_unseen; }
     QVariantList notes() const;
     QRect outline() const { return m_outline; }
     QPolygonF stroke() const;
@@ -116,6 +119,7 @@ private:
     Annotation::Point m_lookFor;
     qint64 m_lookedAt = 0;
     int m_lookedWindow = 0;
+    bool m_unseen = false;
     QRect m_outline;
     QList<Annotation::Point> m_stroke;
     bool m_drawing = false;

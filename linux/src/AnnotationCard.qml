@@ -58,6 +58,7 @@ IslandPanel {
                         contentItem: RowLayout {
                             spacing: 10
                             Rectangle {
+                                visible: row.enabled
                                 Layout.alignment: Qt.AlignTop
                                 implicitWidth: 64
                                 implicitHeight: 40

@@ -334,7 +334,7 @@ private actor TargetLookup {
                 return CGRect(dictionaryRepresentation: bounds)?.contains(point) == true
             }),
             let pid = window[kCGWindowOwnerPID as String] as? pid_t, pid != hidden, let app = NSRunningApplication(processIdentifier: pid),
-            app.bundleIdentifier.map(ComputerUseSettings.canAdd) == true
+            ComputerUseSettings.canRecord(app.bundleIdentifier, name: app.localizedName ?? "")
         else { return nil }
         if prepared.insert(pid).inserted, app.buildsAccessibilityOnRequest { app.requestAccessibilityTree() }
         let element = ComputerAccess.describeElement(at: point, pid: pid)

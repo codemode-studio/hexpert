@@ -31,7 +31,7 @@ IslandPanel {
         }
         Label {
             Layout.fillWidth: true
-            text: bar.annotator.writing ? qsTr("Writing notes…") : bar.annotator.heard || qsTr("Hold Alt and drag to draw.")
+            text: bar.annotator.writing ? qsTr("Writing notes…") : bar.annotator.unseen ? qsTr("Can’t capture this window.") : bar.annotator.heard || qsTr("Hold Alt and drag to draw.")
             textFormat: Text.PlainText
             horizontalAlignment: Text.AlignLeft
             elide: Text.ElideRight

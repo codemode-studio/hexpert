@@ -1515,6 +1515,18 @@ func testWindowJPEG(mark: CGRect = .zero, scale: Int = 1) throws -> Data {
         #expect(driver.inputs.map { $0["window_id"] } == [16])
     }
 
+    @Test func `an annotation shows an app without a bundle ID, but never a protected one`() {
+        #expect(!ComputerUseSettings.canAdd(""))
+        for id in [nil, "", "unblock"] { #expect(ComputerUseSettings.canRecord(id, name: "unblock")) }
+        #expect(ComputerUseSettings.canRecord("com.apple.Terminal", name: "Terminal"))
+        #expect(!ComputerUseSettings.canRecord(nil, name: "KeePassXC"))
+        #expect(!ComputerUseSettings.canRecord(nil, name: ""))
+        for id in ["dev.donnes.hexpert", "com.apple.SecurityAgent", "com.apple.passwords", "com.apple.keychainaccess", "com.apple.ScriptEditor2",
+                   "com.trycua.driver", "me.proton.pass.electron", "com.1password.1password", "com.bitwarden.desktop"] {
+            #expect(!ComputerUseSettings.canRecord(id, name: "App"), "\(id)")
+        }
+    }
+
     @Test func `computer_batch follows newly opened window after Cmd+N and Messages is allowed in Computer Use`() async throws {
         #expect(ComputerUseSettings.canAdd("com.apple.MobileSMS"))
         #expect(ComputerUseSettings.canAdd("com.apple.mail"))

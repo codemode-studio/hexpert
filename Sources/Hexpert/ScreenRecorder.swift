@@ -87,7 +87,7 @@ final class ScreenRecorder {
     }
 
     private static func safe(_ apps: [SCRunningApplication], hiding pid: pid_t?) -> [SCRunningApplication] {
-        apps.filter { ComputerUseSettings.canAdd($0.bundleIdentifier) && $0.processID != pid }
+        apps.filter { ComputerUseSettings.canRecord($0.bundleIdentifier, name: $0.applicationName) && $0.processID != pid }
     }
 
     private func keepSecretsOut() async throws {
@@ -95,7 +95,7 @@ final class ScreenRecorder {
         let secret = await Self.password(in: front?.processIdentifier)
         let isNew = front.map { app in
             app.processIdentifier != secret && !included.contains(app.processIdentifier)
-                && app.bundleIdentifier.map(ComputerUseSettings.canAdd) == true
+                && ComputerUseSettings.canRecord(app.bundleIdentifier, name: app.localizedName ?? "")
         } ?? false
         guard secret != hidden || (isNew && refreshed.duration(to: .now) > .seconds(1)), !Task.isCancelled else { return }
         refreshed = .now

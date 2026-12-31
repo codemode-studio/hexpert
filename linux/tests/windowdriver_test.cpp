@@ -135,6 +135,9 @@ private slots:
 
         auto emptyClass = sampleWindow(12345, QString{});
         QVERIFY(WindowDriver::perform(emptyClass, QStringLiteral("computer_read"), {}).contains(QStringLiteral("error")));
+        QVERIFY(!WindowDriver::isSafeWindowMetadata(emptyClass));
+        QVERIFY(WindowDriver::isSafeWindowMetadata(emptyClass, nullptr, true));
+        QVERIFY(!WindowDriver::isSafeWindowMetadata(sampleWindow(12345, QString{}, QStringLiteral("KeePassXC")), nullptr, true));
 
         auto noTitle = sampleWindow(12345);
         noTitle.remove(QStringLiteral("title"));

@@ -815,8 +815,8 @@ QJsonObject runLocalOcr(const QImage &captured, int maxChars, bool numeric) {
 namespace WindowCapture {
 
 bool image(const QJsonObject &window, WindowDriver::PinnedTarget &pinned, QImage &out, QString *error, bool *hidden,
-           int *firstButtonY, QJsonArray *controls) {
-    const WindowDriver::PinOptions options{.requireProcessIdentity = true, .requireWaylandDisplay = true};
+           int *firstButtonY, QJsonArray *controls, bool allowNameless) {
+    const WindowDriver::PinOptions options{.requireProcessIdentity = true, .requireWaylandDisplay = true, .allowNameless = allowNameless};
     bool unseen = false;
     if (!hidden)
         hidden = &unseen;

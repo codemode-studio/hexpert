@@ -96,7 +96,7 @@ Talk while you point. Hexpert outlines what you rest the pointer on and notes it
 
 Then say where it should go. “Send it to T3 Code” types one line there that points to your notes, and sends it. This also works with Claude, OpenCode, Codex, ChatGPT and Conductor, and needs **App Control**. “Paste it into T3 Code” leaves it for you to send. Hexpert doesn’t type in terminals, so “Send it to Claude in my terminal” copies the line for you to paste. Your assistant handles other places, such as a thread or an editor. The other tool has to be able to read files on this computer. For one that can’t, choose **Copy to Clipboard**.
 
-Unlike the Mac app, Hexpert doesn’t record a video here. It takes pictures of the window in front while you point at it, and each note keeps only the part it’s about. Protected apps, terminals and windows that ask for a password are left out. In an app that hides its controls, Hexpert reads the text on screen and recognizes a password prompt by its words. The bar next to the bubble shows what it heard last.
+Unlike the Mac app, Hexpert doesn’t record a video here. It takes pictures of the window in front while you point at it, and each note keeps only the part it’s about. Protected apps, terminals and windows that ask for a password are left out. In an app that hides its controls, Hexpert reads the text on screen and recognizes a password prompt by its words. The bar next to the bubble shows what it heard last, and tells you when it can’t picture the window you’re on.
 
 ## Keep an eye on things
 

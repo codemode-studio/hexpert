@@ -329,14 +329,14 @@ bool checkProcessSafety(const ProcessIdentity &proc, QString &error) {
     return true;
 }
 
-bool fetchVerifiedActiveWindow(QJsonObject &activeOut, QString &error) {
+bool fetchVerifiedActiveWindow(QJsonObject &activeOut, QString &error, bool allowNameless = false) {
     activeOut = WindowDriver::activeWindow(&error);
     if (activeOut.isEmpty()) {
         if (error.isEmpty())
             error = QStringLiteral("Could not verify active Hyprland window.");
         return false;
     }
-    return WindowDriver::isSafeWindowMetadata(activeOut, &error);
+    return WindowDriver::isSafeWindowMetadata(activeOut, &error, allowNameless);
 }
 
 bool activeMatchesIdentity(const QJsonObject &active, const QString &address, qint64 pid,
@@ -373,7 +373,7 @@ bool recheckTargetLive(const PinnedTarget &pinned, QString *liveTitleOut, QStrin
         return failRecheck(QStringLiteral("Target process changed before completion."));
 
     QJsonObject active;
-    if (!fetchVerifiedActiveWindow(active, localErr))
+    if (!fetchVerifiedActiveWindow(active, localErr, pinned.windowClass.isEmpty()))
         return failRecheck(localErr);
 
     if (!activeMatchesIdentity(active, pinned.address, pinned.pid, pinned.windowClass, pinned.initialClass,
@@ -2389,7 +2389,7 @@ bool sameWindow(const QJsonObject &a, const QJsonObject &b, bool requireSameTitl
     return !requireSameTitle || sameWindowTitle(a["title"].toString(), b["title"].toString());
 }
 
-bool isSafeWindowMetadata(const QJsonObject &window, QString *error) {
+bool isSafeWindowMetadata(const QJsonObject &window, QString *error, bool allowNameless) {
     QString localErr;
     const auto addrVal = window[QStringLiteral("address")];
     const auto clsVal = window[QStringLiteral("class")];
@@ -2399,7 +2399,7 @@ bool isSafeWindowMetadata(const QJsonObject &window, QString *error) {
     qint64 pid = 0;
     if (!addrVal.isString() || !validAddress(address)
         || !parsePositiveInteger(window[QStringLiteral("pid")], pid) || pid <= 1
-        || !clsVal.isString() || windowClass.isEmpty()
+        || !clsVal.isString() || (windowClass.isEmpty() && !allowNameless)
         || !titleVal.isString()) {
         if (error)
             *error = QStringLiteral("Target window metadata is incomplete or invalid.");
@@ -2486,7 +2486,7 @@ bool pinTarget(const QJsonObject &window, PinnedTarget &out, QString *error, con
     };
 
     QString localErr;
-    if (!isSafeWindowMetadata(window, &localErr))
+    if (!isSafeWindowMetadata(window, &localErr, options.allowNameless))
         return failPin(localErr);
 
     const auto address = window[QStringLiteral("address")].toString();
@@ -2548,7 +2548,7 @@ bool pinTarget(const QJsonObject &window, PinnedTarget &out, QString *error, con
     }
 
     QJsonObject active;
-    if (!fetchVerifiedActiveWindow(active, localErr))
+    if (!fetchVerifiedActiveWindow(active, localErr, options.allowNameless))
         return failPin(localErr);
 
     if (!activeMatchesIdentity(active, address, pid, windowClass, initialClass, title, initialTitle,
@@ -2582,7 +2582,7 @@ bool pinTarget(const QJsonObject &window, PinnedTarget &out, QString *error, con
         const auto objTitle = obj[QStringLiteral("title")].toString();
         if (obj[QStringLiteral("address")].toString() == address) {
             ++addressMatches;
-            if (!isSafeWindowMetadata(obj, &localErr))
+            if (!isSafeWindowMetadata(obj, &localErr, options.allowNameless))
                 return failPin(localErr);
             qint64 objPid = 0;
             if (!parsePositiveInteger(obj[QStringLiteral("pid")], objPid)

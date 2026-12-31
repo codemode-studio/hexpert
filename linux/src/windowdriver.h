@@ -40,6 +40,8 @@ struct PinnedTarget {
 struct PinOptions {
     bool requireProcessIdentity = false;
     bool requireWaylandDisplay = false;
+    // Accepts a window whose app doesn't say what it is called. Its program is still checked.
+    bool allowNameless = false;
 };
 
 bool isProtectedName(const QString &raw);
@@ -48,7 +50,7 @@ bool isTerminalName(const QString &raw);
 QString lastingTitle(const QString &title);
 bool sameWindowTitle(const QString &a, const QString &b);
 bool sameWindow(const QJsonObject &a, const QJsonObject &b, bool requireSameTitle = true);
-bool isSafeWindowMetadata(const QJsonObject &window, QString *error = nullptr);
+bool isSafeWindowMetadata(const QJsonObject &window, QString *error = nullptr, bool allowNameless = false);
 ProcessIdentity verifyProcess(qint64 pid, QString *error = nullptr);
 QJsonObject activeWindow(QString *error = nullptr);
 QString extractStableId(const QJsonObject &window);

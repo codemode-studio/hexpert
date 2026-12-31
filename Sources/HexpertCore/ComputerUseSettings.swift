@@ -52,6 +52,17 @@ public struct ComputerUseSettings: Codable, Equatable, Sendable {
         return !protected.contains(id) && !passwordManagers.contains(where: id.contains)
     }
 
+    /// Whether an annotation may show an app. One run straight from a build has no bundle ID, so its name is checked instead.
+    package static func canRecord(_ bundleID: String?, name: String) -> Bool {
+        if let bundleID, canAdd(bundleID) { return true }
+        let known = "\(bundleID ?? "") \(name)".lowercased()
+        let blocked = [
+            "hexpert", "securityagent", "password", "keychain", "scripteditor", "script editor", "trycua", "cua-driver", "pinentry",
+            "proton pass", "proton.pass", "1password", "onepassword", "bitwarden", "keepass", "dashlane", "enpass", "lastpass",
+        ]
+        return !name.isEmpty && !blocked.contains(where: known.contains)
+    }
+
     mutating func update(_ value: JSONValue) throws {
         guard case .object(let changes) = value else { throw ToolError("Pass computerUse as an object.") }
         for (key, value) in changes {

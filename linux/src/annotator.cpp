@@ -114,6 +114,7 @@ void Annotator::start() {
     m_window = 1;
     m_movedAt = m_windowAt = m_lookedAt = 0;
     m_lookedWindow = 0;
+    m_unseen = false;
     m_folder.clear();
     m_notes.clear();
     m_date = QDateTime::currentDateTime();
@@ -254,6 +255,10 @@ void Annotator::looked() {
     m_looking = false;
     m_lookedAt = m_clock.elapsed();
     m_lookedWindow = m_lookFor.window;
+    if (const bool unseen = reply.isEmpty(); m_lookFor.window == m_window && unseen != m_unseen) {
+        m_unseen = unseen;
+        emit changed();
+    }
     if (!reply.isEmpty() && m_lookFor.window == m_window) {
         Annotation::Look look{m_lookFor.ms, m_lookFor.window, reply["app"].toString(), reply["title"].toString(), rect(reply["frame"]),
                               m_pictures->filePath(QString::number(m_recording.looks.size()) + ".jpg"), {}};

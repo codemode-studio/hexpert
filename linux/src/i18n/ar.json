@@ -736,5 +736,6 @@
   "Turn off Private Mode to start an annotation.": "أوقف الوضع الخاص لبدء تعليق توضيحي.",
   "Turn on Annotations in Settings › Labs first.": "فعّل التعليقات التوضيحية أولًا من الإعدادات › المختبر.",
   "Writing notes…": "جارٍ كتابة الملاحظات…",
-  "Hold Alt and drag to draw.": "اضغط مطولًا على Alt واسحب للرسم."
+  "Hold Alt and drag to draw.": "اضغط مطولًا على Alt واسحب للرسم.",
+  "Can’t capture this window.": "يتعذّر التقاط صورة لهذه النافذة."
 }
