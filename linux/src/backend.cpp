@@ -182,6 +182,7 @@ Backend::Backend() : m_placement(m_settings, QGuiApplication::platformName() == 
     });
     connect(&m_habits, &Habits::erased, &m_assistant, &Assistant::reset);
     connect(&m_actions, &Actions::learned, &m_assistant, &Assistant::learned);
+    m_actions.switchWorkspace = [this](const QJsonObject &target) { return Workspaces::change(target, m_placement.screenName()); };
     m_actions.goIdle = [this] {
         if (!continuous())
             return false;
@@ -218,9 +219,10 @@ Backend::Backend() : m_placement(m_settings, QGuiApplication::platformName() == 
     });
     connect(&m_localTask, &LocalTask::finished, this, [this](const QString &answer, const QString &error, const QString &handoff) {
         m_routingLog.outcome(error.isEmpty() ? "done" : "failed", error.isEmpty() ? answer : error);
-        m_assistant.finishLocal(answer, error);
-        if (error.isEmpty() && !handoff.isEmpty())
-            ask(handoff);
+        const bool goesOn = !handoff.isEmpty() && (error.isEmpty() || !m_settings.privateMode());
+        m_assistant.finishLocal(answer, goesOn ? QString{} : error);
+        if (goesOn)
+            ask(handoff, error.isEmpty() ? QJsonObject{} : QJsonObject{{"stoppedAt", error}});
     });
     connect(&m_assistant, &Assistant::finished, this, &Backend::resumeQueue, Qt::QueuedConnection);
     m_settle.setSingleShot(true);

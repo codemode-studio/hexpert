@@ -470,6 +470,7 @@
   "Follow-up questions": "أسئلة متابعة",
   "Forgetting a habit…": "جارٍ نسيان عادة…",
   "Learning a name…": "جارٍ تعلّم اسم…",
+  "Switching workspace…": "جارٍ تبديل مساحة العمل…",
   "Going idle…": "جارٍ الانتقال إلى وضع الخمول…",
   "Arranging replies…": "جارٍ ترتيب الردود…",
   "Hexpert can’t run the file set as hexPath in config.json.": "يتعذّر على Hexpert تشغيل الملف المحدّد في hexPath داخل config.json.",

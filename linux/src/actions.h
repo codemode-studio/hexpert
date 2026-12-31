@@ -54,12 +54,15 @@ public:
     void releaseInput();
     QString activity() const { return m_activity; }
     void adopt(const QJsonObject &window, const QJsonObject &read);
+    static QString pausedError();
     static QString windowLabel(const QJsonObject &window);
     bool readsPicture(const QString &windowId) const { return m_readWindow == windowId && m_lastRead["source"] == "screen"; }
     QJsonObject policy() const;
     bool canDrive() const;
     // Takes no notice of speech until the user is back. Returns false when Hexpert isn't listening on its own.
     std::function<bool()> goIdle;
+    // Shows another workspace. Returns what went wrong, if anything.
+    std::function<QString(const QJsonObject &)> switchWorkspace;
     // Keeps or erases earlier replies. Returns which are left.
     std::function<QJsonObject(const QJsonObject &)> arrangeReplies;
     // Records what the user shows on the screen. Returns what is in the way, if anything.
@@ -81,6 +84,8 @@ signals:
     void applicationsChanged();
     void integrationsChanged();
     void takeover();
+    // The user used the mouse or keyboard, so the step under way stopped. The request goes on once they pause.
+    void paused();
     void learned(const QString &habit);
     void highlighted(QRectF bounds);
 
@@ -92,6 +97,7 @@ private:
     void execute();
     QJsonObject learnWord(const QString &word);
     void computerAction();
+    void pauseForUser();
     void startWorker();
     void workerFinished(QJsonObject result);
     void stopDriving();

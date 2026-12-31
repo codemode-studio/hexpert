@@ -5,6 +5,8 @@
 #include "computeruse.h"
 #include "desktop.h"
 #include "habits.h"
+#include "localtask.h"
+#include "router.h"
 #include "settings.h"
 #include "windowdriver.h"
 
@@ -1436,7 +1438,30 @@ private slots:
         QCOMPARE(log.first().value("window").toObject(), approved);
     }
 
-    void stopsPromptlyOnTakeoverAndCancelWithoutAffectingIdleActions() {
+    void theAssistantFinishesWhatAQuickStepCouldNotUnlessItIsOff() {
+        QDir(m_dir.filePath("config")).removeRecursively();
+        setDesktopState({m_notesWin}, m_notesWin);
+        setWorkerState({{"win-notes", QJsonObject{{"snapshot", "snap-1"}, {"controls", QJsonArray{}}}}});
+        Settings settings;
+        Desktop desktop(settings);
+        Habits habits(settings);
+        Actions actions(settings, desktop, habits);
+        Router router(settings);
+        LocalTask task(actions, router);
+        QVERIFY(desktop.configure(true));
+        QSignalSpy finished(&task, &LocalTask::finished);
+        for (const auto &[autonomy, handoff] : {std::pair{"autonomous", "Click Save"}, std::pair{"supervised", ""}}) {
+            QVERIFY(settings.save({{"computerUse", QJsonObject{{"enabled", true}, {"autonomy", autonomy}, {"allowInteraction", true},
+                                                               {"allowedApps", QJsonArray{m_notesWin["desktopId"].toString("org.example.Notes.desktop")}}}}}));
+            task.start("Click Save", {{"action", "click_control"}, {"target", "Save"}});
+            QVERIFY(!finished.isEmpty() || finished.wait(5000));
+            const auto result = finished.takeFirst();
+            QVERIFY(!result.at(1).toString().isEmpty());
+            QCOMPARE(result.at(2).toString(), QString(handoff));
+        }
+    }
+
+    void pausesForTheUserAndStopsOnCancelWithoutAffectingIdleActions() {
         QDir(m_dir.filePath(QStringLiteral("config"))).removeRecursively();
         setDesktopState({m_notesWin}, m_notesWin);
         setWorkerState({
@@ -1488,8 +1513,22 @@ private slots:
             for (const auto &entry : workerLog())
                 QVERIFY(entry.value("tool") != "computer_key");
             QVERIFY(interrupted);
-            QCOMPARE(takeoverReply.value("cancelled").toBool(), true);
+            QVERIFY(takeoverReply["error"].toString().contains("still stands"));
+            QVERIFY(!takeoverReply.contains("cancelled"));
             QCOMPARE(takeoverReply.value("completed").toInt(), completed);
+
+            // The same request goes on once their hands are still.
+            QJsonObject resumed;
+            QEventLoop resumeLoop;
+            batch.run({{"window_id", "win-notes"}, {"steps", QJsonArray{QJsonObject{{"action", "wait"}, {"ms", 50}}}}}, [&](QJsonObject reply) {
+                resumed = std::move(reply);
+                resumeLoop.quit();
+            });
+            QVERIFY2(resumed.isEmpty(), QJsonDocument(resumed).toJson().constData());
+            QVERIFY(actions.waiting());
+            m_wayland.settle();
+            resumeLoop.exec();
+            QCOMPARE(resumed["completed"].toInt(), 1);
         }
 
         // Movement before an action waits for the user's hands to settle instead of stopping the request.

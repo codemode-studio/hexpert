@@ -1,6 +1,7 @@
 #include "computeruse.h"
 #include "appfocus.h"
 #include "apps.h"
+#include "actionjob.h"
 #include "desktop.h"
 #include "screenreader.h"
 #include "windowcapture.h"
@@ -181,7 +182,8 @@ QJsonObject perform(const QJsonObject &policy, const QJsonObject &window, const 
     if (!WindowDriver::sameWindow(current, window))
         return {{"error", "The window changed. Read the window list again."}};
     if (tool == "computer_focus") {
-        if (!current["active"].toBool() && !Desktop::activate(current, false))
+        // Switching wakes the window's text field and input method, which the desktop reports as someone typing.
+        if (const OwnInput input; !current["active"].toBool() && !Desktop::activate(current, false))
             return {{"error", "Could not focus this window."}};
         return {{"ok", true}, {"window_id", current["window_id"]}};
     }

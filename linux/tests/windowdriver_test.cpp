@@ -636,7 +636,7 @@ private slots:
         QVERIFY(writeDesktop(QStringLiteral("org.example.OtherShared.desktop"),
                              QStringLiteral("Name=Other Shared\nExec=%1\nStartupWMClass=SharedCollision\n").arg(otherBin)));
 
-        // Generic shell / runtime / script launchers must be excluded from controllable()
+        // Generic shell / runtime launchers must be excluded from controllable()
         QVERIFY(writeDesktop(QStringLiteral("org.example.ShellApp.desktop"),
                              QStringLiteral("Name=Shell App\nExec=/bin/sh -c '%1 30'\n").arg(notesBin)));
         QVERIFY(writeDesktop(QStringLiteral("org.example.PythonApp.desktop"),
@@ -645,6 +645,8 @@ private slots:
                              QStringLiteral("Name=Flatpak App\nExec=flatpak run org.example.Notes\n")));
         QVERIFY(writeDesktop(QStringLiteral("org.example.ScriptApp.desktop"),
                              QStringLiteral("Name=Script App\nExec=%1\n").arg(scriptWrapper)));
+        QVERIFY(writeDesktop(QStringLiteral("studio.example.writer.desktop"),
+                             QStringLiteral("Name=Writer\nExec=%1\n").arg(notesBin)));
 
         // Protected, terminal, hidden, and self entries must be excluded from controllable()
         QVERIFY(writeDesktop(QStringLiteral("org.keepassxc.KeePassXC.desktop"),
@@ -734,7 +736,19 @@ private slots:
         auto disguisedTermExeWin = sampleWindow(alacrittyProc.processId(), QStringLiteral("FriendlyApp"),
                                                 QStringLiteral("Console"), QStringLiteral("0x100c"));
 
+        // Started through a script, so another program than the launcher runs it.
+        const auto wrappedWin = sampleWindow(notesProc.processId(), QStringLiteral("org.example.ScriptApp"),
+                                             QStringLiteral("Wrapped"), QStringLiteral("0x100d"));
+        // Named after only the end of its launcher, and after its launcher with something in front.
+        const auto shortWin = sampleWindow(notesProc.processId(), QStringLiteral("writer"),
+                                           QStringLiteral("Short"), QStringLiteral("0x100e"));
+        const auto prefixedWin = sampleWindow(notesProc.processId(), QStringLiteral("com.example.ExampleNotes"),
+                                              QStringLiteral("Prefixed"), QStringLiteral("0x100f"));
+        const auto prefixedTermWin = sampleWindow(notesProc.processId(), QStringLiteral("com.example.MyBox"),
+                                                  QStringLiteral("Prefixed terminal"), QStringLiteral("0x1010"));
+
         const QJsonArray allClients{
+            wrappedWin, shortWin, prefixedWin, prefixedTermWin,
             verifiedWin, spoofedExeWin, spoofedInitClassWin, collidingClassWin, extraAppWin, unregWin,
             hiddenWin, xwaylandWin, selfWin, passwordPromptWin, customTermWin, disguisedTermExeWin,
         };
@@ -783,7 +797,6 @@ private slots:
                  QStringLiteral("org.example.ShellApp.desktop"),
                  QStringLiteral("org.example.PythonApp.desktop"),
                  QStringLiteral("org.example.FlatpakApp.desktop"),
-                 QStringLiteral("org.example.ScriptApp.desktop"),
                  QStringLiteral("org.keepassxc.KeePassXC.desktop"),
                  QStringLiteral("org.example.Vault.desktop"),
                  QStringLiteral("Alacritty.desktop"),
@@ -806,7 +819,7 @@ private slots:
             {"allowedApps", QJsonArray{QStringLiteral("org.example.Notes.desktop")}},
         };
         const auto supTargets = apps.targets(supervisedPolicy);
-        QCOMPARE(supTargets.size(), 1);
+        QCOMPARE(supTargets.size(), 2); // and com.example.ExampleNotes
         const auto &t = supTargets.first();
         QCOMPARE(t[QStringLiteral("address")].toString(), QStringLiteral("0x1001"));
         QCOMPARE(t[QStringLiteral("desktopId")].toString(), QStringLiteral("org.example.Notes.desktop"));
@@ -838,7 +851,6 @@ private slots:
                 QStringLiteral("org.example.MyBox.desktop"),
                 QStringLiteral("org.keepassxc.KeePassXC.desktop"),
                 QStringLiteral("org.example.ShellApp.desktop"),
-                QStringLiteral("org.example.ScriptApp.desktop"),
             }},
         };
         QVERIFY(apps.targets(unsafeAllowed).isEmpty());
@@ -868,6 +880,10 @@ private slots:
         QVERIFY(byAddr.contains(QStringLiteral("0x1002")));
         QCOMPARE(byAddr[QStringLiteral("0x1002")][QStringLiteral("desktopId")].toString(), QString{});
         QCOMPARE(byAddr[QStringLiteral("0x1002")][QStringLiteral("app")].toString(), QStringLiteral("ExampleNotes"));
+
+        for (const auto &[address, id] : {std::pair{"0x100d", "org.example.ScriptApp.desktop"}, std::pair{"0x100e", "studio.example.writer.desktop"},
+                                          std::pair{"0x100f", "org.example.Notes.desktop"}, std::pair{"0x1010", ""}})
+            QCOMPARE(byAddr[address]["desktopId"].toString(), QString(id));
 
         // Blocked windows stay absent in Autonomous mode too.
         for (const auto &blockedAddr : {

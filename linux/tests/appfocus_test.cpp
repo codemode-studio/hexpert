@@ -508,8 +508,6 @@ private slots:
             QStringLiteral("CLI Tool"),
             QStringLiteral("org.example.ShellApp.desktop"),
             QStringLiteral("Shell App"),
-            QStringLiteral("org.example.ScriptBrowser.desktop"),
-            QStringLiteral("Script Browser"),
             QStringLiteral("org.example.PreloadApp.desktop"),
             QStringLiteral("Preload App"),
             QStringLiteral("org.example.Hidden.desktop"),
@@ -552,7 +550,6 @@ private slots:
                  QStringLiteral("org.example.EscapedUriBrowser.desktop"),
                  QStringLiteral("org.example.NoCatBrowser.desktop"),
                  QStringLiteral("org.example.HttpOnlyBrowser.desktop"),
-                 QStringLiteral("org.example.ScriptBrowser.desktop"),
              }) {
             const auto res = AppFocus::resolve(policy, {{QStringLiteral("app"), app}, {QStringLiteral("url"), url}});
             QVERIFY2(res.contains(QStringLiteral("error")), qPrintable(QStringLiteral("Expected reject for url+app: ") + app));
@@ -588,8 +585,12 @@ private slots:
         QCOMPARE(explicitBrowser[QStringLiteral("app")].toString(), QStringLiteral("Second Browser"));
 
         // Unsafe default browser must fail cleanly without falling back to another browser.
-        QVERIFY(setDefaultBrowser(QStringLiteral("org.example.ScriptBrowser.desktop")));
+        QVERIFY(setDefaultBrowser(QStringLiteral("org.example.NoCatBrowser.desktop")));
         QVERIFY(AppFocus::resolve(policy, {{QStringLiteral("url"), url}}).contains(QStringLiteral("error")));
+
+        // Most browsers start through a script.
+        QVERIFY(setDefaultBrowser(QStringLiteral("org.example.ScriptBrowser.desktop")));
+        QCOMPARE(AppFocus::resolve(policy, {{QStringLiteral("url"), url}})["desktopId"].toString(), QStringLiteral("org.example.ScriptBrowser.desktop"));
     }
 
     void launchesVerifiedAppAndUrlsViaGioWithoutShell() {

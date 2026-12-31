@@ -325,6 +325,18 @@ esac)"));
         QCOMPARE(backend.message(), "Could not switch workspaces.");
         QCOMPARE(say("Go to workspace 2 and skip this song"), "2");
         QCOMPARE(backend.message(), "Nothing is playing.");
+
+        // The assistant can switch too, when that is part of a longer request.
+        backend.actions()->begin("Compare this with what I have on workspace 3");
+        const auto asks = [&](const QJsonObject &target) {
+            QJsonObject result;
+            backend.actions()->run("switch_workspace", target, [&](const QJsonObject &reply) { result = reply; });
+            QFile file(shown);
+            return std::pair{result.contains("error"), file.open(QIODevice::ReadOnly) ? file.readAll().trimmed() : QByteArray{}};
+        };
+        QCOMPARE(asks({{"command", "number"}, {"number", 3}}), std::pair(false, QByteArray("3")));
+        QCOMPARE(asks({{"command", "number"}}), std::pair(true, QByteArray("3")));
+        QCOMPARE(asks({{"command", "close"}}), std::pair(true, QByteArray("3")));
         QVERIFY(QFile::remove(QDir::home().filePath("bin/swaymsg")));
     }
 

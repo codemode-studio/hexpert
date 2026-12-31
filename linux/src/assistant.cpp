@@ -879,6 +879,9 @@ void Assistant::advance(const QString &id) {
     }
     if (const auto opened = m_context["opensApp"].toObject()["name"].toString(); !opened.isEmpty())
         parts.append("Hexpert already opened " + opened.left(128) + " for this request. Its window may take a moment to appear.");
+    if (const auto problem = m_context["stoppedAt"].toString(); !problem.isEmpty())
+        parts.append("Hexpert started this request by itself and couldn't finish: " + problem.left(400)
+                     + " Look at the window first, then do what is left without repeating what is done.");
     if (const auto line = m_context["annotation"].toString(); !line.isEmpty())
         parts.append("They made an annotation: notes and pictures of what they said while pointing at the screen. If this request is about it, "
                      "read the notes named below. To give it to another app or coding agent, type this line there exactly, and submit it "

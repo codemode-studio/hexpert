@@ -72,9 +72,17 @@ bool isDangerousEnvAssignment(const QString &token) {
     return blocked.contains(name);
 }
 
-bool isElfBinary(const QString &canonicalPath) {
+enum class Launcher { Unsupported, Program, Wrapper };
+
+// A script or an AppImage starts a program somewhere else, so the running program's path can't be known from it.
+Launcher launcherKind(const QString &canonicalPath) {
     QFile file(canonicalPath);
-    return file.open(QIODevice::ReadOnly) && file.read(4) == QByteArray("\x7f" "ELF", 4);
+    if (!file.open(QIODevice::ReadOnly))
+        return Launcher::Unsupported;
+    const auto head = file.read(11);
+    if (head.startsWith("#!") || (head.startsWith("\x7f" "ELF") && head.mid(8, 2) == "AI"))
+        return Launcher::Wrapper;
+    return head.startsWith("\x7f" "ELF") ? Launcher::Program : Launcher::Unsupported;
 }
 
 bool hasCategory(GDesktopAppInfo *dapp, QLatin1String expected) {
@@ -120,7 +128,7 @@ bool execArgsSupportUris(gchar **argv, int startIdx, int argc) {
     return false;
 }
 
-bool resolveDesktopExec(GDesktopAppInfo *dapp, QString &executable, QString &rawExecOut, bool &uriCapable) {
+bool resolveDesktopExec(GDesktopAppInfo *dapp, QString &executable, QString &rawExecOut, bool &uriCapable, bool &wrapper) {
     executable.clear();
     rawExecOut.clear();
     uriCapable = false;
@@ -196,8 +204,10 @@ bool resolveDesktopExec(GDesktopAppInfo *dapp, QString &executable, QString &raw
         return false;
     }
 
-    if (!isElfBinary(canonical))
+    const auto kind = launcherKind(canonical);
+    if (kind == Launcher::Unsupported)
         return false;
+    wrapper = kind == Launcher::Wrapper;
 
     executable = canonical;
     rawExecOut = QString::fromUtf8(rawExec.get());
@@ -239,7 +249,7 @@ bool Apps::inspectDesktopEntry(GDesktopAppInfo *dapp, const QString &id, Control
     QString execPath;
     QString rawExec;
     bool uriCapable = false;
-    if (!resolveDesktopExec(dapp, execPath, rawExec, uriCapable))
+    if (!resolveDesktopExec(dapp, execPath, rawExec, uriCapable, out.wrapper))
         return false;
 
     out.id = id;
@@ -260,7 +270,6 @@ Apps::Apps() {
         QString startup;
     };
     QList<Candidate> candidates;
-    QHash<QString, QString> names;
 
     GList *all = g_app_info_get_all();
     for (auto *item = all; item; item = item->next) {
@@ -280,6 +289,10 @@ Apps::Apps() {
                                                     ? QString{}
                                                     : id);
             }
+            const auto shortName = stem.section(QLatin1Char('.'), -1);
+            m_shortOwners.insert(shortName, m_shortOwners.contains(shortName) && m_shortOwners.value(shortName) != id
+                                                ? QString{}
+                                                : id);
             const auto lowerName = displayName.toLower();
             if (!lowerName.isEmpty())
                 m_nameOwners.insert(lowerName, m_nameOwners.contains(lowerName) && m_nameOwners.value(lowerName) != id
@@ -309,10 +322,6 @@ Apps::Apps() {
 
         if (visibleDesktop && !Desktop::protectedWindow({{"class", id}})) {
             m_apps.insert(id, std::shared_ptr<GAppInfo>(app, g_object_unref));
-            for (const auto &label : {stem, startup}) {
-                if (!label.isEmpty())
-                    names.insert(label, names.contains(label) && names.value(label) != id ? QString{} : id);
-            }
         } else {
             g_object_unref(app);
         }
@@ -327,10 +336,8 @@ Apps::Apps() {
 
     const auto liveWindows = Desktop::windows();
     for (const auto &window : liveWindows) {
-        const auto windowClass = window[QStringLiteral("class")].toString().toLower();
-        const auto id = names.contains(windowClass) ? names.value(windowClass)
-                                                    : names.value(windowClass.section(QLatin1Char('.'), -1));
-        if (!id.isEmpty()) {
+        const auto id = classOwner(window[QStringLiteral("class")].toString().toLower());
+        if (m_apps.contains(id)) {
             const auto current = m_windows.value(id);
             if (current.isEmpty() || window[QStringLiteral("focusHistoryID")].toInt() < current[QStringLiteral("focusHistoryID")].toInt())
                 m_windows.insert(id, window);
@@ -347,10 +354,19 @@ Apps::Apps() {
     }
 }
 
+// Windows are often named a little differently than their launcher: com.t3tools.T3Code for t3code.desktop, or unblock for
+// studio.codemode.unblock.desktop.
+QString Apps::classOwner(const QString &label) const {
+    if (m_classOwners.contains(label))
+        return m_classOwners.value(label);
+    const auto last = label.section(QLatin1Char('.'), -1);
+    return m_classOwners.contains(last) ? m_classOwners.value(last) : m_shortOwners.value(label);
+}
+
 QString Apps::safeClassOwner(const QString &label) const {
-    if (!isSafeClassLabel(label) || m_blockedClasses.contains(label))
+    if (!isSafeClassLabel(label) || m_blockedClasses.contains(label) || m_blockedClasses.contains(label.section(QLatin1Char('.'), -1)))
         return {};
-    return m_classOwners.value(label);
+    return classOwner(label);
 }
 
 QString Apps::matchControllableId(const QJsonObject &window, const QString &executable) const {
@@ -366,7 +382,8 @@ QString Apps::matchControllableId(const QJsonObject &window, const QString &exec
     if (!initCls.isEmpty() && initCls != cls && safeClassOwner(initCls) != owner)
         return {};
 
-    if (m_controllable.value(owner).executable != executable)
+    const auto entry = m_controllable.value(owner);
+    if (!entry.wrapper && entry.executable != executable)
         return {};
 
     return owner;
@@ -513,7 +530,7 @@ QString Apps::uniqueAppIdForName(const QString &displayName, bool *ambiguous) co
         return {};
     const auto it = m_nameOwners.constFind(key);
     if (it == m_nameOwners.constEnd())
-        return {};
+        return m_classOwners.value(key);
     if (it.value().isEmpty()) {
         if (ambiguous)
             *ambiguous = true;

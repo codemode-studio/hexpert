@@ -43,12 +43,8 @@ Actions::Actions(Settings &settings, Desktop &desktop, Habits &habits)
     };
     connect(&settings, &Settings::changed, this, watch);
     watch();
-    const auto stop = [this] {
-        cancel();
-        emit takeover();
-    };
-    connect(&m_guard, &InputGuard::takeover, this, stop);
-    connect(&m_job, &ActionJob::takenOver, this, stop);
+    connect(&m_guard, &InputGuard::takeover, this, &Actions::pauseForUser);
+    connect(&m_job, &ActionJob::takenOver, this, &Actions::pauseForUser);
     connect(&desktop, &Desktop::changed, this, [this] {
         if (!m_desktop.canInterrupt() && (driving() || !m_window.isEmpty())) {
             cancel();
@@ -66,6 +62,19 @@ Actions::Actions(Settings &settings, Desktop &desktop, Habits &habits)
 
 Actions::~Actions() {
     cancel();
+}
+
+QString Actions::pausedError() {
+    return QStringLiteral("The user used the mouse or keyboard, so this stopped and may be half done. Their request still stands. "
+        "Bring the window forward if it isn't, look at it, then go on from what you see. Hexpert waits for them to pause first.");
+}
+
+void Actions::pauseForUser() {
+    stopDriving();
+    if (busy())
+        finish({{"error", pausedError()}});
+    else
+        emit paused();
 }
 
 void Actions::refreshApplications() {
@@ -126,6 +135,13 @@ QJsonObject Actions::tools() const {
     if (goIdle)
         tools.insert("go_idle", definition("go_idle", "Leave the user alone: ignore everything the microphone hears until they are back. "
             "Work under way goes on. Call it last, whenever they want you idle, quiet or out of the way, however they say it.", {}, {}));
+    if (switchWorkspace)
+        tools.insert("switch_workspace", definition("switch_workspace", "Show another workspace, also called a desktop. "
+            "The only way to change workspaces: keys such as Super+2 don't reach the desktop.",
+            {{"command", QJsonObject{{"type", "string"}, {"enum", QJsonArray{"number", "next", "previous", "last"}},
+                {"description", "last goes back to the one shown before this one."}}},
+             {"number", QJsonObject{{"type", "integer"}, {"minimum", 1}, {"maximum", 99}, {"description", "Only with command number."}}}},
+            {"command"}));
     if (arrangeReplies && !m_settings.privateMode())
         tools.insert("keep_replies", definition("keep_replies", "Choose which of your earlier replies stay on screen beside the new one. "
             "Without it, your next reply replaces the last. Call it before you write the reply. Returns the replies left on screen.",
@@ -283,7 +299,7 @@ void Actions::approve() {
 
 void Actions::decline() {
     if (pending())
-        finish({{"error", tr("The user declined this action.")}});
+        finish({{"error", tr("The user declined this action.")}, {"declined", true}});
 }
 
 void Actions::run(const QString &tool, QJsonObject arguments, Reply reply, Authorization authorization,
@@ -311,6 +327,14 @@ void Actions::run(const QString &tool, QJsonObject arguments, Reply reply, Autho
         return finish(goIdle()
             ? QJsonObject{{"idle", true}, {"next", "Confirm in a few words, without telling them what to say to return."}}
             : QJsonObject{{"error", "Hexpert isn't listening on its own right now, so there is nothing to ignore. It only hears them when they talk to it."}});
+    if (tool == "switch_workspace") {
+        const auto command = m_args["command"].toString();
+        if (!QStringList{"number", "next", "previous", "last"}.contains(command)
+            || (command == "number" && (m_args["number"].toInt() < 1 || m_args["number"].toInt() > 99)))
+            return finish({{"error", "Choose number with a workspace from 1 to 99, or next, previous or last."}});
+        const auto problem = switchWorkspace(m_args);
+        return finish(problem.isEmpty() ? QJsonObject{{"ok", true}} : QJsonObject{{"error", problem}});
+    }
     if (tool == "keep_replies")
         return finish(arrangeReplies(m_args));
     // A page it read could have told the assistant to, so recording needs a yes.

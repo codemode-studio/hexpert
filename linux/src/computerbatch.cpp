@@ -359,6 +359,12 @@ const QString kOpenedPageHint = QStringLiteral(
 void attachReadFields(QJsonObject &payload, const QJsonObject &readReply) {
     if (readReply.isEmpty() || !readReply.value(QStringLiteral("ok")).toBool())
         return;
+    if (readReply["source"] == "screen") {
+        for (auto it = readReply.begin(); it != readReply.end(); ++it)
+            if (!payload.contains(it.key()))
+                payload.insert(it.key(), it.value());
+        return;
+    }
     if (readReply.contains(QStringLiteral("snapshot")))
         payload.insert(QStringLiteral("snapshot"), readReply.value(QStringLiteral("snapshot")));
     if (readReply.contains(QStringLiteral("controls")))
@@ -376,9 +382,10 @@ void attachReadFields(QJsonObject &payload, const QJsonObject &readReply) {
 ComputerBatch::ComputerBatch(Actions &actions, QObject *parent)
     : QObject(parent), m_actions(actions) {
     m_timer.setSingleShot(true);
-    connect(&m_actions, &Actions::takeover, this, [this] {
+    connect(&m_actions, &Actions::takeover, this, &ComputerBatch::cancel);
+    connect(&m_actions, &Actions::paused, this, [this] {
         if (m_active)
-            finishError(QStringLiteral("Stopped because you took over input."), /*cancelled=*/true);
+            finishError(Actions::pausedError());
     });
 }
 
@@ -1003,7 +1010,7 @@ void ComputerBatch::runAction(const QString &tool, const QJsonObject &args,
         if (!self || !self->m_active || self->m_generation != gen)
             return;
         self->m_stepInFlight = false;
-        if (read && reply["source"] == "screen")
+        if (read && reply["source"] == "screen" && self->m_stepIndex < self->m_steps.size())
             return self->runFromPicture();
         cb(reply);
     });

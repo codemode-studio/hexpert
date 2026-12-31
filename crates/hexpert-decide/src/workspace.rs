@@ -84,11 +84,21 @@ fn parse(text: &str, whole: bool) -> Option<Workspace> {
     if verb.is_none() && !whole {
         return None;
     }
-    let words = verb.unwrap_or(&spoken).split(' ')
-        .filter(|word| !matches!(*word, "the" | "my" | "a" | "o" | "to" | "on" | "para" | "pra" | "da" | "number" | "numero"))
-        .collect::<Vec<_>>();
+    let rest = verb.unwrap_or(&spoken);
+    let mut words = rest.split(' ').collect::<Vec<_>>();
+    // Speech recognition writes "go to workspace two" and "four" as the little words that sound the same.
+    if spoken.strip_suffix(rest).is_some_and(|verb| verb.ends_with(" to ")) {
+        if let [.., "workspace" | "number", last] = &mut words[..] {
+            *last = match *last {
+                "to" | "too" => "two",
+                "for" => "four",
+                other => other,
+            };
+        }
+    }
+    words.retain(|word| !matches!(*word, "the" | "my" | "a" | "o" | "to" | "on" | "para" | "pra" | "da" | "number" | "numero"));
     match words[..] {
-        ["workspace"] => (whole && change.is_some()).then_some(Workspace::Next),
+        ["workspace"] => (whole && change.is_some() && rest.ends_with("workspace")).then_some(Workspace::Next),
         ["workspace", which] | [which, "workspace"] | ["one" | "um" | "uma", "workspace", which] => match which {
             "next" | "right" | "proximo" | "proxima" | "seguinte" | "direita" => Some(Workspace::Next),
             "previous" | "anterior" if back.is_some() => Some(Workspace::Last),
@@ -136,6 +146,7 @@ mod tests {
     fn hears_which_workspace_in_english_and_portuguese() {
         for (text, to) in [
             ("Go to workspace 3.", Number(3)), ("Hexpert, can you switch to workspace two, please?", Number(2)), ("Workspace 10", Number(10)),
+            ("Okay, go back to to the workspace too.", Number(2)), ("Go to workspace to", Number(2)), ("Switch to workspace for.", Number(4)),
             ("Take me to my third workspace", Number(3)), ("Switch workspace to 4", Number(4)), ("Go back to workspace one", Number(1)),
             ("Move to the second virtual desktop", Number(2)), ("Switch to desktop number five", Number(5)), ("Open work space 6", Number(6)),
             ("Vai para o workspace 3", Number(3)), ("Muda para a área de trabalho dois.", Number(2)), ("Abre a terceira área de trabalho", Number(3)),
@@ -154,6 +165,7 @@ mod tests {
             ("Go to workspace 3 and open Spotify.", Number(3), "open Spotify."),
             ("Switch to the next workspace, then tell Ana I'm late", Next, "then tell Ana I'm late"),
             ("Vai para o workspace 2 e abre o Spotify", Number(2), "abre o Spotify"),
+            ("Go to workspace too and open Spotify", Number(2), "open Spotify"),
         ] {
             assert_eq!(said(text), Some(Switch { to, rest: Some(rest.into()) }), "{text}");
         }
@@ -166,6 +178,7 @@ mod tests {
             "How do I switch workspaces?", "What's on workspace 3?", "Workspace 3 is broken", "Workspace 3, that's where I keep it",
             "We should switch to workspace 3", "Go to workspace", "Show the desktop", "Open the desktop folder", "Close workspace 3",
             "Create a new workspace", "Go to workspace settings", "Change workspace to dark theme", "Switch to the marketing workspace in Slack",
+            "Open Spotify on workspace too", "Open the project workspace too", "Show the desktop too", "Open a new workspace for", "Switch workspace to",
             "Go to workspace 0", "Go to workspace 500", "Open Spotify", "Next song",
         ] {
             assert_eq!(said(text), None, "{text}");

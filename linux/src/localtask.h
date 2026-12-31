@@ -65,6 +65,7 @@ private:
     void fail(const QString &error);
     void failUnavailable(const QString &error);
     bool leaveToAssistant(const QJsonObject &read);
+    QString remainingRequest() const;
     void handleActionError(const QJsonObject &reply, const QString &fallback);
 
     void startIntegration(const QJsonObject &decision);

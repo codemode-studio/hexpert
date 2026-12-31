@@ -393,8 +393,15 @@ void LocalTask::complete(QString answer, QString error, QString handoff) {
     emit finished(answer, error, handoff);
 }
 
+// In Hands-Free the assistant may use the same apps, so it finishes what the quick steps couldn't.
 void LocalTask::fail(const QString &error) {
-    complete({}, error.isEmpty() ? QStringLiteral("Could not finish that action.") : error, {});
+    const bool goesOn = !m_steps.isEmpty() && m_actions.canDrive() && ComputerUse::autonomous(m_actions.policy());
+    complete({}, error.isEmpty() ? QStringLiteral("Could not finish that action.") : error, goesOn ? remainingRequest() : QString{});
+}
+
+QString LocalTask::remainingRequest() const {
+    return m_completed.isEmpty() ? m_request
+        : m_request + QStringLiteral("\n\nAlready done: ") + m_completed.join(QStringLiteral(", ")) + QLatin1Char('.');
 }
 
 void LocalTask::failUnavailable(const QString &error) {
@@ -412,16 +419,15 @@ void LocalTask::failUnavailable(const QString &error) {
 bool LocalTask::leaveToAssistant(const QJsonObject &read) {
     if (read.value(QStringLiteral("source")) != QLatin1String("screen"))
         return false;
-    auto request = m_request;
-    if (!m_completed.isEmpty())
-        request += QStringLiteral("\n\nAlready done: ") + m_completed.join(QStringLiteral(", ")) + QLatin1Char('.');
-    complete(m_completed.join(QStringLiteral(". ")), {}, request);
+    complete(m_completed.join(QStringLiteral(". ")), {}, remainingRequest());
     return true;
 }
 
 void LocalTask::handleActionError(const QJsonObject &reply, const QString &fallback) {
     if (m_workflow.directive() == LocalWorkflow::Directive::Approve)
         m_workflow.deny();
+    if (reply["declined"].toBool())
+        return complete({}, replyError(reply, fallback), {});
     fail(replyError(reply, fallback));
 }
 
@@ -1061,9 +1067,7 @@ void LocalTask::waitForWindowActive(const QString &expectedWindowId, const QStri
             }
         }
 
-        if (matches.size() > 1)
-            return fail(QStringLiteral("Multiple windows match %1. Focus the one you want and try again.").arg(appLabel));
-        if (matches.size() == 1 && matches.first().value(QStringLiteral("active")).toBool()) {
+        if (!matches.isEmpty() && matches.first().value(QStringLiteral("active")).toBool()) {
             const auto verified = ComputerUse::target(policy, matches.first().value(QStringLiteral("window_id")).toString());
             if (!verified.isEmpty() && verified.value(QStringLiteral("active")).toBool()
                 && verified.value(QStringLiteral("desktopId")).toString() == expectedAppId) {
@@ -1157,10 +1161,8 @@ void LocalTask::stepOpenApp(const Step &step) {
                 matches.append(win);
             }
         }
-        if (matches.size() > 1)
-            return fail(QStringLiteral("Multiple windows are open for %1. Focus the one you want and try again.").arg(appLabel));
-
-        if (matches.size() == 1) {
+        // The one used last comes first.
+        if (!matches.isEmpty()) {
             const auto win = matches.first();
             const auto winId = win.value(QStringLiteral("window_id")).toString();
             const auto winApp = win.value(QStringLiteral("app")).toString();

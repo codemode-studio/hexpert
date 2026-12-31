@@ -74,7 +74,7 @@ It floats over whatever you’re doing. Drag it anywhere, or drop it in a corner
 - **Your voice stays on your Mac.** Speech becomes text on your Mac, and the audio is never sent anywhere.
 - **So do everyday commands.** They’re recognized on your Mac, even offline.
 - **No Hexpert account and no telemetry.** Claude, Codex, Grok and other agents run with your own sign-in. [See what they receive](docs/privacy.md#what-your-agents-receive).
-- **You can always take over.** Move the mouse while Hexpert is controlling an app, or press **Esc** twice at any time, and it stops.
+- **You can always take over.** Press **Esc** twice at any time and Hexpert stops. Move the mouse while it’s controlling an app and it lets go right away. On Linux it goes on once you pause.
 - **Your passwords are off limits.** Hexpert can’t use password fields, Passwords, Keychain Access or password managers such as Proton Pass and 1Password.
 
 New setups start **Hands-Free**, where Hexpert uses your apps without asking about each step. It sends messages you ask it to send. It still asks before running a shortcut, once before it uses a terminal, before each high-risk command there, and once per request before its assistant changes System Settings. Choose **Ask First** to pick which apps it can use and approve every action.

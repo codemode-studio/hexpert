@@ -18,6 +18,7 @@ public:
         QString desktopFile;
         QString exec;
         bool webBrowser = false;
+        bool wrapper = false;
     };
 
     Apps();
@@ -35,6 +36,7 @@ public:
     static bool inspectDesktopEntry(struct _GDesktopAppInfo *dapp, const QString &id, ControllableApp &out);
 
 private:
+    QString classOwner(const QString &label) const;
     QString safeClassOwner(const QString &label) const;
     QString matchControllableId(const QJsonObject &window, const QString &executable) const;
 
@@ -42,6 +44,7 @@ private:
     QHash<QString, QJsonObject> m_windows;
     QHash<QString, ControllableApp> m_controllable;
     QHash<QString, QString> m_classOwners;
+    QHash<QString, QString> m_shortOwners;
     QHash<QString, QString> m_nameOwners;
     QSet<QString> m_blockedClasses;
     QSet<QString> m_runningControllable;
