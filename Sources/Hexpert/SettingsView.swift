@@ -61,7 +61,7 @@ enum SettingsPage: Identifiable {
         case .memory: "knowledge base remember forget erase delete quick facts files folders context resume notes habits earlier work history"
         case .meetings: (["recording microphone system audio calendar reminders video join search transcripts history suggest instructions presets keyboard shortcuts hotkey"] + InstructionPreset.all.map(\.name)).joined(separator: " ")
         case .monitors: "monitoring watch window schedule scheduled tasks reminders recurring repeat pause resume run now"
-        case .labs: "experimental beta hex follow routing log voice recordings audio"
+        case .labs: "experimental beta annotate annotation draw point record keyboard shortcuts hotkey accessibility recording hex follow routing log voice recordings audio"
         }
     }
 }

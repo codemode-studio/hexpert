@@ -323,6 +323,32 @@ enum ComputerAccess: String, CaseIterable, LocalizedError {
         return unsafeDowncast(value, to: AXUIElement.self)
     }
 
+    /// The nearest labelled element under a point on screen, never a password field.
+    nonisolated static func describeElement(at point: CGPoint, pid: pid_t) -> (role: String, label: String, frame: CGRect?)? {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.12)
+        var hit: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &hit) == .success else { return nil }
+        var next = hit
+        for _ in 0..<5 {
+            guard let element = next else { return nil }
+            AXUIElementSetMessagingTimeout(element, 0.12)
+            guard let role = attribute(element, kAXRoleAttribute) as? String, role != kAXWindowRole else { return nil }
+            if attribute(element, kAXSubroleAttribute) as? String == kAXSecureTextFieldSubrole { return nil }
+            let ownText = role == kAXTextAreaRole ? [] : [kAXValueAttribute]
+            for key in [kAXTitleAttribute, kAXDescriptionAttribute] + ownText + [kAXPlaceholderValueAttribute] {
+                guard let text = (attribute(element, key) as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty
+                else { continue }
+                let label = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+                return (
+                    attribute(element, kAXRoleDescriptionAttribute) as? String ?? "",
+                    label.count > 80 ? label.prefix(80) + "…" : label, axFrame(of: element))
+            }
+            next = related(element, kAXParentAttribute)
+        }
+        return nil
+    }
+
     nonisolated private static func focusedWindow(_ pid: pid_t) -> AXUIElement? {
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.12)

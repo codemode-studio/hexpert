@@ -285,6 +285,25 @@ final class ActionsMCPTests {
         #expect(idled.withLock { $0 } == 1)
     }
 
+    @Test func `the assistant can only record an annotation through Hexpert, with annotations on`() async throws {
+        let path = FileManager.default.temporaryDirectory.appending(path: "hx-\(UUID().uuidString.prefix(8)).sock").path
+        let listener = try ApprovalListener(path: path, annotate: { request in
+            guard request.annotationRequest == "r1" else { throw ToolError("Not the running request.") }
+        }) { _ in true }
+        defer { listener.stop() }
+        let server = ActionsMCP(version: "1", approver: SocketApprover(path: path), store: store)
+        #expect(!server.tools.contains { $0["name"] == "start_annotation" })
+        #expect(try await call(server, "start_annotation", ["request": "r1"])["isError"] == true)
+
+        var config = try store.load()
+        config.annotations = true
+        try store.save(config)
+        #expect(server.tools.contains { $0["name"] == "start_annotation" })
+        #expect(try await call(server, "start_annotation", ["request": "r1"])["isError"] == nil)
+        #expect(try await call(server, "start_annotation", ["request": "old"])["isError"] == true)
+        #expect(try await call(ActionsMCP(version: "1", approver: nil, store: store), "start_annotation", ["request": "r1"])["isError"] == true)
+    }
+
     @Test func `a warm assistant server refuses old requests before an action or approval`() async throws {
         let path = FileManager.default.temporaryDirectory.appending(path: "hx-\(UUID().uuidString.prefix(8)).sock").path
         let seen = Mutex<[ApprovalRequest]>([])

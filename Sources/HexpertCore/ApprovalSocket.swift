@@ -15,6 +15,7 @@ public final class ApprovalListener: Sendable {
         learn: @escaping @Sendable (HabitChange) async throws -> Habit? = { _ in throw ToolError("Hexpert can't save habits here.") },
         monitor: @escaping @Sendable (MonitorRequest) async throws -> String = { _ in throw ToolError("Hexpert can't monitor anything here.") },
         goIdle: @escaping @Sendable (IdleRequest) async throws -> Void = { _ in throw ToolError("Hexpert isn't listening here.") },
+        annotate: @escaping @Sendable (AnnotationRequest) async throws -> Void = { _ in throw ToolError("Hexpert can't record here.") },
         decide: @escaping @Sendable (ApprovalRequest) async throws -> Bool
     ) throws {
         listener = try LocalListener(path: path) { data in
@@ -33,6 +34,10 @@ public final class ApprovalListener: Sendable {
             if let request = try? JSONDecoder().decode(IdleRequest.self, from: data) {
                 try await goIdle(request)
                 return ["idle": true]
+            }
+            if let request = try? JSONDecoder().decode(AnnotationRequest.self, from: data) {
+                try await annotate(request)
+                return ["annotating": true]
             }
             let request = try JSONDecoder().decode(ApprovalRequest.self, from: data)
             return ["approved": .bool(try await decide(request))]
@@ -183,7 +188,7 @@ final class LocalListener: Sendable {
 }
 
 /// Asks the Hexpert app listening at `path`, and waits for the user's answer.
-public struct SocketApprover: Approver, HabitLearner, MonitorKeeper, Idler {
+public struct SocketApprover: Approver, HabitLearner, MonitorKeeper, Idler, ScreenAnnotator {
     let path: String
 
     public init(path: String) {
@@ -203,6 +208,10 @@ public struct SocketApprover: Approver, HabitLearner, MonitorKeeper, Idler {
     }
 
     @concurrent package func goIdle(_ request: IdleRequest) async throws {
+        _ = try await LocalListener.request(request, at: path)
+    }
+
+    @concurrent package func annotate(_ request: AnnotationRequest) async throws {
         _ = try await LocalListener.request(request, at: path)
     }
 

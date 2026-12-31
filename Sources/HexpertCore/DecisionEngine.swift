@@ -163,6 +163,10 @@ public enum LocalDecision: Sendable, Equatable {
     case media(MediaRequest)
     case startRecording
     case stopRecording
+    case startAnnotation
+    case stopAnnotation
+    /// Hand the latest annotation to an app, pressing Return only when they said to send it.
+    case sendAnnotation(appID: String, appName: String, submit: Bool)
     case stopAction
     case stopListening
     /// Keep running but take no notice of speech until the user returns, after carrying out `first`.
@@ -407,6 +411,12 @@ public struct DecisionResult: Sendable, Equatable {
                 if let request = MediaRequest(result) { .media(request) } else { .delegate }
             case "start_recording": .startRecording
             case "stop_recording": .stopRecording
+            case "start_annotation": .startAnnotation
+            case "stop_annotation": .stopAnnotation
+            case "send_annotation":
+                if let id = result["appId"]?.stringValue, let name = result["appName"]?.stringValue {
+                    .sendAnnotation(appID: id, appName: name, submit: result["submit"] == true)
+                } else { .delegate }
             case "stop_action": .stopAction
             case "stop_listening": .stopListening
             case "standby": .standby(first: result["first"]?.stringValue)
@@ -460,6 +470,12 @@ public actor DecisionEngine {
         return result["modelReady"]?.boolValue == true
     }
 
+    /// Whether something said during an annotation ends it.
+    package func stopsAnnotation(_ text: String) async -> Bool {
+        guard !stopped, let result = try? await request("decide", ["text": .string(text), "annotating": true], timeout: .seconds(1)) else { return false }
+        return DecisionResult.parse(result).decision == .stopAnnotation
+    }
+
     public func decide(
         text: String,
         apps: [DecisionApp],
@@ -479,6 +495,7 @@ public actor DecisionEngine {
         addressed: Bool = false,
         latest: String? = nil,
         settled: Bool = false,
+        annotationReady: Bool = false,
         macIntegrations: [MacIntegration: Bool] = [:],
         matchesWindow: (@Sendable (String) async -> Bool)? = nil
     ) async -> DecisionResult {
@@ -498,6 +515,8 @@ public actor DecisionEngine {
             "inConversation": .bool(inConversation),
             "awaitingAnswer": .bool(awaitingAnswer),
             "addressed": .bool(addressed),
+            "annotations": true,
+            "annotationReady": .bool(annotationReady),
             "macIntegrations": .array(MacIntegration.allCases.filter { macIntegrations[$0] == true }.map { .string($0.rawValue) }),
         ]
         if inConversation, let lastExchange {

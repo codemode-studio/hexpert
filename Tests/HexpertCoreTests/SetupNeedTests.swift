@@ -17,6 +17,12 @@ struct SetupNeedTests {
         granted.accessibility = true
         config.meetingsEnabled = false
         #expect(SetupNeed.missing(in: config, granted: granted) == [.screenRecording])
+
+        granted.accessibility = false
+        config.computerUse.enabled = false
+        #expect(SetupNeed.missing(in: config, granted: granted).isEmpty)
+        config.annotations = true
+        #expect(SetupNeed.missing(in: config, granted: granted) == [.accessibility, .screenRecording])
     }
 
     @Test func `running without a provider is fine once the local model can answer`() {

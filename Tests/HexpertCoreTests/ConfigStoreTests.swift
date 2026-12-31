@@ -66,6 +66,14 @@ final class ConfigStoreTests {
         }
     }
 
+    @Test func `a shortcut someone already gave ⌃⌥A keeps it when annotations arrive`() throws {
+        let store = ConfigStore(url: root.appending(path: "config.json"))
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try Data(#"{"recordKey":{"key":"A","modifiers":["control","option"]}}"#.utf8).write(to: store.url)
+        let config = try store.load()
+        #expect(config.recordKey == .annotation && config.annotationKey == .record && !config.annotations)
+    }
+
     @Test func `moving in a legacy folder keeps its settings and repoints knowledge inside it`() throws {
         let legacy = ConfigStore(url: root.appending(path: "hex-overlay/config.json"))
         var config = OverlayConfig.defaults(name: "Donald")

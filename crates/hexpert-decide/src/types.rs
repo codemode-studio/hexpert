@@ -47,6 +47,11 @@ pub struct DecideRequest {
     pub batch_apps: Vec<(String, String)>,
     pub recording_active: bool,
     pub meetings_enabled: bool,
+    /// Whether this app can record annotations, and whether one is on screen waiting to be sent.
+    pub annotations: bool,
+    pub annotation_ready: bool,
+    /// An annotation is recording, so only words that end it matter.
+    pub annotating: bool,
     pub continuous_mode: bool,
     pub assistant_busy: bool,
     pub recent_assistant_reply: bool,
@@ -145,6 +150,9 @@ impl DecideRequest {
                 .filter_map(|a| Some((a.get("id")?.as_str()?.into(), a.get("role")?.as_str()?.into()))).collect(),
             recording_active,
             meetings_enabled,
+            annotations: v.get("annotations").and_then(Value::as_bool).unwrap_or(false),
+            annotation_ready: v.get("annotationReady").and_then(Value::as_bool).unwrap_or(false),
+            annotating: v.get("annotating").and_then(Value::as_bool).unwrap_or(false),
             continuous_mode,
             assistant_busy,
             recent_assistant_reply,
@@ -290,6 +298,13 @@ pub enum Action {
     },
     StartRecording,
     StopRecording,
+    StartAnnotation,
+    StopAnnotation,
+    SendAnnotation {
+        app_id: String,
+        app_name: String,
+        submit: bool,
+    },
     StopAction,
     StopListening,
     /// Keep running but take no notice of speech until the speaker returns.
@@ -535,6 +550,18 @@ impl Decision {
             }
             Action::StopRecording => {
                 map.insert("action".into(), Value::String("stop_recording".into()));
+            }
+            Action::StartAnnotation => {
+                map.insert("action".into(), Value::String("start_annotation".into()));
+            }
+            Action::StopAnnotation => {
+                map.insert("action".into(), Value::String("stop_annotation".into()));
+            }
+            Action::SendAnnotation { app_id, app_name, submit } => {
+                map.insert("action".into(), Value::String("send_annotation".into()));
+                map.insert("appId".into(), Value::String(app_id.clone()));
+                map.insert("appName".into(), Value::String(app_name.clone()));
+                map.insert("submit".into(), Value::Bool(*submit));
             }
             Action::StopAction => {
                 map.insert("action".into(), Value::String("stop_action".into()));

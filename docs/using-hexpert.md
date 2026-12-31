@@ -25,6 +25,7 @@ Hexpert bundles the [Hex](https://anoma.ly/hex/) speech engine. You don't need t
 | ⌃⌥Space | Suggest something to say during a meeting |
 | ⌃⌥R | Start or stop recording a meeting |
 | ⌃⌥O | Show or hide the overlay |
+| ⌃⌥A | Start or stop an annotation, when **Annotations** is on in **Settings → Labs** |
 
 Open **Settings → Voice** from the menu bar to change the voice shortcuts, microphone, model or language, turn off the microphone when not dictating (off by default to keep a 250 ms warm buffer so the first syllable isn't clipped), or enable **Stop Listening When Idle** with a custom timeout for continuous listening (off by default). Both voice shortcuts use the same mode, either **Hold to Talk** or **Press to Start and Stop**. Change **Show or Hide Overlay** under **Assistant**, and **Start or Stop Recording** and **Suggest Now** under **Meetings**.
 
@@ -103,6 +104,27 @@ For something later or regular, say “Remind me in 20 minutes to call Ana” or
 News waits while you’re speaking, in a meeting or in the middle of another request. Monitors continue after Hexpert restarts, except those you start in Private Mode. When it opens, it checks every watched window right away. If it was closed for more than a day, it stops outdated watches and one-time tasks and tells you which ones. To stop one, say “Stop watching that”, right-click the bubble and click the eye, or use the menu bar.
 
 **Settings → Monitors** lists everything Hexpert is watching or has scheduled, with the next run and how the last one went. Turn one off to pause it, or open its **…** menu to run it now or delete it. A one-time task whose time passes while it’s paused doesn’t run by itself, but you can still run it from the menu. To add or change one, ask Hexpert.
+
+## Annotate your screen
+
+Show a coding agent what you mean by pointing at it. Turn on **Annotations** in **Settings → Labs**, then say “Start an annotation”, press **⌃⌥A**, or use the menu bar or the bubble’s right-click controls.
+
+Talk while you point. Hexpert records the display the pointer is on, outlines what you rest the pointer on, and notes it with what you said. Clicks still reach your apps and are noted too. To mark a gap or an area, hold **⌥** and draw. Everything you say goes into the annotation, so the voice shortcuts and continuous listening pause until it ends.
+
+To finish, say “Stop annotation”, click the bubble, press the shortcut again or press **Esc** twice. An annotation ends by itself after 30 minutes. Hexpert then shows each note with a picture of the part of the screen it’s about. Click one to open it.
+
+Then say where it should go:
+
+| You say | Hexpert |
+| --- | --- |
+| “Send it to T3 Code” | Types a line pointing to your annotation in T3 Code and sends it. This also works with Claude, OpenCode, Codex, ChatGPT and Conductor |
+| “Paste it into T3 Code” | Types the line and leaves it for you to send |
+| “Send it to Claude in my terminal”, “Send it to Cursor” | Asks your assistant to find the right place and do the same |
+| “Do what I asked in the annotation” | Gives it to Hexpert’s own assistant |
+
+Sending needs **Let Hexpert Use Your Apps**. The other tool opens the notes and pictures itself, so it has to be able to read files on your Mac. For one that can’t, such as a chat, choose **Copy to Clipboard** and paste the notes.
+
+Hexpert only names things in apps that describe themselves to Accessibility. Elsewhere the note has the window, your words and the picture. Password managers and other protected apps never appear in the recording, and the app you’re using disappears from it while it asks for a password.
 
 ## Pick up where you left off
 

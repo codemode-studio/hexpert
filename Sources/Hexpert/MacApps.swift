@@ -23,6 +23,8 @@ enum MacApps {
             if let path = app.bundleURL?.path, path.hasPrefix("/System/Library/CoreServices/"), id != "com.apple.finder" {
                 continue
             }
+            // Electron apps run helpers named after themselves, which makes the app's own name ambiguous.
+            if app.bundleURL?.path.contains(".app/Contents/Frameworks/") == true { continue }
             guard seen.insert(id).inserted else { continue }
             result.append(DecisionApp(
                 id: id,

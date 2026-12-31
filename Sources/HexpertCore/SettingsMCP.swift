@@ -93,6 +93,7 @@ public struct SettingsMCP: MCPStdioServer {
                         "localRouting": flag("Route clear local commands (open/quit apps, start/stop recording) through the local Rust router before calling an ACP provider."),
                         "routingLog": flag("Record every local routing decision, including speech Hexpert ignores, to daily files on this Mac for benchmarking. Not written in private mode."),
                         "routingAudio": flag("While routingLog is on, also keep the audio of the last \(RoutingLog.maxClips) spoken requests on this Mac, including overheard speech, to check transcription. Off by default. Not written in private mode."),
+                        "annotations": flag("Offer annotations: record a display while the user talks and points, then write notes about what they meant. Off by default. Nothing leaves this Mac until the user sends one."),
                         "decisionModelPath": [
                             "type": ["string", "null"],
                             "description": "Optional path to a local System One GGUF model (such as d1-2B) used by hexpert-decide, or null to disable.",
@@ -156,6 +157,7 @@ public struct SettingsMCP: MCPStdioServer {
                         "overlayKey": shortcut("Show or hide the overlay."),
                         "suggestKey": shortcut("Suggest something to say during a meeting."),
                         "recordKey": shortcut("Start or stop recording a meeting."),
+                        "annotationKey": shortcut("Start or stop an annotation. Needs annotations on."),
                         "talkMode": [
                             "type": "string", "enum": .array(TalkMode.allCases.map { .string($0.rawValue) }),
                             "description": "Both speech shortcuts use hold while the key is down, or toggle to press once to start and again to stop.",
@@ -250,7 +252,7 @@ public struct SettingsMCP: MCPStdioServer {
         case .updateSettings:
             guard case .object(let changes) = arguments else { throw ToolError("Pass the settings to change as an object.") }
             for (key, value) in changes { try Self.set(key, to: value, in: &config) }
-            let shortcuts = [config.talkKey, config.dictationKey, config.overlayKey, config.suggestKey, config.recordKey]
+            let shortcuts = [config.talkKey, config.dictationKey, config.overlayKey, config.suggestKey, config.recordKey, config.annotationKey]
             guard Set(shortcuts).count == shortcuts.count else {
                 throw ToolError("Choose different shortcuts for each action.")
             }
@@ -331,6 +333,7 @@ public struct SettingsMCP: MCPStdioServer {
         case "localRouting": config.localRouting = try flag()
         case "routingLog": config.routingLog = try flag()
         case "routingAudio": config.routingAudio = try flag()
+        case "annotations": config.annotations = try flag()
         case "decisionModelPath":
             config.decisionModelPath = value == .null || value == "" ? nil : try text()
         case "llamaServerPath":
@@ -350,7 +353,7 @@ public struct SettingsMCP: MCPStdioServer {
                 words.allSatisfy({ !$0.term.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
             else { throw ToolError("vocabulary takes a list of words, each with a term and an optional soundsLike list.") }
             config.vocabulary = words
-        case "talkKey", "dictationKey", "overlayKey", "suggestKey", "recordKey":
+        case "talkKey", "dictationKey", "overlayKey", "suggestKey", "recordKey", "annotationKey":
             guard let shortcut = try? JSONDecoder().decode(TalkKey.self, from: value.encoded()) else {
                 throw ToolError("\(key) needs a valid key or Modifiers with at least one modifier.")
             }
@@ -360,7 +363,8 @@ public struct SettingsMCP: MCPStdioServer {
             case "dictationKey": config.dictationKey = shortcut
             case "overlayKey": config.overlayKey = shortcut
             case "suggestKey": config.suggestKey = shortcut
-            default: config.recordKey = shortcut
+            case "recordKey": config.recordKey = shortcut
+            default: config.annotationKey = shortcut
             }
         case "talkMode":
             guard let mode = value.stringValue.flatMap(TalkMode.init(rawValue:)) else {
@@ -451,6 +455,7 @@ public struct SettingsMCP: MCPStdioServer {
             "localRouting": .bool(config.localRouting),
             "routingLog": .bool(config.routingLog),
             "routingAudio": .bool(config.routingAudio),
+            "annotations": .bool(config.annotations),
             "decisionModelPath": config.decisionModelPath.map(JSONValue.string) ?? .null,
             "llamaServerPath": config.llamaServerPath.map(JSONValue.string) ?? .null,
             "macIntegrations": .object(Dictionary(uniqueKeysWithValues: config.macIntegrations.map { ($0.key.rawValue, .bool($0.value)) })),
@@ -474,6 +479,7 @@ public struct SettingsMCP: MCPStdioServer {
             "overlayKey": config.overlayKey.json,
             "suggestKey": config.suggestKey.json,
             "recordKey": config.recordKey.json,
+            "annotationKey": config.annotationKey.json,
             "talkMode": .string(config.talkMode.rawValue),
             "dictationStyle": .string(config.dictationStyle.rawValue),
             "microphone": config.microphone.map(JSONValue.string) ?? .null,

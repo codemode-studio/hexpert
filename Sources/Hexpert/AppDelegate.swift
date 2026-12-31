@@ -15,6 +15,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let overlay: TalkKey
         let suggest: TalkKey
         let record: TalkKey
+        let annotation: TalkKey?
         let meetingsEnabled: Bool
     }
 
@@ -66,7 +67,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard signed else { return }
         try? await Task.sleep(for: .seconds(30))
         while !Task.isCancelled {
-            if updater == nil, setupWindow == nil, coordinator.meeting == nil { startUpdateCheck(quietly: true) }
+            if updater == nil, setupWindow == nil, coordinator.meeting == nil, !coordinator.annotator.isActive { startUpdateCheck(quietly: true) }
             try? await Task.sleep(for: .seconds(24 * 60 * 60))
         }
     }
@@ -88,7 +89,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func showListening() {
         let listening = withObservationTracking {
             if case .listening = coordinator.speech { return true }
-            return coordinator.meeting != nil
+            return coordinator.meeting != nil || coordinator.annotator.isRecording
         } onChange: { [weak self] in
             Task { @MainActor in self?.showListening() }
         }
@@ -101,7 +102,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard coordinator.recordingPhase != .idle || coordinator.isStartingCapture else { return .terminateNow }
+        guard coordinator.recordingPhase != .idle || coordinator.isStartingCapture || coordinator.annotator.isActive else { return .terminateNow }
         Task {
             await coordinator.finishRecordingBeforeQuit()
             let timeout = Task {
@@ -131,7 +132,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let listening = coordinator.isListening(action)
             let item = menu.addItem(
                 withTitle: action == .assistant && coordinator.onStandby ? "Resume Listening" : listening ? action.stopTitle : action.title,
-                action: (coordinator.speech == .idle && !coordinator.assistantListening) || listening ? #selector(toggleSpeech) : nil,
+                action: (coordinator.speech == .idle && !coordinator.assistantListening && !coordinator.annotator.isActive) || listening ? #selector(toggleSpeech) : nil,
                 keyEquivalent: "")
             item.representedObject = action
             applyShortcut(key, to: item)
@@ -146,6 +147,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         for monitor in coordinator.monitor.active {
             let title = coordinator.config.display(monitor.title)
             menu.addItem(withTitle: "Stop Monitoring “\(title)”", action: #selector(stopMonitoring(_:)), keyEquivalent: "").representedObject = monitor.id
+        }
+        if coordinator.config.annotations, coordinator.config.setupComplete {
+            menu.addItem(.separator())
+            let notes = menu.addItem(
+                withTitle: coordinator.annotator.isRecording ? "Stop Annotation" : "Start Annotation",
+                action: coordinator.canToggleAnnotation ? #selector(toggleAnnotation) : nil, keyEquivalent: "")
+            applyShortcut(coordinator.config.annotationKey, to: notes)
         }
         if coordinator.config.meetingsEnabled, coordinator.config.setupComplete {
             menu.addItem(.separator())
@@ -235,11 +243,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         coordinator.toggleRecording()
     }
 
+    @objc private func toggleAnnotation() { coordinator.toggleAnnotation() }
+
     private func registerShortcuts() {
         let config = coordinator.config
         let state = ShortcutState(
             talk: config.talkKey, dictation: config.dictationKey, overlay: config.overlayKey,
-            suggest: config.suggestKey, record: config.recordKey, meetingsEnabled: config.meetingsEnabled)
+            suggest: config.suggestKey, record: config.recordKey,
+            annotation: config.annotations ? config.annotationKey : nil, meetingsEnabled: config.meetingsEnabled)
         guard state != shortcutState else { return }
         shortcutState = state
         hotKeys.removeAll()
@@ -251,6 +262,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             register(state.suggest, mode: { .toggle }, press: { [coordinator] in coordinator.ask(.suggest) }, release: {}, cancel: {}, toggle: { [coordinator] in coordinator.ask(.suggest) })
             let recordToggle = { [coordinator] in if coordinator.canToggleRecording { coordinator.toggleRecording() } }
             register(state.record, mode: { .toggle }, press: recordToggle, release: {}, cancel: {}, toggle: recordToggle)
+        }
+        if let key = state.annotation {
+            let toggle = { [coordinator] in coordinator.toggleAnnotation() }
+            register(key, mode: { .toggle }, press: toggle, release: {}, cancel: {}, toggle: toggle)
         }
         for action in SpeechAction.allCases {
             let key = config[keyPath: action.shortcut]

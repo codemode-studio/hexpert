@@ -183,6 +183,10 @@ enum ProbeResult: Equatable {
     private(set) var loginItemIssue: String?
     private(set) var habits = ConfigFile.habits.load()
     let monitor = MonitorRunner()
+    let annotator = Annotator()
+    /// Continuous listening pauses during an annotation, which hears everything instead.
+    @ObservationIgnored private var listensAfterAnnotation = false
+    private(set) var hasAnnotations = FileManager.default.fileExists(atPath: ConfigFile.annotations.path)
     /// This meeting's requests, oldest first.
     private(set) var cards: [Card] = []
     /// Each provider's session options (model, effort), as it last reported them.
@@ -537,6 +541,7 @@ enum ProbeResult: Equatable {
             explanation = nil
         }
         if changed.hideFromSharing != old.hideFromSharing {
+            annotator.setHidden(changed.hideFromSharing)
             if let owner = control.owner { stopAssistantRequest(owner) }
             dismissHighlight()
         }
@@ -554,6 +559,7 @@ enum ProbeResult: Equatable {
         if !config.meetingsEnabled || !config.setupComplete {
             stopRecording()
         }
+        if !config.annotations || !config.setupComplete { stopAnnotation() }
         if recordingPhase == .idle, meeting != nil, !followsHex { endMeeting() }
         if config.meetingsEnabled != old.meetingsEnabled || config.meetingReminders != old.meetingReminders || config.setupComplete != old.setupComplete {
             watchCalendar()
@@ -580,7 +586,7 @@ enum ProbeResult: Equatable {
         }
         if config.setupComplete,
             !old.setupComplete || assistantAgent?.launch != oldAgent?.launch || changed.assistant != old.assistant || config.name != old.name || config.about != old.about
-                || config.facts != old.facts || config.rememberWork != old.rememberWork || config.macIntegrations != old.macIntegrations || config.meetingsEnabled != old.meetingsEnabled
+                || config.facts != old.facts || config.rememberWork != old.rememberWork || config.annotations != old.annotations || config.macIntegrations != old.macIntegrations || config.meetingsEnabled != old.meetingsEnabled
                 || config.computerUse != old.computerUse || config.knowledge != old.knowledge
         {
             if !old.setupComplete { startEngine() }
@@ -1421,6 +1427,13 @@ enum ProbeResult: Equatable {
                 if localID == id { inFlightContinuousDecision = nil }
                 guard !Task.isCancelled else { return }
                 if outcome.repeats, let repeatable { outcome = repeatable }
+                if case .sendAnnotation(let id, let name, let submit) = outcome.decision {
+                    let line = annotationNote(for: "annotation")
+                    outcome = DecisionResult(
+                        decision: line.map { .typeInApp(appID: id, appName: name, target: nil, text: $0, submit: submit) }
+                            ?? .reply("There’s no annotation yet."),
+                        source: outcome.source, confidence: outcome.confidence, latencyMs: outcome.latencyMs)
+                }
                 if case .ignore = outcome.decision {} else if localActivity == nil { localActivity = "Thinking…" }
                 if case .standby = outcome.decision {
                     // A question stays up for a click or the user's return.
@@ -1552,6 +1565,7 @@ enum ProbeResult: Equatable {
             continuousMode: moment.continuousMode, assistantBusy: moment.busy, recentAssistantReply: moment.recentReply,
             inConversation: moment.inConversation, lastExchange: moment.exchange,
             awaitingAnswer: moment.awaitingAnswer, addressed: moment.justReturned, latest: latest, settled: settled,
+            annotationReady: annotator.saved != nil,
             macIntegrations: config.macIntegrations, matchesWindow: window.matches)
     }
 
@@ -1869,6 +1883,7 @@ enum ProbeResult: Equatable {
                 try Task.checkCancellation()
                 switch taskOutcome {
                 case .completed(let summary, _, _):
+                    if case .typeInApp(_, _, _, let typed, true) = outcome.decision, typed == annotator.latest?.handOff { annotator.close() }
                     showLocal(.done(summary), reply: summary)
                 case .handoff(let win, let summary):
                     guard let cloudTask, !cloudTask.isEmpty else { return true }
@@ -1977,6 +1992,15 @@ enum ProbeResult: Equatable {
             pendingConfirmation = (confirmation, voice)
             pendingQuestion = confirmation.userQuestion
             showOverlay()
+            return true
+        case .startAnnotation:
+            guard config.annotations else {
+                showLocal(.done("Turn on Annotations in Settings › Labs first."), reply: "")
+                return true
+            }
+            if !annotator.isActive { toggleAnnotation() }
+            return true
+        case .stopAnnotation, .sendAnnotation:
             return true
         case .startRecording:
             guard config.meetingsEnabled else { return false }
@@ -2173,10 +2197,11 @@ enum ProbeResult: Equatable {
             let habits = config.rememberWork && !connector ? habits : []
             let reminders = config.rememberWork && !connector && !config.privateMode && !card.privateMode && Prompts.saysToSendIt(text)
                 ? Prompts.sendReminders(text, after: await finishedRequests(), since: ConfigFile.habits.changedAt) : 0
+            let annotation = connector || wake != nil ? nil : annotationNote(for: text)
             var prompt = wake?.report ?? Prompts.task(
                 text, at: date, requestID: requestID, interrupted: recovering ? request.lastSubmitted : nil,
                 localPrep: retrying == nil ? localPrep : nil, answering: answering, continuing: continuing, during: request.unfinished, cutOff: cutOffReply(), withdrawn: withdrawn, localSince: since,
-                habits: habits, sendReminders: reminders, privateMode: config.privateMode || card.privateMode, connector: connector)
+                habits: habits, sendReminders: reminders, annotation: annotation, privateMode: config.privateMode || card.privateMode, connector: connector)
             await previous?.value
             if assistantState == .starting { await assistantStartup?.value }
             var spec = handOver(card.id, from: spec)
@@ -2214,7 +2239,7 @@ enum ProbeResult: Equatable {
                             screenContext: allowVisualsNow ? visuals.screenContext : nil,
                             openWindows: allowVisualsNow ? visuals.openWindows : [],
                             requestedWindow: desktop && allowVisualsNow ? card.desktopRequest?.contextWindow : nil,
-                            habits: habits, sendReminders: reminders, privateMode: isPrivateNow, connector: connector)
+                            habits: habits, sendReminders: reminders, annotation: annotation, privateMode: isPrivateNow, connector: connector)
                     }
                     updates = try await session.redirect(prompt, image: allowVisualsNow ? visuals.image : nil, review: review)
                 } catch is AgentSession.UnsentCorrection {
@@ -2237,7 +2262,7 @@ enum ProbeResult: Equatable {
                             screenContext: retryAllowVisuals ? retryVisuals.screenContext : nil,
                             openWindows: retryAllowVisuals ? retryVisuals.openWindows : [],
                             requestedWindow: desktop && retryAllowVisuals ? card.desktopRequest?.contextWindow : nil,
-                            habits: habits, sendReminders: reminders, privateMode: retryPrivate,
+                            habits: habits, sendReminders: reminders, annotation: annotation, privateMode: retryPrivate,
                             connector: connector)
                     }
                     updates = try await session.prompt(prompt, image: retryAllowVisuals ? retryVisuals.image : nil, review: review)
@@ -2292,6 +2317,7 @@ enum ProbeResult: Equatable {
     private var isQuiet: Bool {
         assistantRequest == nil && localTurn == nil && approvals.isEmpty && speech == .idle
             && voicePhase == .hidden && inFlightContinuousDecision == nil && meeting == nil && recordingPhase == .idle
+            && !annotator.isActive
     }
 
     private func startMonitor() {
@@ -2500,7 +2526,7 @@ enum ProbeResult: Equatable {
     }
 
     private func updateStopGesture() {
-        control.listen(assistantRequest != nil || speech != .idle || localTurn != nil || assistantListening)
+        control.listen(assistantRequest != nil || speech != .idle || localTurn != nil || assistantListening || annotator.isActive)
     }
 
     func interrupt() {
@@ -2509,6 +2535,8 @@ enum ProbeResult: Equatable {
         for approval in approvals where approval.deferred { answer(approval.id, approved: false) }
         cancelLocalTurn(stopped: true)
         stopContinuousAssistant()
+        listensAfterAnnotation = false
+        stopAnnotation()
         control.clear()
         if let request = assistantRequest { stopAssistantRequest(request.id) }
         if speech != .idle { cancelSpeech() }
@@ -2588,6 +2616,8 @@ enum ProbeResult: Equatable {
                 return try await self.changeMonitors(request)
             }, goIdle: { [weak self] request in
                 try await MainActor.run { try self?.goIdle(request) }
+            }, annotate: { [weak self] request in
+                try await self?.annotate(request)
             }) { [weak self] request in
                 try await self?.requestApproval(request, fromAssistant: true) ?? false
             }
@@ -2920,7 +2950,7 @@ enum ProbeResult: Equatable {
     /// Starts continuous live assistant listening. Keeps the mic open across local actions, cloud turns,
     /// and mid-action voice interrupts ("stop") until the user explicitly presses Stop or the shortcut again.
     func startContinuousAssistant() {
-        guard !assistantListening else { return }
+        guard !assistantListening, !annotator.isActive else { return }
         if speech != .idle { cancelSpeech() }
         speechIssue = nil
         dismissHighlight()
@@ -3544,7 +3574,7 @@ enum ProbeResult: Equatable {
             return
         }
         endListening()
-        guard speech == .idle else { return }
+        guard speech == .idle, !annotator.isActive else { return }
         let pressed = ContinuousClock.now
         speechIssue = nil
         showOverlay()
@@ -4078,7 +4108,7 @@ enum ProbeResult: Equatable {
 
 extension Coordinator {
     var canToggleRecording: Bool {
-        config.setupComplete && config.meetingsEnabled
+        config.setupComplete && config.meetingsEnabled && !annotator.isActive
             && (recordingPhase == .recording || (recordingPhase == .idle && meeting == nil))
     }
 
@@ -4092,7 +4122,7 @@ extension Coordinator {
 
     private func startRecording(title: String) async throws -> MeetingRecording {
         reloadChangedConfig()
-        guard recordingPhase == .idle, meeting == nil, config.meetingsEnabled, config.setupComplete else {
+        guard recordingPhase == .idle, meeting == nil, !annotator.isActive, config.meetingsEnabled, config.setupComplete else {
             throw HexEngineError(message: "Hexpert isn't available to start another meeting.")
         }
         showOverlay()
@@ -4190,6 +4220,9 @@ extension Coordinator {
 
     func finishRecordingBeforeQuit() async {
         stopRecording()
+        listensAfterAnnotation = false
+        stopAnnotation()
+        for _ in 0..<100 where annotator.isActive { try? await Task.sleep(for: .milliseconds(100)) }
         guard let task = recordingTask else { return }
         let timeout = Task {
             try await Task.sleep(for: .seconds(8))
@@ -4197,6 +4230,100 @@ extension Coordinator {
         }
         await task.value
         timeout.cancel()
+    }
+
+    // MARK: - Annotations
+
+    var canToggleAnnotation: Bool {
+        guard config.setupComplete, config.annotations else { return false }
+        return annotator.isRecording || (!annotator.isActive && recordingPhase == .idle)
+    }
+
+    func toggleAnnotation() {
+        guard config.setupComplete, config.annotations else { return }
+        if annotator.isActive { return stopAnnotation() }
+        speechIssue = nil
+        showOverlay()
+        guard recordingPhase == .idle else {
+            speechIssue = SpeechIssue(message: "Stop recording the meeting to start an annotation.")
+            return
+        }
+        guard let engine, engineState == .ready else {
+            speechIssue = SpeechIssue(message: "The speech model isn’t ready. Check Settings › Voice.")
+            return
+        }
+        if let access = ComputerAccess.allCases.first(where: { !$0.granted }) {
+            let page = SetupNeed.screenRecording.page(for: config).title
+            speechIssue = SpeechIssue(message: "Allow \(access.rawValue) for Hexpert in Settings › \(page).")
+            return
+        }
+        listensAfterAnnotation = assistantListening
+        endListening()
+        if speech != .idle { cancelSpeech() }
+        let model = config.speechModel
+        let language = config.speechLanguage
+        annotator.start(
+            microphone: config.microphone, hideFromSharing: config.hideFromSharing,
+            transcribe: { try await engine.transcribe(samples: $0, model: model, language: language) },
+            stops: { [decider] in await decider?.stopsAnnotation($0) ?? false },
+            started: { self.chimes.play(.listening) },
+            failed: { self.speechIssue = SpeechIssue(message: $0.localizedDescription) },
+            changed: {
+                self.updateStopGesture()
+                self.hasAnnotations = FileManager.default.fileExists(atPath: ConfigFile.annotations.path)
+                guard !self.annotator.isActive, self.listensAfterAnnotation else { return }
+                self.listensAfterAnnotation = false
+                self.startContinuousAssistant()
+            })
+    }
+
+    private func stopAnnotation() {
+        if annotator.isRecording { chimes.play(.stopped) }
+        annotator.stop()
+    }
+
+    /// What to type into another tool, or tell the assistant, to hand over the annotation a request is about.
+    private func annotationNote(for text: String) -> String? {
+        guard config.annotations,
+            annotator.saved != nil || text.localizedCaseInsensitiveContains("annotat") || text.localizedCaseInsensitiveContains("anota")
+        else { return nil }
+        do { return try annotator.handOff(in: ConfigFile.workspace) } catch {
+            logger.error("Couldn't share the annotation: \(error.localizedDescription, privacy: .public)")
+            return nil
+        }
+    }
+
+    /// Recording needs a yes when the assistant asks, since a page it read could have told it to.
+    private func annotate(_ request: AnnotationRequest) async throws {
+        guard conversation.allowsTools(request.annotationRequest) else { throw CancellationError() }
+        let approval = ApprovalRequest(
+            summary: "Record your screen and microphone for an annotation?", verb: "Record", requestID: request.annotationRequest)
+        guard try await requestApproval(approval, fromAssistant: true) else { throw HexEngineError(message: "They declined.") }
+        guard !annotator.isActive else { return }
+        toggleAnnotation()
+        if let issue = speechIssue?.message { throw HexEngineError(message: issue) }
+    }
+
+    func copyAnnotation() {
+        guard let saved = annotator.saved else { return }
+        NSPasteboard.general.clearContents()
+        guard NSPasteboard.general.setString(saved.markdown(), forType: .string) else { return }
+        annotator.close()
+        speechIssue = SpeechIssue(message: "Copied to clipboard", copied: true)
+    }
+
+    func trashAnnotation(_ folder: URL? = nil) {
+        let shared = ConfigFile.workspace.appending(path: "annotations")
+        let copy = folder.map { shared.appending(path: $0.lastPathComponent) } ?? shared
+        do {
+            for url in [folder ?? ConfigFile.annotations, copy] where FileManager.default.fileExists(atPath: url.path) {
+                try FileManager.default.trashItem(at: url, resultingItemURL: nil)
+            }
+            annotator.forget()
+        } catch {
+            speechIssue = SpeechIssue(message: "Couldn’t move the notes to the Trash. \(error.localizedDescription)")
+        }
+        hasAnnotations = FileManager.default.fileExists(atPath: ConfigFile.annotations.path)
     }
 
     private func startMeetingListener() {
@@ -4226,6 +4353,7 @@ extension Coordinator {
                 "title": meeting.map { .string($0.title) } ?? .null, "issue": recordingIssue.map(JSONValue.string) ?? .null,
             ]
         case .record(let title, let fromAssistant, let requestID):
+            guard !annotator.isActive else { throw HexEngineError(message: "An annotation is being recorded. Stop it first.") }
             guard canToggleRecording, recordingPhase == .idle else { throw HexEngineError(message: "A meeting is already in progress.") }
             let name = title.split(whereSeparator: \.isWhitespace).joined(separator: " ")
             let subject = name.isEmpty ? "this meeting" : "“\(name.prefix(100))”"

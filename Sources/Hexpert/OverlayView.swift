@@ -21,7 +21,7 @@ struct OverlayView: View {
         var dragAnywhere = false
     }
 
-    enum Section: Hashable { case status, presets, approval, question, reminder, answer, tray }
+    enum Section: Hashable { case status, presets, approval, question, annotation, reminder, answer, tray }
 
     let coordinator: Coordinator
     let openSettings: () -> Void
@@ -135,6 +135,8 @@ struct OverlayView: View {
                 controlCapsule(control)
             } else if hasIssue {
                 issue
+            } else if attached, coordinator.annotator.isActive, !coordinator.awaitingInput {
+                annotationCapsule
             } else if glance != nil || !sections.isEmpty {
                 if glanceOnTop { identified(glance) }
                 if !sections.isEmpty { panel }
@@ -210,6 +212,25 @@ struct OverlayView: View {
         }
     }
 
+    private var annotationCapsule: some View {
+        let notes = coordinator.annotator
+        return capsule(hasActions: notes.isRecording) {
+            if case .recording(let since) = notes.phase {
+                Circle().fill(recording).frame(width: 7, height: 7)
+                Text(since, style: .timer).monospacedDigit().fixedSize()
+                Text(notes.heard.isEmpty ? "Point, or hold ⌥ to draw" : coordinator.config.display(notes.heard))
+                    .foregroundStyle(secondaryText)
+                    .lineLimit(1)
+                    .truncationMode(.head)
+                    .allowsHitTesting(false)
+                StopButton(action: coordinator.toggleAnnotation)
+                    .accessibilityLabel("Stop Annotation")
+            } else {
+                Text(notes.isWriting ? "Writing notes…" : "Starting…").modifier(Shimmer())
+            }
+        }
+    }
+
     private func controlCapsule(_ status: AssistantControl.Status) -> some View {
         let active = status.phase == .controlling
         let tint = active ? recording : .orange
@@ -239,20 +260,8 @@ struct OverlayView: View {
                     .accessibilityLabel("Allow control of \(app)")
             }
             if status.phase != .asking {
-                Button { coordinator.stopAssistantRequest(status.owner) } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "stop.fill").font(.system(size: 9))
-                        Text("Stop")
-                    }
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 11)
-                    .frame(height: pillButtonHeight)
-                    .background(Color(red: 0.76, green: 0.18, blue: 0.16), in: .capsule)
-                    .contentShape(.capsule)
-                }
-                .fixedSize()
-                .buttonStyle(.pressable)
-                .accessibilityLabel("Stop request")
+                StopButton { coordinator.stopAssistantRequest(status.owner) }
+                    .accessibilityLabel("Stop request")
             }
         }
         .overlay(Capsule().strokeBorder(tint.opacity(0.38), lineWidth: 1).allowsHitTesting(false))
@@ -379,6 +388,8 @@ struct OverlayView: View {
                     if let question = coordinator.pendingQuestion {
                         QuestionBody(coordinator: coordinator, question: question)
                     }
+                case .annotation:
+                    if let saved = coordinator.annotator.saved { AnnotationBody(coordinator: coordinator, saved: saved) }
                 case .reminder:
                     if let call = coordinator.upcoming {
                         ReminderBody(coordinator: coordinator, call: call)
@@ -483,7 +494,8 @@ struct OverlayView: View {
     private var bodySection: Section? {
         if attached {
             if !coordinator.approvals.isEmpty { return .approval }
-            return coordinator.pendingQuestion == nil ? nil : .question
+            if coordinator.pendingQuestion != nil { return .question }
+            return coordinator.annotator.saved != nil && !speaking && coordinator.stoppableRequestID == nil ? .annotation : nil
         }
         if choosingPreset && coordinator.meeting != nil { return .presets }
         if coordinator.upcoming != nil && coordinator.assistantRequest == nil && coordinator.speech == .idle
@@ -498,7 +510,7 @@ struct OverlayView: View {
     }
 
     private var showsTray: Bool {
-        if attached { return !meeting && !speaking && !hasIssue && coordinator.control.status == nil && !coordinator.awaitingInput && engaged }
+        if attached { return !meeting && !speaking && !hasIssue && coordinator.control.status == nil && !coordinator.awaitingInput && !coordinator.annotator.isActive && engaged }
         if !meeting { return bodySection == .answer }
         return !speaking && (bodySection == nil || bodySection == .answer) && engaged
     }
@@ -655,7 +667,7 @@ struct Halo: View {
     @State private var inside = false
 
     private var listening: Bool {
-        coordinator.isListening(.assistant) || coordinator.isListening(.dictation)
+        coordinator.isListening(.assistant) || coordinator.isListening(.dictation) || coordinator.annotator.isRecording
     }
 
     private var activelySpeaking: Bool {
@@ -685,7 +697,7 @@ struct Halo: View {
         case .listening(.assistant): "Finish Speaking"
         case .transcribing: "Cancel Transcription"
         case .idle:
-            coordinator.onStandby ? "Resume Listening" : coordinator.assistantListening ? "Stop Listening" : coordinator.assistantRequest != nil ? "Stop Request" : "Talk to Hexpert"
+            coordinator.annotator.isActive ? "Stop Annotation" : coordinator.onStandby ? "Resume Listening" : coordinator.assistantListening ? "Stop Listening" : coordinator.assistantRequest != nil ? "Stop Request" : "Talk to Hexpert"
         }
     }
 
@@ -694,7 +706,9 @@ struct Halo: View {
     private func tap() {
         switch coordinator.speech {
         case .idle:
-            if coordinator.onStandby {
+            if coordinator.annotator.isActive {
+                coordinator.toggleAnnotation()
+            } else if coordinator.onStandby {
                 coordinator.endStandby()
             } else if coordinator.assistantListening {
                 coordinator.stopContinuousAssistant(keepingSpeech: true)
@@ -729,7 +743,7 @@ struct Halo: View {
             IslandMouseArea(
                 hover: { inside = $0 },
                 press: .init(tap: tap, hold: {
-                    guard coordinator.speech == .idle, !coordinator.assistantListening else { return false }
+                    guard coordinator.speech == .idle, !coordinator.assistantListening, !coordinator.annotator.isActive else { return false }
                     coordinator.startSpeech(.dictation)
                     return true
                 }, release: { coordinator.finishSpeech(.dictation) }, secondary: toggleControls),
@@ -741,6 +755,26 @@ struct Halo: View {
         .accessibilityAction { tap() }
         .accessibilityAction(named: "Dictate Text") { coordinator.toggleSpeech(.dictation) }
         .accessibilityAction(named: "Show Controls", toggleControls)
+    }
+}
+
+private struct StopButton: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Image(systemName: "stop.fill").font(.system(size: 9))
+                Text("Stop")
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 11)
+            .frame(height: pillButtonHeight)
+            .background(Color(red: 0.76, green: 0.18, blue: 0.16), in: .capsule)
+            .contentShape(.capsule)
+        }
+        .fixedSize()
+        .buttonStyle(.pressable)
     }
 }
 
@@ -1304,6 +1338,88 @@ private struct QuestionBody: View {
     }
 }
 
+/// The notes from a recording, each with the picture an agent would get, and what to do with them.
+private struct AnnotationBody: View {
+    let coordinator: Coordinator
+    let saved: Annotator.Saved
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text(saved.notes.count == 1 ? "1 note" : "\(saved.notes.count) notes")
+                    .foregroundStyle(secondaryText)
+                    .allowsHitTesting(false)
+                Spacer(minLength: 0)
+                IconButton(symbol: "xmark", size: 26, label: "Close", action: coordinator.annotator.close)
+            }
+            .padding(.leading, 16).padding([.top, .trailing], 8)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(saved.notes.enumerated()), id: \.offset) { _, note in
+                        AnnotationRow(note: note, saved: saved, config: coordinator.config)
+                    }
+                }
+                .padding(.horizontal, 8)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .frame(maxHeight: responseHeight)
+            .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 8) {
+                IconButton(symbol: "trash", size: 28, label: "Move to Trash") { coordinator.trashAnnotation(saved.folder) }
+                Spacer(minLength: 0)
+                Text("Say “Send it to…”").foregroundStyle(secondaryText).allowsHitTesting(false)
+                IslandAction(title: "Copy to Clipboard", primary: true, action: coordinator.copyAnnotation)
+            }
+            .padding(8)
+        }
+    }
+}
+
+private struct AnnotationRow: View {
+    let note: AnnotationNote
+    let saved: Annotator.Saved
+    let config: OverlayConfig
+    @State private var preview: CGImage?
+
+    var body: some View {
+        let picture = note.picture.map { saved.folder.appending(path: $0) }
+        Button { if let picture { NSWorkspace.shared.open(picture) } } label: {
+            HStack(alignment: .top, spacing: 10) {
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(Color.primary.opacity(0.1))
+                    .overlay {
+                        if let preview, !config.privateMode { Image(decorative: preview, scale: 2).resizable().scaledToFill() }
+                    }
+                    .frame(width: 64, height: 40)
+                    .clipShape(.rect(cornerRadius: 6, style: .continuous))
+                VStack(alignment: .leading, spacing: 2) {
+                    if !note.said.isEmpty { Text(config.display(note.said)).foregroundStyle(Color.primary).lineLimit(3) }
+                    if let subject = note.subject {
+                        Text(config.display(subject))
+                            .foregroundStyle(note.said.isEmpty ? Color.primary : secondaryText)
+                            .lineLimit(2)
+                    }
+                }
+                .multilineTextAlignment(.leading)
+                Spacer(minLength: 0)
+            }
+            .padding(8)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.pressable)
+        .disabled(picture == nil)
+        .accessibilityHint("Opens the picture")
+        .task {
+            guard let picture else { return }
+            preview = await Self.load(picture)
+        }
+    }
+
+    @concurrent private static func load(_ url: URL) async -> CGImage? {
+        CGImageSourceCreateWithURL(url as CFURL, nil).flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) }
+    }
+}
+
 /// A prompt and its buttons on one line when they fit, or the buttons in a footer when they don't.
 private struct PromptLayout<Icon: View, Secondary: View, Actions: View>: View {
     let text: String
@@ -1473,6 +1589,11 @@ private struct Tray: View {
                 if inMeeting { providers }
                 if !coordinator.monitor.active.isEmpty { MonitorMenu(coordinator: coordinator) }
                 if canShowAnswer { IconButton(symbol: "text.bubble", size: 26, label: "Show Answer", action: showAnswer) }
+                if !inMeeting, !followUp, coordinator.canToggleAnnotation {
+                    IconButton(
+                        symbol: "pencil.and.scribble", size: 26, label: "Start Annotation",
+                        shortcut: coordinator.config.annotationKey.symbols.joined(), action: coordinator.toggleAnnotation)
+                }
                 if inMeeting || !followUp {
                     IconButton(symbol: "gearshape", size: 26, label: "Settings", action: openSettings)
                     IconButton(symbol: "power", size: 26, label: "Quit Hexpert") { NSApp.terminate(nil) }

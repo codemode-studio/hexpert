@@ -21,6 +21,10 @@ pub fn decide(req: &DecideRequest) -> Option<Action> {
         return Some(action);
     }
 
+    if let Some(action) = crate::annotation::command(req, &norm) {
+        return Some(action);
+    }
+
     if req.continuous_mode {
         if let Some(request) = crate::standby::asked(&req.text) {
             return Some(Action::Standby(request));

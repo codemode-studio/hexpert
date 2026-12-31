@@ -53,6 +53,10 @@ struct DecisionEngineTests {
 
         #expect(DecisionResult.parse(["action": "start_recording"]).decision == .startRecording)
         #expect(DecisionResult.parse(["action": "stop_recording"]).decision == .stopRecording)
+        #expect(DecisionResult.parse(["action": "start_annotation"]).decision == .startAnnotation)
+        #expect(DecisionResult.parse(["action": "send_annotation", "appId": "com.t3tools.t3code", "appName": "T3 Code", "submit": true]).decision
+            == .sendAnnotation(appID: "com.t3tools.t3code", appName: "T3 Code", submit: true))
+        #expect(DecisionResult.parse(["action": "send_annotation", "submit": true]).decision == .delegate)
         #expect(DecisionResult.parse(["action": "ignore"]).decision == .ignore)
         #expect(DecisionResult.parse(["action": "quit_app"]).decision == .delegate)
         #expect(DecisionResult.parse(["action": "delegate"]).decision == .delegate)

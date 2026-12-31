@@ -13,6 +13,7 @@ enum ConfigFile {
     static let habits = HabitStore(url: home.appending(path: "Library/Application Support/Hexpert/habits.json"))
     static let monitors = MonitorStore(url: home.appending(path: "Library/Application Support/Hexpert/monitors.json"))
     static let routing = home.appending(path: "Library/Application Support/Hexpert/routing")
+    static let annotations = home.appending(path: "Library/Application Support/Hexpert/annotations")
     /// Hex's engine keeps its speech models and logs here.
     static let engineFolder = home.appending(path: "Library/Application Support/Hexpert/engine")
     static let hexSettingsURL = home.appending(path: "Library/Application Support/Hex/settings.json")

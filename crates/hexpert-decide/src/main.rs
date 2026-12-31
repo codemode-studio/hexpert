@@ -1,3 +1,4 @@
+mod annotation;
 mod compose;
 mod dictation;
 mod integrations;
@@ -849,6 +850,55 @@ mod tests {
         let mut off = req("Start recording this meeting.");
         off.meetings_enabled = false;
         assert_eq!(rules::decide(&off), None);
+    }
+
+    #[test]
+    fn starts_an_annotation_only_when_that_is_the_whole_request() {
+        let ask = |text: &str| rules::decide(&DecideRequest { annotations: true, ..req(text) });
+        for text in [
+            "Start an annotation.", "start a annotation", "Hey Hexpert, start a new annotation please", "Let's start an annotation.",
+            "Can you start annotating my screen?", "Annotate the screen", "Start a notation.", "Começa uma anotação", "Anota a tela",
+        ] {
+            assert_eq!(ask(text), Some(Action::StartAnnotation), "{text}");
+        }
+        for text in [
+            "How do I start an annotation?", "Don't start an annotation", "We should start an annotation project",
+            "Start an annotation in Preview and send it to Ana", "I already started an annotation",
+        ] {
+            assert_ne!(ask(text), Some(Action::StartAnnotation), "{text}");
+        }
+        assert_ne!(rules::decide(&req("Start an annotation.")), Some(Action::StartAnnotation), "an app without annotations");
+    }
+
+    #[test]
+    fn only_words_that_end_it_matter_during_an_annotation() {
+        let ask = |text: &str| rules::decide(&DecideRequest { annotating: true, ..req(text) });
+        for text in ["Stop annotation.", "Stop the annotation", "Okay, stop recording", "Finish annotating please", "Para de gravar"] {
+            assert_eq!(ask(text), Some(Action::StopAnnotation), "{text}");
+        }
+        for text in ["Stop recording should be red", "Open Slack", "The stop annotation button is too small", "Stop"] {
+            assert_eq!(ask(text), Some(Action::Ignore), "{text}");
+        }
+    }
+
+    #[test]
+    fn hands_an_annotation_to_the_agent_app_they_name() {
+        let app = |id: &str, name: &str| AppInfo { id: id.into(), name: name.into(), ..sample_apps()[0].clone() };
+        let ask = |text: &str, ready: bool| {
+            let mut request = DecideRequest { annotations: true, annotation_ready: ready, ..req(text) };
+            request.apps.push(app("com.anthropic.claudefordesktop", "Claude"));
+            rules::decide(&request)
+        };
+        let to = |id: &str, name: &str, submit| Some(Action::SendAnnotation { app_id: id.into(), app_name: name.into(), submit });
+        let t3 = sample_apps().into_iter().find(|app| app.name.starts_with("T3")).unwrap();
+        assert_eq!(ask("Send it to T3 Code.", true), to(&t3.id, &t3.name, true));
+        assert_eq!(ask("Send my annotation to Claude desktop please", false), to("com.anthropic.claudefordesktop", "Claude", true));
+        assert_eq!(ask("Paste this into T3 Code", true), to(&t3.id, &t3.name, false));
+        assert_eq!(ask("Manda a anotação pro T3 Code", false), to(&t3.id, &t3.name, true));
+        for elsewhere in ["Send it to Claude CLI", "Send it to Claude in my terminal", "Send it to T3 Code in the checkout thread", "Send it to Slack", "Send it to Ana"] {
+            assert_eq!(ask(elsewhere, true), Some(Action::Delegate), "{elsewhere}");
+        }
+        assert!(!matches!(ask("Send it to T3 Code.", false), Some(Action::SendAnnotation { .. })), "nothing to send");
     }
 
     #[test]

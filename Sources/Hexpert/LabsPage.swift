@@ -1,3 +1,4 @@
+import AppKit
 import HexpertCore
 import SwiftUI
 
@@ -7,6 +8,24 @@ struct LabsPage: View {
 
     var body: some View {
         Form {
+            SetupSection(page: .labs, coordinator: coordinator)
+            Section {
+                Toggle(isOn: coordinator.binding(\.annotations)) {
+                    RowLabel(
+                        "Annotations", symbol: "pencil.and.scribble",
+                        detail: "Records your screen while you talk, and notes what you point at. Hold ⌥ to draw.")
+                }
+                if coordinator.config.annotations { ShortcutRecorderRow(coordinator: coordinator, slot: .annotation) }
+                if coordinator.hasAnnotations {
+                    LabeledContent {
+                        Button("Show in Finder") { NSWorkspace.shared.open(ConfigFile.annotations) }
+                        Button("Move All to Trash", role: .destructive) { coordinator.trashAnnotation() }
+                            .disabled(coordinator.annotator.isActive)
+                    } label: {
+                        RowLabel("Saved Annotations", symbol: "folder")
+                    }
+                }
+            }
             if FileManager.default.isExecutableFile(atPath: coordinator.config.hexPath) {
                 Section {
                     Toggle(isOn: coordinator.binding(\.followHexMeetings)) { RowLabel("Follow Recordings in the Hex App", symbol: "link") }

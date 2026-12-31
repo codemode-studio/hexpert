@@ -21,6 +21,15 @@ package struct IdleRequest: Codable, Sendable, Equatable {
     package let idleRequest: String
 }
 
+package protocol ScreenAnnotator: Sendable {
+    /// Records the screen while the user talks and points, once they agree.
+    func annotate(_ request: AnnotationRequest) async throws
+}
+
+package struct AnnotationRequest: Codable, Sendable, Equatable {
+    package let annotationRequest: String
+}
+
 /// Asks the user whether an action may run, such as sending a message. Returns false when they decline.
 public protocol Approver: Sendable {
     func approve(_ request: ApprovalRequest) async throws -> Bool
@@ -127,10 +136,11 @@ public struct ActionsMCP: MCPStdioServer {
         case stopMonitor = "stop_monitor"
         case goIdle = "go_idle"
         case learnWord = "learn_word"
+        case startAnnotation = "start_annotation"
 
         var integration: MacIntegration? {
             switch self {
-            case .askUser, .planSetup, .learnHabit, .forgetHabit, .watchWindow, .scheduleTask, .listMonitors, .stopMonitor, .goIdle, .learnWord: nil
+            case .askUser, .planSetup, .learnHabit, .forgetHabit, .watchWindow, .scheduleTask, .listMonitors, .stopMonitor, .goIdle, .learnWord, .startAnnotation: nil
             case .findFiles: .spotlight
             case .listFolder, .open, .createFolder, .moveFiles, .copyFiles, .zipFiles, .trashFiles: .finder
             case .findContact: .contacts
@@ -144,6 +154,7 @@ public struct ActionsMCP: MCPStdioServer {
             allCases.filter { tool in
                 if [.learnHabit, .forgetHabit, .learnWord].contains(tool) { return config.rememberWork && (tool != .learnWord || !config.privateMode) }
                 if tool == .watchWindow { return config.computerUse.hasAccess }
+                if tool == .startAnnotation { return config.annotations }
                 return tool.integration.map { config.macIntegrations[$0] == true } ?? true
             }
         }
@@ -189,6 +200,8 @@ public struct ActionsMCP: MCPStdioServer {
             case .goIdle:
                 "Leave the user alone: ignore everything the microphone hears until they are back. Work under way goes on. "
                     + "Call it last, whenever they want you idle, quiet or out of the way, however they say it."
+            case .startAnnotation:
+                "Record the screen while the user talks, points and draws, to show what they mean. They stop it themselves and choose where the notes go."
             case .askUser:
                 "Ask the user a question when you need them to choose or clarify, such as which of several items they mean. "
                     + "Hexpert shows it with a sound and waits however long they take; their answer arrives as your next prompt. "
@@ -265,7 +278,7 @@ public struct ActionsMCP: MCPStdioServer {
                      "days": ["type": "array", "items": ["type": "string", "enum": .array(MonitorRequest.Action.days.map(JSONValue.string))], "description": "Only on these days, with time."],
                      "repeats": ["type": "boolean", "description": "Do it at that time every day or on those days."]],
                     required: ["title", "task"])
-            case .listMonitors, .goIdle: object([:], required: [])
+            case .listMonitors, .goIdle, .startAnnotation: object([:], required: [])
             case .stopMonitor: object(["id": text("The ID from list_monitors, such as m3.")], required: [])
             case .askUser:
                 object(
@@ -333,6 +346,12 @@ public struct ActionsMCP: MCPStdioServer {
             guard let idler = approver as? any Idler else { throw ToolError("Only Hexpert's own assistant can do this.") }
             try await idler.goIdle(IdleRequest(idleRequest: requestID ?? ""))
             return "Idle until they are back. Confirm in a few words, without telling them what to say to return."
+        case .startAnnotation:
+            guard let annotator = approver as? any ScreenAnnotator, try store.load().annotations else {
+                throw ToolError("Annotations are off in Settings › Labs.")
+            }
+            try await annotator.annotate(AnnotationRequest(annotationRequest: requestID ?? ""))
+            return "Recording. End your turn now with a few words at most."
         case .createFolder:
             let path = Self.expand(try Self.text(arguments, "path"))
             try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)

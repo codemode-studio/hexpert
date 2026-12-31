@@ -158,6 +158,8 @@ final class SettingsMCPTests {
             "overlayKey": ["key": "H", "modifiers": ["control", "option"]],
             "suggestKey": ["key": "S", "modifiers": ["control", "option"]],
             "recordKey": ["key": "K", "modifiers": ["control", "option"]],
+            "annotationKey": ["key": "N", "modifiers": ["control", "option"]],
+            "annotations": true,
             "localRouting": false,
             "decisionModelPath": "/tmp/d1-2B.gguf",
             "llamaServerPath": "/tmp/llama-server",
@@ -168,6 +170,7 @@ final class SettingsMCPTests {
         #expect(updated.overlayKey.symbols == ["⌃", "⌥", "H"])
         #expect(updated.suggestKey.symbols == ["⌃", "⌥", "S"])
         #expect(updated.recordKey.symbols == ["⌃", "⌥", "K"])
+        #expect(updated.annotationKey.symbols == ["⌃", "⌥", "N"] && updated.annotations)
         #expect(!updated.localRouting)
         #expect(updated.decisionModelPath == "/tmp/d1-2B.gguf")
         #expect(updated.llamaServerPath == "/tmp/llama-server")
@@ -182,6 +185,7 @@ final class SettingsMCPTests {
             ["facts": "Rate: $120/h", "dictationKey": ["key": "D", "modifiers": ["control", "option"]]],
             ["facts": "Rate: $120/h", "talkKey": ["key": "V", "modifiers": ["option", "control"]]],
             ["facts": "Rate: $120/h", "dictationKey": ["key": "O", "modifiers": ["control", "option"]]],
+            ["facts": "Rate: $120/h", "annotationKey": ["key": "R", "modifiers": ["control", "option"]]],
             ["facts": "Rate: $120/h", "dictationKey": ["key": "F6", "modifiers": ["unknown"]]],
             ["facts": "Rate: $120/h", "talkMode": "whisper"],
             ["facts": "Rate: $120/h", "dictationStyle": "song"],

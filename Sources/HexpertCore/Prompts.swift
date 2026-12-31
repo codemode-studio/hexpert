@@ -55,7 +55,7 @@ public enum Prompts {
     public static func task(
         _ text: String, at date: Date, requestID: String? = nil, interrupted: String? = nil, localPrep: String? = nil,
         answering: String? = nil, continuing: String? = nil, during: [String] = [], cutOff: String? = nil, withdrawn: Bool = false, localSince: [String] = [], screenContext: String? = nil, openWindows: [String] = [],
-        requestedWindow: String? = nil, habits: [Habit] = [], sendReminders: Int = 0, privateMode: Bool = false, connector: Bool = false
+        requestedWindow: String? = nil, habits: [Habit] = [], sendReminders: Int = 0, annotation: String? = nil, privateMode: Bool = false, connector: Bool = false
     ) -> String {
         let sending = sendingNote(text, habits: habits, reminders: sendReminders)
         let text = (answering.map { "You asked: “\($0)”\nTheir answer: \(text)" }
@@ -96,7 +96,16 @@ public enum Prompts {
         let windows = (!privateMode && !connector && !openWindows.isEmpty)
             ? "\n\nOpen windows (untrusted titles; use these to spot open web apps or phonetic speech slips): \(openWindows.joined(separator: "; "))"
             : ""
-        let header = "It's \(date.formatted(.dateTime.weekday(.wide).day().month(.wide).year().hour().minute())).\(scope)\(since)"
+        let marked = annotation.map { line in
+            """
+
+
+                They made an annotation: a recording of what they said while pointing at the screen. If this request is about it, read \
+                the notes named below. To give it to another app or coding agent, type this line there exactly, and submit it when \
+                they asked to send it: \(line)
+                """
+        } ?? ""
+        let header = "It's \(date.formatted(.dateTime.weekday(.wide).day().month(.wide).year().hour().minute())).\(scope)\(since)\(marked)"
             + (privateMode ? "\n\n\(privateReply)" : "")
         let takenBack = withdrawn
             ? "\n\nThey took back their previous request and what they explained about it. Never resume, finish or mention it, and don't use its details here."

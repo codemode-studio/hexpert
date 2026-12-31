@@ -6,11 +6,11 @@ import Observation
 import SwiftUI
 
 extension SetupNeed {
-    var page: SettingsPage {
+    func page(for config: OverlayConfig) -> SettingsPage {
         switch self {
         case .microphone, .speechModel: .voice
         case .provider: .providers
-        case .accessibility, .screenRecording: .control
+        case .accessibility, .screenRecording: config.computerUse.enabled ? .control : .labs
         case .calendar: .meetings
         }
     }
@@ -39,13 +39,13 @@ extension SetupNeed {
         }
     }
 
-    var reason: String {
+    func reason(for config: OverlayConfig) -> String {
         switch self {
         case .microphone: "Hexpert needs it to hear you."
         case .speechModel: "Turns your voice into text on this Mac."
         case .provider: "Connect one below, or download the local model in Assistant."
-        case .accessibility: "Lets Hexpert click and type for you."
-        case .screenRecording: "Lets Hexpert see the window it’s working in."
+        case .accessibility: config.computerUse.enabled ? "Lets Hexpert click and type for you." : "Lets Hexpert name what you point at."
+        case .screenRecording: config.computerUse.enabled ? "Lets Hexpert see the window it’s working in." : "Lets Hexpert record your screen."
         case .calendar: "Lets Hexpert find your next video call. macOS calls this Full Access."
         }
     }
@@ -78,7 +78,7 @@ extension SetupNeed {
         granted.accessibility = accessibility
         granted.screenRecording = screenRecording
         granted.calendar = calendar == .fullAccess
-        return SetupNeed.missing(in: coordinator.config, granted: granted).filter { $0.page == page }
+        return SetupNeed.missing(in: coordinator.config, granted: granted).filter { $0.page(for: coordinator.config) == page }
     }
 
     /// The sidebar's line for a page, or nil when nothing is missing.
@@ -150,7 +150,7 @@ struct SetupSection: View {
 
     private func detail(_ need: SetupNeed) -> String {
         if need == .speechModel, case .failed(let message) = coordinator.engineState { return message }
-        return need.reason
+        return need.reason(for: coordinator.config)
     }
 
     @ViewBuilder private func action(_ need: SetupNeed) -> some View {

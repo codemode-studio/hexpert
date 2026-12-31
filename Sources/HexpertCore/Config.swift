@@ -177,6 +177,8 @@ public struct OverlayConfig: Codable, Sendable, Equatable {
     public var routingLog: Bool
     /// Also keep the audio behind each logged request, to check what the speech model misheard.
     public var routingAudio: Bool
+    /// Offer recordings of the screen that turn into notes about what the user pointed at.
+    public var annotations: Bool
     /// Optional path to a local System One GGUF model (such as d1-2B) for `hexpert-decide`.
     public var decisionModelPath: String?
     /// Optional path to a `llama-server` executable that supports `/v1/systemone`.
@@ -194,6 +196,7 @@ public struct OverlayConfig: Codable, Sendable, Equatable {
     public var overlayKey: TalkKey
     public var suggestKey: TalkKey
     public var recordKey: TalkKey
+    public var annotationKey: TalkKey
     public var talkMode: TalkMode
     public var dictationStyle: DictationStyle
     /// The microphone's Core Audio unique id, or nil for the system's default input.
@@ -242,6 +245,7 @@ public struct OverlayConfig: Codable, Sendable, Equatable {
             localRouting: true,
             routingLog: false,
             routingAudio: false,
+            annotations: false,
             decisionModelPath: nil,
             llamaServerPath: nil,
             macIntegrations: MacIntegration.defaults,
@@ -254,6 +258,7 @@ public struct OverlayConfig: Codable, Sendable, Equatable {
             overlayKey: .overlay,
             suggestKey: .suggest,
             recordKey: .record,
+            annotationKey: .annotation,
             talkMode: .hold,
             dictationStyle: .polished,
             microphone: nil,
@@ -362,6 +367,7 @@ extension OverlayConfig {
         localRouting = try value(.localRouting, defaults.localRouting)
         routingLog = try value(.routingLog, defaults.routingLog)
         routingAudio = try value(.routingAudio, defaults.routingAudio)
+        annotations = try value(.annotations, defaults.annotations)
         decisionModelPath = try container.decodeIfPresent(String.self, forKey: .decisionModelPath)
         llamaServerPath = try container.decodeIfPresent(String.self, forKey: .llamaServerPath)
         macIntegrations = try defaults.macIntegrations.merging(value(.macIntegrations, [:])) { _, saved in saved }
@@ -416,7 +422,11 @@ extension OverlayConfig {
         }
         if rawRecord == nil {
             recordKey = firstFree([.record, .suggest, .overlay, .standard, .dictation], excluding: used)
+            used.insert(recordKey)
         }
+        let rawAnnotation = shortcut(.annotationKey, excluding: used)
+        annotationKey = rawAnnotation
+            ?? firstFree([.annotation, .record, .suggest, .overlay, .standard, .dictation], excluding: used)
         talkMode = (try? container.decodeIfPresent(TalkMode.self, forKey: .talkMode)) ?? defaults.talkMode
         dictationStyle = (try? container.decodeIfPresent(DictationStyle.self, forKey: .dictationStyle)) ?? defaults.dictationStyle
         microphone = try container.decodeIfPresent(String.self, forKey: .microphone)

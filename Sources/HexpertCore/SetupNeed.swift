@@ -19,8 +19,8 @@ package enum SetupNeed: CaseIterable, Sendable {
             case .microphone: !granted.microphone
             case .speechModel: !granted.speechModel
             case .provider: !config.agents.contains(where: \.enabled) && !(config.localRouting && granted.localModel)
-            case .accessibility: config.computerUse.enabled && !granted.accessibility
-            case .screenRecording: config.computerUse.enabled && !granted.screenRecording
+            case .accessibility: (config.computerUse.enabled || config.annotations) && !granted.accessibility
+            case .screenRecording: (config.computerUse.enabled || config.annotations) && !granted.screenRecording
             case .calendar: config.meetingsEnabled && config.meetingReminders && !granted.calendar
             }
         }
