@@ -472,6 +472,9 @@ void Backend::finishWake(Monitoring::Outcome outcome) {
 }
 
 Backend::~Backend() {
+    m_assistant.stop();
+    m_meeting.assistant()->stop();
+    m_actions.disconnect(this);
     clearDraftTarget();
     m_draftPool.waitForDone();
 }
