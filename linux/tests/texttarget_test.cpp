@@ -237,6 +237,8 @@ int atspi_init(void) {
 
 void atspi_set_timeout(gint, gint) {}
 
+void atspi_set_main_context(GMainContext *) {}
+
 AtspiAccessible *atspi_get_desktop(gint index) {
     std::function<void()> hook;
     AtspiAccessible *result = nullptr;

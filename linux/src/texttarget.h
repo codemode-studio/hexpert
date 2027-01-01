@@ -1,17 +1,18 @@
 #pragma once
 
+#include "accessibility.h"
+
 #include <QFutureWatcher>
-#include <QList>
 #include <QJsonObject>
-#include <QThreadPool>
+#include <QList>
 #include <atomic>
+#include <functional>
 #include <memory>
 
 class TextTarget : public QObject {
     Q_OBJECT
 
 public:
-    TextTarget();
     ~TextTarget() override;
     void capture(const QJsonObject &window = {});
     void insert(const QString &text);
@@ -24,10 +25,9 @@ signals:
 
 private:
     struct Session;
-    void track(QFuture<bool> future, std::shared_ptr<std::atomic<bool>> guard, void (TextTarget::*signal)(bool));
+    void start(std::function<bool()> job, std::shared_ptr<std::atomic<bool>> guard, void (TextTarget::*signal)(bool));
 
-    QThreadPool m_pool;
-    QFuture<void> m_capture;
+    Accessibility::Thread m_thread;
     std::shared_ptr<Session> m_session;
     std::shared_ptr<std::atomic<bool>> m_cancelled;
     QList<QFutureWatcher<bool> *> m_tasks;

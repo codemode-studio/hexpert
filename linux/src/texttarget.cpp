@@ -13,9 +13,9 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QProcess>
+#include <QPromise>
 #include <QRegularExpression>
 #include <QThread>
-#include <QtConcurrent/QtConcurrentRun>
 #include <algorithm>
 #include <array>
 #include <cstring>
@@ -658,14 +658,8 @@ struct TextTarget::Session {
     }
 };
 
-TextTarget::TextTarget() {
-    m_pool.setMaxThreadCount(1);
-    m_pool.setExpiryTimeout(-1);
-}
-
 TextTarget::~TextTarget() {
     cancel();
-    m_pool.waitForDone();
 }
 
 void TextTarget::capture(const QJsonObject &window) {
@@ -676,7 +670,7 @@ void TextTarget::capture(const QJsonObject &window) {
     m_session = session;
     const auto expected = window.isEmpty() ? QByteArray{}
         : window["address"].toString().toUtf8() + '/' + QByteArray::number(window["pid"].toInteger());
-    m_capture = QtConcurrent::run(&m_pool, [session = std::move(session), guard = std::move(guard), expected] {
+    m_thread.post([session = std::move(session), guard = std::move(guard), expected] {
         session->capture(*guard, expected);
     });
 }
@@ -685,10 +679,7 @@ void TextTarget::insert(const QString &text) {
     cancel();
     m_cancelled = std::make_shared<std::atomic<bool>>(false);
     auto guard = m_cancelled;
-    auto future = QtConcurrent::run(&m_pool, [guard, text] {
-        return Session{}.insert(*guard, text);
-    });
-    track(std::move(future), std::move(guard), &TextTarget::finished);
+    start([guard, text] { return Session{}.insert(*guard, text); }, guard, &TextTarget::finished);
 }
 
 void TextTarget::edit(const QString &remove, const QString &append) {
@@ -696,10 +687,9 @@ void TextTarget::edit(const QString &remove, const QString &append) {
         m_cancelled = std::make_shared<std::atomic<bool>>(false);
     auto guard = m_cancelled;
     auto session = m_session;
-    auto future = QtConcurrent::run(&m_pool, [session = std::move(session), guard, remove, append] {
+    start([session = std::move(session), guard, remove, append] {
         return session && session->edit(*guard, remove, append);
-    });
-    track(std::move(future), std::move(guard), &TextTarget::edited);
+    }, guard, &TextTarget::edited);
 }
 
 void TextTarget::cancel() {
@@ -715,8 +705,9 @@ void TextTarget::cancel() {
     }
 }
 
-void TextTarget::track(QFuture<bool> future, std::shared_ptr<std::atomic<bool>> guard,
+void TextTarget::start(std::function<bool()> job, std::shared_ptr<std::atomic<bool>> guard,
     void (TextTarget::*signal)(bool)) {
+    auto promise = std::make_shared<QPromise<bool>>();
     auto *task = new QFutureWatcher<bool>(this);
     m_tasks.append(task);
     connect(task, &QFutureWatcher<bool>::finished, this, [this, task, guard = std::move(guard), signal] {
@@ -726,5 +717,10 @@ void TextTarget::track(QFuture<bool> future, std::shared_ptr<std::atomic<bool>> 
         if (!guard || !guard->load())
             (this->*signal)(ok);
     });
-    task->setFuture(std::move(future));
+    task->setFuture(promise->future());
+    m_thread.post([promise = std::move(promise), job = std::move(job)] {
+        promise->start();
+        promise->addResult(job());
+        promise->finish();
+    });
 }
